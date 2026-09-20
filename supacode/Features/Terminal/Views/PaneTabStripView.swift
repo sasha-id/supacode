@@ -813,6 +813,10 @@ private struct PaneTabLockIndicator: View {
 /// Top-of-tab colored stripe carrying both the tint indicator and the OSC-9
 /// progress signal, painted over the adjacent dividers via `-pixelLength`
 /// horizontal padding so the active tab reads continuous across boundaries.
+///
+/// This stripe is the whole progress signal for the tab's surface: a line that
+/// changes colour where the eye already expects one, rather than a bar sweeping
+/// across the terminal content.
 private struct PaneTabStripe: View {
   let isSelected: Bool
   let isHovering: Bool
@@ -820,9 +824,25 @@ private struct PaneTabStripe: View {
   let tintColor: RepositoryColor?
   let progressDisplay: TerminalTabProgressDisplay?
 
+  /// One phase of the breathing cycle, so a full pulse runs ~2.4s.
+  private static let pulseDuration: TimeInterval = 1.2
+  private static let pulseFloorOpacity: Double = 0.35
+
   @Environment(\.pixelLength) private var pixelLength
 
   var body: some View {
+    if isPulsing {
+      stripe.phaseAnimator([false, true]) { view, dimmed in
+        view.opacity(dimmed ? Self.pulseFloorOpacity : 1)
+      } animation: { _ in
+        .easeInOut(duration: Self.pulseDuration)
+      }
+    } else {
+      stripe
+    }
+  }
+
+  private var stripe: some View {
     ZStack(alignment: .leading) {
       Rectangle()
         .fill(isDeterminate ? color.opacity(0.3) : color)
@@ -839,6 +859,13 @@ private struct PaneTabStripe: View {
     .padding(.horizontal, -pixelLength)
     .opacity(stripeOpacity)
     .allowsHitTesting(false)
+  }
+
+  /// Only the indeterminate form breathes: a determinate stripe already moves
+  /// as its fill grows, and a paused one is meant to sit still.
+  private var isPulsing: Bool {
+    guard case .indeterminate = progressDisplay?.style else { return false }
+    return !MotionPreference.reduceMotion
   }
 
   private var stripeOpacity: Double {
@@ -860,14 +887,15 @@ private struct PaneTabStripe: View {
     return false
   }
 
-  /// Progress states override the tab tint; the untinted fallback paints
-  /// `.secondary` so the selected indicator stays visible without an
+  /// Progress states override the tab tint — a tinted tab painting its own
+  /// colour while working would read exactly like an idle one — and orange
+  /// carries the work everywhere except the error state. The untinted fallback
+  /// paints `.secondary` so the selected indicator stays visible without an
   /// accent-color flash.
   private var color: Color {
     switch progressDisplay?.style {
     case .error: .red
-    case .paused: .orange
-    case .indeterminate, .determinate: tintColor?.color ?? .accentColor
+    case .paused, .indeterminate, .determinate: .orange
     case nil: tintColor?.color ?? .secondary
     }
   }

@@ -3,8 +3,7 @@ import Testing
 
 @testable import supacode
 
-/// The OSC-9 projection both the tab stripe and the per-surface progress bar
-/// render from.
+/// The OSC-9 projection the tab stripe renders from.
 struct TerminalTabProgressDisplayTests {
   @Test func noReportProducesNoDisplay() {
     #expect(TerminalTabProgressDisplay.make(progressState: nil, progressValue: nil) == nil)
