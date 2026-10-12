@@ -1267,6 +1267,10 @@ final class GhosttySurfaceView: NSView, Identifiable {
         surface = ghostty_surface_new(app, &config)
       }
     }
+    if surface == nil {
+      // No pty or child is spawned without a core surface, so the tab is dead.
+      surfaceLogger.error("ghostty_surface_new failed for surface \(self.id); no session was started.")
+    }
     bridge.surface = surface
     lastOcclusion = nil
     lastSurfaceFocus = nil
