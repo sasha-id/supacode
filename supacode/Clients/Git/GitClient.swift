@@ -1316,8 +1316,11 @@ struct GitClient {
   nonisolated func removeWorktree(_ worktree: Worktree, deleteBranch: Bool) async throws -> URL {
     let rootPath = worktree.repositoryRootURL.path(percentEncoded: false)
     // `worktreePath` feeds the git command, which runs over `shell` (ssh for a
-    // remote worktree), so it's the display path for either kind.
-    let worktreePath = worktree.workingDirectory.standardizedFileURL.path(percentEncoded: false)
+    // remote worktree), so it's the display path for either kind. Trailing slash
+    // stripped: once the directory is relocated below, git rejects `<path>/` as
+    // "not a working tree", stranding an entry the prune skipped (still locked).
+    let worktreePath = RepositoryLocation.normalizedRemotePath(
+      worktree.workingDirectory.standardizedFileURL.path(percentEncoded: false))
     // The lock release / relocate / trash steps are *local* filesystem work, so
     // they run only when a local URL exists. A remote worktree's
     // `localWorkingDirectory` is nil, so a coincidental local path at the same
