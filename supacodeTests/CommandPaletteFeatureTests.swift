@@ -14,7 +14,6 @@ struct CommandPaletteFeatureTests {
   @Test func commandPaletteItems_onlyGlobalWhenEmpty() {
     let items = CommandPaletteFeature.commandPaletteItems(from: RepositoriesFeature.State())
     var expectedIDs = [
-      "global.check-for-updates",
       "global.open-settings",
       "global.open-repository",
       "global.add-remote-repository",
@@ -944,11 +943,11 @@ struct CommandPaletteFeatureTests {
   // MARK: - Unified Ranking Tests
 
   @Test func worktreeOutranksGlobalWhenBetterMatch() {
-    let checkForUpdates = CommandPaletteItem(
-      id: "global.check-for-updates",
-      title: "Check for Updates",
+    let openSettings = CommandPaletteItem(
+      id: "global.open-settings",
+      title: "Open Settings",
       subtitle: nil,
-      kind: .checkForUpdates
+      kind: .openSettings
     )
     let worktreeFox = CommandPaletteItem(
       id: "worktree.fox.select",
@@ -958,7 +957,7 @@ struct CommandPaletteFeatureTests {
     )
 
     expectNoDifference(
-      CommandPaletteFeature.filterItems(items: [checkForUpdates, worktreeFox], query: "fox"),
+      CommandPaletteFeature.filterItems(items: [openSettings, worktreeFox], query: "fox"),
       [worktreeFox]
     )
   }
@@ -1015,11 +1014,11 @@ struct CommandPaletteFeatureTests {
   }
 
   @Test func nonMatchingItemsExcludedRegardlessOfType() {
-    let checkForUpdates = CommandPaletteItem(
-      id: "global.check-for-updates",
-      title: "Check for Updates",
+    let openSettings = CommandPaletteItem(
+      id: "global.open-settings",
+      title: "Open Settings",
       subtitle: nil,
-      kind: .checkForUpdates
+      kind: .openSettings
     )
     let worktreeFox = CommandPaletteItem(
       id: "worktree.fox.select",
@@ -1029,7 +1028,7 @@ struct CommandPaletteFeatureTests {
     )
 
     expectNoDifference(
-      CommandPaletteFeature.filterItems(items: [checkForUpdates, worktreeFox], query: "zzz"),
+      CommandPaletteFeature.filterItems(items: [openSettings, worktreeFox], query: "zzz"),
       []
     )
   }
@@ -1164,11 +1163,11 @@ struct CommandPaletteFeatureTests {
   }
 
   @Test func emptyQueryStillHidesRootActionsAndWorktrees() {
-    let checkForUpdates = CommandPaletteItem(
-      id: "global.check-for-updates",
-      title: "Check for Updates",
+    let openSettings = CommandPaletteItem(
+      id: "global.open-settings",
+      title: "Open Settings",
       subtitle: nil,
-      kind: .checkForUpdates
+      kind: .openSettings
     )
     let worktreeFox = CommandPaletteItem(
       id: "worktree.fox.select",
@@ -1185,21 +1184,21 @@ struct CommandPaletteFeatureTests {
     )
 
     let result = CommandPaletteFeature.filterItems(
-      items: [checkForUpdates, worktreeFox, prAction],
+      items: [openSettings, worktreeFox, prAction],
       query: ""
     )
 
-    #expect(!result.contains { $0.id == checkForUpdates.id })
+    #expect(!result.contains { $0.id == openSettings.id })
     #expect(!result.contains { $0.id == worktreeFox.id })
     #expect(result.contains { $0.id == prAction.id })
   }
 
   @Test func whitespaceOnlyQueryTreatedAsEmpty() {
-    let checkForUpdates = CommandPaletteItem(
-      id: "global.check-for-updates",
-      title: "Check for Updates",
+    let openSettings = CommandPaletteItem(
+      id: "global.open-settings",
+      title: "Open Settings",
       subtitle: nil,
-      kind: .checkForUpdates
+      kind: .openSettings
     )
     let worktreeFox = CommandPaletteItem(
       id: "worktree.fox.select",
@@ -1209,11 +1208,11 @@ struct CommandPaletteFeatureTests {
     )
 
     let emptyResult = CommandPaletteFeature.filterItems(
-      items: [checkForUpdates, worktreeFox],
+      items: [openSettings, worktreeFox],
       query: ""
     )
     let whitespaceResult = CommandPaletteFeature.filterItems(
-      items: [checkForUpdates, worktreeFox],
+      items: [openSettings, worktreeFox],
       query: "   "
     )
 

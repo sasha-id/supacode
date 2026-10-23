@@ -102,9 +102,6 @@ public nonisolated enum HoverFocusMode: String, Codable, CaseIterable, Sendable 
 public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
   public var appearanceMode: AppearanceMode
   public var defaultEditorID: String
-  public var updateChannel: UpdateChannel
-  public var updatesAutomaticallyCheckForUpdates: Bool
-  public var updatesAutomaticallyDownloadUpdates: Bool
   public var inAppNotificationsEnabled: Bool
   public var notificationSound: NotificationSound
   public var systemNotificationsEnabled: Bool
@@ -191,9 +188,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
   public static let `default` = GlobalSettings(
     appearanceMode: .dark,
     defaultEditorID: OpenWorktreeAction.automaticSettingsID,
-    updateChannel: .stable,
-    updatesAutomaticallyCheckForUpdates: true,
-    updatesAutomaticallyDownloadUpdates: false,
     inAppNotificationsEnabled: true,
     notificationSound: .hero,
     systemNotificationsEnabled: false,
@@ -236,9 +230,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
   public init(
     appearanceMode: AppearanceMode,
     defaultEditorID: String,
-    updateChannel: UpdateChannel,
-    updatesAutomaticallyCheckForUpdates: Bool,
-    updatesAutomaticallyDownloadUpdates: Bool,
     inAppNotificationsEnabled: Bool,
     notificationSound: NotificationSound = .hero,
     systemNotificationsEnabled: Bool = false,
@@ -283,9 +274,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
   ) {
     self.appearanceMode = appearanceMode
     self.defaultEditorID = defaultEditorID
-    self.updateChannel = updateChannel
-    self.updatesAutomaticallyCheckForUpdates = updatesAutomaticallyCheckForUpdates
-    self.updatesAutomaticallyDownloadUpdates = updatesAutomaticallyDownloadUpdates
     self.inAppNotificationsEnabled = inAppNotificationsEnabled
     self.notificationSound = notificationSound
     self.systemNotificationsEnabled = systemNotificationsEnabled
@@ -329,8 +317,7 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     self.globalToggleVisibilityHotkey = globalToggleVisibilityHotkey
   }
 
-  /// Keys for reading renamed settings fields that no longer
-  /// match the auto-synthesized CodingKeys.
+  /// Keys for reading legacy settings and filtering retired shortcut IDs.
   private struct LegacyCodingKey: CodingKey {
     var stringValue: String
     init?(stringValue: String) { self.stringValue = stringValue }
@@ -346,11 +333,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     defaultEditorID =
       try container.decodeIfPresent(String.self, forKey: .defaultEditorID)
       ?? Self.default.defaultEditorID
-    updateChannel =
-      try container.decodeIfPresent(UpdateChannel.self, forKey: .updateChannel)
-      ?? Self.default.updateChannel
-    updatesAutomaticallyCheckForUpdates = try container.decode(Bool.self, forKey: .updatesAutomaticallyCheckForUpdates)
-    updatesAutomaticallyDownloadUpdates = try container.decode(Bool.self, forKey: .updatesAutomaticallyDownloadUpdates)
     inAppNotificationsEnabled =
       try container.decodeIfPresent(Bool.self, forKey: .inAppNotificationsEnabled)
       ?? Self.default.inAppNotificationsEnabled
@@ -463,9 +445,14 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
       (try container.decodeIfPresent(Int.self, forKey: .autoDeleteArchivedWorktreesAfterDays))
       .flatMap(AutoDeletePeriod.init(rawValue:))
       ?? Self.default.autoDeleteArchivedWorktreesAfterDays
-    shortcutOverrides =
-      try container.decodeIfPresent([AppShortcutID: AppShortcutOverride].self, forKey: .shortcutOverrides)
-      ?? Self.default.shortcutOverrides
+    shortcutOverrides = Self.default.shortcutOverrides
+    if container.contains(.shortcutOverrides), try !container.decodeNil(forKey: .shortcutOverrides) {
+      let shortcuts = try container.nestedContainer(keyedBy: LegacyCodingKey.self, forKey: .shortcutOverrides)
+      for key in shortcuts.allKeys {
+        guard let id = AppShortcutID(codingKey: key) else { continue }
+        shortcutOverrides[id] = try shortcuts.decode(AppShortcutOverride.self, forKey: key)
+      }
+    }
     // Force `.custom` so a forged `kind` can't hijack the primary toolbar slot.
     // No legacy migration here, so missing-key and corrupt-array both collapse
     // to `[]` (unlike `RepositorySettings.scripts` which distinguishes them).

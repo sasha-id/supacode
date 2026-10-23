@@ -92,7 +92,6 @@ you can bind an action to a hotkey or fire it from another app.
 - **Custom scripts.** Named commands with an icon and tint, per repository or global, that run in
   their own tab and appear in the Script Menu, the palette, and as deeplinks. Repositories also
   get setup and archive scripts.
-- **Auto-updates** through Sparkle, with a selectable update channel.
 
 ## Requirements
 

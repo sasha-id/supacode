@@ -13,7 +13,7 @@ import Testing
 struct AppFeatureCommandPaletteTests {
   @Test(.dependencies) func openSettingsSetsSelection() async {
     var state = AppFeature.State()
-    state.settings.selection = .updates
+    state.settings.selection = .shortcuts
     let store = TestStore(initialState: state) {
       AppFeature()
     }
@@ -202,15 +202,6 @@ struct AppFeatureCommandPaletteTests {
       $0.repositories.selection = .archivedWorktrees
       $0.repositories.sidebarSelectedWorktreeIDs = []
     }
-  }
-
-  @Test(.dependencies) func checkForUpdatesDispatchesUpdateAction() async {
-    let store = TestStore(initialState: AppFeature.State()) {
-      AppFeature()
-    }
-
-    await store.send(.commandPalette(.delegate(.checkForUpdates)))
-    await store.receive(\.updates.checkForUpdates)
   }
 
   @Test(.dependencies) func ghosttyCommandDispatchesBindingActionToTerminalClient() async {

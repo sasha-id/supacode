@@ -96,7 +96,6 @@ struct AppFeature {
     var agentPresence = AgentPresenceFeature.State()
     var repositories: RepositoriesFeature.State
     var settings: SettingsFeature.State
-    var updates = UpdatesFeature.State()
     var commandPalette = CommandPaletteFeature.State()
     /// Terminal-orchestration state. Owns the per-tab feature collection so
     /// tab-bar views scope through `\.terminals` (narrow) instead of the full
@@ -299,7 +298,6 @@ struct AppFeature {
     case repositories(RepositoriesFeature.Action)
     case refreshWorktreesRequested
     case settings(SettingsFeature.Action)
-    case updates(UpdatesFeature.Action)
     case commandPalette(CommandPaletteFeature.Action)
     case openActionSelectionChanged(OpenWorktreeAction)
     /// Re-sweep LaunchServices. Activation is not enough on its own: an editor can be
@@ -809,15 +807,6 @@ struct AppFeature {
           .send(.repositories(.openActionSettingsChanged)),
           .send(
             .repositories(.setAutoDeleteArchivedWorktreesAfterDays(settings.autoDeleteArchivedWorktreesAfterDays))
-          ),
-          .send(
-            .updates(
-              .applySettings(
-                updateChannel: settings.updateChannel,
-                automaticallyChecks: settings.updatesAutomaticallyCheckForUpdates,
-                automaticallyDownloads: settings.updatesAutomaticallyDownloadUpdates
-              )
-            )
           ),
           .run { _ in
             await terminalClient.send(.setNotificationsEnabled(settings.inAppNotificationsEnabled))
@@ -1699,9 +1688,6 @@ struct AppFeature {
       case .settings:
         return .none
 
-      case .updates:
-        return .none
-
       case .commandPalette(.delegate(.selectWorktree(let worktreeID))):
         // Always-focused-terminal: palette completion lands focus in the
         // chosen worktree's terminal, matching the menu/deeplink paths
@@ -1749,9 +1735,6 @@ struct AppFeature {
         case .equalizeSplits:
           return .send(.equalizeSplits)
         }
-
-      case .commandPalette(.delegate(.checkForUpdates)):
-        return .send(.updates(.checkForUpdates))
 
       case .commandPalette(.delegate(.openSettings)):
         return .send(.settings(.setSelection(.general)))
@@ -2117,9 +2100,6 @@ struct AppFeature {
     }
     Scope(state: \.settings, action: \.settings) {
       SettingsFeature()
-    }
-    Scope(state: \.updates, action: \.updates) {
-      UpdatesFeature()
     }
     Scope(state: \.commandPalette, action: \.commandPalette) {
       CommandPaletteFeature()
@@ -3943,7 +3923,6 @@ struct AppFeature {
       case .developer: .developer
       case .shortcuts: .shortcuts
       case .scripts: .scripts
-      case .updates: .updates
       // `github` stays a permanent parsing alias for the Git Forges pane.
       case .github: .forges
       case .forges: .forges

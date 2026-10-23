@@ -10,11 +10,7 @@ import ProjectDescription
 // instead of hopping to the global executor. Effects that exist to keep disk reads off
 // the main thread (`OpenActionResolver`) would silently move back onto it, with no
 // compile error and no failing test. See #657.
-let packageSettings = PackageSettings(
-  productTypes: [
-    "Sparkle": .framework,
-  ]
-)
+let packageSettings = PackageSettings()
 #endif
 
 let package = Package(
@@ -25,7 +21,6 @@ let package = Package(
     .package(url: "https://github.com/onevcat/Kingfisher.git", exact: "8.8.0"),
     .package(url: "https://github.com/PostHog/posthog-ios.git", exact: "3.64.6"),
     .package(url: "https://github.com/getsentry/sentry-cocoa/", exact: "9.3.0"),
-    .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.9.0-beta.2"),
     .package(url: "https://github.com/pointfreeco/swift-case-paths", exact: "1.7.2"),
     .package(url: "https://github.com/pointfreeco/swift-clocks", exact: "1.0.6"),
     .package(url: "https://github.com/pointfreeco/swift-composable-architecture", exact: "1.23.1"),

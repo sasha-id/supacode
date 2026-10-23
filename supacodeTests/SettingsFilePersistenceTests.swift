@@ -144,6 +144,33 @@ struct PersistenceQueueTests {
 }
 
 struct SettingsFilePersistenceTests {
+  @Test func ignoresRemovedUpdatePreferencesAndShortcutWithoutResettingSettings() throws {
+    var settings = GlobalSettings.default
+    settings.appearanceMode = .light
+    settings.shortcutOverrides[.openSettings] = .disabled
+    let encoded = try JSONEncoder().encode(settings)
+    var json = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    json["updateChannel"] = "tip"
+    json["updatesAutomaticallyCheckForUpdates"] = true
+    json["updatesAutomaticallyDownloadUpdates"] = true
+    var shortcuts = try #require(json["shortcutOverrides"] as? [String: Any])
+    shortcuts["checkForUpdates"] = shortcuts["openSettings"]
+    json["shortcutOverrides"] = shortcuts
+
+    let data = try JSONSerialization.data(withJSONObject: json)
+    let decoded = try JSONDecoder().decode(GlobalSettings.self, from: data)
+    #expect(decoded == settings)
+
+    let saved = try #require(
+      JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as? [String: Any]
+    )
+    #expect(saved["updateChannel"] == nil)
+    #expect(saved["updatesAutomaticallyCheckForUpdates"] == nil)
+    #expect(saved["updatesAutomaticallyDownloadUpdates"] == nil)
+    let savedShortcuts = try #require(saved["shortcutOverrides"] as? [String: Any])
+    #expect(savedShortcuts["checkForUpdates"] == nil)
+  }
+
   @Test(.dependencies) @MainActor func reloadCannotPublishACacheOlderThanAnAcceptedWrite() async throws {
     let backing = SettingsTestStorage().storage
     let duringRead = Mutex<(@Sendable () -> Void)?>(nil)
@@ -780,8 +807,6 @@ struct SettingsFilePersistenceTests {
     }
 
     #expect(settings.global.appearanceMode == .dark)
-    #expect(settings.global.updatesAutomaticallyCheckForUpdates == false)
-    #expect(settings.global.updatesAutomaticallyDownloadUpdates == true)
     #expect(settings.global.inAppNotificationsEnabled == true)
     // Missing key (pre-feature file) decodes to the default sound.
     #expect(settings.global.notificationSound == .hero)
@@ -985,7 +1010,6 @@ struct SettingsFilePersistenceTests {
     var global = GlobalSettings.default
     global.appearanceMode = .dark
     global.systemNotificationsEnabled = true
-    global.updatesAutomaticallyDownloadUpdates = true
 
     let encoded = try JSONEncoder().encode(global)
     var globalDict = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
@@ -1006,7 +1030,6 @@ struct SettingsFilePersistenceTests {
     // ...but the rest of the file survives. This is what `try?` buys over `try`.
     #expect(settings.global.appearanceMode == .dark)
     #expect(settings.global.systemNotificationsEnabled == true)
-    #expect(settings.global.updatesAutomaticallyDownloadUpdates == true)
   }
 
   @Test(.dependencies) func roundTripsExplicitTerminalThemeSyncEnabled() throws {
@@ -1261,9 +1284,8 @@ struct SettingsFilePersistenceTests {
     }
 
     #expect(settings.global.appVisibility == .dockAndMenuBar)
-    // Both differ from `GlobalSettings.default`, so a reset-to-defaults would fail here.
+    // This differs from `GlobalSettings.default`, so a reset-to-defaults would fail here.
     #expect(settings.global.appearanceMode == .light)
-    #expect(settings.global.updatesAutomaticallyCheckForUpdates == false)
   }
 
   @Test(.dependencies) func decodesMistypedAppVisibilityAsDefaultWithoutDiscardingTheFile() throws {

@@ -16,9 +16,6 @@ struct SettingsFeatureTests {
     let loaded = GlobalSettings(
       appearanceMode: .dark,
       defaultEditorID: OpenWorktreeAction.automaticSettingsID,
-      updateChannel: .stable,
-      updatesAutomaticallyCheckForUpdates: false,
-      updatesAutomaticallyDownloadUpdates: true,
       inAppNotificationsEnabled: false,
       systemNotificationsEnabled: true,
       moveNotifiedWorktreeToTop: false,
@@ -46,9 +43,6 @@ struct SettingsFeatureTests {
     await store.receive(\.settingsLoaded) {
       $0.appearanceMode = .dark
       $0.defaultEditorID = OpenWorktreeAction.automaticSettingsID
-      $0.updateChannel = .stable
-      $0.updatesAutomaticallyCheckForUpdates = false
-      $0.updatesAutomaticallyDownloadUpdates = true
       $0.inAppNotificationsEnabled = false
       $0.moveNotifiedWorktreeToTop = false
       $0.systemNotificationsEnabled = true
@@ -71,9 +65,6 @@ struct SettingsFeatureTests {
     let initialSettings = GlobalSettings(
       appearanceMode: .system,
       defaultEditorID: OpenWorktreeAction.automaticSettingsID,
-      updateChannel: .stable,
-      updatesAutomaticallyCheckForUpdates: false,
-      updatesAutomaticallyDownloadUpdates: false,
       inAppNotificationsEnabled: false,
       systemNotificationsEnabled: false,
       moveNotifiedWorktreeToTop: true,
@@ -97,9 +88,6 @@ struct SettingsFeatureTests {
     let expectedSettings = GlobalSettings(
       appearanceMode: .light,
       defaultEditorID: initialSettings.defaultEditorID,
-      updateChannel: initialSettings.updateChannel,
-      updatesAutomaticallyCheckForUpdates: initialSettings.updatesAutomaticallyCheckForUpdates,
-      updatesAutomaticallyDownloadUpdates: initialSettings.updatesAutomaticallyDownloadUpdates,
       inAppNotificationsEnabled: initialSettings.inAppNotificationsEnabled,
       systemNotificationsEnabled: initialSettings.systemNotificationsEnabled,
       moveNotifiedWorktreeToTop: initialSettings.moveNotifiedWorktreeToTop,
@@ -635,9 +623,6 @@ struct SettingsFeatureTests {
     let loaded = GlobalSettings(
       appearanceMode: .light,
       defaultEditorID: OpenWorktreeAction.automaticSettingsID,
-      updateChannel: .tip,
-      updatesAutomaticallyCheckForUpdates: false,
-      updatesAutomaticallyDownloadUpdates: true,
       inAppNotificationsEnabled: false,
       systemNotificationsEnabled: true,
       moveNotifiedWorktreeToTop: true,
@@ -652,9 +637,6 @@ struct SettingsFeatureTests {
     await store.send(.settingsLoaded(loaded)) {
       $0.appearanceMode = .light
       $0.defaultEditorID = OpenWorktreeAction.automaticSettingsID
-      $0.updateChannel = .tip
-      $0.updatesAutomaticallyCheckForUpdates = false
-      $0.updatesAutomaticallyDownloadUpdates = true
       $0.inAppNotificationsEnabled = false
       $0.moveNotifiedWorktreeToTop = true
       $0.systemNotificationsEnabled = true

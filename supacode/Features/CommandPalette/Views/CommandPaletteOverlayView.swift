@@ -268,7 +268,7 @@ private struct CommandPaletteRowView: View {
 
   private var badge: String? {
     switch row.kind {
-    case .checkForUpdates, .openRepository, .addRemoteRepository, .openSettings, .newWorktree,
+    case .openRepository, .addRemoteRepository, .openSettings, .newWorktree,
       .viewArchivedWorktrees,
       .refreshWorktrees,
       .ghosttyCommand,
@@ -298,8 +298,6 @@ private struct CommandPaletteRowView: View {
 
   private var leadingIcon: String? {
     switch row.kind {
-    case .checkForUpdates:
-      return "arrow.down.circle"
     case .openRepository:
       return "folder"
     case .addRemoteRepository:
@@ -357,7 +355,7 @@ private struct CommandPaletteRowView: View {
 
   private var emphasis: Bool {
     switch row.kind {
-    case .checkForUpdates, .openRepository, .addRemoteRepository, .openSettings, .newWorktree,
+    case .openRepository, .addRemoteRepository, .openSettings, .newWorktree,
       .viewArchivedWorktrees,
       .refreshWorktrees,
       .ghosttyCommand,
@@ -485,8 +483,6 @@ private struct CommandPaletteRowView: View {
     switch row.kind {
     case .worktreeSelect:
       base = "Switch to \(row.title)"
-    case .checkForUpdates:
-      base = "Check for Updates"
     case .openRepository:
       base = "Open Repository or Folder"
     case .addRemoteRepository:

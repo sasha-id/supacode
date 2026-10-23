@@ -6,7 +6,7 @@ import SwiftUI
 
 // Compile-time checkable shortcut identifier.
 public nonisolated enum AppShortcutID: Codable, Hashable, Sendable, CodingKeyRepresentable {
-  case commandPalette, worktreeSwitcher, openSettings, checkForUpdates, showMainWindow
+  case commandPalette, worktreeSwitcher, openSettings, showMainWindow
   case toggleLeftSidebar, revealInSidebar
   case expandAllSidebarGroups, collapseAllSidebarGroups
   case newWorktree, refreshWorktrees, archivedWorktrees, archiveWorktree
@@ -48,7 +48,6 @@ public nonisolated enum AppShortcutID: Codable, Hashable, Sendable, CodingKeyRep
     case .commandPalette: "commandPalette"
     case .worktreeSwitcher: "worktreeSwitcher"
     case .openSettings: "openSettings"
-    case .checkForUpdates: "checkForUpdates"
     case .showMainWindow: "showMainWindow"
     case .toggleLeftSidebar: "toggleLeftSidebar"
     case .revealInSidebar: "revealInSidebar"
@@ -106,7 +105,6 @@ public nonisolated enum AppShortcutID: Codable, Hashable, Sendable, CodingKeyRep
     "commandPalette": .commandPalette,
     "worktreeSwitcher": .worktreeSwitcher,
     "openSettings": .openSettings,
-    "checkForUpdates": .checkForUpdates,
     "showMainWindow": .showMainWindow,
     "toggleLeftSidebar": .toggleLeftSidebar,
     "revealInSidebar": .revealInSidebar,
@@ -181,7 +179,6 @@ public nonisolated enum AppShortcutID: Codable, Hashable, Sendable, CodingKeyRep
     case .commandPalette: "Command Palette"
     case .worktreeSwitcher: "Go to Worktree"
     case .openSettings: "Open Settings"
-    case .checkForUpdates: "Check For Updates"
     case .showMainWindow: "Show Main Window"
     case .toggleLeftSidebar: "Toggle Left Sidebar"
     case .revealInSidebar: "Reveal in Sidebar"
@@ -454,7 +451,6 @@ public enum AppShortcuts {
   public static let commandPalette = AppShortcut(id: .commandPalette, key: "p", modifiers: [.command, .shift])
   public static let worktreeSwitcher = AppShortcut(id: .worktreeSwitcher, key: "p", modifiers: .command)
   public static let openSettings = AppShortcut(id: .openSettings, key: ",", modifiers: .command)
-  public static let checkForUpdates = AppShortcut(id: .checkForUpdates, key: "u", modifiers: .command)
   public static let showMainWindow = AppShortcut(id: .showMainWindow, key: "0", modifiers: [.command, .shift])
 
   public static let toggleLeftSidebar = AppShortcut(id: .toggleLeftSidebar, key: "[", modifiers: .command)
@@ -639,7 +635,7 @@ public enum AppShortcuts {
   public static let groups: [AppShortcutGroup] = [
     AppShortcutGroup(
       category: .general,
-      shortcuts: [worktreeSwitcher, commandPalette, openSettings, checkForUpdates, showMainWindow]
+      shortcuts: [worktreeSwitcher, commandPalette, openSettings, showMainWindow]
     ),
     AppShortcutGroup(
       category: .sidebar,

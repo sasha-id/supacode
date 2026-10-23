@@ -49,9 +49,6 @@ public struct SettingsFeature {
     /// fallback to disk and lose the user's choice even if they reinstall. Readers
     /// normalize against `installed` instead.
     public var defaultEditorID: String
-    public var updateChannel: UpdateChannel
-    public var updatesAutomaticallyCheckForUpdates: Bool
-    public var updatesAutomaticallyDownloadUpdates: Bool
     public var inAppNotificationsEnabled: Bool
     public var notificationSound: NotificationSound
     public var systemNotificationsEnabled: Bool
@@ -144,9 +141,6 @@ public struct SettingsFeature {
       installedOpenActions = openActionAvailability.installedActions()
       appearanceMode = settings.appearanceMode
       defaultEditorID = settings.defaultEditorID
-      updateChannel = settings.updateChannel
-      updatesAutomaticallyCheckForUpdates = settings.updatesAutomaticallyCheckForUpdates
-      updatesAutomaticallyDownloadUpdates = settings.updatesAutomaticallyDownloadUpdates
       inAppNotificationsEnabled = settings.inAppNotificationsEnabled
       notificationSound = settings.notificationSound
       systemNotificationsEnabled = settings.systemNotificationsEnabled
@@ -195,9 +189,6 @@ public struct SettingsFeature {
       GlobalSettings(
         appearanceMode: appearanceMode,
         defaultEditorID: defaultEditorID,
-        updateChannel: updateChannel,
-        updatesAutomaticallyCheckForUpdates: updatesAutomaticallyCheckForUpdates,
-        updatesAutomaticallyDownloadUpdates: updatesAutomaticallyDownloadUpdates,
         inAppNotificationsEnabled: inAppNotificationsEnabled,
         notificationSound: notificationSound,
         systemNotificationsEnabled: systemNotificationsEnabled,
@@ -365,9 +356,6 @@ public struct SettingsFeature {
         }
         state.appearanceMode = normalizedSettings.appearanceMode
         state.defaultEditorID = normalizedSettings.defaultEditorID
-        state.updateChannel = normalizedSettings.updateChannel
-        state.updatesAutomaticallyCheckForUpdates = normalizedSettings.updatesAutomaticallyCheckForUpdates
-        state.updatesAutomaticallyDownloadUpdates = normalizedSettings.updatesAutomaticallyDownloadUpdates
         state.inAppNotificationsEnabled = normalizedSettings.inAppNotificationsEnabled
         state.notificationSound = normalizedSettings.notificationSound
         state.systemNotificationsEnabled = normalizedSettings.systemNotificationsEnabled

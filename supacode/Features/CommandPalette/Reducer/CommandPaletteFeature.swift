@@ -52,7 +52,6 @@ struct CommandPaletteFeature {
   @CasePathable
   enum Delegate: Equatable {
     case selectWorktree(Worktree.ID)
-    case checkForUpdates
     case openSettings
     case newWorktree
     case openRepository
@@ -226,12 +225,6 @@ struct CommandPaletteFeature {
   /// The always-present global actions, shown regardless of selection.
   static func globalActionItems() -> [CommandPaletteItem] {
     [
-      CommandPaletteItem(
-        id: CommandPaletteItemID.globalCheckForUpdates,
-        title: "Check for Updates",
-        subtitle: nil,
-        kind: .checkForUpdates
-      ),
       CommandPaletteItem(
         id: CommandPaletteItemID.globalOpenSettings,
         title: "Open Settings",
@@ -746,7 +739,6 @@ private func makeClosePullRequestItem(
 
 private enum CommandPaletteItemID {
   static let ghosttyPrefix = "ghostty."
-  static let globalCheckForUpdates = "global.check-for-updates"
   static let globalOpenSettings = "global.open-settings"
   static let globalOpenRepository = "global.open-repository"
   static let globalAddRemoteRepository = "global.add-remote-repository"
@@ -761,7 +753,6 @@ private enum CommandPaletteItemID {
 
   static var globalIDs: [CommandPaletteItem.ID] {
     [
-      globalCheckForUpdates,
       globalOpenSettings,
       globalOpenRepository,
       globalAddRemoteRepository,
@@ -881,8 +872,6 @@ private func delegateAction(for kind: CommandPaletteItem.Kind) -> CommandPalette
   switch kind {
   case .worktreeSelect(let id):
     return .selectWorktree(id)
-  case .checkForUpdates:
-    return .checkForUpdates
   case .openSettings:
     return .openSettings
   case .newWorktree:
@@ -939,7 +928,7 @@ private func selectedEntryDelegateAction(
     return .toggleWindowMode
   case .layoutCommand(let command):
     return .layoutCommand(command)
-  case .checkForUpdates, .openRepository, .addRemoteRepository, .worktreeSelect, .openSettings,
+  case .openRepository, .addRemoteRepository, .worktreeSelect, .openSettings,
     .newWorktree, .removeWorktree, .archiveWorktree, .viewArchivedWorktrees, .refreshWorktrees,
     .ghosttyCommand, .openPullRequest, .markPullRequestReady, .mergePullRequest,
     .closePullRequest, .copyFailingJobURL, .copyCiFailureLogs, .rerunFailedJobs,
@@ -987,7 +976,6 @@ private func pullRequestDelegateAction(
     return .openFailingCheckDetails(worktreeID)
   case .layoutCommand,
     .worktreeSelect,
-    .checkForUpdates,
     .openSettings,
     .newWorktree,
     .openRepository,

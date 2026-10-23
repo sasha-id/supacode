@@ -7,7 +7,6 @@ public enum SettingsSection: Hashable {
   case worktree
   case developer
   case shortcuts
-  case updates
   case forges
   case scripts
   case repository(String)

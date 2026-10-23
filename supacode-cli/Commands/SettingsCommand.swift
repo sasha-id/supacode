@@ -11,7 +11,6 @@ struct SettingsCommand: ParsableCommand {
       Developer.self,
       Shortcuts.self,
       Scripts.self,
-      Updates.self,
       Forges.self,
       Github.self,
       Repo.self,
@@ -37,7 +36,6 @@ extension SettingsCommand {
     case developer
     case shortcuts
     case scripts
-    case updates
     case github
     case forges
   }
@@ -76,12 +74,6 @@ extension SettingsCommand {
     static let configuration = CommandConfiguration(abstract: "Open Global Scripts settings.")
     @OptionGroup var timeoutOption: TimeoutOption
     func run() throws { try dispatchSettings(.scripts, timeoutSeconds: timeoutOption.timeout) }
-  }
-
-  struct Updates: ParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "Open Updates settings.")
-    @OptionGroup var timeoutOption: TimeoutOption
-    func run() throws { try dispatchSettings(.updates, timeoutSeconds: timeoutOption.timeout) }
   }
 
   struct Forges: ParsableCommand {

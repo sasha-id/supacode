@@ -63,9 +63,6 @@ struct AppTelemetryTests {
         settings: GlobalSettings(
           appearanceMode: .system,
           defaultEditorID: OpenWorktreeAction.automaticSettingsID,
-          updateChannel: .stable,
-          updatesAutomaticallyCheckForUpdates: true,
-          updatesAutomaticallyDownloadUpdates: false,
           inAppNotificationsEnabled: true,
           moveNotifiedWorktreeToTop: true,
           analyticsEnabled: false,

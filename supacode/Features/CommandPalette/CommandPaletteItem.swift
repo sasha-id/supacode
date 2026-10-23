@@ -71,7 +71,6 @@ struct CommandPaletteItem: Identifiable, Equatable {
   }
 
   enum Kind: Equatable {
-    case checkForUpdates
     case openRepository
     case addRemoteRepository
     case worktreeSelect(Worktree.ID)
@@ -104,7 +103,7 @@ struct CommandPaletteItem: Identifiable, Equatable {
 
   var isGlobal: Bool {
     switch kind {
-    case .checkForUpdates, .openRepository, .addRemoteRepository, .openSettings, .newWorktree,
+    case .openRepository, .addRemoteRepository, .openSettings, .newWorktree,
       .viewArchivedWorktrees, .refreshWorktrees:
       true
     case .ghosttyCommand, .toggleWindowMode, .layoutCommand:
@@ -133,7 +132,7 @@ struct CommandPaletteItem: Identifiable, Equatable {
 
   var isRootAction: Bool {
     switch kind {
-    case .checkForUpdates, .openRepository, .addRemoteRepository, .openSettings, .newWorktree,
+    case .openRepository, .addRemoteRepository, .openSettings, .newWorktree,
       .viewArchivedWorktrees, .refreshWorktrees:
       true
     case .ghosttyCommand, .toggleWindowMode, .layoutCommand:
@@ -164,7 +163,6 @@ struct CommandPaletteItem: Identifiable, Equatable {
 
   var appShortcut: AppShortcut? {
     switch kind {
-    case .checkForUpdates: AppShortcuts.checkForUpdates
     case .openRepository: AppShortcuts.openRepository
     case .openSettings: AppShortcuts.openSettings
     case .newWorktree: AppShortcuts.newWorktree

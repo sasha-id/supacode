@@ -156,9 +156,6 @@ private struct SettingsSidebarView: View {
       Label("Global Scripts", systemImage: "terminal")
         .appFont(.body)
         .tag(SettingsSection.scripts)
-      Label("Updates", systemImage: "arrow.down.circle")
-        .appFont(.body)
-        .tag(SettingsSection.updates)
 
       let localRepositories = settingsStore.repositorySummaries.filter { !$0.isRemote }
       let remoteRepositories = settingsStore.repositorySummaries.filter(\.isRemote)
@@ -197,7 +194,6 @@ private struct SettingsDetailView: View {
   let selection: SettingsSection
   let selectedRepositorySummary: SettingsRepositorySummary?
   @Bindable var settingsStore: StoreOf<SettingsFeature>
-  let updatesStore: StoreOf<UpdatesFeature>
   @Environment(GhosttyShortcutManager.self) private var ghosttyShortcuts: GhosttyShortcutManager?
 
   var body: some View {
@@ -218,8 +214,6 @@ private struct SettingsDetailView: View {
       DeveloperSettingsView(store: settingsStore)
     case .shortcuts:
       KeyboardShortcutsSettingsView(store: settingsStore)
-    case .updates:
-      UpdatesSettingsView(settingsStore: settingsStore, updatesStore: updatesStore)
     case .forges:
       ForgesSettingsView(store: settingsStore)
     case .scripts:
@@ -284,7 +278,6 @@ struct SettingsView: View {
   }
 
   var body: some View {
-    let updatesStore = store.scope(state: \.updates, action: \.updates)
     let selection = settingsStore.selection ?? .general
     let selectedRepositorySummary: SettingsRepositorySummary? = {
       guard let repositoryID = selection.repositoryID else {
@@ -306,8 +299,7 @@ struct SettingsView: View {
       SettingsDetailView(
         selection: selection,
         selectedRepositorySummary: selectedRepositorySummary,
-        settingsStore: settingsStore,
-        updatesStore: updatesStore
+        settingsStore: settingsStore
       )
     }
     .toolbar {

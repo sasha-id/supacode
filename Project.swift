@@ -48,7 +48,6 @@ let appDependencies: [TargetDependency] = [
   .external(name: "PostHog"),
   .external(name: "Sentry"),
   .external(name: "Sharing"),
-  .external(name: "Sparkle"),
 ]
 
 let testDependencies: [TargetDependency] = [
