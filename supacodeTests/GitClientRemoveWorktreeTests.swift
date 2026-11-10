@@ -48,6 +48,32 @@ struct GitClientRemoveWorktreeTests {
     #expect(listing.split(separator: "\n").filter { $0.hasPrefix("worktree ") }.count == 1)
   }
 
+  /// Relocating across volumes makes `FileManager.moveItem` fall back to a full
+  /// recursive copy, so a delete of a large worktree stalls before git runs. The
+  /// worktree here sits on the test source's volume, which differs from `/tmp`
+  /// when sources live on a separate APFS volume.
+  @Test func relocateWorktreeDirectoryStaysOnTheWorktreeVolume() throws {
+    let fileManager = FileManager.default
+    let sourceDirectory = URL(filePath: #filePath).deletingLastPathComponent()
+    let scratch = try fileManager.url(
+      for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: sourceDirectory, create: true)
+    defer { try? fileManager.removeItem(at: scratch) }
+    let worktreeURL = scratch.appending(path: "wt", directoryHint: .isDirectory)
+    try fileManager.createDirectory(at: worktreeURL, withIntermediateDirectories: true)
+    try Data("x".utf8).write(to: worktreeURL.appending(path: "file"))
+
+    let relocated = try #require(GitClient.relocateWorktreeDirectory(worktreeURL))
+    defer { try? fileManager.removeItem(at: relocated) }
+
+    #expect(!fileManager.fileExists(atPath: worktreeURL.path(percentEncoded: false)))
+    #expect(try Self.volume(of: relocated) == Self.volume(of: scratch))
+  }
+
+  private static func volume(of url: URL) throws -> Int {
+    let attributes = try FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))
+    return try #require(attributes[.systemNumber] as? Int)
+  }
+
   @discardableResult
   private static func git(_ arguments: [String]) throws -> String {
     let process = Process()

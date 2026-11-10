@@ -1600,38 +1600,26 @@ struct GitClient {
     return resolvedParent.appending(path: leaf).path(percentEncoded: false)
   }
 
-  nonisolated private static func relocateWorktreeDirectory(_ worktreeURL: URL) -> URL? {
+  nonisolated static func relocateWorktreeDirectory(_ worktreeURL: URL) -> URL? {
     let fileManager = FileManager.default
     let worktreePath = worktreeURL.path(percentEncoded: false)
     guard fileManager.fileExists(atPath: worktreePath) else {
       return nil
     }
-    let candidates = [
-      URL(filePath: "/tmp", directoryHint: .isDirectory),
-      fileManager.temporaryDirectory,
-    ]
-    for baseURL in candidates {
-      let trashBaseURL = baseURL.appending(
-        path: "supacode-worktree-trash",
-        directoryHint: URL.DirectoryHint.isDirectory
-      )
-      do {
-        try fileManager.createDirectory(at: trashBaseURL, withIntermediateDirectories: true)
-      } catch {
-        continue
-      }
-      let destinationURL = trashBaseURL.appending(
-        path: "\(worktreeURL.lastPathComponent)-\(UUID().uuidString)",
-        directoryHint: URL.DirectoryHint.isDirectory
-      )
-      do {
-        try fileManager.moveItem(at: worktreeURL, to: destinationURL)
-        return destinationURL
-      } catch {
-        continue
-      }
+    // Trash on the worktree's own volume and move with rename(2): across volumes
+    // `moveItem` silently falls back to copying the whole tree before git runs.
+    guard
+      let trashURL = try? fileManager.url(
+        for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: worktreeURL, create: true)
+    else {
+      return nil
     }
-    return nil
+    let destinationPath = trashURL.appending(path: worktreeURL.lastPathComponent).path(percentEncoded: false)
+    guard rename(worktreePath, destinationPath) == 0 else {
+      try? fileManager.removeItem(at: trashURL)
+      return nil
+    }
+    return trashURL
   }
 
   nonisolated static func parseGithubRemoteInfo(_ remoteURL: String) -> GithubRemoteInfo? {
