@@ -41,13 +41,15 @@ nonisolated enum ZmxSessionProbe {
   }
 
   /// The process the daemon started on the session's inner pty, normally its
-  /// shell; `nil` without a reply. The daemon reaps it only while shutting
+  /// shell; `nil` without a reply or an attached client. The daemon reaps it only while shutting
   /// down, so the pid stays valid as long as the daemon answers.
   /// Blocking (bounded by `timeout`); call off the main thread.
   static func sessionRootPID(socketPath: String, timeout: Duration = .milliseconds(100)) -> pid_t? {
     guard case .info(let info) = requestInfo(socketPath: socketPath, timeout: timeout), info.rootPID > 0 else {
       return nil
     }
+    // `zmx attach other` inside a pane moves its client away and leaves this session running unseen.
+    guard info.otherClients > 0 else { return nil }
     return info.rootPID
   }
 

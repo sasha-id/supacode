@@ -183,6 +183,12 @@ nonisolated struct ZmxSessionProbeTests {
     #expect(Self.withDaemon(replying: reply) { ZmxSessionProbe.probe(socketPath: $0) } == .alive(otherClients: 1))
   }
 
+  @Test func sessionNobodyShowsHasNoRootPID() {
+    let reply = Self.message(tag: 6, payload: Self.infoPayload(otherClients: 0, rootPID: 42))
+
+    #expect(Self.withDaemon(replying: reply) { ZmxSessionProbe.sessionRootPID(socketPath: $0) } == nil)
+  }
+
   @Test func unreachableDaemonHasNoRootPID() {
     #expect(ZmxSessionProbe.sessionRootPID(socketPath: Self.temporarySocketPath()) == nil)
     #expect(ZmxSessionProbe.sessionRootPID(socketPath: "/tmp/" + String(repeating: "x", count: 120)) == nil)
