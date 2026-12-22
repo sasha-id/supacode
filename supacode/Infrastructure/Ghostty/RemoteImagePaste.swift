@@ -35,11 +35,13 @@ final class RemoteImagePaste {
   /// Takes over the paste when `pasteboard` holds only an image and the surface
   /// shows an `ssh` session. `false` leaves the paste to the caller.
   func begin(from pasteboard: NSPasteboard, isRepeat: Bool = false) -> Bool {
+    let changeCount = pasteboard.changeCount
     guard GhosttySurfaceView.isImageOnlyPasteboard(pasteboard.types) else { return false }
     guard let session = resolveSession() else { return false }
     // A held chord must not upload the same image over and over.
     guard !isRepeat else { return true }
-    guard let image = Self.imageData(from: pasteboard) else { return false }
+    // Another app may have replaced the contents checked above.
+    guard let image = Self.imageData(from: pasteboard), pasteboard.changeCount == changeCount else { return false }
 
     let id = UUID()
     let previous = latest
