@@ -66,7 +66,7 @@ final class RemoteImagePaste {
     let tasks = pending.values
     pending.removeAll()
     latest = nil
-    tasks.forEach { $0.cancel() }
+    for task in tasks { task.cancel() }
     onStatusChange(.finished)
   }
 

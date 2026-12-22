@@ -30,6 +30,8 @@ public nonisolated struct SSHSessionTarget: Equatable, Sendable {
       let settled = Self.settings(in: destination)
       options += trailing.filter { !settled.contains($0.setting) }
     }
+    // `none` and `subsystem` are -N and -s. A quoted keyword would slip past the filter above.
+    guard !options.contains(where: { $0.setting == "sessiontype" || $0.setting.contains("\"") }) else { return nil }
     self.init(
       connectionArguments: options.filter { "pliFJo".contains($0.letter) }.flatMap { ["-\($0.letter)", $0.value] },
       destination: destination
@@ -65,9 +67,10 @@ public nonisolated struct SSHSessionTarget: Equatable, Sendable {
     }
 
     // -N, -f, -s, -G, -V, -Q, -O and -W are absent on purpose: they do not open an
-    // interactive session, so they end the scan like an unknown option.
+    // interactive session, so they end the scan like an unknown option. So do -P and
+    // -S: the tag or the shared master they name can lead to another host.
     private static let flags = Set("1246AaCgKkMnqTtvXxYy")
-    private static let optionsWithValue = Set("BbcDEeFIiJLlmoPpRSw")
+    private static let optionsWithValue = Set("BbcDEeFIiJLlmopRw")
 
     let arguments: [String]
     var index = 1

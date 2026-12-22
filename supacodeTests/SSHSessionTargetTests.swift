@@ -41,8 +41,8 @@ nonisolated struct SSHSessionTargetTests {
     Accepted(
       [
         "ssh", "-46AaCgKkMnqTtvXxYy", "-1", "-2", "-B", "en0", "-b", "::1", "-c", "aes",
-        "-D", "1080", "-E", "log", "-e", "none", "-I", "lib", "-L", "1:a:2", "-m", "mac", "-P", "tag",
-        "-R", "3:b:4", "-S", "ctl", "-w", "0", "-L5:c:6", "devbox",
+        "-D", "1080", "-E", "log", "-e", "none", "-I", "lib", "-L", "1:a:2", "-m", "mac",
+        "-R", "3:b:4", "-w", "0", "-L5:c:6", "devbox",
       ], [], "devbox"),
     // Options after the destination, then the remote command.
     Accepted(["ssh", "devbox", "-p", "22", "-t"], ["-p", "22"], "devbox"),
@@ -95,6 +95,11 @@ nonisolated struct SSHSessionTargetTests {
     ["ssh", "-V"], ["ssh", "-V", "devbox"], ["ssh", "-Q", "cipher"], ["ssh", "-Q", "cipher", "devbox"],
     ["ssh", "-O", "check", "devbox"], ["ssh", "-W", "host:22", "devbox"], ["ssh", "-Whost:22", "devbox"],
     ["ssh", "-tN", "devbox"], ["ssh", "devbox", "-N"],
+    ["ssh", "-o", "SessionType=none", "devbox"], ["ssh", "devbox", "-osessiontype subsystem", "sftp"],
+    // The upload could reach another host than the session did.
+    ["ssh", "-P", "tag", "devbox"], ["ssh", "devbox", "-Ptag"], ["ssh", "-S", "ctl", "devbox"],
+    ["ssh", "-tSctl", "devbox"],
+    ["ssh", "ssh://devbox:22", "-o", "\"Port\" 33"],
   ])
   func refusesAnythingElse(_ arguments: [String]) {
     #expect(SSHSessionTarget(arguments: arguments) == nil)
