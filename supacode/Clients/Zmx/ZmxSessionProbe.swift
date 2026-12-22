@@ -13,7 +13,8 @@ import Darwin
 /// FREEZE" tests pin it: an 8-byte header (tag u8 at byte 0, payload length
 /// u32 little-endian at bytes 1-4, 3 padding bytes), `Info` tag 6 with an
 /// empty request payload, and a 552-byte `Info` reply carrying the client
-/// count (excluding the requester) as a u64 little-endian at offset 0.
+/// count (excluding the requester) as a u64 little-endian at offset 0 and the
+/// pid of the session's root process as an i32 little-endian at offset 8.
 nonisolated enum ZmxSessionProbe {
   enum Outcome: Equatable, Sendable {
     /// Definitive no-listener signal: missing socket file or refused connect.
@@ -32,6 +33,36 @@ nonisolated enum ZmxSessionProbe {
 
   /// Blocking (bounded by `timeout`); call off the main thread.
   static func probe(socketPath: String, timeout: Duration = .milliseconds(100)) -> Outcome {
+    switch requestInfo(socketPath: socketPath, timeout: timeout) {
+    case .dead: .dead
+    case .info(let info): .alive(otherClients: info.otherClients)
+    case .unknown: .unknown
+    }
+  }
+
+  /// The process the daemon started on the session's inner pty, normally its
+  /// shell; `nil` without a reply. The daemon reaps it only while shutting
+  /// down, so the pid stays valid as long as the daemon answers.
+  /// Blocking (bounded by `timeout`); call off the main thread.
+  static func sessionRootPID(socketPath: String, timeout: Duration = .milliseconds(100)) -> pid_t? {
+    guard case .info(let info) = requestInfo(socketPath: socketPath, timeout: timeout), info.rootPID > 0 else {
+      return nil
+    }
+    return info.rootPID
+  }
+
+  private struct Info {
+    let otherClients: Int
+    let rootPID: pid_t
+  }
+
+  private enum Reply {
+    case dead
+    case info(Info)
+    case unknown
+  }
+
+  private static func requestInfo(socketPath: String, timeout: Duration) -> Reply {
     let deadline = ContinuousClock.now + timeout
     let pathBytes = Array(socketPath.utf8)
     guard pathBytes.count < sunPathCapacity else { return .unknown }
@@ -110,14 +141,14 @@ nonisolated enum ZmxSessionProbe {
 
   /// Reads until an `Info` message arrives, skipping interleaved broadcasts
   /// (a daemon pushes `Output` to every accepted connection, `Init` or not).
-  private static func readInfoReply(_ descriptor: Int32, deadline: ContinuousClock.Instant) -> Outcome {
+  private static func readInfoReply(_ descriptor: Int32, deadline: ContinuousClock.Instant) -> Reply {
     var buffer: [UInt8] = []
     var chunk = [UInt8](repeating: 0, count: 4096)
     while true {
       let received = chunk.withUnsafeMutableBytes { read(descriptor, $0.baseAddress, $0.count) }
       if received > 0 {
         buffer.append(contentsOf: chunk[..<received])
-        if let outcome = parseInfo(from: &buffer) { return outcome }
+        if let info = parseInfo(from: &buffer) { return .info(info) }
         continue
       }
       // EOF or reset mid-handshake is ambiguous, not proof the session died.
@@ -127,14 +158,15 @@ nonisolated enum ZmxSessionProbe {
     }
   }
 
-  private static func parseInfo(from buffer: inout [UInt8]) -> Outcome? {
+  private static func parseInfo(from buffer: inout [UInt8]) -> Info? {
     while buffer.count >= headerSize {
       let payloadLength = Int(littleEndianUInt32(buffer, at: 1))
       let messageLength = headerSize + payloadLength
       guard buffer.count >= messageLength else { return nil }
       if buffer[0] == infoTag, payloadLength == infoPayloadSize {
         let clients = littleEndianUInt64(buffer, at: headerSize)
-        return .alive(otherClients: Int(clamping: clients))
+        let rootPID = pid_t(bitPattern: littleEndianUInt32(buffer, at: headerSize + 8))
+        return Info(otherClients: Int(clamping: clients), rootPID: rootPID)
       }
       buffer.removeFirst(messageLength)
     }
