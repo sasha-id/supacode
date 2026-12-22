@@ -51,10 +51,13 @@ nonisolated struct ZmxSessionProbeTests {
     return bytes + payload
   }
 
-  private static func infoPayload(otherClients: UInt64) -> [UInt8] {
+  private static func infoPayload(otherClients: UInt64, rootPID: Int32 = 0) -> [UInt8] {
     var payload = [UInt8](repeating: 0, count: ZmxSessionProbe.infoPayloadSize)
     for index in 0..<8 {
       payload[index] = UInt8((otherClients >> (8 * UInt64(index))) & 0xFF)
+    }
+    for index in 0..<4 {
+      payload[8 + index] = UInt8((UInt32(bitPattern: rootPID) >> (8 * UInt32(index))) & 0xFF)
     }
     return payload
   }
@@ -148,5 +151,41 @@ nonisolated struct ZmxSessionProbeTests {
   @Test func oversizedSocketPathReportsUnknown() {
     let path = "/tmp/" + String(repeating: "x", count: 120)
     #expect(ZmxSessionProbe.probe(socketPath: path) == .unknown)
+  }
+
+  /// Runs `body` against a daemon that answers one Info request with `reply`.
+  private static func withDaemon<Result>(replying reply: [UInt8], _ body: (_ path: String) -> Result) -> Result {
+    let path = temporarySocketPath()
+    let server = listen(at: path) { client in
+      drainRequest(client)
+      _ = reply.withUnsafeBytes { write(client, $0.baseAddress, $0.count) }
+    }
+    defer {
+      close(server)
+      unlink(path)
+    }
+    return body(path)
+  }
+
+  @Test func infoReplyCarriesTheSessionRootPID() {
+    let payload = Self.infoPayload(otherClients: 0xFFFF_FFFF_FFFF_FFFF, rootPID: 0x0102_0304)
+    let reply = Self.message(tag: 1, payload: Array("$ ".utf8)) + Self.message(tag: 6, payload: payload)
+
+    #expect(Self.withDaemon(replying: reply) { ZmxSessionProbe.sessionRootPID(socketPath: $0) } == 0x0102_0304)
+  }
+
+  @Test(arguments: [0, -1, Int32.min])
+  func unusableRootPIDReportsNil(rootPID: Int32) {
+    let reply = Self.message(tag: 6, payload: Self.infoPayload(otherClients: 1, rootPID: rootPID))
+
+    #expect(Self.withDaemon(replying: reply) { ZmxSessionProbe.sessionRootPID(socketPath: $0) } == nil)
+    // The liveness answer never depends on the pid.
+    #expect(Self.withDaemon(replying: reply) { ZmxSessionProbe.probe(socketPath: $0) } == .alive(otherClients: 1))
+  }
+
+  @Test func unreachableDaemonHasNoRootPID() {
+    #expect(ZmxSessionProbe.sessionRootPID(socketPath: Self.temporarySocketPath()) == nil)
+    #expect(ZmxSessionProbe.sessionRootPID(socketPath: "/tmp/" + String(repeating: "x", count: 120)) == nil)
+    #expect(Self.withDaemon(replying: []) { ZmxSessionProbe.sessionRootPID(socketPath: $0) } == nil)
   }
 }
