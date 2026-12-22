@@ -61,10 +61,11 @@ nonisolated struct ForegroundSSHProcess: Equatable, Sendable {
     return ForegroundSSHProcess(matching: session)
   }
 
-  private static let shellNames: Set<String> = ["sh", "bash", "zsh", "dash", "fish"]
+  /// Programs that hand the terminal to an `ssh` they start: shells, and bun, which runs `nyx --host`.
+  private static let launcherNames: Set<String> = ["sh", "bash", "zsh", "dash", "fish", "bun"]
 
   /// The `ssh` that owns the foreground of `root`'s terminal: the group leader, or the only thing a chain
-  /// of shells below the leader runs. `nil` when anything but its own children shares the group.
+  /// of launchers from the leader down runs. `nil` when anything but its own children shares the group.
   static func session(among processes: [Snapshot], root: Snapshot) -> Snapshot? {
     guard let terminal = root.terminal, root.foregroundGroupID > 0 else { return nil }
     var others = processes.filter {
@@ -75,7 +76,7 @@ nonisolated struct ForegroundSSHProcess: Equatable, Sendable {
     var session = others.remove(at: leader)
     while session.name != "ssh" {
       guard
-        shellNames.contains(session.name),
+        launcherNames.contains(session.name),
         let child = others.firstIndex(where: { $0.parentID == session.processID })
       else { return nil }
       session = others.remove(at: child)

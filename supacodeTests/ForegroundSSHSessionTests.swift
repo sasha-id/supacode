@@ -50,6 +50,11 @@ nonisolated struct ForegroundSSHProcessDecisionTests {
     #expect(Self.session([Self.process(200, parent: 100, shell), Self.process(201, parent: 200, "ssh")]) == 201)
   }
 
+  @Test func nyxHostYieldsItsSSH() {
+    // `nyx --host <key>` runs on bun and starts the ssh itself.
+    #expect(Self.session([Self.process(200, parent: 100, "bun"), Self.process(201, parent: 200, "ssh")]) == 201)
+  }
+
   @Test func rootShellItselfMayLeadTheForegroundGroup() {
     // A remote pane: the session's root is the `/bin/sh -c` reconnect loop.
     let root = Self.process(200, parent: 1, "bash")
@@ -115,6 +120,15 @@ nonisolated struct ForegroundSSHProcessDecisionTests {
   @Test func shellWithoutSSHIsRefused() {
     #expect(Self.session([Self.process(200, parent: 100, "zsh")]) == nil)
     #expect(Self.session([Self.process(200, parent: 100, "sh"), Self.process(201, parent: 200, "sleep")]) == nil)
+  }
+
+  @Test func bunRunningMoreThanTheSSHIsRefused() {
+    let processes = [
+      Self.process(200, parent: 100, "bun"),
+      Self.process(201, parent: 200, "ssh"),
+      Self.process(202, parent: 200, "vim"),
+    ]
+    #expect(Self.session(processes) == nil)
   }
 
   @Test func twoUnrelatedSSHProcessesAreRefused() {
