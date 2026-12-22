@@ -112,7 +112,7 @@ extension AppFeature.Action {
         .setupScriptConsumed, .worktreeProjectionChanged, .surfaceCreated,
         .tabRemoved, .tabRenamed, .worktreeStateTornDown,
         .surfacesClosed, .agentHookEventReceived, .terminalHasAnySurfaceChanged,
-        .surfaceCreationFailed, .initialTabCreationFailed:
+        .surfaceCreationFailed, .initialTabCreationFailed, .remoteImagePasteStatusChanged:
         return false
       }
     // Hot agent-storm paths: per-tab churn never mutates snapshot inputs.

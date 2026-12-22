@@ -75,6 +75,8 @@ final class GhosttySurfaceBridge {
   // metadata is verified one layer up where the surface's nonce lives.
   var onContextSignal: ((UInt8, String, String) -> Void)?
 
+  var onRemoteImagePasteStatus: ((RemoteImagePaste.Status) -> Void)?
+
   // Coalesce OSC-9 progress: a flush task applies the latest value at the
   // throttle cadence while it moves.
   private let clock: any Clock<Duration>

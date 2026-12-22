@@ -39,6 +39,7 @@ final class WorktreeContentHost {
   @ObservationIgnored var onBlockingScriptCompleted: ((BlockingScriptKind, Int?, TabID?) -> Void)?
   @ObservationIgnored var onRunningScriptsChanged: (() -> Void)?
   @ObservationIgnored var onCommandPaletteToggle: (() -> Void)?
+  @ObservationIgnored var onRemoteImagePasteStatus: ((RemoteImagePaste.Status) -> Void)?
   @ObservationIgnored var onSetupScriptConsumed: (() -> Void)?
   @ObservationIgnored var onSurfacesClosed: ((Set<UUID>) -> Void)?
   @ObservationIgnored var onSurfacesHibernated: ((Set<UUID>) -> Void)?

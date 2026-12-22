@@ -126,6 +126,7 @@ final class GhosttySurfaceView: NSView, Identifiable {
   private var keyboardLayoutChangeKeyUpSuppression: KeyboardLayoutChangeKeyUpSuppression?
   // Agent presence pushed from app state; gates Cmd+V image-paste routing.
   var imagePasteAgents: Set<SkillAgent> = []
+  private var remoteImagePaste: RemoteImagePaste?
   private var keyTextAccumulator: [String]?
   private var cellSize: CGSize = .zero
   private var lastScrollbar: ScrollbarState?
@@ -374,6 +375,7 @@ final class GhosttySurfaceView: NSView, Identifiable {
     presentation.park()
     clearNotificationObservers()
     ownedScrollWrapper = nil
+    remoteImagePaste?.cancel()
     guard let surface else { return nil }
     if let surfaceRef {
       runtime.unregisterSurface(surfaceRef)
@@ -1404,6 +1406,11 @@ final class GhosttySurfaceView: NSView, Identifiable {
     // answer so a click on the sidebar lets ⌘⌫ reach the main menu.
     guard focused, window?.firstResponder === self else { return false }
 
+    // First: over ssh, the Ctrl+V below would make the remote program read the remote clipboard.
+    if routeCommandPasteToRemoteImagePasteIfNeeded(event) {
+      return true
+    }
+
     // Image-only Cmd+V routes to Claude's native Ctrl+V paste before binding
     // resolution, intentionally overriding the default `super+v=paste_from_clipboard`
     // binding (which would otherwise drop the image).
@@ -1449,6 +1456,25 @@ final class GhosttySurfaceView: NSView, Identifiable {
     return true
   }
 
+  private func routeCommandPasteToRemoteImagePasteIfNeeded(_ event: NSEvent) -> Bool {
+    guard Self.isExactCommandV(event) else { return false }
+    guard bridge.state.keySequenceActive != true, bridge.state.keyTableDepth == 0 else { return false }
+    return beginRemoteImagePaste(isRepeat: event.isARepeat)
+  }
+
+  private func beginRemoteImagePaste(isRepeat: Bool = false) -> Bool {
+    guard bridge.state.readOnly != GHOSTTY_READONLY_ON else { return false }
+    let paste =
+      remoteImagePaste
+      ?? RemoteImagePaste(
+        surfaceID: id,
+        insertPath: { [weak self] in self?.sendText($0) },
+        onStatusChange: { [bridge] in bridge.onRemoteImagePasteStatus?($0) }
+      )
+    remoteImagePaste = paste
+    return paste.begin(from: .general, isRepeat: isRepeat)
+  }
+
   private func routeCommandPasteToNativeImagePasteIfNeeded(_ event: NSEvent) -> Bool {
     guard
       Self.shouldRouteCommandPasteToNativeImagePaste(
@@ -1482,8 +1508,7 @@ final class GhosttySurfaceView: NSView, Identifiable {
     guard !keySequenceActive, keyTableDepth == 0 else { return false }
     guard imagePasteAgents.contains(.claude) else { return false }
     guard isExactCommandV(event) else { return false }
-    guard let types = pasteboardTypes(), types.contains(where: isImagePasteboardType) else { return false }
-    return types.allSatisfy { !isTextOrFilePasteboardType($0) }
+    return isImageOnlyPasteboard(pasteboardTypes())
   }
 
   static func nativeImagePasteEvent(from event: NSEvent) -> NSEvent? {
@@ -1508,13 +1533,18 @@ final class GhosttySurfaceView: NSView, Identifiable {
       && event.modifierFlags.intersection(shortcutMask) == [.command]
   }
 
+  static func isImageOnlyPasteboard(_ types: [NSPasteboard.PasteboardType]?) -> Bool {
+    guard let types, types.contains(where: isImagePasteboardType) else { return false }
+    return types.allSatisfy { !isTextOrFilePasteboardType($0) }
+  }
+
   private static func isTextOrFilePasteboardType(_ type: NSPasteboard.PasteboardType) -> Bool {
     if [.string, .fileURL, .URL].contains(type) { return true }
     guard let uniformType = UTType(type.rawValue) else { return false }
     return uniformType.conforms(to: .text) || uniformType.conforms(to: .url)
   }
 
-  private static func isImagePasteboardType(_ type: NSPasteboard.PasteboardType) -> Bool {
+  static func isImagePasteboardType(_ type: NSPasteboard.PasteboardType) -> Bool {
     guard let uniformType = UTType(type.rawValue) else { return false }
     return uniformType.conforms(to: .image)
   }
@@ -1771,6 +1801,7 @@ final class GhosttySurfaceView: NSView, Identifiable {
   }
 
   @IBAction func paste(_ sender: Any?) {
+    guard !beginRemoteImagePaste() else { return }
     performBindingAction("paste_from_clipboard")
   }
 

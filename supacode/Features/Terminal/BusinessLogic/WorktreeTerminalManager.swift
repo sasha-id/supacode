@@ -844,6 +844,9 @@ final class WorktreeTerminalManager {
     host.onCommandPaletteToggle = { [weak self] in
       self?.emit(.commandPaletteToggleRequested(worktreeID: worktree.id))
     }
+    host.onRemoteImagePasteStatus = { [weak self] status in
+      self?.emit(.remoteImagePasteStatusChanged(status))
+    }
     host.onSetupScriptConsumed = { [weak self] in
       self?.emit(.setupScriptConsumed(worktreeID: worktree.id))
     }

@@ -77,6 +77,10 @@ struct LayoutSurfaceConduit {
       guard let view, isLive(view) else { return }
       host.handleAgentOSCNotification(title: title, body: body, surfaceID: surfaceID)
     }
+    // No liveness check: closing the pane mid-upload still has to end the progress toast.
+    view.bridge.onRemoteImagePasteStatus = { status in
+      host.onRemoteImagePasteStatus?(status)
+    }
     view.bridge.onContextSignal = { [weak view] _, id, metadata in
       guard let view, isLive(view) else { return }
       host.handleContextSignal(surfaceID: surfaceID, id: id, metadata: metadata)

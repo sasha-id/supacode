@@ -1886,6 +1886,19 @@ struct AppFeature {
           .send(.repositories(.selectWorktree(worktreeID))),
           .send(.commandPalette(.togglePresentInMode(.commands)))
         )
+      case .terminalEvent(.remoteImagePasteStatusChanged(let status)):
+        let progress = RepositoriesFeature.StatusToast.inProgress("Uploading image…")
+        switch status {
+        case .uploading:
+          return .send(.repositories(.showToast(progress)))
+        case .finished:
+          // A newer toast may have replaced ours.
+          guard state.repositories.statusToast == progress else { return .none }
+          return .send(.repositories(.dismissToast))
+        case .failed(let message):
+          return .send(.repositories(.showToast(.info(message))))
+        }
+
       case .terminalEvent(.setupScriptConsumed(let worktreeID)):
         return .send(.repositories(.worktreeCreationSettled(worktreeID)))
 
