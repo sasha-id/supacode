@@ -15,7 +15,7 @@ nonisolated enum RemoteImageUploadError: Error, Equatable {
   case failed
 }
 
-extension RemoteImageUploadClient: DependencyKey {
+nonisolated extension RemoteImageUploadClient: DependencyKey {
   static let liveValue = RemoteImageUploadClient { _, _ in throw RemoteImageUploadError.failed }
   static let testValue = RemoteImageUploadClient { _, _ in throw RemoteImageUploadError.failed }
 }
