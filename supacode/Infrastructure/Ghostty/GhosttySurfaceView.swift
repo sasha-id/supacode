@@ -122,6 +122,8 @@ final class GhosttySurfaceView: NSView, Identifiable {
   // whether released here or dragged in from another split) can't orphan a release. Cleared at
   // the top of localEventLeftMouseDown so an interrupted gesture can't leave it stale.
   private var leftMousePressed = false
+  // Whether the left press in progress was a ⌘-click kept from the program; nil between presses.
+  private var leftPressIsCommandClick: Bool?
   private var markedText = NSMutableAttributedString()
   private var keyboardLayoutChangeKeyUpSuppression: KeyboardLayoutChangeKeyUpSuppression?
   // Agent presence pushed from app state; gates Cmd+V image-paste routing.
@@ -913,6 +915,20 @@ final class GhosttySurfaceView: NSView, Identifiable {
   override func mouseDown(with event: NSEvent) {
     healOcclusionFromUserInput(requiresVisibleWindow: true)
     leftMousePressed = true
+    leftPressIsCommandClick = nil
+    if let surface {
+      let isCommandClick = pointerModifierFlags(event, surface: surface) != event.modifierFlags
+      leftPressIsCommandClick = isCommandClick
+      if isCommandClick {
+        // Ghostty looks for a link only after the pointer moved, so leave and come back.
+        ghostty_surface_mouse_pos(surface, -1, -1, pointerMods(event, surface: surface))
+        if ghostty_surface_has_selection(surface) {
+          // A ⇧ press would extend the selection. The release alone opens the link.
+          sendMousePosition(event)
+          return
+        }
+      }
+    }
     sendMouseButton(event, state: GHOSTTY_MOUSE_PRESS, button: GHOSTTY_MOUSE_LEFT)
   }
 
@@ -924,6 +940,7 @@ final class GhosttySurfaceView: NSView, Identifiable {
     if didSendPress {
       sendMouseButton(event, state: GHOSTTY_MOUSE_RELEASE, button: GHOSTTY_MOUSE_LEFT)
     }
+    leftPressIsCommandClick = nil
     if let surface {
       ghostty_surface_mouse_pressure(surface, 0, 0)
     }
@@ -1056,6 +1073,7 @@ final class GhosttySurfaceView: NSView, Identifiable {
   private func localEventLeftMouseDown(_ event: NSEvent) -> NSEvent? {
     // Clear stale press state up front so an interrupted gesture can't orphan a later release.
     leftMousePressed = false
+    leftPressIsCommandClick = nil
     guard let window, event.window != nil, window == event.window else { return event }
     // Hit-test in content-view space: the surface's frame origin tracks the scroll
     // offset, so a self-space hit test double-applies it and misfires in scrollback.
@@ -2043,7 +2061,7 @@ final class GhosttySurfaceView: NSView, Identifiable {
     guard let surface else { return }
     let point = convert(event.locationInWindow, from: nil)
     let yPosition = bounds.height - point.y
-    let mods = ghosttyMods(event.modifierFlags)
+    let mods = pointerMods(event, surface: surface)
     ghostty_surface_mouse_pos(surface, point.x, yPosition, mods)
   }
 
@@ -2059,8 +2077,32 @@ final class GhosttySurfaceView: NSView, Identifiable {
     // during a resize — so without this the press lands wherever the pointer was
     // last seen and a double-click selects the word from that stale cell.
     sendMousePosition(event)
-    let mods = ghosttyMods(event.modifierFlags)
+    // ⇧ and the middle button would paste, so only the left button gets it.
+    let mods =
+      button == GHOSTTY_MOUSE_LEFT ? pointerMods(event, surface: surface) : ghosttyMods(event.modifierFlags)
     ghostty_surface_mouse_button(surface, state, button, mods)
+  }
+
+  private func pointerMods(_ event: NSEvent, surface: ghostty_surface_t) -> ghostty_input_mods_e {
+    ghosttyMods(pointerModifierFlags(event, surface: surface))
+  }
+
+  private func pointerModifierFlags(_ event: NSEvent, surface: ghostty_surface_t) -> NSEvent.ModifierFlags {
+    Self.pointerModifierFlags(
+      event.modifierFlags, mouseCaptured: ghostty_surface_mouse_captured(surface),
+      leftPressIsCommandClick: leftPressIsCommandClick)
+  }
+
+  /// While a program captures the mouse, Ghostty opens a link only under ⇧⌘; ⌘ alone reaches the program
+  /// as a plain click. Over ssh the program would open the link on the remote host, so ⌘ counts as ⇧⌘.
+  /// A press decides for its whole click, or the program would receive only half of it.
+  static func pointerModifierFlags(
+    _ flags: NSEvent.ModifierFlags, mouseCaptured: Bool, leftPressIsCommandClick: Bool? = nil
+  ) -> NSEvent.ModifierFlags {
+    let shortcutMask: NSEvent.ModifierFlags = [.shift, .control, .option, .command]
+    let isCommandOnly = flags.intersection(shortcutMask) == .command
+    guard mouseCaptured, leftPressIsCommandClick ?? isCommandOnly else { return flags }
+    return flags.union(.shift)
   }
 
   private func ghosttyMods(_ flags: NSEvent.ModifierFlags) -> ghostty_input_mods_e {

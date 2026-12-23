@@ -1187,4 +1187,202 @@ struct GhosttySurfaceViewTests {
     wrapper.updateTrackingAreas()
     #expect(wrapper.trackingAreas.isEmpty)
   }
+
+  @Test func commandCountsAsShiftCommandOnlyWhileTheMouseIsCaptured() {
+    let captured = { GhosttySurfaceView.pointerModifierFlags($0, mouseCaptured: true) }
+    #expect(captured([.command]) == [.command, .shift])
+    #expect(captured([.command, .capsLock]) == [.command, .shift, .capsLock])
+    for flags: NSEvent.ModifierFlags in [[], [.shift], [.command, .option], [.command, .control]] {
+      #expect(captured(flags) == flags)
+    }
+    #expect(GhosttySurfaceView.pointerModifierFlags([.command], mouseCaptured: false) == [.command])
+  }
+
+  @Test(.dependencies) func commandClickOpensALinkWhileAProgramCapturesTheMouse() async throws {
+    let terminal = try await CapturedMouseTerminal()
+    defer { terminal.close() }
+    try terminal.click(terminal.linkPoint)
+    #expect(terminal.view.bridge.state.openUrl == nil)
+    try terminal.click(terminal.linkPoint, .command)
+    #expect(terminal.view.bridge.state.openUrl == terminal.link)
+  }
+
+  @Test(.dependencies) func commandClickOpensALinkAgainWithoutLeavingItsCell() async throws {
+    let terminal = try await CapturedMouseTerminal()
+    defer { terminal.close() }
+    for _ in 0..<3 {
+      try terminal.send(.mouseMoved, terminal.linkPoint)
+      terminal.view.bridge.state.openUrl = nil
+      try terminal.click(terminal.linkPoint, .command)
+      #expect(terminal.view.bridge.state.openUrl == terminal.link)
+    }
+  }
+
+  @Test(.dependencies) func commandClickOpensALinkAndKeepsAnEarlierSelection() async throws {
+    let terminal = try await CapturedMouseTerminal()
+    defer { terminal.close() }
+    let end = NSPoint(x: terminal.textPoint.x + 200, y: terminal.textPoint.y)
+    try terminal.send(.leftMouseDown, terminal.textPoint, .shift)
+    try terminal.send(.leftMouseDragged, end, .shift)
+    try terminal.send(.leftMouseUp, end, .shift)
+    let selection = try #require(terminal.selection)
+    // Ghostty extends a selection only once the multi-click interval has passed.
+    await terminal.wait(NSEvent.doubleClickInterval + 0.1)
+    try terminal.click(terminal.linkPoint, .command)
+    #expect(terminal.view.bridge.state.openUrl == terminal.link)
+    #expect(terminal.selection == selection)
+  }
+
+  @Test(.dependencies) func commandClickBesideALinkLeavesNothingBehind() async throws {
+    let terminal = try await CapturedMouseTerminal()
+    defer { terminal.close() }
+    try terminal.click(terminal.textPoint, .command)
+    #expect(terminal.view.bridge.state.openUrl == nil)
+    #expect(terminal.selection == nil)
+    try terminal.send(.mouseMoved, terminal.linkPoint)
+    #expect(terminal.selection == nil)
+    try terminal.click(terminal.textPoint)
+    #expect(await terminal.programReceives(["press", "release"]))
+  }
+
+  @Test(.dependencies) func aProgramNeverReceivesHalfAClickWhenCommandChangesMidway() async throws {
+    let terminal = try await CapturedMouseTerminal()
+    defer { terminal.close() }
+    try terminal.send(.leftMouseDown, terminal.textPoint)
+    try terminal.send(.leftMouseUp, terminal.textPoint, .command)
+    #expect(await terminal.programReceives(["press", "release"]))
+    try terminal.send(.leftMouseDown, terminal.textPoint, .command)
+    try terminal.send(.leftMouseUp, terminal.textPoint)
+    try terminal.click(terminal.textPoint)
+    #expect(await terminal.programReceives(["press", "release", "press", "release"]))
+  }
+
+  @Test(.dependencies) func commandMiddleClickStillReachesTheProgram() async throws {
+    let terminal = try await CapturedMouseTerminal()
+    defer { terminal.close() }
+    try terminal.middleClick(terminal.textPoint, .command)
+    #expect(await terminal.programReceives(["middle press", "middle release"]))
+  }
+}
+
+/// A real surface whose program shows links above plain text, captures the mouse and records its input.
+@MainActor
+private final class CapturedMouseTerminal {
+  let view: GhosttySurfaceView
+  let link: String
+  let linkPoint = NSPoint(x: 100, y: 40)
+  let textPoint = NSPoint(x: 100, y: 300)
+  private let window: NSWindow
+  private let directory: URL
+  private let input: URL
+
+  init() async throws {
+    directory = FileManager.default.temporaryDirectory.appending(path: "link-click-\(UUID())")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    input = directory.appending(path: "input")
+    // Opening a file that does not exist starts no other app.
+    link = "file://\(directory.path(percentEncoded: false))/missing"
+    let script = directory.appending(path: "run.sh")
+    try """
+    stty raw -echo
+    printf '\\033]8;;\(link)\\033\\\\'
+    i=0; while [ $i -lt 100 ]; do printf 'link '; i=$((i+1)); done
+    printf '\\033]8;;\\033\\\\\\r\\n'
+    i=0; while [ $i -lt 400 ]; do printf 'text '; i=$((i+1)); done
+    printf '\\033[?1000h\\033[?1002h\\033[?1003h\\033[?1006h'
+    exec cat > '\(input.path(percentEncoded: false))'
+    """.write(to: script, atomically: true, encoding: .utf8)
+    window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+      styleMask: .borderless, backing: .buffered, defer: false)
+    let geometry = try #require(
+      ContentGeometry.candidate(
+        pointSize: CGSize(width: 800, height: 600), scale: window.backingScaleFactor))
+    view = GhosttySurfaceView(
+      id: UUID(),
+      runtime: GhosttyRuntime(
+        configResolutionPlan: .init(loadUserDefaultFiles: false, loadSupacodeUserConfig: false)),
+      workingDirectory: nil,
+      command: "/bin/sh \(script.path(percentEncoded: false))", disableShellIntegration: true,
+      initialGeometry: geometry, context: GHOSTTY_SURFACE_CONTEXT_WINDOW)
+    let surface = try #require(view.surface)
+    window.contentView = view.hostedView()
+    window.contentView?.layoutSubtreeIfNeeded()
+    for _ in 0..<200 where !ghostty_surface_mouse_captured(surface) { await wait(0.025) }
+    try #require(ghostty_surface_mouse_captured(surface))
+  }
+
+  func close() {
+    window.contentView = nil
+    view.closeSurface()
+    try? FileManager.default.removeItem(at: directory)
+  }
+
+  func wait(_ seconds: TimeInterval) async {
+    await withCheckedContinuation { continuation in
+      DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { continuation.resume() }
+    }
+  }
+
+  /// `point` is measured from the top left corner of the terminal.
+  func send(_ type: NSEvent.EventType, _ point: NSPoint, _ flags: NSEvent.ModifierFlags = []) throws {
+    let location = view.convert(NSPoint(x: point.x, y: view.bounds.height - point.y), to: nil)
+    let event = try #require(
+      NSEvent.mouseEvent(
+        with: type, location: location, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber,
+        context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    switch type {
+    case .leftMouseDown: view.mouseDown(with: event)
+    case .leftMouseUp: view.mouseUp(with: event)
+    case .leftMouseDragged: view.mouseDragged(with: event)
+    default: view.mouseMoved(with: event)
+    }
+  }
+
+  func click(_ point: NSPoint, _ flags: NSEvent.ModifierFlags = []) throws {
+    try send(.leftMouseDown, point, flags)
+    try send(.leftMouseUp, point, flags)
+  }
+
+  func middleClick(_ point: NSPoint, _ flags: NSEvent.ModifierFlags) throws {
+    let location = view.convert(NSPoint(x: point.x, y: view.bounds.height - point.y), to: nil)
+    let screenHeight = try #require(NSScreen.screens.first).frame.height
+    for type in [CGEventType.otherMouseDown, .otherMouseUp] {
+      // Only a CGEvent can carry the button number.
+      let source = try #require(
+        CGEvent(
+          mouseEventSource: nil, mouseType: type,
+          mouseCursorPosition: CGPoint(x: location.x, y: screenHeight - location.y), mouseButton: .center))
+      source.flags = CGEventFlags(rawValue: UInt64(flags.rawValue))
+      let event = try #require(NSEvent(cgEvent: source))
+      if type == .otherMouseDown { view.otherMouseDown(with: event) } else { view.otherMouseUp(with: event) }
+    }
+  }
+
+  var selection: String? {
+    guard let surface = view.surface, ghostty_surface_has_selection(surface) else { return nil }
+    var text = ghostty_text_s()
+    guard ghostty_surface_read_selection(surface, &text) else { return nil }
+    defer { ghostty_surface_free_text(surface, &text) }
+    return text.text.map { String(cString: $0) }
+  }
+
+  /// Whether the left and middle button events the program has read so far become exactly `expected`.
+  func programReceives(_ expected: [String]) async -> Bool {
+    for _ in 0..<80 {
+      let reports = ((try? String(contentsOf: input, encoding: .utf8)) ?? "").split(separator: "\u{1b}[<")
+      let events = reports.compactMap { report -> String? in
+        let phase = report.hasSuffix("m") ? "release" : "press"
+        // 28 masks the modifier bits, which leaves the button.
+        switch Int(report.prefix { $0 != ";" }).map({ $0 & ~28 }) {
+        case 0: return phase
+        case 1: return "middle \(phase)"
+        default: return nil
+        }
+      }
+      if events == expected { return true }
+      await wait(0.025)
+    }
+    return false
+  }
 }
