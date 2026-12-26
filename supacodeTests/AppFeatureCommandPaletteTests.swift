@@ -532,12 +532,15 @@ struct AppFeatureCommandPaletteTests {
       )
     ) {
       AppFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.gitClient.deletionLosses = { _, _ in WorktreeDeletionLosses() }
     }
 
     let target = RepositoriesFeature.DeleteWorktreeTarget(
-      worktreeID: worktree.id, repositoryID: repository.id)
+      worktreeID: worktree.id, repositoryID: repository.id, worktree: worktree, deletesBranch: true)
     let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Delete worktree?")
+      TextState("Delete wt-1?")
     } actions: {
       ButtonState(
         role: .destructive,
@@ -549,11 +552,13 @@ struct AppFeatureCommandPaletteTests {
         TextState("Cancel")
       }
     } message: {
-      TextState("This deletes the worktree directory and its local branch.")
+      TextState(
+        "This deletes the worktree directory and its local branch. Ignored files such as .env are deleted too.")
     }
 
     await store.send(.commandPalette(.delegate(.removeWorktree(worktree.id, repository.id))))
-    await store.receive(\.repositories.requestDeleteSidebarItems) {
+    await store.receive(\.repositories.requestDeleteSidebarItems)
+    await store.receive(\.repositories.deletionLossesLoaded) {
       $0.repositories.alert = expectedAlert
     }
   }

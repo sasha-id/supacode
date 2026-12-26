@@ -21,6 +21,7 @@ private enum CancelID {
   static let worktreePromptValidation = "repositories.worktreePromptValidation"
   static let resolveRemoteRepositories = "repositories.resolveRemoteRepositories"
   static let resolveOpenActions = "repositories.resolveOpenActions"
+  static let deletionLosses = "repositories.deletionLosses"
   static func delayedPRRefresh(_ worktreeID: Worktree.ID) -> String {
     "repositories.delayedPRRefresh.\(worktreeID)"
   }
@@ -36,6 +37,7 @@ nonisolated let repositoriesLogger = SupaLogger("Repositories")
 private nonisolated let githubIntegrationRecoveryInterval: Duration = .seconds(15)
 private nonisolated let toastAutoDismissDelay: Duration = .milliseconds(2500)
 private nonisolated let delayedPullRequestRefreshDelay: Duration = .seconds(2)
+private nonisolated let deletionLossesTimeout: Duration = .seconds(2)
 
 /// Injected so the open paths stay testable without launching a real browser.
 struct URLOpenerClient: Sendable {
@@ -507,6 +509,8 @@ struct RepositoriesFeature {
     case archiveWorktreeApplyFailed(Worktree.ID)
     case unarchiveWorktree(Worktree.ID)
     case requestDeleteSidebarItems([DeleteWorktreeTarget])
+    /// `nil` losses mean the check failed or timed out.
+    case deletionLossesLoaded([DeleteWorktreeTarget], WorktreeDeletionLosses?)
     case deleteSidebarItemConfirmed(Worktree.ID, Repository.ID, background: Bool = false)
     case deleteScriptCompleted(worktreeID: Worktree.ID, exitCode: Int?, tabId: TabID?)
     case deleteWorktreeApply(Worktree.ID, Repository.ID)
@@ -621,6 +625,9 @@ struct RepositoriesFeature {
   struct DeleteWorktreeTarget: Hashable {
     let worktreeID: Worktree.ID
     let repositoryID: Repository.ID
+    /// What the dialog described, set by `checkedForDeletion`.
+    var worktree: Worktree?
+    var deletesBranch = false
   }
 
   struct ArchiveWorktreeTarget: Hashable {
@@ -700,6 +707,33 @@ struct RepositoriesFeature {
       return gitClient
     }
     return .ssh(host: host)
+  }
+
+  /// Counts what deleting `targets` loses, racing a timeout so the dialog always opens.
+  private func loadDeletionLosses(of targets: [DeleteWorktreeTarget]) -> Effect<Action> {
+    let checks = Dictionary(grouping: targets, by: \.repositoryID).values.compactMap { targets in
+      let worktrees = targets.compactMap(\.worktree)
+      let branches = targets.filter(\.deletesBranch).compactMap(\.worktree?.name)
+      return worktrees.first.map { (client: gitClient(for: $0), worktrees: worktrees, branches: branches) }
+    }
+    return .merge(
+      .run { send in
+        var losses = WorktreeDeletionLosses()
+        for check in checks {
+          let found = try await check.client.deletionLosses(check.worktrees, check.branches)
+          losses.changedFiles += found.changedFiles
+          losses.unpushedCommits += found.unpushedCommits
+        }
+        await send(.deletionLossesLoaded(targets, losses))
+      } catch: { _, send in
+        await send(.deletionLossesLoaded(targets, nil))
+      },
+      .run { [clock] send in
+        try await clock.sleep(for: deletionLossesTimeout)
+        await send(.deletionLossesLoaded(targets, nil))
+      }
+    )
+    .cancellable(id: CancelID.deletionLosses, cancelInFlight: true)
   }
 
   /// Present the connection form seeded from the existing remote for `repositoryID`.
@@ -1084,22 +1118,21 @@ struct RepositoriesFeature {
         var rejectedMainWorktreeCount = 0
         for target in targets {
           guard seenWorktreeIDs.insert(target.worktreeID).inserted,
-            state.removingRepositoryIDs[target.repositoryID] == nil,
             let repository = state.repositories[id: target.repositoryID],
-            let worktree = repository.worktrees[id: target.worktreeID]
+            let checked = state.checkedForDeletion(target),
+            let worktree = checked.worktree
           else { continue }
-          let lifecycle = state.sidebarItems[id: worktree.id]?.lifecycle ?? .idle
-          guard lifecycle == .idle else { continue }
           if repository.isGitRepository {
             if state.isMainWorktree(worktree) {
               rejectedMainWorktreeCount += 1
               continue
             }
             validKinds.insert(.gitWorktree)
+            validTargets.append(checked)
           } else {
             validKinds.insert(.folder)
+            validTargets.append(target)
           }
-          validTargets.append(target)
         }
         guard !validTargets.isEmpty, validKinds.count == 1 else {
           // Single-target main-worktree rejection: surface the same
@@ -1170,42 +1203,22 @@ struct RepositoriesFeature {
           }
           return .none
         }
-        @Shared(.settingsFile) var settingsFile
-        let deleteBranchOnDeleteWorktree = settingsFile.global.deleteBranchOnDeleteWorktree
-        let allMissing = validTargets.allSatisfy { target in
-          state.repositories[id: target.repositoryID]?.worktrees[id: target.worktreeID]?.isMissing
-            == true
+        // The open alert may already be this one: don't ask a second time.
+        guard state.alert == nil else { return .none }
+        return loadDeletionLosses(of: validTargets)
+
+      case .deletionLossesLoaded(let targets, let losses):
+        guard targets.compactMap(state.checkedForDeletion) == targets else {
+          return .concatenate(
+            .cancel(id: CancelID.deletionLosses),
+            .send(.requestDeleteSidebarItems(targets))
+          )
         }
-        let title = count == 1 ? "Delete worktree?" : "Delete \(count) worktrees?"
-        let buttonLabel = count == 1 ? "Delete worktree" : "Delete \(count) worktrees"
-        let message: String =
-          switch (count, deleteBranchOnDeleteWorktree, allMissing) {
-          case (1, _, true): "Removes the orphan worktree entry from this repository and closes any open terminals."
-          case (_, _, true):
-            "Removes \(count) orphan worktree entries from this repository and closes any open terminals."
-          case (1, true, false): "This deletes the worktree directory and its local branch."
-          case (1, false, false): "This deletes the worktree directory but keeps the local branch."
-          case (_, true, false):
-            "This deletes \(count) worktree directories and their local branches."
-          case (_, false, false):
-            "This deletes \(count) worktree directories but keeps their local branches."
-          }
-        state.alert = AlertState {
-          TextState(title)
-        } actions: {
-          ButtonState(
-            role: .destructive,
-            action: .confirmDeleteSidebarItems(validTargets, disposition: .gitWorktreeDelete)
-          ) {
-            TextState(buttonLabel)
-          }
-          ButtonState(role: .cancel) {
-            TextState("Cancel")
-          }
-        } message: {
-          TextState(message)
+        // Never swap out an alert that opened during the check.
+        if state.alert == nil {
+          state.alert = confirmationAlertForWorktreeDeletion(targets, losses: losses, state: state)
         }
-        return .none
+        return .cancel(id: CancelID.deletionLosses)
 
       case .alert(.presented(.confirmDeleteSidebarItems(let targets, let disposition))):
         // Kind-and-disposition mapping: folders carry the
@@ -1217,6 +1230,10 @@ struct RepositoriesFeature {
         // and a caller bypassing those guards is a bug, so flag it via
         // `reportIssue` instead of dropping silently.
         state.alert = nil
+        // The branch or the setting changed under the open dialog: ask about what is there now.
+        if disposition == .gitWorktreeDelete, targets.compactMap(state.checkedForDeletion) != targets {
+          return .send(.requestDeleteSidebarItems(targets))
+        }
         var validTargets: [DeleteWorktreeTarget] = []
         var folderBatchIDs: Set<Repository.ID> = []
         for target in targets {
@@ -1614,12 +1631,6 @@ struct RepositoriesFeature {
         return state.setRowLifecycleEffect(worktreeID, .idle)
 
       case .requestDeleteRepository(let repositoryID):
-        // Remote repos aren't on disk locally, so removing one just drops its
-        // persisted config + reloads; the remote files are untouched. No
-        // local-removal confirmation flow.
-        if state.repositories[id: repositoryID]?.host != nil {
-          return .send(.removeRemoteRepository(repositoryID))
-        }
         state.alert = confirmationAlertForRepositoryRemoval(repositoryID: repositoryID, state: state)
         return .none
 
@@ -1674,6 +1685,11 @@ struct RepositoriesFeature {
           return .none
         }
         state.alert = nil
+        // Remote repos aren't on disk locally, so removing one just drops its
+        // persisted config + reloads; the remote files are untouched.
+        if repository.host != nil {
+          return .send(.removeRemoteRepository(repositoryID))
+        }
         // Section-level removal: Supacode never nukes a git repo's
         // on-disk state. No script runs; signal completion
         // immediately and let the aggregator (batch of 1) emit the
@@ -4543,7 +4559,7 @@ struct RepositoriesFeature {
 
       case .requestArchiveWorktree, .requestArchiveWorktrees, .scriptCompleted, .archiveWorktreeConfirmed,
         .archiveScriptCompleted, .archiveWorktreeApply, .archiveWorktreeCommit, .archiveWorktreeApplied,
-        .archiveWorktreeApplyFailed, .unarchiveWorktree, .requestDeleteSidebarItems:
+        .archiveWorktreeApplyFailed, .unarchiveWorktree, .requestDeleteSidebarItems, .deletionLossesLoaded:
         // Real handling lives in `worktreeRemovalReducer` (combined below) so `body` stays under the
         // type-checker's complexity limit; the `.alert(.presented(.confirm…))` arms there are matched
         // here by the trailing `.alert` catch-all returning `.none`.
