@@ -1154,7 +1154,7 @@ struct FileExplorerFeature {
   private func reportLate(_ worktreeID: Worktree.ID, send: Send<Action>) async {
     do {
       try await clock.sleep(for: Self.lateAfter)
-      await send(.checkRanLate(worktreeID))
+      send(.checkRanLate(worktreeID))
     } catch {}
   }
 
