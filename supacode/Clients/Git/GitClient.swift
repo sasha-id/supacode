@@ -109,6 +109,8 @@ nonisolated struct DeletionDetails: Equatable, Sendable {
   var ignored = Names()
   /// `nil` while HEAD is detached. Deleting takes a branch only when it is this one.
   var checkedOutBranch: String?
+  /// The local branch or tag that keeps the commits when they are not all on a remote.
+  var commitsKeptOn: String?
 
   var isEmpty: Bool { changedFiles.count + unpushedCommits.count + ignored.count == 0 }
 
@@ -1314,7 +1316,32 @@ struct GitClient {
       return String(fields.last ?? "")
     }
     details.unpushedCommits = .init(subjects)
+    if subjects.isEmpty {
+      details.commitsKeptOn = try await localRefKeeping(tip, of: worktree, deletedBranches: deletedBranches)
+    }
     return details
+  }
+
+  /// `nil` when a remote has every commit of `tip`, else the local branch or tag that keeps them.
+  nonisolated private func localRefKeeping(
+    _ tip: String, of worktree: Worktree, deletedBranches: [String]
+  ) async throws -> String? {
+    let git = ["--no-optional-locks", "-C", worktree.repositoryRootURL.path(percentEncoded: false)]
+    let onNoRemote = try await runGit(
+      operation: .deletionLosses,
+      arguments: git + ["rev-list", "--max-count=1", tip, "--not", "--remotes", "--"]
+    )
+    guard !onNoRemote.isEmpty else { return nil }
+    let refs = try await runGit(
+      operation: .deletionLosses,
+      arguments: git + ["for-each-ref", "--contains=\(tip)", "--format=%(refname)", "refs/heads", "refs/tags"]
+    )
+    let deleted = Set(deletedBranches.map { "refs/heads/\($0)" })
+    guard let ref = refs.split(separator: "\n").map(String.init).first(where: { !deleted.contains($0) }) else {
+      throw GitClientError.commandFailed(command: "git for-each-ref", message: "Nothing keeps \(tip)")
+    }
+    return ref.hasPrefix("refs/tags/")
+      ? "the tag \(ref.dropFirst("refs/tags/".count))" : String(ref.dropFirst("refs/heads/".count))
   }
 
   // Mutations pin the C locale so a lock-contention failure classifies by its

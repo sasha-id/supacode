@@ -221,7 +221,18 @@ extension DeletionQuestionFeature.Item {
 
 extension DeletionQuestionFeature.State {
   private static let nothingChanged = "Nothing is lost: no changed files and no ignored files."
-  private static let nothingLost = "Nothing is lost: no changed files, no ignored files, and every commit is pushed."
+
+  /// "Pushed" only where a remote has every commit.
+  private var nothingLost: String {
+    let keepers = Set(items.compactMap { $0.details?.commitsKeptOn })
+    let commits =
+      switch keepers.count {
+      case 0: "is pushed"
+      case 1 where items.count == 1: "is also on \(keepers.first ?? "")"
+      default: "is pushed or on another local branch or tag"
+      }
+    return "Nothing is lost: no changed files, no ignored files, and every commit \(commits)."
+  }
 
   var losing: [DeletionQuestionFeature.Item] { items.filter(\.losesWork) }
   var unchecked: [DeletionQuestionFeature.Item] { items.filter { $0.check == .unknown } }
@@ -259,7 +270,7 @@ extension DeletionQuestionFeature.State {
     if item.losesWork {
       return "This cannot be undone. These exist only in this worktree and will be lost:"
     }
-    return item.deletesBranch ? Self.nothingLost : Self.nothingChanged
+    return item.deletesBranch ? nothingLost : Self.nothingChanged
   }
 
   private var textForSeveral: String {
@@ -281,7 +292,7 @@ extension DeletionQuestionFeature.State {
           + "Changed files, commits and ignored files in them may be lost.")
     }
     if sentences.isEmpty {
-      return items.allSatisfy(\.deletesBranch) ? Self.nothingLost : Self.nothingChanged
+      return items.allSatisfy(\.deletesBranch) ? nothingLost : Self.nothingChanged
     }
     return sentences.joined(separator: " ")
   }

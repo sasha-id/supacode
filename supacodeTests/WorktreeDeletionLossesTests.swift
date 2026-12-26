@@ -49,6 +49,21 @@ struct DeletionQuestionTests {
     #expect(store.state.deletionQuestion?.note == "The folder and its local branch are deleted.")
   }
 
+  @Test(.dependencies) func saysPushedOnlyWhenEveryCommitIs() async {
+    let store = makeStore(["a", "b"]) { worktree, _ in
+      DeletionDetails(checkedOutBranch: worktree.name, commitsKeptOn: worktree.name == "a" ? "main" : nil)
+    }
+    await ask(store, ["a"])
+    #expect(
+      store.state.deletionQuestion?.text
+        == "Nothing is lost: no changed files, no ignored files, and every commit is also on main.")
+    await store.send(.deletionQuestion(.dismiss))
+    await ask(store, ["a", "b"])
+    #expect(
+      store.state.deletionQuestion?.text == "Nothing is lost: no changed files, no ignored files, "
+        + "and every commit is pushed or on another local branch or tag.")
+  }
+
   @Test(.dependencies) func branchKeptWhenNotCheckedOut() async {
     let store = makeStore(["login-fix"]) { _, _ in DeletionDetails(checkedOutBranch: "spike") }
     await ask(store, ["login-fix"])
@@ -424,7 +439,8 @@ struct GitClientDeletionLossesTests {
       // The branch stays, and its commits with it.
       #expect(
         try await repo.details(login, deletedBranches: [])
-          == DeletionDetails(changedFiles: files, ignored: ignored, checkedOutBranch: "login-fix"))
+          == DeletionDetails(
+            changedFiles: files, ignored: ignored, checkedOutBranch: "login-fix", commitsKeptOn: "login-fix"))
     }
   }
 
@@ -461,7 +477,8 @@ struct GitClientDeletionLossesTests {
       try await repo.git(["checkout", "--detach"], in: topic)
       let detached = repo.worktree("topic", isAttached: false)
 
-      #expect(try await repo.details(detached, deletedBranches: []) == DeletionDetails())
+      #expect(
+        try await repo.details(detached, deletedBranches: []) == DeletionDetails(commitsKeptOn: "topic"))
     }
   }
 
@@ -520,6 +537,20 @@ struct GitClientDeletionLossesTests {
 
       #expect(
         try await repo.details(topic, deletedBranches: ["topic"]) == DeletionDetails(checkedOutBranch: "spike"))
+    }
+  }
+
+  @Test func namesWhatKeepsCommitsNoRemoteHas() async throws {
+    try await withRepository { repo in
+      let topic = try await repo.addWorktree("topic", ["-b", "topic"])
+      #expect(try await repo.details(topic, deletedBranches: ["topic"]).commitsKeptOn == nil)
+      try await repo.commit("local", in: topic)
+      try await repo.git(["tag", "v1"], in: topic)
+      #expect(try await repo.details(topic, deletedBranches: ["topic"]).commitsKeptOn == "the tag v1")
+      try await repo.git(["branch", "backup"], in: topic)
+      #expect(try await repo.details(topic, deletedBranches: ["topic"]).commitsKeptOn == "backup")
+      try await repo.git(["push", "origin", "topic"], in: topic)
+      #expect(try await repo.details(topic, deletedBranches: ["topic"]).commitsKeptOn == nil)
     }
   }
 
