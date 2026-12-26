@@ -887,15 +887,25 @@ struct RemotePathClassificationTests {
     #expect(loaded.failure?.message.contains("devbox/srv/repo") == true)
   }
 
-  @Test func emptyListingOnGitRepoFallsBackToSyntheticMain() async {
+  @Test func bareOnlyListingOnGitRepoFallsBackToSyntheticMain() async {
     let config = resolveConfig()
     let repoID = RepositoriesFeature.remoteRepositoryID(for: config)
-    // A clean but empty listing is genuine: a single synthetic main is correct.
-    let shell = routingShell(worktreeList: .success(""), classifyStdout: "supacode-git")
+    // A clean listing without worktrees is genuine: a single synthetic main is correct.
+    let shell = routingShell(worktreeList: .success("worktree /srv/repo\nbare"), classifyStdout: "supacode-git")
     let loaded = await RepositoriesFeature.loadRemoteRepository(config, repoID: repoID, shell: shell)
     #expect(loaded.failure == nil)
     #expect(loaded.repository.worktrees.count == 1)
     #expect(loaded.repository.worktrees.first?.id == RepositoriesFeature.remoteMainWorktree(config: config).id)
+  }
+
+  @Test func emptyOutputOnGitRepoSurfacesFailure() async {
+    let config = resolveConfig()
+    let repoID = RepositoriesFeature.remoteRepositoryID(for: config)
+    // Git always lists at least one entry, so no output means the listing failed.
+    let shell = routingShell(worktreeList: .success(""), classifyStdout: "supacode-git")
+    let loaded = await RepositoriesFeature.loadRemoteRepository(config, repoID: repoID, shell: shell)
+    #expect(loaded.repository.worktrees.isEmpty)
+    #expect(loaded.failure?.message.contains("couldn't list worktrees") == true)
   }
 
   @Test func missingPathSurfacesPathNotFoundRatherThanCantReach() async {
