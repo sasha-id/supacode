@@ -104,10 +104,10 @@ extension AppFeature {
         return .send(.repositories(.toggleInspectorPane(.files)))
 
       case .commandPalette(.delegate(.run(.openSettings, seenIn: _))):
-        return .send(.settings(.setSelection(.general)))
+        return openSettings(.general, state: &state)
 
       case .commandPalette(.delegate(.run(.openSettingsPage(let page), seenIn: _))):
-        return .send(.settings(.setSelection(page)))
+        return openSettings(page, state: &state)
 
       case .commandPalette(.delegate(.run(.newWorktree, seenIn: _))):
         return .send(.repositories(.createRandomWorktree))
@@ -192,5 +192,11 @@ extension AppFeature {
         return .none
       }
     }
+  }
+
+  /// Selecting a page opens the window, but only when the selection changes.
+  private func openSettings(_ page: SettingsSection, state: inout State) -> Effect<Action> {
+    if state.settings.selection == page { state.commandPalette.settingsRequests += 1 }
+    return .send(.settings(.setSelection(page)))
   }
 }

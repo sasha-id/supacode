@@ -138,6 +138,44 @@ struct SidebarStatusGroupsTests {
     #expect(groups(state).contains(.highlight(kind: .pinned, rowIDs: [id("pin-a"), id("pin-b")])))
   }
 
+  @Test func unreadElsewhereRebuildsNothing() {
+    var state = makeState(
+      ["waiting": (.waiting, 1), "pin-waiting": (.waiting, 1), "quiet": (.idle, 0), "pin": (.idle, 0)],
+      pinned: ["pin", "pin-waiting"]
+    )
+    state.moveNotifiedWorktreeToTop = true
+    func inputs() -> SidebarStructureInputs {
+      SidebarStructureInputs(state: state, sectionSort: .manual, isPinnedClosed: false)
+    }
+    let before = inputs()
+
+    for name in ["waiting", "pin-waiting", "quiet"] {
+      state.sidebarItems[id: id(name)]?.hasUnseenNotifications = true
+      #expect(inputs() == before)
+    }
+    state.sidebarItems[id: id("pin")]?.hasUnseenNotifications = true
+    #expect(inputs() != before)
+
+    // Without the group for it, a pinned worktree that waits stands in Pinned.
+    state.sidebarItems[id: id("pin-waiting")]?.hasUnseenNotifications = false
+    state.showAgentsThatNeedYouAtTop = false
+    let ungrouped = inputs()
+    state.sidebarItems[id: id("pin-waiting")]?.hasUnseenNotifications = true
+    #expect(inputs() != ungrouped)
+  }
+
+  @Test func theWorkingFilterShowsUnreadFirstToo() {
+    var state = makeState(["work-1": (.working, 1), "work-2": (.working, 2), "pin": (.idle, 0)], pinned: ["pin"])
+    state.moveNotifiedWorktreeToTop = true
+    state.statusFilter = .working
+    state.applyPostReduceCacheRecomputes()
+    #expect(groups(state) == [.highlight(kind: .working, rowIDs: [id("work-1"), id("work-2")])])
+
+    state.sidebarItems[id: id("work-2")]?.hasUnseenNotifications = true
+    state.applyPostReduceCacheRecomputes()
+    #expect(groups(state) == [.highlight(kind: .working, rowIDs: [id("work-2"), id("work-1")])])
+  }
+
   @Test func switchedOffTheyStayInTheirNormalPlace() {
     var state = makeState(
       ["waiting": (.waiting, 1), "failed": (.failed, 1), "pin": (.waiting, 1), "working": (.working, 1)],

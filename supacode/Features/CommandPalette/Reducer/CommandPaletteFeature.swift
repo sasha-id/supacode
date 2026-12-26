@@ -35,6 +35,8 @@ struct CommandPaletteFeature {
     var switcher = WorktreeSwitcher()
     /// Goes up when the notifications are asked for: the window may have to open its sidebar.
     var notificationsRequests = 0
+    /// Counts up when the chosen settings page is already open, to bring its window to the front.
+    var settingsRequests = 0
   }
 
   enum SelectionMove: Equatable {

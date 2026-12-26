@@ -22,6 +22,11 @@ struct AppFeatureCommandPaletteTests {
     await store.send(.commandPalette(.delegate(.run(.openSettingsPage(.forges)))))
     await store.receive(\.settings.setSelection)
     #expect(store.state.settings.selection == .forges)
+    #expect(store.state.commandPalette.settingsRequests == 0)
+
+    // Open already, maybe behind the main window: it comes to the front.
+    await store.send(.commandPalette(.delegate(.run(.openSettingsPage(.forges)))))
+    #expect(store.state.commandPalette.settingsRequests == 1)
   }
 
   @Test(.dependencies) func openSettingsSetsSelection() async {

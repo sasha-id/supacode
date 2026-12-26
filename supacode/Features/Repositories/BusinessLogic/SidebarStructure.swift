@@ -343,10 +343,8 @@ struct SidebarStructureInputs: Equatable {
     let isMainWorktree: Bool
     let lifecycle: SidebarItemFeature.State.Lifecycle
     let activity: ActivityState
-    /// False while the setting is off, so that a notification then rebuilds nothing.
-    let comesFirst: Bool
 
-    init(_ state: SidebarItemFeature.State, unreadFirst: Bool) {
+    init(_ state: SidebarItemFeature.State) {
       self.id = state.id
       self.repositoryID = state.repositoryID
       self.name = state.name
@@ -355,11 +353,11 @@ struct SidebarStructureInputs: Equatable {
       self.isMainWorktree = state.isMainWorktree
       self.lifecycle = state.lifecycle
       self.activity = state.activity
-      self.comesFirst = unreadFirst && state.hasUnseenNotifications
     }
   }
 
   let rows: [Row]
+  let unreadFirstRowIDs: Set<SidebarItemID>
   let repositories: IdentifiedArrayOf<Repository>
   let repositoryRoots: [URL]
   let loadFailuresByID: [Repository.ID: String]
@@ -378,8 +376,8 @@ struct SidebarStructureInputs: Equatable {
   let renaming: SidebarRenaming?
 
   init(state: RepositoriesFeature.State, sectionSort: SidebarSectionSort, isPinnedClosed: Bool) {
-    let unreadFirst = state.moveNotifiedWorktreeToTop
-    self.rows = state.sidebarItems.map { Row($0, unreadFirst: unreadFirst) }
+    self.rows = state.sidebarItems.map(Row.init)
+    self.unreadFirstRowIDs = state.unreadFirstRowIDs()
     self.repositories = state.repositories
     self.repositoryRoots = state.repositoryRoots
     self.loadFailuresByID = state.loadFailuresByID
@@ -968,7 +966,8 @@ extension RepositoriesFeature.State {
     needsYouAtTop: Bool = true
   ) -> [HighlightHoist] {
     if let kind = SidebarStructure.HighlightKind(filter: filter) {
-      return [HighlightHoist(kind: kind, rowIDs: longestFirst(items, in: filter))]
+      let ids = longestFirst(items, in: filter)
+      return [HighlightHoist(kind: kind, rowIDs: kind == .working ? unreadFirst(ids) : ids)]
     }
     let needsYou = needsYouAtTop ? longestFirst(items, in: .waiting) : []
     let failed = needsYouAtTop ? longestFirst(items, in: .failed) : []
@@ -992,8 +991,38 @@ extension RepositoriesFeature.State {
   /// The order is kept among the unread ones and among the others.
   private func unreadFirst(_ ids: [Worktree.ID]) -> [Worktree.ID] {
     guard moveNotifiedWorktreeToTop else { return ids }
-    let unread = ids.filter { sidebarItems[id: $0]?.hasUnseenNotifications == true }
-    return unread + ids.filter { !unread.contains($0) }
+    var unread: [Worktree.ID] = []
+    var others: [Worktree.ID] = []
+    for id in ids {
+      if sidebarItems[id: id]?.hasUnseenNotifications == true { unread.append(id) } else { others.append(id) }
+    }
+    return unread + others
+  }
+
+  /// The unread rows that stand in Pinned or Working, the only groups `unreadFirst` orders. Any other notification
+  /// leaves the structure as it is.
+  fileprivate func unreadFirstRowIDs() -> Set<Worktree.ID> {
+    guard moveNotifiedWorktreeToTop, statusFilter == .all || statusFilter == .working else { return [] }
+    let unread = sidebarItems.elements.filter(\.hasUnseenNotifications)
+    guard !unread.isEmpty else { return [] }
+    let archived = archivedWorktreeIDSet
+    let pinned = statusFilter == .all ? Set(orderedHighlightPinnedIDs()) : []
+    let shown = unread.filter { item in
+      let status = shownActivity(of: item).status
+      if StatusFilter.working.includes(status) {
+        return !archived.contains(item.id) || item.lifecycle == .deletingScript
+      }
+      let isHoisted =
+        showAgentsThatNeedYouAtTop
+        && (StatusFilter.waiting.includes(status) || StatusFilter.failed.includes(status))
+      return pinned.contains(item.id) && !isHoisted
+    }
+    return Set(shown.map(\.id))
+  }
+
+  /// While its name is typed the row stays where it is.
+  private func shownActivity(of item: SidebarItemFeature.State) -> ActivityState {
+    (renaming?.rowID == item.id ? renaming?.activity : nil) ?? item.activity
   }
 
   private func longestFirst(
@@ -1001,8 +1030,7 @@ extension RepositoriesFeature.State {
   ) -> [Worktree.ID] {
     SidebarHighlightOrdering.byLongest(
       items.compactMap { item in
-        // While its name is typed the row stays where it is.
-        let activity = (renaming?.rowID == item.id ? renaming?.activity : nil) ?? item.activity
+        let activity = shownActivity(of: item)
         guard filter.includes(activity.status) else { return nil }
         return .init(id: item.id, branchName: item.branchName, since: activity.since)
       }

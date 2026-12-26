@@ -105,6 +105,8 @@ private struct SettingsSidebarView: View {
     // The window's buttons lie on top of it.
     .padding(.top, metrics.toolbar)
     .onChange(of: query) { search() }
+    .onChange(of: store.repositorySummaries) { search(keepsHighlight: true) }
+    .onChange(of: store.repositorySettingsByID) { search(keepsHighlight: true) }
   }
 
   private var isSearching: Bool { !SettingsSearch.words(in: query).isEmpty }
@@ -132,7 +134,7 @@ private struct SettingsSidebarView: View {
     }
   }
 
-  private func search() {
+  private func search(keepsHighlight: Bool = false) {
     guard isSearching else {
       groups = []
       highlighted = nil
@@ -141,7 +143,9 @@ private struct SettingsSidebarView: View {
     groups = SettingsSearch.groups(
       for: query, entries: Self.searchEntries, shortcuts: shortcuts, repositories: store.repositorySummaries,
       repositorySettings: store.repositorySettingsByID)
-    highlighted = groups.first?.results.first?.id
+    let results = groups.flatMap(\.results)
+    if keepsHighlight, results.contains(where: { $0.id == highlighted }) { return }
+    highlighted = results.first?.id
   }
 
   private func move(by step: Int) -> KeyPress.Result {

@@ -17,6 +17,7 @@ private struct OpenSettingsOnSelection: ViewModifier {
         guard new != nil else { return }
         openWindow(id: WindowID.settings)
       }
+      .onChange(of: store.commandPalette.settingsRequests) { openWindow(id: WindowID.settings) }
   }
 }
 
