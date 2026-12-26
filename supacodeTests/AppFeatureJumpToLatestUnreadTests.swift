@@ -1,143 +1,118 @@
 import ComposableArchitecture
 import DependenciesTestSupport
 import Foundation
+import IdentifiedCollections
 import Testing
 
 @testable import SupacodeSettingsFeature
 @testable import SupacodeSettingsShared
 @testable import supacode
 
+/// ⇧⌘U and a click on an entry: both open the agent's own tab.
 @MainActor
 struct AppFeatureJumpToLatestUnreadTests {
-  @Test(.dependencies) func noOpWhenNoUnreadNotifications() async {
-    let worktree = makeWorktree()
-    let focused = LockIsolated<[TerminalClient.Command]>([])
-    let store = makeStore(worktree: worktree) {
-      $0.terminalClient.latestUnreadNotification = { nil }
-      $0.terminalClient.send = { command in
-        focused.withValue { $0.append(command) }
-      }
-    }
+  private static let worktreeID = WorktreeID("/tmp/repo/wt-1")
+  private let surfaceID = UUID()
+  private let otherSurfaceID = UUID()
 
+  @Test(.dependencies) func noOpWhenNoAgentNeedsYou() async {
+    let commands = LockIsolated<[TerminalClient.Command]>([])
+    let store = makeStore(.busy, .idle, commands: commands)
     await store.send(.jumpToLatestUnread)
     await store.finish()
-
-    #expect(focused.value.isEmpty)
+    #expect(commands.value.isEmpty)
   }
 
-  @Test(.dependencies) func selectsWorktreeAndFocusesSurfaceOnJump() async {
-    let worktree = makeWorktree()
-    let tabUUID = UUID()
-    let surfaceUUID = UUID()
-    let notificationUUID = UUID()
-    let focused = LockIsolated<[TerminalClient.Command]>([])
-    let marked = LockIsolated<[(Worktree.ID, UUID)]>([])
-    let store = makeStore(worktree: worktree) {
-      $0.terminalClient.latestUnreadNotification = {
-        NotificationLocation(
-          worktreeID: worktree.id,
-          tabID: TabID(rawValue: tabUUID),
-          surfaceID: surfaceUUID,
-          notificationID: notificationUUID,
-        )
-      }
-      $0.terminalClient.send = { command in
-        focused.withValue { $0.append(command) }
-      }
-      $0.terminalClient.markNotificationRead = { worktreeID, notificationID in
-        marked.withValue { $0.append((worktreeID, notificationID)) }
-      }
-    }
-
+  @Test(.dependencies) func jumpOpensTheAgentThatWaits() async {
+    let commands = LockIsolated<[TerminalClient.Command]>([])
+    let store = makeStore(.awaitingInput, .error, commands: commands)
     await store.send(.jumpToLatestUnread)
     await store.receive(\.repositories.selectWorktree)
     await store.finish()
-
-    let expectedFocus = TerminalClient.Command.focusSurface(
-      worktree,
-      tabID: TabID(rawValue: tabUUID),
-      surfaceID: surfaceUUID,
-      input: nil
-    )
-    // Only the focus command should flow through `send`; the side-effect
-    // setSelectedWorktreeID is produced by the `selectWorktree` delegate
-    // and is tested separately. Using an exact-length assertion prevents
-    // a future refactor from quietly duplicating the focus command.
-    let focusCommands = focused.value.filter {
-      if case .focusSurface = $0 { return true } else { return false }
-    }
-    #expect(focusCommands == [expectedFocus])
-
-    #expect(marked.value.count == 1)
-    #expect(marked.value.first?.0 == worktree.id)
-    #expect(marked.value.first?.1 == notificationUUID)
+    #expect(focused(commands) == [surfaceID])
   }
 
-  @Test(.dependencies) func dropsJumpWhenTargetWorktreeMissing() async {
-    let worktree = makeWorktree()
-    let missingID = "/tmp/repo/does-not-exist"
-    let focused = LockIsolated<[TerminalClient.Command]>([])
-    let store = makeStore(worktree: worktree) {
-      $0.terminalClient.latestUnreadNotification = {
-        NotificationLocation(
-          worktreeID: WorktreeID(missingID),
-          tabID: TabID(rawValue: UUID()),
-          surfaceID: UUID(),
-          notificationID: UUID(),
-        )
-      }
-      $0.terminalClient.send = { command in
-        focused.withValue { $0.append(command) }
-      }
-    }
-
-    await store.send(.jumpToLatestUnread)
+  @Test(.dependencies) func clickOpensTab() async {
+    let commands = LockIsolated<[TerminalClient.Command]>([])
+    let store = makeStore(.awaitingInput, .error, commands: commands)
+    // The second tab, not just the worktree.
+    await store.send(
+      .repositories(.agentStatus(.show(worktreeID: Self.worktreeID, surfaceID: otherSurfaceID))))
+    await store.receive(\.repositories.selectWorktree)
     await store.finish()
+    #expect(focused(commands) == [otherSurfaceID])
+  }
 
-    #expect(focused.value.isEmpty)
+  @Test(.dependencies) func lookingKeepsWaiting() async {
+    let store = makeStore(.awaitingInput, .error)
+    await store.send(.repositories(.agentStatus(.show(worktreeID: Self.worktreeID, surfaceID: surfaceID))))
+    await store.send(.terminalEvent(.surfaceViewed(surfaceID: surfaceID)))
+    await store.finish()
+    await store.skipReceivedActions()
+    #expect(store.state.repositories.menuBarSectionsCache.needsYou.map(\.surfaceID) == [surfaceID])
+  }
+
+  @Test(.dependencies) func markFinishedKeepsFailed() async throws {
+    let store = makeStore(.busy, .error)
+    let json = """
+      {"event": "idle", "v": 1, "agent": "claude", "surface_id": "\(surfaceID)", "pid": 42}
+      """
+    let event = try JSONDecoder().decode(AgentHookEvent.self, from: Data(json.utf8))
+    await store.send(.terminalEvent(.agentHookEventReceived(event)))
+    await store.finish()
+    await store.skipReceivedActions()
+    #expect(store.state.repositories.menuBarSectionsCache.finished.map(\.surfaceID) == [surfaceID])
+
+    await store.send(.repositories(.agentStatus(.markAllFinishedRead)))
+    await store.finish()
+    await store.skipReceivedActions()
+    #expect(store.state.repositories.menuBarSectionsCache.finished.isEmpty)
+    #expect(store.state.repositories.menuBarSectionsCache.failed.map(\.surfaceID) == [otherSurfaceID])
   }
 
   // MARK: - Helpers.
 
-  private func makeWorktree(
-    id: String = "/tmp/repo/wt-1",
-    name: String = "wt-1"
-  ) -> Worktree {
-    Worktree(
-      id: WorktreeID(id),
-      name: name,
-      detail: "detail",
-      workingDirectory: URL(fileURLWithPath: id),
-      repositoryRootURL: URL(fileURLWithPath: "/tmp/repo"),
-    )
+  private func focused(_ commands: LockIsolated<[TerminalClient.Command]>) -> [UUID] {
+    commands.value.compactMap {
+      if case .focusSurface(_, _, let surfaceID, _) = $0 { surfaceID } else { nil }
+    }
   }
 
+  /// One worktree with two tabs, an agent in each.
   private func makeStore(
-    worktree: Worktree,
-    withAdditionalDependencies: (inout DependencyValues) -> Void
+    _ activity: AgentPresenceFeature.Activity,
+    _ otherActivity: AgentPresenceFeature.Activity,
+    commands: LockIsolated<[TerminalClient.Command]> = LockIsolated([])
   ) -> TestStoreOf<AppFeature> {
-    var repositoriesState = RepositoriesFeature.State()
-    let repository = Repository(
-      id: "/tmp/repo",
-      rootURL: URL(fileURLWithPath: "/tmp/repo"),
-      name: "repo",
-      worktrees: [worktree],
-    )
-    repositoriesState.repositories = [repository]
-    repositoriesState.selection = .worktree(worktree.id)
-    repositoriesState.isInitialLoadComplete = true
-
-    let store = TestStore(
-      initialState: AppFeature.State(
-        repositories: repositoriesState,
-        settings: SettingsFeature.State()
-      )
-    ) {
+    let root = URL(fileURLWithPath: "/tmp/repo")
+    let worktree = Worktree(
+      id: Self.worktreeID, name: "wt-1", detail: "",
+      workingDirectory: URL(fileURLWithPath: Self.worktreeID.rawValue), repositoryRootURL: root)
+    var repositories = RepositoriesFeature.State(
+      reconciledRepositories: [Repository(id: "/tmp/repo", rootURL: root, name: "repo", worktrees: [worktree])])
+    var presence = AgentPresenceFeature.State()
+    for (surfaceID, activity) in [(surfaceID, activity), (otherSurfaceID, otherActivity)] {
+      presence.bySurface[surfaceID] = [.claude]
+      presence.records[.init(agent: .claude, surfaceID: surfaceID)] = .init(
+        activity: activity, pids: [42], since: Date(timeIntervalSince1970: 1))
+    }
+    repositories.sidebarItems[id: Self.worktreeID]?.surfaceIDs = [surfaceID, otherSurfaceID]
+    repositories.sidebarItems[id: Self.worktreeID]?.agentSnapshot = presence.rowSnapshot(
+      across: [surfaceID, otherSurfaceID])
+    repositories.reconcileSidebarForTesting()
+    var state = AppFeature.State(repositories: repositories, settings: SettingsFeature.State())
+    state.agentPresence = presence
+    let store = TestStore(initialState: state) {
       AppFeature()
-    } withDependencies: { values in
-      values.terminalClient.tabExists = { _, _ in true }
-      values.terminalClient.surfaceExists = { _, _, _ in true }
-      withAdditionalDependencies(&values)
+    } withDependencies: {
+      $0.continuousClock = ImmediateClock()
+      $0.date = .constant(Date(timeIntervalSince1970: 100))
+      $0.terminalClient.markLayoutsDirty = { _ in }
+      $0.terminalClient.send = { command in commands.withValue { $0.append(command) } }
+      $0.terminalClient.tabID = { _, surfaceID in TabID(rawValue: surfaceID) }
+      $0.terminalClient.selectedSurfaceID = { _ in nil }
+      $0.terminalClient.isSurfaceViewed = { _ in false }
+      $0.worktreeInfoWatcher.send = { _ in }
     }
     store.exhaustivity = .off
     return store

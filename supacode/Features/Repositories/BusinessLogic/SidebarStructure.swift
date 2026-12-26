@@ -526,6 +526,11 @@ extension RepositoriesFeature.State {
     }
   }
 
+  mutating func recomputeEarlierEntriesIfChanged() {
+    let new = sidebarPane == .notifications ? computeEarlierEntries() : []
+    if new != earlierEntries { earlierEntries = new }
+  }
+
   /// Equatable-diffs the menu bar sections against the cache so the status menu
   /// only rebuilds when the rows it renders actually change.
   mutating func recomputeMenuBarSectionsIfChanged() {
@@ -701,6 +706,10 @@ extension RepositoriesFeature.Action {
     case .repositoryForgeResolved, .forgeIntegrationDisabled:
       return []
 
+    // Fills or empties `earlierEntries`.
+    case .toggleNotificationsPane:
+      return .toolbarNotificationGroups
+
     // Selection changes refresh both selection-derived caches.
     case .selectionChanged, .selectWorktree, .selectArchivedWorktrees,
       .selectNextWorktree, .selectPreviousWorktree, .selectWorktreeAtHotkeySlot,
@@ -751,7 +760,6 @@ extension RepositoriesFeature.Action {
       .alert(.presented(.confirmArchiveWorktrees)),
       .alert(.presented(.confirmRemoveFailedRepository)),
       .alert(.presented(.viewTerminalTab)),
-      .alert(.presented(.confirmPullRequestAction)),
       .alert(.dismiss):
       return []
 
@@ -787,7 +795,7 @@ extension RepositoriesFeature.Action {
       .setAutoDeleteArchivedWorktreesAfterDays,
       .pullRequestAction,
       .openSelectedWorktreePullRequest, .pullRequestOpenFetchFailed,
-      .showMessage, .dismissMessage, .messageActionTapped, .toggleNotificationsPane,
+      .showMessage, .dismissMessage, .messageActionTapped,
       .retryRepository, .beginRename, .cancelRename, .pullRequestQuestion,
       .toggleInspectorPane, .setInspectorPresented,
       .fileExplorer,
@@ -829,10 +837,14 @@ extension RepositoriesFeature.State {
     if invalidations.contains(.toolbarNotificationGroups) {
       recomputeToolbarNotificationGroupsIfChanged()
     }
-    // The menu bar rows key off notifications *and* agent activity, and agent
-    // snapshots only invalidate `.sidebarStructure`, so they need both flags.
-    if !invalidations.isDisjoint(with: [.sidebarStructure, .toolbarNotificationGroups]) {
+    // A message alone changes the list only through the question of an agent that waits.
+    if invalidations.contains(.agentOverview)
+      || (invalidations.contains(.toolbarNotificationGroups) && !menuBarSectionsCache.needsYou.isEmpty)
+    {
       recomputeMenuBarSectionsIfChanged()
+    }
+    if !invalidations.isDisjoint(with: [.agentOverview, .toolbarNotificationGroups]) {
+      recomputeEarlierEntriesIfChanged()
     }
     if invalidations.contains(.openActionResolution) {
       pruneOpenActionsForRemovedRepositoriesIfChanged()

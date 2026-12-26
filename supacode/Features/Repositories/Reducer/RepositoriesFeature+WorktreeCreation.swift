@@ -61,7 +61,7 @@ extension RepositoriesFeature {
         return .send(.createRandomWorktreeInRepository(repository.id))
 
       case .createRandomWorktreeInRepository(
-        let repositoryID, let upstream, let pendingID, let background, let pin):
+        let repositoryID, let branchName, let upstream, let pendingID, let background, let pin):
         // Drain a parked CLI ack when a guard rejects, so it can't only time out.
         let cancelAck: Effect<Action> =
           pendingID.map { .send(.cliWorktreeAckCancelled(pendingID: $0)) } ?? .none
@@ -98,7 +98,7 @@ extension RepositoriesFeature {
             .send(
               .createWorktreeInRepository(
                 repositoryID: repository.id,
-                nameSource: .random,
+                nameSource: branchName.map { .explicit($0) } ?? .random,
                 baseRefSource: .repositorySetting,
                 upstream: upstream,
                 fetchOrigin: settingsFile.global.fetchOriginBeforeWorktreeCreation,
@@ -121,7 +121,7 @@ extension RepositoriesFeature {
         // Parked even without an ack id, so a URL-scheme caller's opt-out still
         // reaches the create the prompt eventually dispatches.
         state.parkedWorktreeRequests[repository.id] = .init(
-          pendingID: pendingID, background: background, pin: pin, upstream: upstream)
+          pendingID: pendingID, background: background, pin: pin, upstream: upstream, branchName: branchName)
         // Seed an already-open prompt so its own create picks the flag up; only
         // an explicit choice seeds, so a default request can't clobber a pick.
         if upstream != .automatic, state.worktreeCreationPrompt?.repositoryID == repository.id {
@@ -213,7 +213,14 @@ extension RepositoriesFeature {
           defaultWorktreeBaseDirectory: defaultWorktreeBaseDirectory,
           validationMessage: nil
         )
-        return .none
+        guard let branchName = state.parkedWorktreeRequests[repository.id]?.branchName else { return .none }
+        // Through the binding, so the name is checked like a typed one. The cast only adds `Sendable`, which the
+        // compiler withholds from key paths into main-actor state.
+        let keyPath = unsafeBitCast(
+          \WorktreeCreationPromptFeature.State.branchName,
+          to: _SendableWritableKeyPath<WorktreeCreationPromptFeature.State, String>.self
+        )
+        return .send(.worktreeCreationPrompt(.presented(.binding(.set(keyPath, branchName)))))
 
       case .promptedWorktreeBranchesLoaded(let repositoryID, let inventory):
         guard var prompt = state.worktreeCreationPrompt, prompt.repositoryID == repositoryID else {

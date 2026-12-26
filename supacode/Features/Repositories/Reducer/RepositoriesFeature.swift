@@ -119,6 +119,8 @@ struct RepositoriesFeature {
       /// Explicit upstream from a CLI / deeplink caller; seeds the prompt so
       /// the flag survives the interactive path.
       let upstream: WorktreeUpstreamPreference
+      /// Typed in the worktree switcher; seeds the prompt.
+      let branchName: String?
 
       /// Nil when no field carries anything worth parking, so assigning the
       /// result clears the slot instead of storing an inert record.
@@ -126,13 +128,15 @@ struct RepositoriesFeature {
         pendingID: Worktree.ID?,
         background: Bool,
         pin: Bool = false,
-        upstream: WorktreeUpstreamPreference = .automatic
+        upstream: WorktreeUpstreamPreference = .automatic,
+        branchName: String? = nil
       ) {
-        guard pendingID != nil || background || pin || upstream != .automatic else { return nil }
+        guard pendingID != nil || background || pin || upstream != .automatic || branchName != nil else { return nil }
         self.pendingID = pendingID
         self.background = background
         self.pin = pin
         self.upstream = upstream
+        self.branchName = branchName
       }
     }
     /// Parked worktree-new requests keyed by repository. Consumed when the prompt
@@ -262,6 +266,8 @@ struct RepositoriesFeature {
     /// notification and agent tick. Recomputed via
     /// `recomputeMenuBarSectionsIfChanged()`.
     var menuBarSectionsCache = MenuBarSections()
+    /// The bell's Earlier entries; empty while its list is closed.
+    var earlierEntries: [AgentList.Entry] = []
     /// Cached worktree counts for the filter chips, and per repository for the
     /// headings. Apart from `sidebarStructure` so a status change redraws the
     /// numbers, not the list.
@@ -401,6 +407,7 @@ struct RepositoriesFeature {
     case createRandomWorktree
     case createRandomWorktreeInRepository(
       Repository.ID,
+      branchName: String? = nil,
       upstream: WorktreeUpstreamPreference = .automatic,
       pendingID: Worktree.ID? = nil,
       background: Bool = false,
@@ -563,9 +570,8 @@ struct RepositoriesFeature {
     case setStatusFilter(StatusFilter)
     /// Handled by `AppFeature`, which owns the agents and the terminals.
     case agentStatus(AgentStatusAction)
-    /// Merge and close only run with `confirmed`, the pull request named in the
-    /// confirmation; without it they present that confirmation.
-    case pullRequestAction(Worktree.ID, PullRequestAction, confirmed: ForgePullRequest? = nil)
+    /// Merge and close only open `pullRequestQuestion`.
+    case pullRequestAction(Worktree.ID, PullRequestAction)
     /// Open the selected worktree's PR, re-fetching first when none is known.
     case openSelectedWorktreePullRequest
     case pullRequestOpenFetchLoaded(
@@ -616,6 +622,8 @@ struct RepositoriesFeature {
     case markWorktreesRead(Set<Worktree.ID>)
     /// Ends them in one tab.
     case markTabRead(surfaceID: UUID)
+    /// Ends them for one agent: two can share a tab.
+    case markAgentRead(AgentPresenceFeature.PresenceKey)
     /// Ends finished everywhere; what waits or failed stays.
     case markAllFinishedRead
     /// Opens the agent's own tab.
@@ -655,7 +663,6 @@ struct RepositoriesFeature {
     case confirmDeleteRepository(Repository.ID)
     case confirmRemoveFailedRepository(Repository.ID)
     case viewTerminalTab(Worktree.ID, tabId: TabID)
-    case confirmPullRequestAction(Worktree.ID, PullRequestAction, ForgePullRequest)
   }
 
   enum PullRequestAction: Equatable {

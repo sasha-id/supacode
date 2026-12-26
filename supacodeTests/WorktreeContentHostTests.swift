@@ -313,6 +313,21 @@ struct WorktreeContentHostTests {
     #expect(host.notifications.first?.title == "N200")
   }
 
+  @Test(.dependencies) func dismissingReadNotificationsKeepsUnreadOnes() throws {
+    let surfaceID = UUID()
+    let host = makeHost(layout: singleTabLayout(contentID: surfaceID))
+    host.registerSurfaceState(for: surfaceID)
+    append(["Read", "Unread"], to: host, surfaceID: surfaceID)
+    let read = try #require(host.notifications.first { $0.title == "Read" })
+    host.markNotificationRead(id: read.id)
+
+    host.dismissReadNotifications(ofSurfaces: [UUID()])
+    #expect(host.notifications.count == 2)
+    host.dismissReadNotifications(ofSurfaces: [surfaceID])
+    #expect(host.notifications.map(\.title) == ["Unread"])
+    #expect(host.surfaceStates[surfaceID]?.unseenNotificationCount == 1)
+  }
+
   @Test(.dependencies) func unseenCounterCountsFromRegistrationAtProvision() {
     let surfaceID = UUID()
     let host = makeHost(layout: singleTabLayout(contentID: surfaceID))

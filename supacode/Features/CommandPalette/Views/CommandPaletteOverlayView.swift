@@ -4,25 +4,48 @@ import Foundation
 import SupacodeSettingsShared
 import SwiftUI
 
+/// What the panel's window holds: one of the two surfaces at its top, the rest is clear.
 struct CommandPaletteOverlayView: View {
-  @Bindable var store: StoreOf<CommandPaletteFeature>
-  let items: [CommandPaletteItem]
+  /// Room for the surface's shadow.
+  static let margin: CGFloat = 40
+
+  let store: StoreOf<CommandPaletteFeature>
+  let content: CommandPaletteFeature.PanelContent
   /// Passed on, because the panel is a window of its own.
   let theme: KitTheme
-  @FocusState private var isQueryFocused: Bool
-  @State private var hoveredID: CommandPaletteItem.ID?
-  @State private var filteredItems: [CommandPaletteItem] = []
   @Shared(.settingsFile) private var settingsFile
 
   var body: some View {
-    // The card fills the glass panel edge to edge; positioning, the material
-    // background, corner rounding, and click-away dismissal are all owned by
-    // `CommandPalettePanel`, not this view.
+    Group {
+      switch content {
+      case .commands(let items):
+        CommandPaletteCommandsView(store: store, items: items)
+      case .worktrees(let activities):
+        WorktreeSwitcherView(store: store, activities: activities)
+      }
+    }
+    .padding(Self.margin)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    // The palette hosts in its own `NSHostingView`, so republish the chrome
+    // text size here to reach the query field and rows.
+    .appChromeTextSize(settingsFile.global.chromeTextSize)
+    .kitTheme(theme)
+  }
+}
+
+private struct CommandPaletteCommandsView: View {
+  @Bindable var store: StoreOf<CommandPaletteFeature>
+  let items: [CommandPaletteItem]
+  @FocusState private var isQueryFocused: Bool
+  @State private var hoveredID: CommandPaletteItem.ID?
+  @State private var filteredItems: [CommandPaletteItem] = []
+
+  var body: some View {
     CommandPaletteCard(
       query: $store.query,
       selectedIndex: $store.selectedIndex,
       items: filteredItems,
-      placeholder: queryPlaceholder,
+      placeholder: "Search for actions…",
       hoveredID: $hoveredID,
       isQueryFocused: _isQueryFocused,
       onEvent: { event in
@@ -56,40 +79,14 @@ struct CommandPaletteOverlayView: View {
       let updatedItems = refreshFilteredItems(items: items)
       updateSelection(rows: updatedItems)
     }
-    // The palette hosts in its own `NSHostingView`, so republish the chrome
-    // text size here to reach the query field and rows.
-    .appChromeTextSize(settingsFile.global.chromeTextSize)
-    .kitTheme(theme)
   }
 
   private func updateSelection(rows: [CommandPaletteItem]) {
-    store.send(
-      .updateSelection(
-        itemsCount: rows.count,
-        defaultIndex: CommandPaletteFeature.defaultSelectionIndex(rows: rows, query: store.query)
-      )
-    )
+    store.send(.updateSelection(itemsCount: rows.count, defaultIndex: 0))
   }
 
   private func resetSelection(rows: [CommandPaletteItem]) {
-    store.send(
-      .resetSelection(
-        itemsCount: rows.count,
-        defaultIndex: CommandPaletteFeature.defaultSelectionIndex(rows: rows, query: store.query)
-      )
-    )
-  }
-
-  /// Query-field placeholder, matched to the active surface. The worktree
-  /// switcher (⌘P) only navigates to worktrees; the full command palette (⌘⇧P)
-  /// lists actions (worktree navigation moved to the switcher).
-  private var queryPlaceholder: String {
-    switch store.mode {
-    case .worktreeSwitcher:
-      return "Go to worktree…"
-    case .commands:
-      return "Search for actions…"
-    }
+    store.send(.resetSelection(itemsCount: rows.count, defaultIndex: 0))
   }
 
   private func moveSelection(_ direction: MoveCommandDirection, rows: [CommandPaletteItem]) {
@@ -130,7 +127,6 @@ struct CommandPaletteOverlayView: View {
     let updatedItems = CommandPaletteFeature.filterItems(
       items: items,
       query: store.query,
-      mode: store.mode,
       recencyByID: store.recencyByItemID,
       now: now
     )
@@ -152,8 +148,6 @@ private struct CommandPaletteCard: View {
   let activate: (CommandPaletteItem.ID) -> Void
 
   var body: some View {
-    // No background / shadow / clip here: the host panel supplies a native
-    // `NSGlassEffectView` glass, rounded corners, and window shadow.
     VStack(alignment: .leading, spacing: 0) {
       CommandPaletteQuery(query: $query, placeholder: placeholder, isTextFieldFocused: isQueryFocused) { event in
         onEvent(event)
@@ -170,6 +164,7 @@ private struct CommandPaletteCard: View {
       }
     }
     .frame(width: Self.width)
+    .kitSurface(.menu)
   }
 }
 
@@ -279,7 +274,7 @@ private struct CommandPaletteRowView: View {
       .layoutCommand,
       .openPullRequest, .markPullRequestReady, .mergePullRequest, .closePullRequest, .copyFailingJobURL,
       .copyCiFailureLogs,
-      .rerunFailedJobs, .openFailingCheckDetails, .worktreeSelect,
+      .rerunFailedJobs, .openFailingCheckDetails,
       .customizeRepositoryAppearance, .customizeWorktreeAppearance:
       return nil
     case .removeWorktree:
@@ -335,8 +330,6 @@ private struct CommandPaletteRowView: View {
       return "arrow.counterclockwise"
     case .openFailingCheckDetails:
       return "exclamationmark.triangle"
-    case .worktreeSelect:
-      return nil
     case .removeWorktree:
       return "trash"
     case .archiveWorktree:
@@ -368,7 +361,7 @@ private struct CommandPaletteRowView: View {
       .copyCiFailureLogs,
       .rerunFailedJobs, .openFailingCheckDetails:
       return true
-    case .worktreeSelect, .removeWorktree, .archiveWorktree:
+    case .removeWorktree, .archiveWorktree:
       return false
     case .renameBranch, .customizeRepositoryAppearance, .customizeWorktreeAppearance:
       return true
@@ -381,16 +374,9 @@ private struct CommandPaletteRowView: View {
     }
   }
 
-  /// Worktree-switcher title tint (else default), matching the sidebar.
-  private var titleForegroundStyle: AnyShapeStyle {
-    guard let tint = row.worktreeStyle?.titleTint else { return AnyShapeStyle(.primary) }
-    return AnyShapeStyle(tint.color)
-  }
-
-  /// Subtitle tint matching the sidebar: the switcher's repo tint, else a
-  /// customize action's target tint, else secondary.
+  /// A customize action's target tint, matching the sidebar, else secondary.
   private var subtitleForegroundStyle: AnyShapeStyle {
-    guard let tint = row.worktreeStyle?.repoTint ?? row.subtitleTint else {
+    guard let tint = row.subtitleTint else {
       return AnyShapeStyle(.secondary)
     }
     return AnyShapeStyle(tint.color)
@@ -399,9 +385,7 @@ private struct CommandPaletteRowView: View {
   var body: some View {
     Button(action: activate) {
       HStack(spacing: 8) {
-        if let worktreeIcon = row.worktreeStyle?.icon {
-          CommandPaletteWorktreeIcon(icon: worktreeIcon)
-        } else if let leadingIcon {
+        if let leadingIcon {
           Image(systemName: leadingIcon)
             .foregroundStyle(emphasis ? .primary : .secondary)
             .font(.subheadline.weight(.medium))
@@ -410,28 +394,14 @@ private struct CommandPaletteRowView: View {
         }
 
         VStack(alignment: .leading, spacing: 2) {
-          // Worktree rows tint the title / subtitle text and badge the remote
-          // host, mirroring the sidebar. The host icon rides with the repo
-          // subtitle for git rows and with the title for folders (no subtitle).
-          HStack(spacing: 3) {
-            Text(titleText)
-              .appFont(.body)
-              .fontWeight(emphasis ? .medium : .regular)
-              .foregroundStyle(titleForegroundStyle)
-            if row.subtitle == nil, let hostInfo = row.worktreeStyle?.hostInfo {
-              CommandPaletteRemoteHostBadge(hostInfo: hostInfo)
-            }
-          }
+          Text(titleText)
+            .appFont(.body)
+            .fontWeight(emphasis ? .medium : .regular)
 
           if let subtitle = row.subtitle {
-            HStack(spacing: 3) {
-              Text(subtitle)
-                .appFont(.caption)
-                .foregroundStyle(subtitleForegroundStyle)
-              if let hostInfo = row.worktreeStyle?.hostInfo {
-                CommandPaletteRemoteHostBadge(hostInfo: hostInfo)
-              }
-            }
+            Text(subtitle)
+              .appFont(.caption)
+              .foregroundStyle(subtitleForegroundStyle)
           }
         }
 
@@ -484,8 +454,6 @@ private struct CommandPaletteRowView: View {
   private var helpText: String {
     let base: String
     switch row.kind {
-    case .worktreeSelect:
-      base = "Switch to \(row.title)"
     case .openRepository:
       base = "Open Repository or Folder"
     case .addRemoteRepository:
@@ -555,79 +523,6 @@ private struct CommandPaletteRowView: View {
 
   private var explicitShortcutLabel: String? {
     row.appShortcutLabel
-  }
-}
-
-/// Leading glyph for a worktree-switcher row, sized to the action-palette icon
-/// slot and colored to mirror the sidebar (`IconContent`).
-private struct CommandPaletteWorktreeIcon: View {
-  let icon: CommandPaletteItem.WorktreeRowIcon
-
-  var body: some View {
-    Group {
-      switch icon {
-      case .pullRequest(let prIcon, _):
-        Image(prIcon.assetName)
-          .renderingMode(.template)
-          .resizable()
-          .aspectRatio(contentMode: .fit)
-          .frame(width: 14, height: 14)
-          .foregroundStyle(prIcon.color)
-          .opacity(0.6)
-          .accessibilityHidden(true)
-      case .folder:
-        Image(systemName: "folder")
-          .font(.subheadline.weight(.medium))
-          .foregroundStyle(.secondary)
-          .opacity(0.6)
-          .accessibilityHidden(true)
-      case .missing:
-        Image(systemName: "exclamationmark.triangle.fill")
-          .font(.subheadline.weight(.medium))
-          .foregroundStyle(.orange)
-          .opacity(0.6)
-          .accessibilityHidden(true)
-      }
-    }
-    .frame(width: 16, height: 16, alignment: .center)
-    .overlay(alignment: .bottomTrailing) {
-      if case .pullRequest(_, let checkBadge?) = icon {
-        CommandPaletteCheckBadge(state: checkBadge)
-      }
-    }
-  }
-}
-
-/// CI check badge overlaid on a worktree-switcher pull-request icon, mirroring
-/// the sidebar's palette-rendered badge (glyph in the window color, disc in the
-/// status color).
-private struct CommandPaletteCheckBadge: View {
-  let state: SidebarCheckBadgeState
-
-  var body: some View {
-    Image(systemName: state.symbolName)
-      .resizable()
-      .aspectRatio(contentMode: .fit)
-      .symbolVariant(.circle.fill)
-      .symbolRenderingMode(.palette)
-      .fontWeight(.black)
-      .frame(width: 10, height: 10)
-      .foregroundStyle(.windowBackground, state.color)
-      .background(in: Circle())
-      .accessibilityLabel(state.statusDescription)
-      .offset(x: 2, y: 2)
-  }
-}
-
-private struct CommandPaletteRemoteHostBadge: View {
-  let hostInfo: String
-
-  var body: some View {
-    Image(systemName: "wifi")
-      .imageScale(.small)
-      .foregroundStyle(.secondary)
-      .help(hostInfo)
-      .accessibilityLabel("Remote host \(hostInfo)")
   }
 }
 
