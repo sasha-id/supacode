@@ -2,6 +2,7 @@
 """Measures the Release build in scripts/bench/build.sh against Ghostty.
 
   bench.py isolation     launch once, prove nothing outside the scratch folder changed
+  bench.py profile       stack samples of warm tab and worktree switches
   bench.py permissions   show what the helper app has been granted
   bench.py run           the full benchmark; writes .build/bench/results/<time>.json and .md
 
@@ -9,7 +10,7 @@ The app under test starts from an empty environment inside a sandbox, with its o
 bundle id, home, config, zmx and socket folders. Nothing here uses the bundled
 `supacode` CLI: without a socket it falls back to whichever Supacode is running.
 """
-import argparse, collections, ctypes, datetime, hashlib, json, os, pathlib, pwd, shutil, signal, socket, statistics, subprocess, tempfile, time
+import argparse, collections, concurrent.futures, ctypes, datetime, hashlib, json, os, pathlib, pwd, shutil, signal, socket, statistics, subprocess, tempfile, time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 OUT = ROOT / ".build/bench"
@@ -186,6 +187,7 @@ class Install:
             stdout=self.signposts, stderr=subprocess.DEVNULL)
         time.sleep(1)
         started = uptime()
+        self.wall_offset = time.time() - started
         with open(self.dir / "app.log", "ab") as log:
             wrapper = ["/usr/bin/sandbox-exec", "-f", str(self.dir / "sandbox.sb")] if self.sandboxed else []
             self.process = subprocess.Popen(
@@ -195,6 +197,25 @@ class Install:
                 env=self.environment, cwd=self.dir / "home", stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         self.pid = self.process.pid  # sandbox-exec execs in place
         return started
+
+    def timed_launch(self, pane):
+        """Launches with the helper already waiting."""
+        file, result = self.dir / "launch", self.dir / "result.json"
+        ready = self.dir / "launch.ready"
+        for path in (file, result, ready):
+            path.unlink(missing_ok=True)
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            helper = pool.submit(run_helper, [
+                "--scenario", "launch", "--launchfile", str(file), "--state", f"{self.dir}/state",
+                "--kind", self.kind, "--out", str(result), "--pane", str(pane)], result)
+            deadline = time.time() + 20
+            while not ready.exists() and not helper.done() and time.time() < deadline:
+                time.sleep(0.02)
+            started = self.launch()
+            partial = self.dir / "launch.partial"
+            partial.write_text(f"{self.pid} {started}")
+            partial.rename(file)
+            return helper.result()
 
     def float_window(self):
         """A tiling window manager would undo the common window size, so take the bench
@@ -212,8 +233,7 @@ class Install:
             time.sleep(0.3)
 
     def helper(self, scenario, **options):
-        if scenario != "launch":
-            self.float_window()
+        self.float_window()
         result = self.dir / "result.json"
         result.unlink(missing_ok=True)
         arguments = ["--scenario", scenario, "--pid", str(self.pid), "--state", f"{self.dir}/state",
@@ -251,6 +271,19 @@ class Install:
         self.stream.wait()
         self.signposts.close()
         self.pid = None
+
+    def busy_turns(self):
+        """Start and end of each long main-thread turn, on the helper's clock."""
+        turns = []
+        for line in (self.dir / "signposts.ndjson").read_text(errors="replace").splitlines():
+            try:
+                entry = json.loads(line)
+                if entry.get("signpostName") == "Main thread busy":
+                    end = datetime.datetime.strptime(entry["timestamp"], "%Y-%m-%d %H:%M:%S.%f%z").timestamp() - self.wall_offset
+                    turns.append((end - float(entry["eventMessage"]) / 1000, end))
+            except (ValueError, KeyError):
+                continue
+        return turns
 
     def signpost_values(self):
         values = collections.defaultdict(list)
@@ -346,11 +379,18 @@ class Results:
     def __init__(self):
         self.samples = collections.defaultdict(lambda: collections.defaultdict(list))
         self.commands = []
+        self.main_thread = collections.defaultdict(list)
         self.misses, self.busy, self.idle, self.loads, self.displays, self.errors = {}, {}, [], [], set(), []
 
     def scenario(self, install, scenario, **options):
         machine = load()
-        result = install.helper(scenario, **options)
+        result = install.timed_launch(**options) if scenario == "launch" else install.helper(scenario, **options)
+        if install.kind == "supacode" and result.get("timeline"):
+            time.sleep(2)  # `log stream` lags
+            turns = install.busy_turns()
+            for name, start, shown in result["timeline"]:
+                self.main_thread[name].append(
+                    sum(max(0, min(end, shown) - max(begin, start)) for begin, end in turns) * 1000)
         self.loads.append({"app": install.kind, "scenario": scenario, "before": machine, "after": load()})
         for name, values in result.get("samples", {}).items():
             self.samples[name][install.kind] += values
@@ -405,8 +445,10 @@ class Results:
             "power": output("pmset", "-g", "batt").splitlines()[0],
             "Ghostty": output("defaults", "read", "/Applications/Ghostty.app/Contents/Info", "CFBundleShortVersionString").strip(),
             "options": vars(options), "displays": sorted(self.displays), "milliseconds": table,
+            "main thread busy between key and frame": {n: summary(v) for n, v in self.main_thread.items()},
             "main thread turns over 8.3 ms": busy, "idle": self.idle, "Command key": self.commands, "missed": self.misses,
             "errors": self.errors, "load": self.loads, "raw": self.samples,
+            "raw main thread": self.main_thread,
         }
         path = folder / f"{datetime.datetime.now():%Y-%m-%d_%H-%M-%S}.json"
         path.write_text(json.dumps(document, indent=1))
@@ -416,6 +458,11 @@ class Results:
         for name, kinds in table.items():
             for kind, s in kinds.items():
                 lines.append(f"| {name} | {kind} | {s['n']} | {s['p50']} | {s['p95']} | {s['max']} |")
+        lines += ["", "| Of that, main thread busy in turns over 8.3 ms (Supacode) | p50 | p95 | max |",
+                  "| --- | --- | --- | --- |"]
+        for name, values in self.main_thread.items():
+            s = summary(values)
+            lines.append(f"| {name} | {s['p50']} | {s['p95']} | {s['max']} |")
         lines += ["", "| Main thread busy (Supacode) | turns over 8.3 ms | p95 | max | over 50 ms | over 250 ms |",
                   "| --- | --- | --- | --- | --- | --- |"]
         for name, s in busy.items():
@@ -468,7 +515,7 @@ def run(options):
                 for _ in range(3 if options.quick else 15):
                     install.quit()
                     pane = 0 if kind == "supacode" else install.panes()
-                    results.scenario(install, "launch", start=install.launch(), pane=pane)
+                    results.scenario(install, "launch", pane=pane)
             if kind == "supacode":
                 print(kind, "worktrees")
                 with Install(kind, worktrees=8) as install:
@@ -508,9 +555,27 @@ def run(options):
         results.write(options)
 
 
+def profile(options):
+    """Samples Supacode's stacks while it only switches; apart from `run`, as sampling slows it down."""
+    folder = OUT / "results"
+    folder.mkdir(parents=True, exist_ok=True)
+    Install.sandboxed = not options.no_sandbox
+    for scenario, worktrees in (("tabs", 1), ("worktrees", 8)):
+        with Install("supacode", worktrees=worktrees) as install:
+            install.launch()
+            time.sleep(5)
+            with concurrent.futures.ThreadPoolExecutor() as pool:
+                helper = pool.submit(install.helper, scenario, count=200, display=options.display)
+                time.sleep(25)  # opening the tabs or worktrees comes first
+                path = folder / f"profile-{scenario}.txt"
+                subprocess.run(["sample", str(install.pid), "12", "1", "-mayDie", "-file", str(path)], capture_output=True)
+                result = helper.result()
+            print(path, result.get("error", ""), {n: summary(v) for n, v in result.get("samples", {}).items()})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["run", "isolation", "permissions"])
+    parser.add_argument("command", choices=["run", "profile", "isolation", "permissions"])
     parser.add_argument("--display", choices=["builtin", "external"], default="external")
     parser.add_argument("--apps", default="supacode,ghostty")
     parser.add_argument("--quick", action="store_true", help="few samples, to check that everything works")
@@ -521,6 +586,8 @@ def main():
         print(permissions())
     elif options.command == "isolation":
         raise SystemExit(isolation())
+    elif options.command == "profile":
+        profile(options)
     else:
         run(options)
 

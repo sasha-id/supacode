@@ -1,6 +1,6 @@
 // The only bench process that needs macOS permissions: it posts keys to one pid and
-// reads that pid's window through ScreenCaptureKit. It never captures the display
-// and never posts to the system event stream, so no other app sees or receives anything.
+// reads that app's windows through ScreenCaptureKit. It never captures another app's
+// window and never posts to the system event stream, so no other app sees or receives anything.
 import AppKit
 import ScreenCaptureKit
 
@@ -73,7 +73,11 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
         .filter({ $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.frame.height > 200 })
         .max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height })
     else { throw Failure("no window for pid \(pid)") }
+    // All windows of the app, not just this one: Ghostty makes a window per tab.
+    guard let app = window.owningApplication, let display = content.displays.first(where: { $0.frame.intersects(window.frame) })
+    else { throw Failure("no display for pid \(pid)") }
     let configuration = SCStreamConfiguration()
+    configuration.sourceRect = window.frame.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
     configuration.width = Int(window.frame.width / 2)
     configuration.height = Int(window.frame.height / 2)
     configuration.pixelFormat = kCVPixelFormatType_32BGRA
@@ -81,9 +85,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     configuration.minimumFrameInterval = CMTime(value: 1, timescale: 120)
     configuration.queueDepth = 8
     configuration.showsCursor = false
-    configuration.ignoreShadowsSingleWindow = true
     let stream = SCStream(
-      filter: SCContentFilter(desktopIndependentWindow: window), configuration: configuration, delegate: self)
+      filter: SCContentFilter(display: display, including: [app], exceptingWindows: []), configuration: configuration,
+      delegate: self)
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: DispatchQueue(label: "capture"))
     try await stream.startCapture()
     self.stream = stream
@@ -132,6 +136,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     }
   }
 
+  func isFirst(_ frame: Frame) -> Bool { condition.withLock { frames.first?.time == frame.time } }
+
   var latest: Frame? { condition.withLock { frames.last } }
 
   /// The first frame displayed at or after `start` that satisfies `match`.
@@ -165,6 +171,8 @@ final class Bench {
   let capture = Capture()
   var samples: [String: [Double]] = [:]
   var misses: [String: Int] = [:]
+  /// Name, key time and frame time of each sample, to line up with the app's signposts.
+  var timeline: [[Any]] = []
 
   init(pid: pid_t, state: URL) {
     self.pid = pid
@@ -206,6 +214,7 @@ final class Bench {
   func record(_ name: String, from start: Double, timeout: Double = 3, _ match: (Frame) -> Bool) throws {
     if let frame = try capture.first(after: start, timeout: timeout, where: match) {
       samples[name, default: []].append((frame.time - start) * 1000)
+      timeline.append([name, start, frame.time])
     } else {
       misses[name, default: 0] += 1
     }
@@ -466,6 +475,31 @@ final class Bench {
     try press(Key(code: Key.digits[3], flags: .maskCommand))
   }
 
+  /// Started before the app, so that nothing but the capture's own start-up can delay
+  /// the first frame. `file` receives the pid and the launch time.
+  static func awaitLaunch(_ file: String) async throws -> (pid: pid_t, start: Double) {
+    try "ready".write(toFile: file + ".ready", atomically: true, encoding: .utf8)
+    for _ in 0..<2000 {
+      let parts = (try? String(contentsOfFile: file, encoding: .utf8))?.split(separator: " ") ?? []
+      if parts.count == 2, let pid = pid_t(parts[0]), let start = Double(parts[1]),
+        NSRunningApplication(processIdentifier: pid)?.bundleIdentifier?.hasSuffix(".bench") == true
+      {
+        return (pid, start)
+      }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    throw Failure("the app never launched")
+  }
+
+  func startCaptureAtLaunch() async throws {
+    let deadline = now() + 15
+    while true {
+      do { return try await capture.start(pid: pid) } catch where now() < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+      }
+    }
+  }
+
   func launched(at start: Double, pane number: Int) throws {
     let pane = try waitForPane(number)
     // Capture starts after the window exists, so a frame can already be on screen.
@@ -473,6 +507,7 @@ final class Bench {
       misses["launch to usable terminal", default: 0] += 1
       return
     }
+    if capture.isFirst(frame) { misses["launch: already usable in the first captured frame, so at most", default: 0] += 1 }
     samples["launch to usable terminal"] = [(frame.time - start) * 1000]
   }
 }
@@ -548,7 +583,9 @@ struct Helper {
       result["permissions"] = granted
       if value("scenario") != "permissions" {
         guard granted.values.allSatisfy({ $0 }) else { throw Failure("missing permissions: \(granted)") }
-        guard let pid = value("pid").flatMap(pid_t.init), let state = value("state"), let scenario = value("scenario"),
+        var launch: (pid: pid_t, start: Double)?
+        if let file = value("launchfile") { launch = try await Bench.awaitLaunch(file) }
+        guard let pid = launch?.pid ?? value("pid").flatMap(pid_t.init), let state = value("state"), let scenario = value("scenario"),
           let app = NSRunningApplication(processIdentifier: pid),
           app.bundleIdentifier?.hasSuffix(".bench") == true
         else { throw Failure("--pid must be a running bench app") }
@@ -571,7 +608,7 @@ struct Helper {
         }
         if ["typing", "busy", "tabs", "focus", "splits", "newtabs"].contains(scenario) { try bench.fitGrid() }
         // Capture fixes its size at the start, so the window must be final by now.
-        try await bench.capture.start(pid: pid)
+        if launch == nil { try await bench.capture.start(pid: pid) } else { try await bench.startCaptureAtLaunch() }
         result["display"] = screen(for: pid)
         do {
           switch scenario {
@@ -587,13 +624,14 @@ struct Helper {
           case "command": try bench.commandPresses(count: count)
           case "coldtabs": try bench.coldTabs()
           case "launch":
-            try bench.launched(at: value("start").flatMap(Double.init) ?? 0, pane: value("pane").flatMap(Int.init) ?? 0)
+            try bench.launched(at: launch?.start ?? 0, pane: value("pane").flatMap(Int.init) ?? 0)
           default: throw Failure("unknown scenario \(scenario)")
           }
         } catch { result["error"] = "\(error)" }
         await bench.capture.stop()
         result["samples"] = bench.samples
         result["misses"] = bench.misses
+        result["timeline"] = bench.timeline
       }
     } catch { result["error"] = "\(error)" }
     if result["error"] != nil, let pid = value("pid").flatMap(pid_t.init) {

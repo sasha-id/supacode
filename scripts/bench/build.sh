@@ -50,6 +50,8 @@ cp -Rc /Applications/Ghostty.app "${ghostty}"
 plist="${ghostty}/Contents/Info.plist"
 plutil -remove CFBundleDocumentTypes "${plist}"
 plutil -replace CFBundleIdentifier -string com.mitchellh.ghostty.bench "${plist}"
+plutil -replace CFBundleName -string GhosttyBench "${plist}"
+plutil -replace CFBundleDisplayName -string GhosttyBench "${plist}"
 codesign --force --deep --sign - --options runtime \
   --entitlements supacode/supacodeDebug.entitlements "${ghostty}"
 
