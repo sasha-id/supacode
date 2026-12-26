@@ -3123,8 +3123,6 @@ struct RepositoriesFeatureTests {
     )
     let store = TestStore(initialState: makeState(repositories: [folderRepo])) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -3180,8 +3178,6 @@ struct RepositoriesFeatureTests {
     }
     let store = TestStore(initialState: initial) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -3208,8 +3204,6 @@ struct RepositoriesFeatureTests {
     }
     let store = TestStore(initialState: initial) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -3233,8 +3227,6 @@ struct RepositoriesFeatureTests {
     }
     let store = TestStore(initialState: initial) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -3270,8 +3262,6 @@ struct RepositoriesFeatureTests {
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -3399,8 +3389,6 @@ struct RepositoriesFeatureTests {
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -3716,8 +3704,6 @@ struct RepositoriesFeatureTests {
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -3752,7 +3738,6 @@ struct RepositoriesFeatureTests {
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
       $0.gitClient.isBareRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [createdWorktree, mainWorktree] }
     }
@@ -3769,9 +3754,9 @@ struct RepositoriesFeatureTests {
     #expect(store.state.sidebarItems[id: createdWorktree.id]?.isPinned == false)
   }
 
-  @Test func pendingPinNoOpSkipsDuplicateAnalytics() async {
-    // Re-pinning an already-pinned pending row is a pure no-op: one capture,
-    // no extra sidebar churn.
+  @Test func repeatedPendingPinIsANoOp() async {
+    // Re-pinning an already-pinned pending row is a pure no-op: the second
+    // send changes no state.
     let repoRoot = "/tmp/repo"
     let repository = makeRepository(
       id: repoRoot,
@@ -3787,19 +3772,14 @@ struct RepositoriesFeatureTests {
       )
     ]
     state.reconcileSidebarForTesting()
-    let captures = LockIsolated<[String]>([])
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { event, _ in
-        captures.withValue { $0.append(event) }
-      }
     }
     store.exhaustivity = .off
 
     await store.send(.pinWorktree(pendingID))
+    store.exhaustivity = .on
     await store.send(.pinWorktree(pendingID))
-    #expect(captures.value == ["worktree_pinned"])
     #expect(store.state.pendingWorktrees.first?.pinned == true)
   }
 
@@ -3827,7 +3807,6 @@ struct RepositoriesFeatureTests {
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
       $0.gitClient.isBareRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [mainWorktree] }
       $0.gitClient.removeWorktree = { worktree, deleteBranch in
@@ -3881,7 +3860,6 @@ struct RepositoriesFeatureTests {
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
       $0.gitClient.removeWorktree = { worktree, _ in
         removedWorktreeID.setValue(worktree.id)
         return URL(fileURLWithPath: "/tmp/removed")
@@ -3935,7 +3913,6 @@ struct RepositoriesFeatureTests {
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
       $0.gitClient.worktrees = { _ in [] }
       $0.gitClient.removeWorktree = { worktree, _ in
         removedWorktreeID.setValue(worktree.id)
@@ -3990,8 +3967,6 @@ struct RepositoriesFeatureTests {
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -4141,8 +4116,6 @@ struct RepositoriesFeatureTests {
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -10315,7 +10288,6 @@ struct RepositoriesFeatureTests {
       $0.gitClient.isGitRepository = { _ in true }
       $0.gitClient.worktrees = { _ in throw licenseError }
       $0.gitClient.checkGitEnvironment = { .xcodeLicenseNotAccepted }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -10345,7 +10317,6 @@ struct RepositoriesFeatureTests {
       $0.gitClient.repoRoot = { _ in throw licenseError }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.checkGitEnvironment = { .xcodeLicenseNotAccepted }
-      $0.analyticsClient.capture = { _, _ in }
     }
 
     let folderWorktree = Worktree(
@@ -10400,7 +10371,6 @@ struct RepositoriesFeatureTests {
       $0.gitClient.worktrees = { _ in throw licenseError }
       // A real block fails `git --version` too, so the authoritative probe confirms it.
       $0.gitClient.checkGitEnvironment = { .xcodeLicenseNotAccepted }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -10429,7 +10399,6 @@ struct RepositoriesFeatureTests {
         if url.path(percentEncoded: false) == goodRoot { return [goodWorktree] }
         throw phraseError
       }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -10463,7 +10432,6 @@ struct RepositoriesFeatureTests {
       $0.gitClient.isGitRepository = { _ in true }
       $0.gitClient.worktrees = { _ in [worktree] }
       $0.gitClient.checkGitEnvironment = { nil }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -10500,7 +10468,6 @@ struct RepositoriesFeatureTests {
       $0.gitClient.isGitRepository = { $0.path(percentEncoded: false) == gitRoot }
       $0.gitClient.worktrees = { _ in throw licenseError }
       $0.gitClient.checkGitEnvironment = { .xcodeLicenseNotAccepted }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -10534,7 +10501,6 @@ struct RepositoriesFeatureTests {
       $0.gitClient.isGitRepository = { _ in true }
       $0.gitClient.worktrees = { _ in throw licenseError }
       $0.gitClient.checkGitEnvironment = { .xcodeLicenseNotAccepted }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -10569,7 +10535,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.saveRoots = { savedRoots.setValue($0) }
       $0.repositoryPersistence.pruneRepositoryConfigs = { _ in }
       $0.gitClient.checkGitEnvironment = { .xcodeLicenseNotAccepted }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -10598,7 +10563,6 @@ struct RepositoriesFeatureTests {
       $0.gitClient.worktrees = { _ in throw phraseError }
       // `git --version` succeeds: git is not actually blocked.
       $0.gitClient.checkGitEnvironment = { nil }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -10624,7 +10588,6 @@ struct RepositoriesFeatureTests {
       $0.gitClient.worktrees = { _ in throw opaqueError }
       // The locale-independent probe is what confirms the block.
       $0.gitClient.checkGitEnvironment = { .xcodeLicenseNotAccepted }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -10738,7 +10701,6 @@ struct RepositoriesFeatureTests {
         Issue.record("worktrees() must not be called for folder repositories")
         return []
       }
-      $0.analyticsClient.capture = { _, _ in }
     }
 
     let folderWorktree = Worktree(
@@ -10835,8 +10797,6 @@ struct RepositoriesFeatureTests {
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
 
     let targets = [
@@ -10885,8 +10845,6 @@ struct RepositoriesFeatureTests {
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
 
     let target = RepositoriesFeature.DeleteWorktreeTarget(worktreeID: remoteRowID, repositoryID: remoteFolder.id)
@@ -10948,7 +10906,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.saveRoots = { _ in }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
       $0.uuid = .incrementing
     }
 
@@ -11034,7 +10991,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.saveRoots = { _ in }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
       $0.uuid = .incrementing
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -11106,7 +11062,6 @@ struct RepositoriesFeatureTests {
         Issue.record("removeWorktree must not be called for a folder repository")
         return folderURL
       }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
@@ -11438,7 +11393,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.saveRoots = { _ in }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
       $0.uuid = .incrementing
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -11491,7 +11445,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.saveRoots = { _ in }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
       $0.uuid = .incrementing
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -11567,7 +11520,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.pruneRepositoryConfigs = { _ in }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
       $0.uuid = .incrementing
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -11656,7 +11608,6 @@ struct RepositoriesFeatureTests {
       $0.gitClient.removeWorktree = { _, _ in
         URL(fileURLWithPath: "\(gitRoot)/wt-1")
       }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
@@ -11722,7 +11673,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.pruneRepositoryConfigs = { _ in }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
@@ -11786,7 +11736,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.saveRoots = { _ in }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
       $0.uuid = .incrementing
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -11862,7 +11811,6 @@ struct RepositoriesFeatureTests {
       }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
       $0.uuid = .incrementing
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -11938,7 +11886,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.saveRoots = { _ in }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
       $0.uuid = .incrementing
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -12070,7 +12017,6 @@ struct RepositoriesFeatureTests {
         removeCalled.setValue(true)
         return await MainActor.run { worktree.workingDirectory }
       }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
@@ -12086,7 +12032,7 @@ struct RepositoriesFeatureTests {
   @Test func deleteSidebarItemConfirmedIsIdempotentForFolderWithEmptyScript() async {
     // Regression for the double-tap bug: the empty-script folder
     // branch of `.deleteSidebarItemConfirmed` used to re-fire the
-    // repo-removal terminal (and duplicate analytics) on every repeat
+    // repo-removal terminal on every repeat
     // of the confirm action because it had no re-entrancy guard.
     // The first invocation sets `removingRepositoryIDs` and drains
     // through the batch aggregator; the second must now be a no-op.
@@ -12181,7 +12127,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.saveRoots = { _ in }
       $0.gitClient.isGitRepository = { _ in true }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
       $0.uuid = .incrementing
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -12247,7 +12192,6 @@ struct RepositoriesFeatureTests {
         $0.repositoryPersistence.saveRoots = { _ in }
         $0.gitClient.isGitRepository = { _ in false }
         $0.gitClient.worktrees = { _ in [] }
-        $0.analyticsClient.capture = { _, _ in }
       }
       store.exhaustivity = .off(showSkippedAssertions: false)
 
@@ -12300,7 +12244,6 @@ struct RepositoriesFeatureTests {
         $0.repositoryPersistence.pruneRepositoryConfigs = { _ in }
         $0.gitClient.isGitRepository = { _ in false }
         $0.gitClient.worktrees = { _ in [] }
-        $0.analyticsClient.capture = { _, _ in }
       }
       store.exhaustivity = .off(showSkippedAssertions: false)
 

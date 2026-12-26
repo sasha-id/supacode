@@ -83,7 +83,6 @@ struct AppFeatureCommandPaletteTests {
     } withDependencies: {
       $0.continuousClock = ImmediateClock()
       $0.date = DateGenerator { Date(timeIntervalSince1970: 1_000) }
-      $0.analyticsClient.capture = { _, _ in }
       // Deactivation snapshots the terminal layouts on the way out.
       $0[TerminalClient.self].saveLayoutsWithAgents = { _ in }
       $0.worktreeInfoWatcher.send = { command in
@@ -108,7 +107,6 @@ struct AppFeatureCommandPaletteTests {
     } withDependencies: {
       $0.continuousClock = ImmediateClock()
       $0.date = DateGenerator { Date(timeIntervalSince1970: 1_000) }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -131,7 +129,6 @@ struct AppFeatureCommandPaletteTests {
     } withDependencies: {
       $0.continuousClock = ImmediateClock()
       $0.date = DateGenerator { Date(timeIntervalSince1970: 1_000) }
-      $0.analyticsClient.capture = { _, _ in }
       $0[TerminalClient.self].saveLayoutsWithAgents = { _ in saved.setValue(true) }
     }
     store.exhaustivity = .off
@@ -151,7 +148,6 @@ struct AppFeatureCommandPaletteTests {
     } withDependencies: {
       $0.continuousClock = ImmediateClock()
       $0.date = DateGenerator { Date(timeIntervalSince1970: 1_000) }
-      $0.analyticsClient.capture = { _, _ in }
       // Deactivation snapshots the terminal layouts on the way out.
       $0[TerminalClient.self].saveLayoutsWithAgents = { _ in }
     }

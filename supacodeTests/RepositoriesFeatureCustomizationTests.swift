@@ -120,7 +120,6 @@ struct RepositoriesFeatureCustomizationTests {
     } withDependencies: {
       $0.repositoryPersistence.saveRoots = { _ in }
       $0.repositoryPersistence.pruneRepositoryConfigs = { _ in }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 

@@ -53,38 +53,6 @@ struct LoadedRepositoryScripts: Equatable, Sendable {
 
 @Reducer
 struct AppFeature {
-  private static let appLifecycleDebounceInterval: TimeInterval = 15 * 60
-
-  enum AppLifecycleEvent: String, Sendable {
-    case activatedDebounced = "app_activated_debounced"
-    case deactivatedDebounced = "app_deactivated_debounced"
-  }
-
-  struct AppLifecycleEventDebouncer: Equatable, Sendable {
-    var lastActivatedAt: Date?
-    var lastDeactivatedAt: Date?
-
-    mutating func shouldCapture(event: AppLifecycleEvent, now: Date) -> Bool {
-      switch event {
-      case .activatedDebounced:
-        return Self.shouldCapture(lastCapturedAt: &lastActivatedAt, now: now)
-      case .deactivatedDebounced:
-        return Self.shouldCapture(lastCapturedAt: &lastDeactivatedAt, now: now)
-      }
-    }
-
-    private static func canCapture(lastCapturedAt: Date?, now: Date) -> Bool {
-      guard let lastCapturedAt else { return true }
-      return now.timeIntervalSince(lastCapturedAt) >= AppFeature.appLifecycleDebounceInterval
-    }
-
-    private static func shouldCapture(lastCapturedAt: inout Date?, now: Date) -> Bool {
-      guard canCapture(lastCapturedAt: lastCapturedAt, now: now) else { return false }
-      lastCapturedAt = now
-      return true
-    }
-  }
-
   @ObservableState
   struct State: Equatable {
     /// Foreground state, mirrored from the app delegate's activation callbacks.
@@ -190,7 +158,6 @@ struct AppFeature {
     /// Monotonic generation stamped on each socket-backed confirmation so a stale
     /// timeout action can't fire against a dialog that recycled the same fd.
     var confirmationGeneration: Int = 0
-    var appLifecycleEventDebouncer = AppLifecycleEventDebouncer()
 
     init(
       repositories: RepositoriesFeature.State = .init(),
@@ -367,7 +334,6 @@ struct AppFeature {
     case confirmTerminateAllTerminalSessions
   }
 
-  @Dependency(AnalyticsClient.self) private var analyticsClient
   @Dependency(AppLifecycleClient.self) private var appLifecycleClient
   @Dependency(ContentRuntime.self) private var contentRuntime
   @Dependency(DeeplinkClient.self) private var deeplinkClient
@@ -378,14 +344,12 @@ struct AppFeature {
   @Dependency(SystemNotificationClient.self) private var systemNotificationClient
   @Dependency(TerminalClient.self) private var terminalClient
   @Dependency(WorktreeInfoWatcherClient.self) private var worktreeInfoWatcher
-  @Dependency(\.date.now) private var now
   @Dependency(\.continuousClock) private var clock
 
   var body: some Reducer<State, Action> {
     let core = Reduce<State, Action> { state, action in
       switch action {
       case .applicationDidBecomeActive:
-        captureAppLifecycleEvent(.activatedDebounced, state: &state)
         state.isApplicationActive = true
         return .merge(
           refreshInstalledOpenActionsEffect(current: state.installedOpenActions),
@@ -408,7 +372,6 @@ struct AppFeature {
         )
 
       case .applicationDidResignActive:
-        captureAppLifecycleEvent(.deactivatedDebounced, state: &state)
         state.isApplicationActive = false
         // Snapshot on the way out so a force-quit / crash doesn't drop
         // running-agent state before `applicationWillTerminate` fires.
@@ -1034,7 +997,6 @@ struct AppFeature {
 
       case .alert(.presented(.confirmTerminateAllTerminalSessions)):
         state.alert = nil
-        analyticsClient.capture("terminal_sessions_terminated_via_menu", nil)
         return .run { _ in
           await terminalClient.terminateAllSessions()
         }
@@ -1045,7 +1007,6 @@ struct AppFeature {
         else {
           return .none
         }
-        analyticsClient.capture("terminal_tab_created", nil)
         let shouldRunSetupScript =
           state.repositories.sidebarItems[id: worktree.id]?.lifecycle == .pending
         return .run { _ in
@@ -1142,7 +1103,6 @@ struct AppFeature {
           )
           return .none
         }
-        analyticsClient.capture("notifications_jump_to_latest_unread", nil)
         // `.merge` is safe here: `focusSurface` carries the `Worktree`
         // explicitly, so it does not depend on `selectWorktree` landing
         // first. `.concatenate` would serialize unnecessarily.
@@ -1170,17 +1130,14 @@ struct AppFeature {
           jumpLogger.warning(
             "menuBarWorktreeSelected: worktree \(worktreeID) vanished between menu render and click."
           )
-          analyticsClient.capture("menu_bar_worktree_selected_stale", nil)
           return .run { @MainActor _ in _ = appLifecycleClient.surfaceMainWindow() }
         }
-        analyticsClient.capture("menu_bar_worktree_selected", nil)
         return .merge(
           .send(.repositories(.selectWorktree(worktreeID, focusTerminal: true))),
           .run { @MainActor _ in _ = appLifecycleClient.surfaceMainWindow() }
         )
 
       case .markAllNotificationsRead:
-        analyticsClient.capture("notifications_mark_all_read", nil)
         return .run { _ in await terminalClient.markAllNotificationsRead() }
 
       case .runScript:
@@ -1230,7 +1187,6 @@ struct AppFeature {
           guard let section = state.selectedRepositoryScriptsSection else { return .none }
           return .send(.settings(.setSelection(section)))
         }
-        analyticsClient.capture("script_run", ["kind": definition.kind.rawValue])
         // The row's `runningScripts` reconciles from the terminal's projection
         // once the script tab is tracked; no optimistic mirror write (#573).
         return .run { _ in
@@ -1259,7 +1215,6 @@ struct AppFeature {
         guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
           return .none
         }
-        analyticsClient.capture("terminal_tab_closed", nil)
         return .run { _ in
           await terminalClient.send(.closeFocusedTab(worktree))
         }
@@ -2327,17 +2282,12 @@ struct AppFeature {
         // surface why nothing opened instead of failing silently.
         return .send(.openWorktreeFailed(.remoteOpenUnsupported(action, host: host, remotePath: remotePath)))
       }
-      analyticsClient.capture(
-        "worktree_opened",
-        ["action": action.settingsID, "source": source.rawValue, "remote": "true"]
-      )
       return .run { send in
         await workspaceClient.open(action, worktree) { error in
           send(.openWorktreeFailed(error))
         }
       }
     }
-    analyticsClient.capture("worktree_opened", ["action": action.settingsID, "source": source.rawValue])
     guard action == .editor else {
       return .run { send in
         await workspaceClient.open(action, worktree) { error in
@@ -3102,7 +3052,6 @@ struct AppFeature {
         background: background
       )
     }
-    analyticsClient.capture("script_run", ["kind": definition.kind.rawValue])
     let terminalClient = terminalClient
     // The row's `runningScripts` reconciles from the terminal's projection
     // once the script tab is tracked; no optimistic mirror write (#573).
@@ -3558,7 +3507,6 @@ struct AppFeature {
   /// `terminateAllSessions` before calling `appLifecycleClient.terminate()`
   /// so the zmx daemon teardown completes inside the process lifetime.
   private func quitEffect(state: inout State, terminateSessions: Bool) -> Effect<Action> {
-    analyticsClient.capture("app_quit", ["terminate_sessions": terminateSessions])
     let pendingFDEffect = drainPendingResponseFD(state: &state, error: "Supacode is quitting.")
     let pendingAcksEffect = drainAllCommandAcks(state: &state, error: "Supacode is quitting.")
     let terminateEffect: Effect<Action> = .run { @MainActor [terminalClient, appLifecycleClient] _ in
@@ -3568,11 +3516,6 @@ struct AppFeature {
       appLifecycleClient.terminate()
     }
     return .concatenate(pendingFDEffect, pendingAcksEffect, terminateEffect)
-  }
-
-  private func captureAppLifecycleEvent(_ event: AppLifecycleEvent, state: inout State) {
-    guard state.appLifecycleEventDebouncer.shouldCapture(event: event, now: now) else { return }
-    analyticsClient.capture(event.rawValue, nil)
   }
 
   /// Captures alerts raised by the current socket command and converts them into

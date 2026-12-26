@@ -19,8 +19,6 @@ struct SettingsFeatureTests {
       inAppNotificationsEnabled: false,
       systemNotificationsEnabled: true,
       moveNotifiedWorktreeToTop: false,
-      analyticsEnabled: false,
-      crashReportsEnabled: true,
       githubIntegrationEnabled: true,
       deleteBranchOnDeleteWorktree: false,
       mergedWorktreeAction: .archive,
@@ -46,8 +44,6 @@ struct SettingsFeatureTests {
       $0.inAppNotificationsEnabled = false
       $0.moveNotifiedWorktreeToTop = false
       $0.systemNotificationsEnabled = true
-      $0.analyticsEnabled = false
-      $0.crashReportsEnabled = true
       $0.githubIntegrationEnabled = true
       $0.deleteBranchOnDeleteWorktree = false
       $0.mergedWorktreeAction = .archive
@@ -68,8 +64,6 @@ struct SettingsFeatureTests {
       inAppNotificationsEnabled: false,
       systemNotificationsEnabled: false,
       moveNotifiedWorktreeToTop: true,
-      analyticsEnabled: true,
-      crashReportsEnabled: false,
       githubIntegrationEnabled: true,
       deleteBranchOnDeleteWorktree: true,
       mergedWorktreeAction: .ignore,
@@ -91,8 +85,6 @@ struct SettingsFeatureTests {
       inAppNotificationsEnabled: initialSettings.inAppNotificationsEnabled,
       systemNotificationsEnabled: initialSettings.systemNotificationsEnabled,
       moveNotifiedWorktreeToTop: initialSettings.moveNotifiedWorktreeToTop,
-      analyticsEnabled: initialSettings.analyticsEnabled,
-      crashReportsEnabled: initialSettings.crashReportsEnabled,
       githubIntegrationEnabled: initialSettings.githubIntegrationEnabled,
       deleteBranchOnDeleteWorktree: initialSettings.deleteBranchOnDeleteWorktree,
       mergedWorktreeAction: initialSettings.mergedWorktreeAction,
@@ -626,8 +618,6 @@ struct SettingsFeatureTests {
       inAppNotificationsEnabled: false,
       systemNotificationsEnabled: true,
       moveNotifiedWorktreeToTop: true,
-      analyticsEnabled: true,
-      crashReportsEnabled: false,
       githubIntegrationEnabled: true,
       deleteBranchOnDeleteWorktree: true,
       mergedWorktreeAction: .archive,
@@ -640,8 +630,6 @@ struct SettingsFeatureTests {
       $0.inAppNotificationsEnabled = false
       $0.moveNotifiedWorktreeToTop = true
       $0.systemNotificationsEnabled = true
-      $0.analyticsEnabled = true
-      $0.crashReportsEnabled = false
       $0.githubIntegrationEnabled = true
       $0.deleteBranchOnDeleteWorktree = true
       $0.mergedWorktreeAction = .archive

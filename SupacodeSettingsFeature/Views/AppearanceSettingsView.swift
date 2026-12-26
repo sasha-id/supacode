@@ -128,20 +128,6 @@ public struct AppearanceSettingsView: View {
           Text("Motion in the app chrome: tab shimmer, agent badges and progress indicators.")
         }
       }
-      Section {
-        Toggle(isOn: $store.analyticsEnabled) {
-          Text("Share analytics")
-          Text("Anonymous usage data helps improve Supacode.")
-        }
-        Toggle(isOn: $store.crashReportsEnabled) {
-          Text("Share crash reports")
-          Text("Anonymous crash reports help improve stability.")
-        }
-      } header: {
-        Text("Analytics")
-      } footer: {
-        Text("Changes to Analytics require Supacode to restart before they take effect.")
-      }
     }
     .formStyle(.grouped)
     .contentMargins(.trailing, 6, for: .scrollIndicators)

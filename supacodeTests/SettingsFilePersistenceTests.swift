@@ -839,8 +839,6 @@ struct SettingsFilePersistenceTests {
     #expect(settings.global.systemNotificationsEnabled == false)
     // Missing key (pre-feature file) decodes to the default, now false.
     #expect(settings.global.moveNotifiedWorktreeToTop == false)
-    #expect(settings.global.analyticsEnabled == true)
-    #expect(settings.global.crashReportsEnabled == true)
     #expect(settings.global.githubIntegrationEnabled == true)
     #expect(settings.global.deleteBranchOnDeleteWorktree == true)
     #expect(settings.global.mergedWorktreeAction == .ignore)

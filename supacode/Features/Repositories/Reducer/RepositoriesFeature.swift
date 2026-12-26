@@ -3,7 +3,6 @@ import ComposableArchitecture
 import Foundation
 import IdentifiedCollections
 import OrderedCollections
-import PostHog
 import SupacodeSettingsShared
 import SwiftUI
 
@@ -676,7 +675,6 @@ struct RepositoriesFeature {
     case selectTerminalTab(Worktree.ID, tabId: TabID)
   }
 
-  @Dependency(AnalyticsClient.self) private var analyticsClient
   @Dependency(GitClientDependency.self) private var gitClient
   @Dependency(ForgeRegistry.self) private var forgeRegistry
   @Dependency(GithubIntegrationClient.self) private var githubIntegration
@@ -1519,7 +1517,6 @@ struct RepositoriesFeature {
         _,
         let nextSelection
       ):
-        analyticsClient.capture("worktree_deleted", nil)
         let previousSelection = state.selectedWorktreeID
         let previousSelectedWorktree = state.worktree(for: previousSelection)
         withAnimation(.easeOut(duration: 0.2)) {
@@ -1833,8 +1830,6 @@ struct RepositoriesFeature {
         guard !repositoryIDs.isEmpty else { return .none }
         let idSet = Set(repositoryIDs)
         for id in repositoryIDs {
-          let kind = (state.repositories[id: id]?.isGitRepository ?? true) ? "git" : "folder"
-          analyticsClient.capture("repository_removed", ["kind": kind])
           state.removingRepositoryIDs[id] = nil
         }
         state.resetRowLifecycleSyncBeforeReconcile(inRepositories: idSet)
@@ -3291,7 +3286,6 @@ struct RepositoriesFeature {
           }
           guard !pending.pinned else { return .none }
           state.pendingWorktrees[index].pinned = true
-          analyticsClient.capture("worktree_pinned", nil)
           Self.syncSidebar(&state)
           return .none
         }
@@ -3314,7 +3308,6 @@ struct RepositoriesFeature {
         // an archived row so a deeplink or programmatic dispatch can't
         // silently resurrect it; the user must unarchive first.
         if state.isWorktreeArchived(worktreeID) { return .none }
-        analyticsClient.capture("worktree_pinned", nil)
         state.$sidebar.withLock { sidebar in
           sidebar.pin(worktree: worktreeID, in: repositoryID)
         }
@@ -3332,7 +3325,6 @@ struct RepositoriesFeature {
           }
           guard pending.pinned else { return .none }
           state.pendingWorktrees[index].pinned = false
-          analyticsClient.capture("worktree_unpinned", nil)
           Self.syncSidebar(&state)
           return .none
         }
@@ -3346,7 +3338,6 @@ struct RepositoriesFeature {
         // row trip through the bucket machinery and lose its `archivedAt`
         // timestamp as a side effect.
         if state.isWorktreeArchived(worktreeID) { return .none }
-        analyticsClient.capture("worktree_unpinned", nil)
         state.$sidebar.withLock { sidebar in
           sidebar.unpin(worktree: worktreeID, in: repositoryID)
         }
@@ -3820,7 +3811,6 @@ struct RepositoriesFeature {
         return .merge(resolvedEffects)
 
       case .openRepositories(let urls):
-        analyticsClient.capture("repository_added", ["count": urls.count])
         state.alert = nil
         return .run { send in
           let loadedPaths = await repositoryPersistence.loadRoots()
@@ -4477,7 +4467,6 @@ struct RepositoriesFeature {
             await send(.reloadRepositories(animated: false))
           }
         }
-        analyticsClient.capture("worktree_created", nil)
         // Capture the pending row's cargo (customization, pin intent, background
         // opt-out) BEFORE the pending drops so the bucketed Item reflects it from
         // the first paint after the swap to the real worktree.
@@ -5338,7 +5327,6 @@ struct RepositoriesFeature {
       }
       return .none
     }
-    analyticsClient.capture("worktree_creation_cancelled", nil)
     // The git work may be past the point of no return; flag the id so the
     // creation's terminal action cleans up instead of adopting the result.
     state.cancelRequestedPendingIDs.insert(worktreeID)
