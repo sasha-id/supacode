@@ -186,6 +186,47 @@ struct RepositoryRetryTests {
     #expect(commands.value.first == .forgetRemoteRepository(remote.id, worktreeIDs: [item, main]))
   }
 
+  /// The second way is that of folders.
+  @Test(.dependencies, arguments: [false, true])
+  func removingAReachableRemoteEndsAllItsTerminalsThere(inBatch: Bool) async {
+    let main = RepositoriesFeature.remoteMainWorktree(config: remote)
+    let archived = WorktreeID("gpu-lab/srv/tile-server-fix")
+    var repositories = RepositoriesFeature.State()
+    repositories.isInitialLoadComplete = true
+    repositories.repositories = [
+      Repository(
+        location: .remote(remote.host, path: remote.remotePath), kind: .git, name: "tile-server", worktrees: [main])
+    ]
+    repositories.$sidebar.withLock {
+      $0.sections[remote.id, default: .init()].buckets[.archived] = .init(items: [archived: .init()])
+    }
+    let commands = LockIsolated<[TerminalClient.Command]>([])
+    let store = TestStore(
+      initialState: AppFeature.State(repositories: repositories, settings: SettingsFeature.State())
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.terminalClient.send = { command in commands.withValue { $0.append(command) } }
+      $0.worktreeInfoWatcher.send = { _ in }
+      $0.repositoryPersistence.loadRoots = { [] }
+    }
+    store.exhaustivity = .off
+
+    // None of them was opened, so the roster prune would not reach them.
+    await store.send(
+      .repositories(
+        inBatch
+          ? .repositoriesRemoved([remote.id], selectionWasRemoved: false) : .confirmDeleteRepository(remote.id)))
+    await store.receive(\.repositories.delegate.remoteRepositoryRemoved)
+    await store.receive(\.repositories.repositoriesLoaded)
+    await store.skipInFlightEffects(strict: false)
+
+    for worktreeID in [main.id, archived] {
+      #expect(commands.value.contains(.removeWorktreeLayout(worktreeID: worktreeID, remoteHost: remote.host)))
+    }
+    #expect(!commands.value.contains { if case .forgetRemoteRepository = $0 { true } else { false } })
+  }
+
   @Test(.dependencies, arguments: ["/srv/tile-server", "/srv/elsewhere"])
   func anEditedAddressForgetsTheTerminalsOfTheOldOne(path: String) async {
     let main = RepositoriesFeature.remoteMainWorktree(config: remote)

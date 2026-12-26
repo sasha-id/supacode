@@ -114,9 +114,19 @@ extension RepositoriesFeature.State {
 
   /// Read before the sidebar loses or moves what it knows about `repositoryID`.
   func forgetRemoteTerminals(of repositoryID: Repository.ID) -> Effect<RepositoriesFeature.Action> {
+    .send(.delegate(.remoteRepositoryForgotten(repositoryID, worktreeIDs: remoteWorktreeIDs(of: repositoryID))))
+  }
+
+  /// Read before the repository and what the sidebar knows about it are gone.
+  func endRemoteTerminals(of repositoryID: Repository.ID) -> Effect<RepositoriesFeature.Action> {
+    guard let repository = repositories[id: repositoryID], let host = repository.host else { return .none }
+    let worktreeIDs = remoteWorktreeIDs(of: repositoryID).union(repository.worktrees.ids)
+    return .send(.delegate(.remoteRepositoryRemoved(host: host, worktreeIDs: worktreeIDs)))
+  }
+
+  private func remoteWorktreeIDs(of repositoryID: Repository.ID) -> Set<Worktree.ID> {
     let buckets = sidebar.sections[repositoryID]?.buckets.values.map(\.items.keys) ?? []
-    let worktreeIDs = Set(buckets.joined()).union([WorktreeID(repositoryID.rawValue)])
-    return .send(.delegate(.remoteRepositoryForgotten(repositoryID, worktreeIDs: worktreeIDs)))
+    return Set(buckets.joined()).union([WorktreeID(repositoryID.rawValue)])
   }
 
   /// The answer of a full load, without what a retry begun after it knows better.
