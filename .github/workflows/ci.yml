@@ -4,10 +4,14 @@ on:
   pull_request:
     branches:
       - main
+  # Pull requests can only restore caches saved by their own runs or by main.
+  push:
+    branches:
+      - main
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
