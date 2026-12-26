@@ -177,6 +177,31 @@ struct WorktreeContentHostTests {
     #expect(view.recordedBindingActions == ["paste:ab", "text:\\r", "paste:cd"])
   }
 
+  @Test func laterInputNeverOvertakesInputLatchedDuringAWake() {
+    let view = makeSurfaceView(id: UUID())
+    let content = makeContent(view)
+    let runtime = ContentRuntime()
+    let host = makeHost(layout: singleTabLayout(contentID: view.id), runtime: runtime)
+    host.setWorktreeSelected(true)
+    host.focusAndInsertText("first", submit: true)
+    // The wake lands before its window is key, so the focus claim still waits.
+    #expect(runtime.provision(content, at: .fallback))
+    host.applySurfaceActivity()
+    host.focusAndInsertText("second", submit: true)
+
+    let window = AlwaysKeyWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+      styleMask: .borderless, backing: .buffered, defer: true)
+    window.contentView = view
+    defer {
+      window.contentView = nil
+      runtime.remove(content.id, tombstone: false)
+    }
+    host.applySurfaceActivity()
+
+    #expect(view.recordedBindingActions == ["paste:first", "text:\\r", "paste:second", "text:\\r"])
+  }
+
   /// Key without being ordered in, so a focus claim resolves off screen.
   private final class AlwaysKeyWindow: NSWindow {
     override var isKeyWindow: Bool { true }

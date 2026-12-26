@@ -761,12 +761,10 @@ final class WorktreeContentHost {
       surface.requestFocus()
     }
     if let pending = pendingFocusText {
-      pendingFocusText = nil
       if pending.surfaceID == contentID {
-        for input in pending.inputs {
-          deliver(input.text, submit: input.submit, to: surface)
-        }
+        deliverPendingInput(to: surface)
       } else {
+        pendingFocusText = nil
         // The claim landed on a terminal the text was not aimed at — the user
         // moved on while the wake provisioned. Typing it here would run it in
         // the wrong shell, so it dies with the claim.
@@ -824,7 +822,20 @@ final class WorktreeContentHost {
     }
     Self.logger.info("focusAndInsertText: inserting \(text.count) characters")
     surface.requestFocus()
+    // The surface can be live before the claim that delivers latched input
+    // resolves; send that input first, so this one never overtakes it.
+    if pendingFocusText?.surfaceID == contentID {
+      deliverPendingInput(to: surface)
+    }
     deliver(text, submit: submit, to: surface)
+  }
+
+  private func deliverPendingInput(to surface: GhosttySurfaceView) {
+    let inputs = pendingFocusText?.inputs ?? []
+    pendingFocusText = nil
+    for input in inputs {
+      deliver(input.text, submit: input.submit, to: surface)
+    }
   }
 
   private func deliver(_ text: String, submit: Bool, to surface: GhosttySurfaceView) {
