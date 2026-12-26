@@ -940,6 +940,7 @@ struct AppFeatureDeeplinkTests {
     ) {
       AppFeature()
     }
+    store.dependencies.uuid = .incrementing
     store.exhaustivity = .off
 
     await store.send(.deeplink(.worktree(id: worktree.id, action: .delete)))
