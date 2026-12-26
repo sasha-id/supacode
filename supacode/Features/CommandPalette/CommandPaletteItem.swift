@@ -106,12 +106,10 @@ struct CommandPaletteItem: Identifiable, Equatable {
     case .openRepository, .addRemoteRepository, .openSettings, .newWorktree,
       .viewArchivedWorktrees, .refreshWorktrees:
       true
-    case .ghosttyCommand, .toggleWindowMode, .layoutCommand:
+    case .ghosttyCommand, .toggleWindowMode, .layoutCommand, .mergePullRequest, .closePullRequest:
       false
     case .openPullRequest,
       .markPullRequestReady,
-      .mergePullRequest,
-      .closePullRequest,
       .copyFailingJobURL,
       .copyCiFailureLogs,
       .rerunFailedJobs,

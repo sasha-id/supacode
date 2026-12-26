@@ -94,13 +94,13 @@ struct TerminalsFeature {
   private static let logger = SupaLogger("TerminalsFeature")
 
   // Ratio drags and the inline rename field arrive at high frequency, and a
-  // teardown title commit only relabels a tab; none of them flips tab
+  // teardown commit only refreshes a tab's stored state; none of them flips tab
   // visibility or anything the app-shell hooks re-derive, so skip the
   // layout-wide re-diff and the heavy hooks for them. Exhaustive so a new
   // action has to declare itself; classify as `.structural` when unsure.
   static func changeScope(_ action: LayoutFeature.Action) -> LayoutChangeScope {
     switch action {
-    case .resizePane, .beginTabRename, .endTabRename, .cancelWake, .runtime(.titleCommitted):
+    case .resizePane, .beginTabRename, .endTabRename, .cancelWake, .runtime(.contentCommitted):
       return .bookkeeping
     case .newTab, .splitPane, .closeTab, .closePane, .selectTab, .renameTab, .focusPane,
       .moveTab, .moveTabToSplit, .moveTabToSpanningSplit, .enterWindowMode, .exitWindowMode,

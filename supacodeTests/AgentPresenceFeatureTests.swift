@@ -876,8 +876,34 @@ struct AgentPresenceFeatureTests {
 
     #expect(harness.state.bySurface[surfaceID] == [.claude])
     let key = AgentPresenceFeature.PresenceKey(agent: .claude, surfaceID: surfaceID)
-    #expect(harness.state.records[key]?.activity == .busy)
+    #expect(harness.state.records[key]?.activity == .idle)
     #expect(harness.state.records[key]?.pids == [livePid])
+  }
+
+  @Test(arguments: [
+    (AgentPresenceFeature.Activity.busy, AgentPresenceFeature.Activity.idle),
+    (.compacting, .idle),
+    (.idle, .idle),
+    // Parked on the user: kept as saved.
+    (.awaitingInput, .awaitingInput),
+    (.error, .error),
+  ])
+  func restoreNeverAssumesWorkUntilTheAgentReports(
+    saved: AgentPresenceFeature.Activity, restored: AgentPresenceFeature.Activity
+  ) {
+    var harness = Harness()
+    let surfaceID = UUID()
+    harness.restoreFromLayouts([
+      makeLayout(surfaces: [(surfaceID, [record(agent: .claude, pids: [getpid()], activity: saved.rawValue)])])
+    ])
+
+    let key = AgentPresenceFeature.PresenceKey(agent: .claude, surfaceID: surfaceID)
+    #expect(harness.state.records[key]?.activity == restored)
+    #expect(harness.state.hasActivity(in: [surfaceID]) == false)
+
+    harness.send(.hookEventReceived(makeEvent(.busy, agent: .claude, surfaceID: surfaceID, pid: getpid())))
+    #expect(harness.state.records[key]?.activity == .busy)
+    #expect(harness.state.hasActivity(in: [surfaceID]))
   }
 
   @Test func restoreFromLayoutsOnlyHydratesSurfacesThatExistInLayouts() {

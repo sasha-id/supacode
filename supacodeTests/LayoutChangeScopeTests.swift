@@ -82,9 +82,10 @@ struct LayoutChangeScopeTests {
     #expect(
       TerminalsFeature.changeScope(.resizePane(node: .leaf(view: PaneID()), ratio: 0.4)) == .bookkeeping
     )
-    // A teardown title commit moves no surface; it only has to re-arm the save.
+    // A teardown commit moves no surface; it only has to re-arm the save.
+    let snapshot = ContentSnapshot(id: ContentID(), state: .terminal(TerminalContentState(workingDirectory: nil)))
     #expect(
-      TerminalsFeature.changeScope(.runtime(.titleCommitted(id: ContentID(), title: "zsh"))) == .bookkeeping
+      TerminalsFeature.changeScope(.runtime(.contentCommitted(snapshot, title: "zsh"))) == .bookkeeping
     )
   }
 

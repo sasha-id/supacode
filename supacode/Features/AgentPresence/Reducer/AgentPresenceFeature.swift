@@ -412,7 +412,10 @@ struct AgentPresenceFeature {
     for (key, record) in records {
       if state.records[key] != nil { continue }
       // Restored records always have alive pids (pid-less OSC records are dropped in stageRestore).
-      state.records[key] = PresenceRecord(activity: record.activity, pids: record.alivePids)
+      // A turn that ended while the app was closed reported to nobody, so work is
+      // never assumed: the agent reads idle until its next event.
+      let activity = record.activity.isWorking ? .idle : record.activity
+      state.records[key] = PresenceRecord(activity: activity, pids: record.alivePids)
       dirtySurfaces.insert(key.surfaceID)
     }
     for surfaceID in dirtySurfaces { rebuildPresence(forSurface: surfaceID, in: &state) }

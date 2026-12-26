@@ -209,7 +209,7 @@ struct CommandPaletteFeature {
       switch mode {
       case .commands:
         // The empty-query commands palette shows only the non-root global
-        // actions; scripts and PR actions surface once you type.
+        // actions; merging and closing a PR surface once you type.
         let visibleItems = items.filter { $0.isGlobal && !$0.isRootAction }
         return prioritizeItems(items: visibleItems, recencyByID: recencyByID, now: now)
       case .worktreeSwitcher:
