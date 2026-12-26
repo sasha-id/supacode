@@ -82,7 +82,6 @@ final class WorktreeTerminalManager {
   /// windows run on the same time source as the manager.
   @ObservationIgnored private let clock: any Clock<Duration>
   @ObservationIgnored @Dependency(\.zmxClient) private var zmxClient
-  @ObservationIgnored @Dependency(\.analyticsClient) private var analyticsClient
   /// Serialized off-main writer that merges per-worktree layout changes into
   /// `layouts.json` without clobbering keys it isn't carrying. Built from the
   /// dependency context at init so async flushes use the same storage the test
@@ -913,13 +912,6 @@ final class WorktreeTerminalManager {
       : hosts[worktreeID]?.worktree.host
         ?? appStore?.withState { $0.repositories.worktree(for: worktreeID)?.host }
     guard killLocal || remoteHost != nil else { return }
-    analyticsClient.capture(
-      "terminal_persistence_session_killed",
-      [
-        "reason": "user_close", "count": killLocal ? 1 : 0,
-        "remote_count": remoteHost == nil ? 0 : 1,
-      ]
-    )
     await zmxClient.killSurfaceSessions(
       sessionID: ZmxSessionID.make(surfaceID: contentID.rawValue),
       remoteHost: remoteHost,
@@ -1711,10 +1703,6 @@ final class WorktreeTerminalManager {
       return
     }
     let client = zmxClient
-    analyticsClient.capture(
-      "terminal_persistence_session_killed",
-      ["reason": "worktree_pruned", "count": sessionIDs.count, "remote_count": remoteSessions.count]
-    )
     let plan = Self.killPlan(localSessionIDs: sessionIDs, remoteSessions: remoteSessions)
     Task.detached {
       await withTaskGroup(of: Void.self) { group in
@@ -1876,15 +1864,6 @@ final class WorktreeTerminalManager {
     }
     let allSessions = Array(trackedSessionIDs.union(orphanSessions))
     guard !allSessions.isEmpty || !trackedRemoteSessions.isEmpty else { return }
-    analyticsClient.capture(
-      "terminal_persistence_session_killed",
-      [
-        "reason": "user_quit",
-        "count": allSessions.count,
-        "orphan_count": orphanSessions.count,
-        "remote_count": trackedRemoteSessions.count,
-      ]
-    )
     let client = zmxClient
     if !trackedRemoteSessions.isEmpty {
       terminalLogger.info(
@@ -1977,10 +1956,6 @@ final class WorktreeTerminalManager {
     .map(\.name)
     guard !orphans.isEmpty else { return }
     terminalLogger.info("Reaping \(orphans.count) orphan zmx session(s)")
-    analyticsClient.capture(
-      "terminal_persistence_session_killed",
-      ["reason": "orphan_reaped", "count": orphans.count]
-    )
     let client = zmxClient
     await withTaskGroup(of: Void.self) { group in
       for id in orphans {

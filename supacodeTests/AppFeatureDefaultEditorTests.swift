@@ -310,7 +310,6 @@ struct AppFeatureDefaultEditorTests {
       $0.settingsFileURL = settingsFileURL
       $0.repositoryLocalSettingsStorage = localStorage.storage
       $0.date = DateGenerator { Date(timeIntervalSince1970: 1_000) }
-      $0.analyticsClient.capture = { _, _ in }
       // Activation also kicks the debounced editor-availability sweep.
       $0.continuousClock = ImmediateClock()
     }
@@ -318,9 +317,7 @@ struct AppFeatureDefaultEditorTests {
     // on (worktree discovery, file explorer, agent-integration probes).
     store.exhaustivity = .off
 
-    await store.send(.applicationDidBecomeActive) {
-      $0.appLifecycleEventDebouncer.lastActivatedAt = Date(timeIntervalSince1970: 1_000)
-    }
+    await store.send(.applicationDidBecomeActive)
     await store.receive(\.repositories.resolveOpenActions) {
       // Seeded from memory: no settings-file entry and no default editor, so the
       // preferred installed one. Only the pass can see `supacode.json`.

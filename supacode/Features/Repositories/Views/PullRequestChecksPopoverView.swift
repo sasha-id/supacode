@@ -7,7 +7,6 @@ struct PullRequestChecksPopoverView: View {
   let checks: [ForgePullRequestStatusCheck]
   private let breakdown: PullRequestCheckBreakdown
   private let sortedChecks: [ForgePullRequestStatusCheck]
-  @Environment(\.analyticsClient) private var analyticsClient
   @Environment(\.openURL) private var openURL
   @Shared(.settingsFile) private var settingsFile
 
@@ -57,7 +56,6 @@ struct PullRequestChecksPopoverView: View {
       VStack(alignment: .leading) {
         if let pullRequestURL {
           Button {
-            analyticsClient.capture("github_pr_opened", nil)
             openURL(pullRequestURL)
           } label: {
             titleLine
@@ -118,7 +116,6 @@ struct PullRequestChecksPopoverView: View {
                   .accessibilityHidden(true)
                 if let url = check.detailsUrl.flatMap(URL.init(string:)) {
                   Button {
-                    analyticsClient.capture("github_ci_check_opened", nil)
                     openURL(url)
                   } label: {
                     Text(check.displayName)

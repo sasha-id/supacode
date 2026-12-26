@@ -45,8 +45,6 @@ let appDependencies: [TargetDependency] = [
   .external(name: "IdentifiedCollections"),
   .external(name: "Kingfisher"),
   .external(name: "OrderedCollections"),
-  .external(name: "PostHog"),
-  .external(name: "Sentry"),
   .external(name: "Sharing"),
 ]
 
@@ -63,7 +61,6 @@ let testDependencies: [TargetDependency] = [
   .external(name: "DependenciesTestSupport"),
   .external(name: "IdentifiedCollections"),
   .external(name: "OrderedCollections"),
-  .external(name: "PostHog"),
   .external(name: "Sharing"),
 ]
 
@@ -235,7 +232,6 @@ let project = Project(
       dependencies: [
         .external(name: "ComposableArchitecture"),
         .external(name: "Dependencies"),
-        .external(name: "PostHog"),
         .external(name: "Sharing"),
       ],
       settings: .settings(
