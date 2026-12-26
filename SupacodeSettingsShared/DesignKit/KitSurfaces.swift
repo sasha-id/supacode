@@ -61,15 +61,6 @@ extension View {
   }
 }
 
-/// Dims the window behind something that takes over, such as the command palette. Native sheets do not need it.
-public struct KitShade: View {
-  @Environment(\.kitTheme) private var theme
-
-  public init() {}
-
-  public var body: some View { theme.shade.accessibilityHidden(true) }
-}
-
 /// One entry of a list in a popover. Real menus stay native.
 public struct KitMenuRow<End: View>: View {
   @Environment(\.kitTheme) private var theme

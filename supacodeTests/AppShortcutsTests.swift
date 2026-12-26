@@ -244,10 +244,9 @@ struct AppShortcutsTests {
     // Ghostty 1.2+ names the key `enter`; the legacy `return` token fails to
     // parse and silently leaves the default chord bound inside Ghostty.
     #expect(AppShortcuts.toggleSplitZoom.ghosttyUnbindConfigLine == "keybind = shift+super+enter=unbind")
-    #expect(AppShortcuts.confirmWorktreeAction.ghosttyUnbindConfigLine == "keybind = super+enter=unbind")
     let lines = AppShortcuts.ghosttyKeybindConfigLines(from: [:])
     #expect(lines.contains("keybind = shift+super+enter=unbind"))
-    #expect(lines.contains("keybind = super+enter=unbind"))
+    #expect(!lines.contains("keybind = super+enter=unbind"))
   }
 
   @Test func everyShortcutKeyRoundTripsThroughTheDecodeMap() {

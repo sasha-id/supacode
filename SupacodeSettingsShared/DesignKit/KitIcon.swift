@@ -123,11 +123,8 @@ public struct KitIcon: View {
       C13.5 4.7 11 2.5 8 2.5zM5.2 7.5v.01M7 5.2v.01M10 5.4v.01
       """
     case external = "M7 3.5H3v9.5h9.5V9M9.5 2.5h4V6.5M13.5 2.5L8 8"
-    case inbox = "M2 9l2-5.5h8L14 9v3.5H2zM2 9h3.5l1 1.5h3l1-1.5H14"
     case hammer = "M3 5.5l3-3 4 1.5 1.5 1.5-2 2L8 6M7.5 6.5L2.8 12l1.3 1.3L9 8.3"
     case download = "M8 2.5V10M5 7.3L8 10.3l3-3M2.5 13.2h11"
-    case book =
-      "M8 4C6.5 3 4.5 2.7 2.5 3v9.5c2-.3 4 0 5.5 1 1.5-1 3.5-1.3 5.5-1V3c-2-.3-4 0-5.5 1zM8 4v9.5"
 
     fileprivate static let paths = Dictionary(
       uniqueKeysWithValues: allCases.map { ($0, KitSVGPath.parse($0.rawValue)) })

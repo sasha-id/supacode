@@ -534,14 +534,12 @@ private struct KitSwitchBody: View {
   }
 }
 
-/// A box, or a circle for one choice of several, with its label behind it.
+/// A box with its label behind it.
 public struct KitCheckboxStyle: ToggleStyle {
-  private let isRadio: Bool
-
-  public init(isRadio: Bool = false) { self.isRadio = isRadio }
+  public init() {}
 
   public func makeBody(configuration: Configuration) -> some View {
-    KitCheckboxBody(isRadio: isRadio, configuration: configuration)
+    KitCheckboxBody(configuration: configuration)
       .accessibilityRepresentation {
         Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.checkbox)
       }
@@ -552,21 +550,18 @@ private struct KitCheckboxBody: View {
   @Environment(\.kitTheme) private var theme
   @Environment(\.kitMetrics) private var metrics
   @Environment(\.isEnabled) private var isEnabled
-  let isRadio: Bool
   let configuration: ToggleStyle.Configuration
 
   var body: some View {
     let side = metrics.icon
     let isOn = configuration.isOn
-    let shape = RoundedRectangle(cornerRadius: isRadio ? side / 2 : KitMetrics.rowRadius)
+    let shape = RoundedRectangle(cornerRadius: KitMetrics.rowRadius)
     Button {
-      configuration.isOn = isRadio || !isOn
+      configuration.isOn.toggle()
     } label: {
       HStack(alignment: .firstTextBaseline, spacing: metrics.scaled(7)) {
         ZStack {
-          if isOn, isRadio {
-            Circle().fill(theme.terminal).frame(width: metrics.scaled(5), height: metrics.scaled(5))
-          } else if isOn {
+          if isOn {
             KitIcon(.check, size: 11, lineWidth: 1.8).foregroundStyle(theme.terminal)
           }
         }
@@ -589,7 +584,6 @@ extension ToggleStyle where Self == KitSwitchStyle {
 
 extension ToggleStyle where Self == KitCheckboxStyle {
   public static var kitCheckbox: KitCheckboxStyle { KitCheckboxStyle() }
-  public static var kitRadio: KitCheckboxStyle { KitCheckboxStyle(isRadio: true) }
 }
 
 /// "Advanced" with an arrow: opens and closes what the caller draws below it.

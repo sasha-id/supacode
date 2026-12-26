@@ -65,16 +65,6 @@ enum AppFontMetrics {
     return font.weight(weight ?? defaultWeight(for: style))
   }
 
-  /// The font `appFontInheriting` applies, or `nil` at `.standard` to leave the
-  /// container's own styling in place.
-  static func inheritedFont(
-    for base: Font.TextStyle, size: ChromeTextSize, weight: Font.Weight?
-  ) -> Font? {
-    guard size != .standard else { return nil }
-    return Font.system(size: scaledPointSize(for: base, size: size))
-      .weight(weight ?? defaultWeight(for: base))
-  }
-
   /// Scaled base font for a bounded container, or `nil` at `.standard`. Raising
   /// the environment font lets a `Form` derive its own label hierarchy from a
   /// larger base, so implicit text scales without a per-label opt-in.
@@ -112,23 +102,6 @@ private struct AppFontModifier: ViewModifier {
   }
 }
 
-/// Scales text that has no font of its own, such as a `List` section header.
-/// `List` styles its headers and SwiftUI does not expose the font it resolved,
-/// so `base` stands in for it above Default.
-private struct AppFontInheritedModifier: ViewModifier {
-  @Environment(\.uiChromeTextSize) private var size
-  let base: Font.TextStyle
-  let weight: Font.Weight?
-
-  func body(content: Content) -> some View {
-    if let font = AppFontMetrics.inheritedFont(for: base, size: size, weight: weight) {
-      content.font(font)
-    } else {
-      content
-    }
-  }
-}
-
 extension View {
   /// Publishes the chrome text size to descendants. Applied at each window root;
   /// text opts in with `appFont`.
@@ -150,12 +123,5 @@ extension View {
   /// monospaced design.
   public func appFont(_ style: Font.TextStyle, weight: Font.Weight? = nil, monospaced: Bool = false) -> some View {
     modifier(AppFontModifier(style: style, weight: weight, monospaced: monospaced))
-  }
-
-  /// Scales text whose font comes from an enclosing container rather than this
-  /// view, such as the sidebar's `Section` headers. At Default the container's
-  /// styling is left in place; `base` sets the point size it grows from above that.
-  public func appFontInheriting(_ base: Font.TextStyle, weight: Font.Weight? = nil) -> some View {
-    modifier(AppFontInheritedModifier(base: base, weight: weight))
   }
 }

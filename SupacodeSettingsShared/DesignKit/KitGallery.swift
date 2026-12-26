@@ -119,7 +119,6 @@
           Toggle("Off", isOn: $isOff).toggleStyle(.kitSwitch)
           Toggle("Ignored files", isOn: $isOn).toggleStyle(.kitCheckbox)
           Toggle("Untracked files", isOn: $isOff).toggleStyle(.kitCheckbox)
-          Toggle("Banner", isOn: $isOn).toggleStyle(.kitRadio)
         }
       }
     }
