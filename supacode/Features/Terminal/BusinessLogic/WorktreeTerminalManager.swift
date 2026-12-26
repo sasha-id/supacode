@@ -508,7 +508,7 @@ final class WorktreeTerminalManager {
       host.focusSelectedTab()
     }
     if let input, !input.isEmpty {
-      host.focusAndInsertText(input + "\r")
+      host.focusAndInsertText(input, submit: true)
     }
   }
 

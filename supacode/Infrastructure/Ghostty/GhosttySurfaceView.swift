@@ -1867,8 +1867,9 @@ final class GhosttySurfaceView: NSView, Identifiable {
   }
 
   #if DEBUG
-    /// Records every `performBindingAction` call so tests can assert the
-    /// binding was actually invoked (the C surface is nil under xctest).
+    /// Records every `performBindingAction` call, and each `sendText` as
+    /// `paste:<text>`, so tests can assert what was invoked and in which order
+    /// (the C surface is nil under xctest).
     var recordedBindingActions: [String] = []
 
     /// Read-only responder-focus seam for the #757 activity tests.
@@ -2301,6 +2302,9 @@ extension GhosttySurfaceView: NSServicesMenuRequestor {
 
   /// Sends raw text directly to the terminal PTY, bypassing the text input system.
   func sendText(_ text: String) {
+    #if DEBUG
+      recordedBindingActions.append("paste:\(text)")
+    #endif
     guard let surface else {
       surfaceLogger.warning("sendText: surface not available, dropping \(text.count) chars.")
       return
@@ -2310,6 +2314,13 @@ extension GhosttySurfaceView: NSServicesMenuRequestor {
     text.withCString { ptr in
       ghostty_surface_text(surface, ptr, UInt(len - 1))
     }
+  }
+
+  /// Pastes text, then presses Return outside the paste: a program using
+  /// bracketed paste takes a Return inside it as content, not as submit.
+  func submitText(_ text: String) {
+    sendText(text)
+    performBindingAction("text:\\r")
   }
 
   func readSelection(from pboard: NSPasteboard) -> Bool {

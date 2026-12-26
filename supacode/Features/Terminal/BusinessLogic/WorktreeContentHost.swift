@@ -69,7 +69,7 @@ final class WorktreeContentHost {
   /// provisioned, bound to the content it was aimed at, so a deferred wake
   /// never eats input. The claim that resolves delivers it only when it lands
   /// on that same content and drops it otherwise.
-  @ObservationIgnored private var pendingFocusText: (surfaceID: UUID, text: String)?
+  @ObservationIgnored private var pendingFocusText: (surfaceID: UUID, inputs: [(text: String, submit: Bool)])?
   @ObservationIgnored private(set) var isWorktreeSelected = false
   private var lastWindowIsKey: Bool?
   private var lastWindowIsVisible: Bool?
@@ -763,13 +763,15 @@ final class WorktreeContentHost {
     if let pending = pendingFocusText {
       pendingFocusText = nil
       if pending.surfaceID == contentID {
-        surface.sendText(pending.text)
+        for input in pending.inputs {
+          deliver(input.text, submit: input.submit, to: surface)
+        }
       } else {
         // The claim landed on a terminal the text was not aimed at — the user
         // moved on while the wake provisioned. Typing it here would run it in
         // the wrong shell, so it dies with the claim.
         Self.logger.warning(
-          "focusAndInsertText: dropped \(pending.text.count) latched characters; focus resolved on another surface"
+          "focusAndInsertText: dropped \(pending.inputs.count) latched inputs; focus resolved on another surface"
         )
       }
     }
@@ -799,7 +801,7 @@ final class WorktreeContentHost {
     return true
   }
 
-  func focusAndInsertText(_ text: String) {
+  func focusAndInsertText(_ text: String, submit: Bool = false) {
     guard let contentID = focusedContentID else {
       Self.logger.warning("focusAndInsertText: no focused content")
       return
@@ -807,19 +809,30 @@ final class WorktreeContentHost {
     guard let surface = liveSurface(contentID) else {
       // A wake provisions off the reducer turn, so the target surface may not
       // exist yet; latch the text against that content instead of dropping it.
-      // Same target appends, so type-ahead during a wake arrives whole.
+      // Same target appends up to the next Return, so type-ahead during a wake
+      // arrives whole.
       Self.logger.info("focusAndInsertText: no live surface yet; latching \(text.count) characters")
-      if pendingFocusText?.surfaceID == contentID {
-        pendingFocusText?.text.append(text)
+      var inputs = pendingFocusText?.surfaceID == contentID ? pendingFocusText?.inputs ?? [] : []
+      if let last = inputs.last, !last.submit {
+        inputs[inputs.count - 1] = (last.text + text, submit)
       } else {
-        pendingFocusText = (surfaceID: contentID, text: text)
+        inputs.append((text, submit))
       }
+      pendingFocusText = (surfaceID: contentID, inputs: inputs)
       focusSelectedTab()
       return
     }
     Self.logger.info("focusAndInsertText: inserting \(text.count) characters")
     surface.requestFocus()
-    surface.sendText(text)
+    deliver(text, submit: submit, to: surface)
+  }
+
+  private func deliver(_ text: String, submit: Bool, to surface: GhosttySurfaceView) {
+    if submit {
+      surface.submitText(text)
+    } else {
+      surface.sendText(text)
+    }
   }
 
   /// Whether a content may claim AppKit first responder when its view is

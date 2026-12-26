@@ -115,6 +115,51 @@ struct WorktreeContentHostTests {
         })
   }
 
+  @Test func submittedInputIsPastedThenReturnIsPressedOutsideThePaste() {
+    let view = makeSurfaceView(id: UUID())
+    let content = makeContent(view)
+    let runtime = ContentRuntime()
+    let host = makeHost(layout: singleTabLayout(contentID: view.id), runtime: runtime)
+    #expect(runtime.provision(content, at: .fallback))
+    defer { runtime.remove(content.id, tombstone: false) }
+
+    host.focusAndInsertText("typed")
+    host.focusAndInsertText("run the tests", submit: true)
+
+    #expect(view.recordedBindingActions == ["paste:typed", "paste:run the tests", "text:\\r"])
+  }
+
+  @Test func inputLatchedDuringAWakeKeepsItsOrderAndSubmits() {
+    let view = makeSurfaceView(id: UUID())
+    let content = makeContent(view)
+    let runtime = ContentRuntime()
+    let host = makeHost(layout: singleTabLayout(contentID: view.id), runtime: runtime)
+    host.setWorktreeSelected(true)
+    host.focusAndInsertText("a")
+    host.focusAndInsertText("b", submit: true)
+    host.focusAndInsertText("c")
+    host.focusAndInsertText("d")
+
+    // The wake lands: the surface exists, in a key window.
+    #expect(runtime.provision(content, at: .fallback))
+    let window = AlwaysKeyWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+      styleMask: .borderless, backing: .buffered, defer: true)
+    window.contentView = view
+    defer {
+      window.contentView = nil
+      runtime.remove(content.id, tombstone: false)
+    }
+    host.applySurfaceActivity()
+
+    #expect(view.recordedBindingActions == ["paste:ab", "text:\\r", "paste:cd"])
+  }
+
+  /// Key without being ordered in, so a focus claim resolves off screen.
+  private final class AlwaysKeyWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+  }
+
   @Test(.dependencies) func retentionTrimKeepsTheNewestUnread() {
     @Shared(.settingsFile) var settingsFile
     $settingsFile.withLock { $0.global.notificationRetentionLimit = .oneHundred }
