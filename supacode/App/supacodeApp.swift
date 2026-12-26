@@ -780,7 +780,7 @@ struct SupacodeApp: App {
         .appChromeTextSize(store.settings.chromeTextSize)
         .kitTheme(ghosttyShortcuts.kitTheme)
     } label: {
-      MenuBarNotificationsLabel(unreadCount: store.notificationIndicatorCount)
+      MenuBarNotificationsLabel(unreadCount: store.dockAttentionCount)
     }
     // `.window`, not `.menu`: a native menu item can't host the sidebar row's
     // dots, agent badges, and diff stats. The panel is styled to read like a menu.

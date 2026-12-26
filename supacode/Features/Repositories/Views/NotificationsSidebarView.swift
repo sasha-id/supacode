@@ -283,7 +283,8 @@ struct AgentListRow: View {
         // The button takes the age's place.
         age: isHovered && markRead != nil ? "" : age,
         isSelected: isSelected,
-        isFocused: isFocused
+        isFocused: isFocused,
+        isTopAligned: true
       )
     }
   }
