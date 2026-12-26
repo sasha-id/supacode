@@ -1774,7 +1774,7 @@ struct RepositoriesFeature {
 
   /// Result of a local repository load. A struct rather than a tuple so the
   /// three payloads travel together without tripping the `large_tuple` lint.
-  private struct RepositoriesLoadResult {
+  struct RepositoriesLoadResult {
     let repositories: [Repository]
     let failures: [LoadFailure]
     let environmentError: GitEnvironmentError?

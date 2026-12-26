@@ -441,7 +441,7 @@ extension SidebarItemFeature.Action {
     // / rename on the selected rows' lifecycle.
     case .lifecycleChanged:
       return [.sidebarStructure, .selectedWorktreeSlice, .sidebarSelectionSlice, .agentOverview]
-    case .agentSnapshotChanged:
+    case .agentSnapshotChanged, .failureChanged:
       return [.sidebarStructure, .agentOverview]
     // `.selectedWorktreeSlice` because the projection carries the focused row's
     // `runningScripts` (toolbar Run/Stop state). Never `.sidebarSelectionSlice`:

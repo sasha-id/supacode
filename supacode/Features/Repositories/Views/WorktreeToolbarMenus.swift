@@ -22,7 +22,7 @@ extension WorktreeDetailView {
   // `canOpen` + the Finder gate) and `selection` (the primary item's state).
   // `remoteOpenPath` is intentionally excluded: capability is path-independent,
   // so keying on it would only force needless rebuilds.
-  fileprivate struct OpenMenuIdentity: Hashable {
+  struct OpenMenuIdentity: Hashable {
     let host: RemoteHost?
     let selection: OpenWorktreeAction
     /// The menu's item list, so installing an editor rebuilds the cached NSMenu.
@@ -48,7 +48,7 @@ extension WorktreeDetailView {
   /// The Open menu's own inputs. Split off `WorktreeToolbarState` because the
   /// editor list and the selection live on the app store, which `OpenMenuHost`
   /// reads in a View body of its own.
-  fileprivate struct OpenMenuState {
+  struct OpenMenuState {
     let remoteOpenHost: RemoteHost?
     let remoteOpenPath: String
     let selection: OpenWorktreeAction
@@ -77,7 +77,7 @@ extension WorktreeDetailView {
   /// The script menu's own inputs. Split off `WorktreeToolbarState` because the
   /// script lists live on the app store, which `ScriptMenuHost` reads in a View
   /// body of its own.
-  fileprivate struct ScriptMenuState {
+  struct ScriptMenuState {
     let rootURL: URL
     let repoScripts: [ScriptDefinition]
     /// False while the selected repository's settings are still being read, when

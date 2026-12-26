@@ -1,4 +1,5 @@
 import Foundation
+import SupacodeSettingsShared
 
 /// What a waiting agent asked, as far as it said so in a notification.
 enum AgentQuestion {

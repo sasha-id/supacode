@@ -7,7 +7,7 @@ import SupacodeSettingsShared
 import SwiftUI
 
 extension WorktreeDetailView {
-  fileprivate struct WorktreeToolbarState {
+  struct WorktreeToolbarState {
     // Folders have no git remote, so the PR payload is scoped to
     // `.git` — this makes "folder with a pull request" unrepresentable.
     enum Kind {
@@ -111,7 +111,7 @@ extension WorktreeDetailView {
     }
   }
 
-  fileprivate struct WorktreeToolbarContent: ToolbarContent {
+  struct WorktreeToolbarContent: ToolbarContent {
     let store: StoreOf<AppFeature>
     /// Terminal-derived scheme for the `.navigation` item, whose detached host
     /// (`.sharedBackgroundVisibility(.hidden)`) ignores `window.appearance`.
@@ -188,7 +188,7 @@ extension WorktreeDetailView {
   }
 
   /// Trailing git + notifications status toggles, always real controls (never skeletons).
-  fileprivate struct TrailingStatusToolbarContent: ToolbarContent {
+  struct TrailingStatusToolbarContent: ToolbarContent {
     let pullRequest: ForgePullRequest?
     let repositoriesStore: StoreOf<RepositoriesFeature>?
     let terminalManager: WorktreeTerminalManager
@@ -228,7 +228,7 @@ extension WorktreeDetailView {
   /// Toolbar back/forward host. Reads the worktree-history enablement in its own
   /// View body so the chevrons invalidate only this leaf when history changes.
   /// `repositoriesStore` is optional so previews can mount it without a `Store`.
-  fileprivate struct WorktreeHistoryToolbarButtonsHost: View {
+  struct WorktreeHistoryToolbarButtonsHost: View {
     let repositoriesStore: StoreOf<RepositoriesFeature>?
 
     var body: some View {
@@ -246,7 +246,7 @@ extension WorktreeDetailView {
   /// Toolbar notification bell host. Reads `toolbarNotificationGroupsCache`
   /// itself so notification churn invalidates only this leaf. `repositoriesStore`
   /// is optional so previews can mount the host without booting a `Store`.
-  fileprivate struct ToolbarNotificationsButtonHost: View {
+  struct ToolbarNotificationsButtonHost: View {
     let repositoriesStore: StoreOf<RepositoriesFeature>?
     let tint: Color
     let foreground: Color
