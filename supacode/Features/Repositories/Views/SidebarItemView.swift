@@ -107,19 +107,6 @@ struct SidebarItemView: View {
   }
 }
 
-extension SidebarItemView {
-  /// For the menu bar panel, until its own list replaces these rows.
-  init(
-    store: StoreOf<SidebarItemFeature>, hideSubtitle: Bool, showsPullRequestInfo: Bool, shortcutHint: String?,
-    highlightSubtitle: SidebarHighlightRepoTag?
-  ) {
-    self.init(
-      store: store,
-      style: .group(repository: highlightSubtitle?.repoName ?? "", isDimmed: false, isNarrow: false)
-    )
-  }
-}
-
 /// How long the state lasts, or the row's key while a modifier is held. Its own view: the clock and the modifier keys
 /// evaluate nothing else of the row.
 private struct SidebarRowEnd: View {

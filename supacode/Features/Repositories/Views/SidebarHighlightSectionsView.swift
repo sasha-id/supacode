@@ -118,28 +118,3 @@ private struct SidebarHighlightRow: View {
     )
   }
 }
-
-// The menu bar panel still draws these until its own list replaces them.
-extension SidebarStructure.HighlightKind {
-  var indicatorColor: Color {
-    switch self {
-    case .pinned: .orange
-    case .needsYou: .orange
-    case .failed: .red
-    case .working, .finished: .blue
-    }
-  }
-}
-
-struct SidebarHighlightHeaderDot: View {
-  let color: Color
-  @Environment(\.pixelLength) private var pixelLength
-
-  var body: some View {
-    Circle()
-      .fill(color.opacity(0.6))
-      .overlay(Circle().stroke(color, lineWidth: pixelLength))
-      .frame(width: 6, height: 6)
-      .accessibilityHidden(true)
-  }
-}
