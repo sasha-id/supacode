@@ -1,6 +1,7 @@
 import AppKit
 import CoreImage
 import IOSurface
+import SupacodeSettingsShared
 import SwiftUI
 
 /// CPU-owned previews never keep a render target resident after the copy finishes.

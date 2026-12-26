@@ -1,5 +1,7 @@
+import AppKit
 import Clocks
 import ComposableArchitecture
+import Dependencies
 import DependenciesTestSupport
 import Foundation
 import GhosttyKit
