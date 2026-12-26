@@ -62,6 +62,8 @@ final class SupacodeAppDelegate: NSObject, NSApplicationDelegate {
     let agentsBySurface = appStore?.state.agentPresence.agentsBySurface() ?? [:]
     terminalManager?.saveAllLayoutSnapshots(agentsBySurface: agentsBySurface)
     terminalManager?.rememberSelectedWorktreeZoomOnQuit()
+    // A socket file left behind makes the next launch probe it for 225 ms on the main thread.
+    terminalManager?.socketServer?.shutdown()
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
