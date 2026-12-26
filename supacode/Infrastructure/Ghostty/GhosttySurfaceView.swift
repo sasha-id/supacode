@@ -1863,7 +1863,20 @@ final class GhosttySurfaceView: NSView, Identifiable {
     performBindingAction("toggle_readonly")
   }
 
+  /// False without a Ghostty surface or once its program has exited: text
+  /// typed then goes nowhere.
+  var hasRunningProgram: Bool {
+    #if DEBUG
+      if let hasRunningProgramForTesting { return hasRunningProgramForTesting }
+    #endif
+    guard let surface else { return false }
+    return !ghostty_surface_process_exited(surface)
+  }
+
   #if DEBUG
+    /// Stands in for the C surface, which is nil under xctest.
+    var hasRunningProgramForTesting: Bool?
+
     /// Records every `performBindingAction` call, and each `sendText` as
     /// `paste:<text>`, so tests can assert what was invoked and in which order
     /// (the C surface is nil under xctest).

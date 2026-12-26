@@ -153,6 +153,7 @@ struct WorktreeContentHostTests {
 
   @Test func sentInputInBackgroundIsSubmittedWithoutSelectingTheTab() {
     let view = makeSurfaceView(id: UUID())
+    view.hasRunningProgramForTesting = true
     let content = makeContent(view)
     let runtime = ContentRuntime()
     let host = makeHost(layout: singleTabLayout(contentID: view.id), runtime: runtime)
@@ -170,6 +171,7 @@ struct WorktreeContentHostTests {
 
   @Test func sentInputNeverOvertakesInputLatchedDuringAWake() {
     let view = makeSurfaceView(id: UUID())
+    view.hasRunningProgramForTesting = true
     let content = makeContent(view)
     let runtime = ContentRuntime()
     let host = makeHost(layout: singleTabLayout(contentID: view.id), runtime: runtime)
@@ -182,6 +184,20 @@ struct WorktreeContentHostTests {
     #expect(host.sendInput("second", toTab: TabID(rawValue: view.id), focusing: false) == .delivered)
 
     #expect(view.recordedBindingActions == ["paste:first", "text:\\r", "paste:second", "text:\\r"])
+  }
+
+  @Test func sentInputToATerminalWithoutARunningProgramFails() {
+    let view = makeSurfaceView(id: UUID())
+    let content = makeContent(view)
+    let runtime = ContentRuntime()
+    let host = makeHost(layout: singleTabLayout(contentID: view.id), runtime: runtime)
+    #expect(runtime.provision(content, at: .fallback))
+    defer { runtime.remove(content.id, tombstone: false) }
+    // No Ghostty surface is left, with or without a display.
+    view.closeSurface()
+
+    #expect(host.sendInput("ls", toTab: TabID(rawValue: view.id), focusing: false) == .programEnded)
+    #expect(view.recordedBindingActions.isEmpty)
   }
 
   @Test func sentInputToAHibernatedTabWakesItWithoutTypingOrShowingIt() {

@@ -847,6 +847,7 @@ final class WorktreeContentHost {
     guard !wasDormant else { return .waking }
     guard let surface else { return .noTerminal }
     guard surface.bridge.state.readOnly != GHOSTTY_READONLY_ON else { return .readOnly }
+    guard surface.hasRunningProgram else { return .programEnded }
     // Input still held from this tab's wake goes first.
     if pendingFocusText?.surfaceID == surfaceID {
       deliverPendingInput(to: surface)

@@ -161,9 +161,13 @@ supacode tab close [-w <id>] [-t <id>] [--background]               # Close tab.
 To hand another agent a task, name its worktree and tab and keep the user's
 focus: `supacode tab send -w <id> -t <id> -i "Run the tests" --background`.
 
+Text with several lines arrives as one message only in programs that accept
+pasted text as a block (agents, zsh, fish); elsewhere every line is run on its
+own.
+
 `tab send` fails rather than dropping input. A hibernated tab is woken and the
 command reports that it is waking: run it again. A read-only tab (a finished
-script) and a tab with no terminal are errors.
+script), a tab whose program has ended and a tab with no terminal are errors.
 
 ### Surface (deprecated)
 

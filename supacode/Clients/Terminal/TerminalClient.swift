@@ -128,6 +128,7 @@ struct TerminalClient {
     case waking
     case readOnly
     case noTerminal
+    case programEnded
 
     var failureMessage: String? {
       switch self {
@@ -135,6 +136,7 @@ struct TerminalClient {
       case .waking: "The tab was hibernated and is waking up. Send again in a moment."
       case .readOnly: "The tab's terminal is read-only."
       case .noTerminal: "The tab has no terminal to type into."
+      case .programEnded: "The program in this tab has ended."
       }
     }
   }
