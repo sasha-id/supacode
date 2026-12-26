@@ -2099,7 +2099,8 @@ struct AppFeatureCommandAckTests {
     return (store, readFD)
   }
 
-  @Test(.dependencies) func worktreeDeletedRemovesItsLayoutWithTheResolvedRemoteHost() async {
+  @Test(.dependencies, arguments: [false, true])
+  func aGoneWorktreeLosesItsLayoutWithTheResolvedRemoteHost(isArchived: Bool) async {
     let host = RemoteHost(alias: "build-box")
     let worktree = makeWorktree()
     let repository = Repository(
@@ -2127,12 +2128,12 @@ struct AppFeatureCommandAckTests {
     }
     store.exhaustivity = .off
 
-    await store.send(
-      .repositories(
-        .worktreeDeleted(
-          worktree.id, repositoryID: repository.id, selectionWasRemoved: false, nextSelection: nil)
-      )
-    )
+    let gone: RepositoriesFeature.Action =
+      isArchived
+      ? .archiveWorktreeApplied(worktree.id)
+      : .worktreeDeleted(
+        worktree.id, repositoryID: repository.id, selectionWasRemoved: false, nextSelection: nil)
+    await store.send(.repositories(gone))
     await store.finish()
 
     // The row is read before the repositories scope drops the worktree, so
@@ -2144,26 +2145,6 @@ struct AppFeatureCommandAckTests {
       return false
     }
     #expect(removal)
-  }
-
-  @Test(.dependencies) func archivingAWorktreeKeepsItsLayout() async {
-    let worktree = makeWorktree()
-    let sent = LockIsolated<[TerminalClient.Command]>([])
-    let store = makeStore(worktree: worktree, tabExists: true) {
-      $0.terminalClient.send = { command in
-        sent.withValue { $0.append(command) }
-      }
-    }
-
-    await store.send(.repositories(.archiveWorktreeApplied(worktree.id)))
-    await store.finish()
-
-    // Archiving must never tear the layout down; only deletion does.
-    let removal = sent.value.contains {
-      if case .removeWorktreeLayout = $0 { return true }
-      return false
-    }
-    #expect(!removal)
   }
 
   private func makeWorktree() -> Worktree {

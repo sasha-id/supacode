@@ -1055,7 +1055,9 @@ extension AppFeature {
   /// deeplink must act on the script the file names today, not the one it named when
   /// the terminal opened.
   private func mergedScripts(in worktree: Worktree) -> [ScriptDefinition] {
-    worktree.currentScripts
+    let settings = RepositorySettingsKey(rootURL: worktree.repositoryRootURL, host: worktree.host).currentSettings()
+    @SharedReader(.settingsFile) var settingsFile
+    return .merged(repo: settings.scripts, global: settingsFile.global.globalScripts)
   }
 
   /// Resolves a script by ID across the worktree's repo scripts and the user's globals.
@@ -1696,10 +1698,10 @@ extension AppFeature {
     case .runScript(let scriptID):
       subject.script = resolveScript(scriptID: scriptID, in: worktree)
     case .stopScript(let scriptID):
-      subject.stoppedScripts = [resolveScript(scriptID: scriptID, in: worktree)].compactMap(\.self)
+      subject.stoppedScripts = (row?.startedScripts ?? []).filter { $0.id == scriptID }
     case .stop:
-      let running = row?.runningScripts.ids ?? []
-      subject.stoppedScripts = mergedScripts(in: worktree).filter { $0.kind == .run && running.contains($0.id) }
+      let runs = Set(mergedScripts(in: worktree).filter { $0.kind == .run }.map(\.id))
+      subject.stoppedScripts = (row?.startedScripts ?? []).filter { runs.contains($0.id) }
     case .archive:
       subject = state.repositories.archiveSubject(of: worktree)
       return DeeplinkQuestion.text(for: action, subject: subject)
@@ -1720,9 +1722,8 @@ extension AppFeature {
     }
     subject.tabs = tabs.map { $0.customTitle ?? $0.title }.filter { !$0.isEmpty }
     subject.surfaces = Set(tabs.map(\.content.id.rawValue))
-    subject.agents = (row?.agentSnapshot.statuses ?? []).filter {
-      ($0.state.status.needsAttention || $0.state.status == .working) && subject.surfaces.contains($0.surfaceID)
-    }
+    subject.agents = (row?.agentSnapshot.statuses ?? []).compactMap(\.interrupted)
+      .filter { subject.surfaces.contains($0.surfaceID) }
     return DeeplinkQuestion.text(for: action, subject: subject)
   }
 

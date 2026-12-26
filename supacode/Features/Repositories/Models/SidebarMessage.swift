@@ -13,6 +13,9 @@ struct SidebarMessage: Equatable, Identifiable {
     case showWorktree(Worktree.ID)
     case showFailed
     case editCreation(Worktree.ID)
+    /// Asks first where something runs, as from the menu.
+    case archive(RepositoriesFeature.ArchiveWorktreeTarget)
+    case delete(RepositoriesFeature.DeleteWorktreeTarget)
     case undoArchive([RepositoriesFeature.ArchiveWorktreeTarget])
     case undoUnarchive([RepositoriesFeature.ArchiveWorktreeTarget])
   }

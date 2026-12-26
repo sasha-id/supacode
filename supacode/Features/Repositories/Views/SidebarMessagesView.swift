@@ -46,6 +46,8 @@ extension SidebarMessage.Action {
     case .showTab, .showWorktree: "Show"
     case .showFailed: "Show in List"
     case .editCreation: "Edit…"
+    case .archive: "Archive…"
+    case .delete: "Delete…"
     case .undoArchive, .undoUnarchive: "Undo"
     }
   }

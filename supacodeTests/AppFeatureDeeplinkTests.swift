@@ -866,7 +866,7 @@ struct AppFeatureDeeplinkTests {
     let store = makeStore(worktree: worktree, hasRow: true, running: definition)
     store.dependencies.terminalClient.send = { command in sent.withValue { $0.append(command) } }
     await store.send(.deeplink(.worktree(id: worktree.id, action: .stopScript(scriptID: definition.id))))
-    #expect(store.state.deeplinkInputConfirmation?.question.button == "Stop Script")
+    #expect(store.state.deeplinkInputConfirmation?.question.title == "Stop the script As launched?")
     await cancelLinkQuestion(store)
     await store.send(.deeplink(.worktree(id: worktree.id, action: .stop)))
     #expect(store.state.deeplinkInputConfirmation?.question.button == "Stop Script")
@@ -3809,7 +3809,7 @@ struct AppFeatureDeeplinkTests {
     if hasRow { repositories.reconcileSidebarForTesting() }
     if let running {
       repositories.sidebarItems[id: worktree.id]?.runningScripts[id: running.id] =
-        .init(id: running.id, tint: running.resolvedTintColor)
+        .init(id: running.id, tint: running.resolvedTintColor, name: "As launched")
     }
     var settings = SettingsFeature.State()
     settings.automatedActionPolicy = policy

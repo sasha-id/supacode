@@ -688,7 +688,8 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
 
     guard let message else { return }
     await store.send(.messageActionTapped(message.id))
-    await store.receive(\.rearchiveWorktrees)
+    await store.receive(\.archiveWorktreeCommit)
+    await store.receive(\.archiveWorktreeCommit)
     let archived = store.state.sidebar.sections[repository.id]?.buckets[.archived]?.items
     #expect(archived?[worktrees[0].id]?.archivedAt == dates[0])
     #expect(archived?[worktrees[1].id]?.archivedAt == dates[1])

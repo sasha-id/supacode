@@ -243,6 +243,10 @@ extension RepositoriesFeature {
             mergedLifecycle != .deleting,
             mergedLifecycle != .deletingScript
           {
+            if let message = keptAfterMerge(worktree, repositoryID, resolvedMergedAction, state: state) {
+              rowEffects.append(.send(.showMessage(message)))
+              continue
+            }
             switch resolvedMergedAction {
             case .archive:
               archiveWorktreeIDs.append(worktreeID)
@@ -760,6 +764,20 @@ extension RepositoriesFeature {
   private func openURLEffect(_ url: URL) -> Effect<Action> {
     let urlOpener = urlOpener
     return .run { _ in urlOpener.open(url) }
+  }
+
+  /// Automation asks nobody. So a merged worktree stays where an agent or a script would be stopped, and this says it.
+  private func keptAfterMerge(
+    _ worktree: Worktree, _ repositoryID: Repository.ID, _ action: MergedWorktreeAction, state: State
+  ) -> SidebarMessage? {
+    let target = ArchiveWorktreeTarget(worktreeID: worktree.id, repositoryID: repositoryID)
+    guard let work = ArchiveQuestionFeature.State(targets: [target], in: state).busy.first?.summary else { return nil }
+    return SidebarMessage(
+      id: uuid(), kind: .failure, title: "\(DeeplinkQuestion.oneLine(worktree.name)) was merged",
+      detail: "Not \(action == .delete ? "deleted" : "archived"), \(work)",
+      action: action == .delete
+        ? .delete(.init(worktreeID: worktree.id, repositoryID: repositoryID))
+        : .archive(target))
   }
 
   /// Detail tier: enrich only the selected worktree's open proposal, riding

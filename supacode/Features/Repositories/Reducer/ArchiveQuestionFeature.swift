@@ -68,9 +68,10 @@ extension ArchiveQuestionFeature.State {
       guard seen.insert(target.worktreeID).inserted, let worktree = state.archivableWorktree(target) else {
         return nil
       }
+      let subject = state.archiveSubject(of: worktree)
       return ArchiveQuestionFeature.Item(
-        target: target, worktree: worktree, subject: state.archiveSubject(of: worktree),
-        status: state.sidebarItems[id: worktree.id]?.activity.status ?? .idle)
+        target: target, worktree: worktree, subject: subject,
+        status: subject.agents.first?.state.status ?? state.sidebarItems[id: worktree.id]?.activity.status ?? .idle)
     }
     let titles = items.map(\.subject.worktree)
     for index in items.indices where titles.count(where: { $0 == titles[index] }) > 1 {
@@ -113,9 +114,6 @@ extension ArchiveQuestionFeature.State {
   /// The archive scripts, one of each repository. A single worktree shows its own as a command.
   var scriptFacts: [KitFact] {
     guard items.count > 1 else { return [] }
-    let scripts = items.compactMap { item in
-      item.subject.archiveScript.map { (worktree: item.worktree, command: $0) }
-    }
-    return DeeplinkQuestion.scriptFacts("archive", scripts)
+    return DeeplinkQuestion.scriptFacts("archive", items.map { ($0.worktree, $0.subject.archiveScript) })
   }
 }
