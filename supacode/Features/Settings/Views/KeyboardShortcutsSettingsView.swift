@@ -3,246 +3,138 @@ import SupacodeSettingsFeature
 import SupacodeSettingsShared
 import SwiftUI
 
-// Row model for the outline table.
-struct ShortcutTableItem: Identifiable {
-  enum Kind {
-    case group(AppShortcutCategory)
-    case shortcut(AppShortcut)
-  }
-
-  let id: String
-  let kind: Kind
-  let children: [ShortcutTableItem]?
-}
-
 struct KeyboardShortcutsSettingsView: View {
-  static let searchEntries: [SettingsSearchEntry] = []
+  /// The search finds every other shortcut by itself.
+  static let searchEntries: [SettingsSearchEntry] = [
+    SettingsSearchEntry(
+      id: ShortcutRow.anyAppID, title: "Show Supacode",
+      words: ["from any app", "global hotkey", "shortcut", "keys", "toggle"], section: .shortcuts)
+  ]
 
-  @Bindable var store: StoreOf<SettingsFeature>
-
-  @State private var searchText = ""
-  @State private var showRestoreConfirmation = false
-  @State private var expandedGroups: Set<String> = Set(Self.visibleGroups.map(\.id))
-
-  // Non-customizable shortcuts are hardcoded chords; they get no row at all.
-  private static let visibleGroups: [AppShortcutGroup] = AppShortcuts.groups.compactMap { group in
-    let shortcuts = group.shortcuts.filter(\.isCustomizable)
-    guard !shortcuts.isEmpty else { return nil }
-    return AppShortcutGroup(category: group.category, shortcuts: shortcuts)
-  }
-
-  private var filteredGroups: [AppShortcutGroup] {
-    guard !searchText.isEmpty else { return Self.visibleGroups }
-    let query = searchText.lowercased()
-    return Self.visibleGroups.compactMap { group in
-      let filtered = group.shortcuts.filter { shortcut in
-        shortcut.displayName.lowercased().contains(query)
-          || shortcut.display.lowercased().contains(query)
-      }
-      guard !filtered.isEmpty else { return nil }
-      return AppShortcutGroup(category: group.category, shortcuts: filtered)
-    }
-  }
-
-  private var tableItems: [ShortcutTableItem] {
-    filteredGroups.map { group in
-      ShortcutTableItem(
-        id: group.id,
-        kind: .group(group.category),
-        children: group.shortcuts.map { shortcut in
-          ShortcutTableItem(
-            id: shortcut.displayName,
-            kind: .shortcut(shortcut),
-            children: nil
-          )
-        }
-      )
-    }
-  }
-
-  private var hasAnyOverrides: Bool {
-    !store.shortcutOverrides.isEmpty
-  }
-
-  // No terminal-conflict pass here: every effective shortcut's chord is
-  // unbound inside Ghostty via the app's keybind config lines, so a terminal
-  // "conflict" is resolved in the app's favor by construction. The recorder
-  // still flags terminal chords at record time.
-  private var warningsByID: [AppShortcutID: String] {
-    AppShortcuts.conflictWarnings(from: store.shortcutOverrides)
-  }
-
-  var body: some View {
-    let warnings = warningsByID
-    Table(of: ShortcutTableItem.self) {
-      TableColumn("Name") { item in
-        NameCell(item: item, overrides: store.shortcutOverrides)
-      }
-      TableColumn("Hotkey") { item in
-        HotkeyCell(item: item, store: store, warning: warnings)
-      }
-      .width(min: 90, ideal: 120, max: 200)
-      TableColumn("Enabled") { item in
-        EnabledCell(item: item, store: store)
-      }
-      .width(min: 60, max: 90)
-    } rows: {
-      ForEach(tableItems) { group in
-        DisclosureTableRow(
-          group,
-          isExpanded: Binding(
-            get: { expandedGroups.contains(group.id) },
-            set: { expanded in
-              if expanded {
-                expandedGroups.insert(group.id)
-              } else {
-                expandedGroups.remove(group.id)
-              }
-            }
-          )
-        ) {
-          if let children = group.children {
-            ForEach(children) { child in
-              TableRow(child)
-            }
-          }
-        }
-      }
-    }
-    .alternatingRowBackgrounds()
-    .padding(.leading, -6)
-    .searchable(text: $searchText, placement: .toolbar, prompt: "Search...")
-    .navigationTitle("Shortcuts")
-    .toolbar {
-      ToolbarItem(placement: .primaryAction) {
-        Button {
-          showRestoreConfirmation = true
-        } label: {
-          Image(systemName: "arrow.counterclockwise")
-            .accessibilityLabel("Restore Defaults")
-        }
-        .help("Restore all shortcuts to their default values.")
-        .disabled(!hasAnyOverrides)
-        .confirmationDialog(
-          "Restore all keyboard shortcuts to their defaults?",
-          isPresented: $showRestoreConfirmation,
-          titleVisibility: .visible
-        ) {
-          Button("Restore Defaults", role: .destructive) {
-            store.send(.resetAllShortcuts)
-          }
-        }
-      }
-    }
-  }
-}
-
-// MARK: - Cell views.
-
-private struct NameCell: View {
-  let item: ShortcutTableItem
-  let overrides: [AppShortcutID: AppShortcutOverride]
-
-  var body: some View {
-    switch item.kind {
-    case .group(let category):
-      Text(category.displayName)
-        .padding(.vertical, 4)
-    case .shortcut(let shortcut):
-      Text(shortcut.displayName)
-        .foregroundStyle(overrides[shortcut.id]?.isEnabled ?? shortcut.isEnabledByDefault ? .primary : .secondary)
-        .padding(.vertical, 4)
-    }
-  }
-}
-
-private struct HotkeyCell: View {
-  let item: ShortcutTableItem
+  @Environment(\.kitMetrics) private var metrics
+  @Environment(\.markedSettingID) private var markedSettingID
   let store: StoreOf<SettingsFeature>
-  let warning: [AppShortcutID: String]
+  @State private var query = ""
+  @State private var showsChangedOnly = false
+  @State private var recording: ShortcutRecording?
+  @State private var asksToRestore = false
+  /// Kept, so that typing does not ask the keyboard layout for every key again.
+  @State private var groups: [ShortcutRow.Group]
+  @State private var warnings: [AppShortcutID: String]
 
-  var body: some View {
-    switch item.kind {
-    case .group:
-      EmptyView()
-    case .shortcut(let shortcut):
-      HotkeyCellView(
-        shortcut: shortcut,
-        override: store.shortcutOverrides[shortcut.id],
-        isEnabled: store.shortcutOverrides[shortcut.id]?.isEnabled ?? shortcut.isEnabledByDefault,
-        warning: warning[shortcut.id],
-        onRecorded: { newOverride in
-          store.send(.updateShortcut(id: shortcut.id, override: newOverride))
-        },
-        onReset: {
-          store.send(.updateShortcut(id: shortcut.id, override: nil))
-        },
-        // No terminal check: the app unbinds every recorded chord inside
-        // Ghostty, so a terminal binding is claimable, not a conflict.
-        conflictChecker: { proposed in
-          let proposedDisplay = proposed.displayString
-          // The hardcoded close chord has no row of its own to explain a
-          // bare "System" refusal.
-          guard proposedDisplay != AppShortcuts.closeTab.display else {
-            return AppShortcuts.closeTab.displayName
-          }
-          // Check system-reserved shortcuts.
-          guard !AppShortcutOverride.allReservedDisplayStrings().contains(proposedDisplay) else {
-            return "System"
-          }
-          // Check other app shortcuts.
-          let overrides = store.shortcutOverrides
-          for other in AppShortcuts.all where other.id != shortcut.id {
-            guard let effective = other.effective(from: overrides) else { continue }
-            guard effective.display == proposedDisplay else { continue }
-            return other.displayName
-          }
-          return nil
-        }
-      )
-    }
+  init(store: StoreOf<SettingsFeature>) {
+    self.store = store
+    _groups = State(initialValue: ShortcutRow.groups(from: store.shortcutOverrides))
+    _warnings = State(initialValue: AppShortcuts.conflictWarnings(from: store.shortcutOverrides))
   }
-}
-
-private struct EnabledCell: View {
-  let item: ShortcutTableItem
-  let store: StoreOf<SettingsFeature>
 
   var body: some View {
-    switch item.kind {
-    case .group(let category):
-      if let group = AppShortcuts.groups.first(where: { $0.category == category }) {
-        MixedStateCheckbox(
-          state: groupCheckboxState(for: group),
-          onToggle: { enabled in
-            for shortcut in group.shortcuts where shortcut.isCustomizable {
-              store.send(.toggleShortcutEnabled(id: shortcut.id, enabled: enabled))
-            }
-          }
-        ).frame(maxWidth: .infinity, alignment: .center)
+    let anyApp = [ShortcutRow(anyApp: store.globalToggleVisibilityHotkey)].filter { isShown($0) }
+    let shown = groups.compactMap { $0.filtered { isShown($0) } }
+    SettingsPage {
+      filterBar
+      if anyApp.isEmpty, shown.isEmpty {
+        nothingFound.frame(minHeight: metrics.scaled(200))
       }
-    case .shortcut(let shortcut):
-      Toggle(
-        "",
-        isOn: Binding(
-          get: { store.shortcutOverrides[shortcut.id]?.isEnabled ?? shortcut.isEnabledByDefault },
-          set: { store.send(.toggleShortcutEnabled(id: shortcut.id, enabled: $0)) }
-        )
-      )
-      .frame(maxWidth: .infinity, alignment: .center)
-      .toggleStyle(.checkbox)
-      .labelsHidden()
+      if !anyApp.isEmpty {
+        KitSettingsSection("From any app") { ForEach(anyApp) { line($0) } }
+      }
+      ForEach(shown) { group in
+        KitSettingsSection(group.title) { ForEach(group.rows) { line($0) } }
+      }
+    }
+    .onChange(of: store.shortcutOverrides) { _, overrides in
+      groups = ShortcutRow.groups(from: overrides)
+      warnings = AppShortcuts.conflictWarnings(from: overrides)
+    }
+    .onChange(of: markedSettingID) {
+      guard markedSettingID != nil else { return }
+      query = ""
+      showsChangedOnly = false
+    }
+    .sheet(isPresented: $asksToRestore) { restoreQuestion }
+  }
+
+  private func isShown(_ row: ShortcutRow) -> Bool {
+    (!showsChangedOnly || row.isChanged) && row.matches(query)
+  }
+
+  private var filterBar: some View {
+    HStack(spacing: metrics.scaled(10)) {
+      KitSearchField("Search by name or keys", text: $query).frame(width: metrics.scaled(230))
+      Toggle("Changed only", isOn: $showsChangedOnly).toggleStyle(.kitCheckbox)
+      Spacer(minLength: 0)
+      KitButton("Restore Defaults…") { asksToRestore = true }.disabled(store.shortcutOverrides.isEmpty)
+    }
+    .padding(.top, metrics.space3)
+  }
+
+  @ViewBuilder private var nothingFound: some View {
+    if let keys = ShortcutRow.keys(in: query) {
+      KitEmptyState("No shortcut uses \(keys.prefix(30))", text: "Clear the search and click any key to change it.")
+    } else if SettingsSearch.words(in: query).isEmpty {
+      KitEmptyState("No changed shortcuts")
+    } else {
+      KitEmptyState("No results for “\(query.prefix(30))”", text: "Try another word, or keys such as cmd k.")
     }
   }
 
-  private func groupCheckboxState(for group: AppShortcutGroup) -> CheckboxState {
-    let overrides = store.shortcutOverrides
-    // Non-customizable shortcuts are always enabled and never counted.
-    let customizable = group.shortcuts.filter(\.isCustomizable)
-    guard !customizable.isEmpty else { return .checked }
-    let enabledCount = customizable.filter { overrides[$0.id]?.isEnabled ?? $0.isEnabledByDefault }.count
-    if enabledCount == customizable.count { return .checked }
-    if enabledCount == 0 { return .unchecked }
-    return .mixed
+  private var restoreQuestion: some View {
+    KitDialog(
+      "Restore the default shortcuts?",
+      text: "Every shortcut gets its default keys, and your own keys are lost. “Show Supacode” keeps its keys.",
+      actions: [
+        .cancel { asksToRestore = false },
+        .destructive("Restore Defaults") {
+          asksToRestore = false
+          store.send(.resetAllShortcuts)
+        },
+      ])
+  }
+
+  private func line(_ row: ShortcutRow) -> some View {
+    ShortcutRowView(
+      row: row, warning: warning(for: row), recording: $recording,
+      onRecorded: { record($0, for: row) },
+      onUseHere: { save($0, for: row) },
+      onReset: {
+        recording = nil
+        store.send(isAnyApp(row) ? .setGlobalToggleHotkey(nil) : .resetShortcuts(row.shortcutIDs))
+      },
+      onToggle: { isOn in
+        recording = nil
+        store.send(isAnyApp(row) ? .setGlobalToggleHotkey(nil) : .setShortcutsEnabled(row.shortcutIDs, isOn))
+      })
+  }
+
+  private func isAnyApp(_ row: ShortcutRow) -> Bool { row.id == ShortcutRow.anyAppID }
+
+  private func warning(for row: ShortcutRow) -> String? {
+    if isAnyApp(row) {
+      return store.globalHotkeyRegistrationFailed ? "These keys do not work. Another app may already use them." : nil
+    }
+    return row.shortcutIDs.lazy.compactMap { warnings[$0] }.first
+  }
+
+  private func record(_ keys: AppShortcutOverride, for row: ShortcutRow) {
+    let wanted = isAnyApp(row) ? [keys] : row.overrides(for: keys).map { $0.keys }
+    let conflict = ShortcutConflict(
+      wanted, for: row, overrides: store.shortcutOverrides, hotkey: store.globalToggleVisibilityHotkey,
+      reserved: AppShortcutOverride.allReservedDisplayStrings())
+    if let conflict {
+      recording = .taken(row.id, keys, conflict)
+    } else {
+      save(keys, for: row)
+    }
+  }
+
+  private func save(_ keys: AppShortcutOverride, for row: ShortcutRow) {
+    recording = nil
+    if isAnyApp(row) {
+      store.send(.setGlobalToggleHotkey(keys))
+    } else {
+      let overrides = row.overrides(for: keys).map { ($0.id, $0.keys) }
+      store.send(.updateShortcuts(Dictionary(uniqueKeysWithValues: overrides)))
+    }
   }
 }

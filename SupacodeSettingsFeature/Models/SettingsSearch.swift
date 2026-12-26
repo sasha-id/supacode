@@ -41,7 +41,10 @@ public enum SettingsSearch {
     var groups = [Group(place: .pages, results: pages)]
     for page in SettingsSection.pages {
       var results = found.filter { $0.section == page }.map { result(for: $0, in: page) }
-      if page == .shortcuts { results += shortcuts(matching: words, overrides: shortcutOverrides) }
+      if page == .shortcuts {
+        results += ShortcutRow.groups(from: shortcutOverrides).flatMap(\.rows).filter { $0.matches(query) }
+          .map { Result(title: $0.title, section: page, settingID: $0.id, key: $0.isOn ? $0.keys : nil) }
+      }
       groups.append(Group(place: .page(page), results: results))
     }
     let named = repositories.filter { matches(words, in: [$0.name]) }
@@ -60,17 +63,6 @@ public enum SettingsSearch {
 
   private static func result(for entry: SettingsSearchEntry, in section: SettingsSection) -> Result {
     Result(title: entry.title, section: section, settingID: entry.id)
-  }
-
-  private static func shortcuts(
-    matching words: [String], overrides: [AppShortcutID: AppShortcutOverride]
-  ) -> [Result] {
-    AppShortcuts.all.filter(\.isCustomizable).compactMap { shortcut in
-      let key = shortcut.effective(from: overrides)?.display
-      guard matches(words, in: [shortcut.displayName, key ?? ""]) else { return nil }
-      let id = "shortcut.\(shortcut.id.codingKey.stringValue)"
-      return Result(title: shortcut.displayName, section: .shortcuts, settingID: id, key: key)
-    }
   }
 }
 

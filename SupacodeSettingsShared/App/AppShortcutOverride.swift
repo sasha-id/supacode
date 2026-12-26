@@ -30,6 +30,8 @@ public nonisolated struct AppShortcutOverride: Codable, Equatable, Hashable, Sen
   // Sentinel for a disabled shortcut.
   public static let disabled = AppShortcutOverride(keyCode: 0, modifiers: [], isEnabled: false)
 
+  /// The sentinel has none; the shortcut then keeps its default ones.
+  public var hasKeys: Bool { keyCode != 0 || !modifiers.isEmpty }
 }
 
 // MARK: - SwiftUI conversions.

@@ -1,337 +1,149 @@
+import AppKit
 import ComposableArchitecture
 import SupacodeSettingsFeature
 import SupacodeSettingsShared
 import SwiftUI
 
-@MainActor @Observable
-final class GithubSettingsViewModel {
-  enum State: Equatable {
-    case loading
-    case unavailable
-    case outdated
-    case notAuthenticated
-    case authenticated(username: String, host: String)
-    case error(String)
-  }
+/// What the command of a service says about its account.
+enum ForgeAccount: Equatable {
+  case checking
+  case signedIn(String)
+  /// Something has to be run in a terminal first.
+  case needs(String, command: String)
+  case failed(String)
 
-  var state: State = .loading
-
-  @ObservationIgnored
-  @Dependency(GithubIntegrationClient.self) private var githubIntegration
-
-  @ObservationIgnored
-  @Dependency(GithubCLIClient.self) private var githubCLI
-
-  func load() async {
-    state = .loading
-    let isAvailable = await githubIntegration.isAvailable()
-    guard isAvailable else {
-      state = .unavailable
-      return
-    }
-
+  static func github() async -> ForgeAccount {
+    @Dependency(GithubCLIClient.self) var githubCLI
     do {
-      if let status = try await githubCLI.authStatus() {
-        state = .authenticated(username: status.username, host: status.host)
-      } else {
-        state = .notAuthenticated
+      guard let account = try await githubCLI.authStatus() else {
+        return .needs("Not signed in. Run this in a terminal.", command: "gh auth login")
       }
-    } catch let error as GithubCLIError {
-      switch error {
-      case .outdated:
-        state = .outdated
-      case .unavailable:
-        state = .unavailable
-      case .gatewayTimeout:
-        state = .error(error.localizedDescription)
-      case .commandFailed(let message):
-        state = .error(message)
-      }
+      return .signedIn(account.host == "github.com" ? account.username : "\(account.username) on \(account.host)")
+    } catch GithubCLIError.outdated {
+      return .needs("The gh command is too old. Update it.", command: "brew upgrade gh")
+    } catch GithubCLIError.unavailable {
+      return .needs("The gh command is missing. Install it.", command: "brew install gh")
     } catch {
-      state = .error(error.localizedDescription)
+      return .failed(error.localizedDescription)
     }
   }
-}
 
-@MainActor @Observable
-final class GitLabSettingsViewModel {
-  enum State: Equatable {
-    case loading
-    case unavailable
-    case notAuthenticated
-    case authenticated(hosts: [String])
-  }
-
-  var state: State = .loading
-
-  @ObservationIgnored
-  @Dependency(GitLabCLIClient.self) private var gitlabCLI
-
-  func load() async {
-    state = .loading
+  static func gitlab() async -> ForgeAccount {
+    @Dependency(GitLabCLIClient.self) var gitlabCLI
     guard await gitlabCLI.isAvailable() else {
-      state = .unavailable
-      return
+      return .needs("The glab command is missing. Install it.", command: "brew install glab")
     }
     let hosts = await gitlabCLI.authenticatedHosts().sorted()
-    state = hosts.isEmpty ? .notAuthenticated : .authenticated(hosts: hosts)
-  }
-}
-
-/// One status detail line under a forge row's subtitle; `tint` nil renders secondary.
-private struct ForgeStatusLine: View {
-  let text: Text
-  var tint: Color?
-
-  var body: some View {
-    text
-      .appFont(.subheadline)
-      .foregroundStyle(tint.map(AnyShapeStyle.init) ?? AnyShapeStyle(.secondary))
-  }
-}
-
-/// One supported (or unsupported) feature in a forge row's grid.
-private struct ForgeFeature: Identifiable {
-  let name: String
-  let isSupported: Bool
-
-  var id: String { name }
-}
-
-extension ForgeCapabilities {
-  fileprivate var features: [ForgeFeature] {
-    [
-      ForgeFeature(name: "Sidebar \(vocabulary.abbreviation) icons", isSupported: true),
-      ForgeFeature(name: "Inspector details", isSupported: true),
-      ForgeFeature(name: "Command palette actions", isSupported: true),
-      ForgeFeature(name: "Auto-archive merged worktrees", isSupported: true),
-      ForgeFeature(name: "Squash merges", isSupported: mergeStrategies.contains(.squash)),
-      ForgeFeature(name: "Rebase merges", isSupported: mergeStrategies.contains(.rebase)),
-      ForgeFeature(name: "Mark ready for review", isSupported: canMarkReady),
-      ForgeFeature(name: "Re-run failed \(vocabulary.ciNoun.lowercased())", isSupported: canRerunChecks),
-      ForgeFeature(name: "Copy failure logs", isSupported: canCopyCIFailureLogs),
-    ]
-  }
-}
-
-private struct ForgeFeatureCell: View {
-  let feature: ForgeFeature
-
-  var body: some View {
-    HStack(spacing: 4) {
-      Image(systemName: feature.isSupported ? "checkmark" : "minus")
-        .foregroundStyle(feature.isSupported ? AnyShapeStyle(.green) : AnyShapeStyle(.tertiary))
-        .frame(width: 12)
-        .accessibilityLabel(feature.isSupported ? "Supported" : "Not supported")
-      Text(feature.name)
-        .foregroundStyle(feature.isSupported ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
+    guard !hosts.isEmpty else {
+      return .needs("Not signed in. Run this in a terminal.", command: "glab auth login")
     }
-    .appFont(.caption)
-  }
-}
-
-private struct ForgeFeatureGrid: View {
-  let capabilities: ForgeCapabilities
-
-  private static let columns = [
-    GridItem(.flexible(), alignment: .leading),
-    GridItem(.flexible(), alignment: .leading),
-  ]
-
-  var body: some View {
-    LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 4) {
-      ForEach(capabilities.features) { feature in
-        ForgeFeatureCell(feature: feature)
-      }
-    }
-    .padding(.top, 4)
-  }
-}
-
-/// One forge row: service icon, title, status detail, and the enable switch.
-private struct ForgeRow<Detail: View>: View {
-  let title: String
-  let assetName: String
-  let capabilities: ForgeCapabilities
-  var isBeta = false
-  @Binding var isEnabled: Bool
-  @ViewBuilder var detail: Detail
-
-  var body: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 10) {
-      Image(assetName)
-        .resizable()
-        .aspectRatio(contentMode: .fit)
-        .frame(width: 18, height: 18)
-        .foregroundStyle(.primary)
-        // Image has no native baseline; nudge so its visual center sits near the title baseline.
-        .alignmentGuide(.firstTextBaseline) { dimension in dimension[.bottom] - 5 }
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: 6) {
-          Text(title)
-          isBeta ? BetaBadge() : nil
-        }
-        detail
-        ForgeFeatureGrid(capabilities: capabilities)
-      }
-      Spacer()
-      Toggle(title, isOn: $isEnabled)
-        .labelsHidden()
-        .toggleStyle(.switch)
-        .controlSize(.small)
-        .help("Enable or disable the \(title) integration.")
-    }
-  }
-}
-
-private struct GithubForgeStatusView: View {
-  let state: GithubSettingsViewModel.State
-
-  var body: some View {
-    switch state {
-    case .loading:
-      ForgeStatusLine(text: Text("Checking GitHub CLI…"))
-    case .unavailable:
-      HStack(spacing: 6) {
-        ForgeStatusLine(text: Text("GitHub CLI not found"), tint: .red)
-        Divider()
-        ForgeStatusLine(text: Text("[Install `gh` \u{2197}](https://cli.github.com)"))
-      }
-    case .outdated:
-      HStack(spacing: 6) {
-        ForgeStatusLine(text: Text("GitHub CLI outdated"), tint: .orange)
-        Divider()
-        ForgeStatusLine(text: Text("[Update \u{2197}](https://cli.github.com)"))
-      }
-    case .notAuthenticated:
-      ForgeStatusLine(
-        text: Text("Not authenticated. Run `gh auth login` in a terminal to authenticate."),
-        tint: .orange
-      )
-    case .authenticated(let username, let host):
-      HStack(spacing: 6) {
-        ForgeStatusLine(text: Text("Signed in as \(Text(username).bold())"))
-        Divider()
-        ForgeStatusLine(text: Text(host).bold())
-      }
-    case .error(let message):
-      ForgeStatusLine(text: Text(message), tint: .red)
-    }
-  }
-}
-
-private struct GitLabForgeStatusView: View {
-  let state: GitLabSettingsViewModel.State
-
-  var body: some View {
-    switch state {
-    case .loading:
-      ForgeStatusLine(text: Text("Checking GitLab CLI…"))
-    case .unavailable:
-      HStack(spacing: 6) {
-        ForgeStatusLine(text: Text("GitLab CLI not found"), tint: .red)
-        Divider()
-        ForgeStatusLine(text: Text("[Install `glab` \u{2197}](https://gitlab.com/gitlab-org/cli)"))
-      }
-    case .notAuthenticated:
-      ForgeStatusLine(
-        text: Text("Not authenticated. Run `glab auth login --hostname <host>` in a terminal to authenticate."),
-        tint: .orange
-      )
-    case .authenticated(let hosts):
-      HStack(spacing: 6) {
-        if let first = hosts.first {
-          ForgeStatusLine(text: Text("Signed in on \(Text(first).bold())"))
-        }
-        ForEach(hosts.dropFirst(), id: \.self) { host in
-          Divider()
-          ForgeStatusLine(text: Text(host).bold())
-        }
-      }
-    }
+    return .signedIn(hosts.joined(separator: ", "))
   }
 }
 
 struct ForgesSettingsView: View {
   static let searchEntries: [SettingsSearchEntry] = [
-    SettingsSearchEntry(
-      id: "automaticRepositoryRefreshEnabled", title: "Check for changes in the background",
-      words: ["refresh", "automatic", "fetch", "update"], section: .forges)
+    entry("githubIntegrationEnabled", "GitHub", ["account", "sign in", "gh", "pull request"]),
+    entry("gitlabIntegrationEnabled", "GitLab", ["account", "sign in", "glab", "merge request"]),
+    entry("pullRequestMergeStrategy", "Merge method", ["squash", "rebase", "strategy", "pull request"]),
+    entry(
+      "automaticRepositoryRefreshEnabled", "Check for changes in the background",
+      ["refresh", "automatic", "fetch", "update"]),
   ]
 
+  private static func entry(_ id: String, _ title: String, _ words: [String]) -> SettingsSearchEntry {
+    SettingsSearchEntry(id: id, title: title, words: words, section: .forges)
+  }
+
+  @Environment(\.kitTheme) private var theme
   @Bindable var store: StoreOf<SettingsFeature>
-  @State private var viewModel = GithubSettingsViewModel()
-  @State private var gitlabViewModel = GitLabSettingsViewModel()
+  @State private var checks = 0
 
   var body: some View {
-    Form {
-      Section {
-        Picker(selection: $store.pullRequestMergeStrategy) {
-          ForEach(ForgeCapabilities.github.mergeStrategies, id: \.self) { strategy in
-            Text(strategy.title)
-              .tag(strategy)
+    SettingsPage {
+      KitSettingsSection {
+        HStack(spacing: 0) {
+          Text("Accounts")
+            .kitFont(.body, weight: .medium)
+            .foregroundStyle(theme.text2)
+            .accessibilityAddTraits(.isHeader)
+          Spacer(minLength: 0)
+          KitButton("Check Again", icon: .refresh) { checks += 1 }
+        }
+        ForgeAccountRow(
+          name: "GitHub", id: "githubIntegrationEnabled", isOn: $store.githubIntegrationEnabled, checks: checks
+        ) { await ForgeAccount.github() }
+        ForgeAccountRow(
+          name: "GitLab", id: "gitlabIntegrationEnabled", isOn: $store.gitlabIntegrationEnabled, checks: checks
+        ) { await ForgeAccount.gitlab() }
+      }
+      PullRequestDefaultsView(store: store)
+    }
+  }
+}
+
+/// A service: its account, or what has to be done, and whether Supacode uses it.
+private struct ForgeAccountRow: View {
+  private struct CheckID: Equatable {
+    let isOn: Bool
+    let checks: Int
+  }
+
+  @Environment(\.kitTheme) private var theme
+  let name: String
+  let id: String
+  @Binding var isOn: Bool
+  let checks: Int
+  let check: @MainActor () async -> ForgeAccount
+  @State private var account = ForgeAccount.checking
+
+  var body: some View {
+    SettingsRow(name, id: id, note: note, error: error) {
+      if !isOn {
+        state("Not in use")
+      } else {
+        switch account {
+        case .checking: state("Checking…")
+        case .signedIn: state("Signed in")
+        case .failed: state("Could not check")
+        case .needs(_, let command):
+          Text(command).kitFont(.mono).textSelection(.enabled).lineLimit(1)
+          KitToolButton(.copy, label: "Copy Command") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(command, forType: .string)
           }
-        } label: {
-          Text("Merge strategy")
-          Text("Default strategy when merging PRs from the command palette.")
-        }
-        Picker(selection: $store.mergedWorktreeAction) {
-          ForEach(MergedWorktreeAction.allCases) { action in
-            Text(action.title).tag(action)
-          }
-        } label: {
-          Text("When a pull request is merged")
-          Text("Archive or delete a worktree when its pull request is merged.")
-        }
-      } footer: {
-        Text("Worktree merge actions only affect pre-existing local worktrees.")
-      }
-      Section {
-        Toggle(isOn: $store.automaticRepositoryRefreshEnabled) {
-          Text("Check for changes in the background")
-          Text("Turn off if it triggers SSH passphrase prompts or GitHub rate limiting.")
         }
       }
-      Section {
-        ForgeRow(
-          title: "GitHub",
-          assetName: "github-mark",
-          capabilities: .github,
-          isEnabled: $store.githubIntegrationEnabled
-        ) {
-          GithubForgeStatusView(state: viewModel.state)
-        }
-        ForgeRow(
-          title: "GitLab",
-          assetName: "gitlab-mark",
-          capabilities: .gitlab,
-          isBeta: true,
-          isEnabled: $store.gitlabIntegrationEnabled
-        ) {
-          GitLabForgeStatusView(state: gitlabViewModel.state)
-        }
-      }
+      Toggle(name, isOn: $isOn).toggleStyle(.kitSwitch)
     }
-    .formStyle(.grouped)
-    .contentMargins(.trailing, 6, for: .scrollIndicators)
-    .padding(.top, -20)
-    .padding(.leading, -8)
-    .padding(.trailing, -6)
-    .navigationTitle("Git Forges")
-    .task {
-      await viewModel.load()
-      await gitlabViewModel.load()
+    .task(id: CheckID(isOn: isOn, checks: checks)) {
+      guard isOn else { return }
+      account = .checking
+      let result = await check()
+      if !Task.isCancelled { account = result }
     }
-    .onChange(of: store.githubIntegrationEnabled) { _, _ in
-      Task {
-        await viewModel.load()
-      }
+  }
+
+  private var note: String? {
+    guard isOn else { return nil }
+    return switch account {
+    case .signedIn(let name): Self.oneLine(name)
+    case .needs(let what, _): what
+    case .checking, .failed: nil
     }
-    .onChange(of: store.gitlabIntegrationEnabled) { _, _ in
-      Task {
-        await gitlabViewModel.load()
-      }
-    }
+  }
+
+  private var error: String? {
+    guard isOn, case .failed(let message) = account else { return nil }
+    return Self.oneLine(message)
+  }
+
+  /// What the commands print can be long.
+  private static func oneLine(_ text: String) -> String {
+    String(text.prefix { !$0.isNewline }.prefix(200))
+  }
+
+  private func state(_ text: String) -> some View {
+    Text(text).kitFont(.body).foregroundStyle(theme.text2).lineLimit(1)
   }
 }

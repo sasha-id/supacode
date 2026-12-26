@@ -197,11 +197,33 @@ struct AppShortcutsTests {
   @Test func displayNameFromID() {
     #expect(AppShortcuts.newWorktree.displayName == "New Worktree")
     #expect(AppShortcuts.openPullRequest.displayName == "Open Pull Request")
-    #expect(AppShortcuts.toggleLeftSidebar.displayName == "Toggle Left Sidebar")
+    #expect(AppShortcuts.toggleLeftSidebar.displayName == "Show Sidebar")
     #expect(AppShortcuts.selectWorktree1.displayName == "Select Worktree 1")
     #expect(AppShortcuts.selectWorktree9.displayName == "Select Worktree 9")
     #expect(AppShortcutID.selectWorktree(0).displayName == "Select Worktree 10")
     #expect(AppShortcuts.renameTab.displayName == "Rename Tab")
+  }
+
+  /// The Shortcuts page and the menu bar call the same thing the same.
+  @Test func namesAreThoseOfTheMenus() {
+    for direction in TerminalSplitMenuDirection.allCases {
+      #expect(direction.appShortcut.displayName == direction.title)
+      #expect(direction.focusAppShortcut.displayName == direction.focusMenuBarTitle)
+    }
+    for (title, shortcut) in GhosttySurfaceView.constantMenuShortcuts {
+      #expect(shortcut.displayName == title)
+    }
+    #expect(AppShortcuts.toggleSplitZoom.displayName == "Zoom Pane")
+    #expect(AppShortcuts.previousAgent.displayName == "Previous Agent That Needs You")
+  }
+
+  @Test func aShortcutWithoutKeysWorksOnceTheUserRecordsSome() {
+    let shortcut = AppShortcuts.previousAgent
+    #expect(shortcut.display.isEmpty)
+    #expect(shortcut.effective(from: [:]) == nil)
+    #expect(AppShortcuts.defaultEnabledOverride(for: .previousAgent) == nil)
+    let own = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_U), modifiers: [.command, .option])
+    #expect(shortcut.effective(from: [.previousAgent: own])?.display == own.displayString)
   }
 
   @Test func toggleWindowModeKeyRoundTrips() {
@@ -415,7 +437,7 @@ struct AppShortcutsTests {
   @Test func categoryDisplayNames() {
     expectNoDifference(
       AppShortcutCategory.allCases.map(\.displayName),
-      ["General", "Sidebar", "Worktrees", "Worktree Selection", "Layout", "Tab", "Actions"]
+      ["General", "Sidebar", "Worktrees", "Tabs", "Panes", "Pull requests and files", "Scripts"]
     )
   }
 
@@ -523,7 +545,7 @@ struct AppShortcutsTests {
   // MARK: - Disabled-by-default round trip.
 
   @Test func everyDisabledByDefaultShortcutCanBeTurnedBackOn() {
-    for shortcut in AppShortcuts.all where !shortcut.isEnabledByDefault {
+    for shortcut in AppShortcuts.all where !shortcut.isEnabledByDefault && shortcut.hasKeys {
       guard let override = AppShortcuts.defaultEnabledOverride(for: shortcut.id) else {
         Issue.record("\(shortcut.displayName) cannot be re-enabled from settings")
         continue
@@ -697,7 +719,7 @@ struct PaneWindowShortcutTests {
     let lines = Set(AppShortcuts.ghosttyKeybindConfigLines(from: [:]))
     // Guards the "topology owned by the app" invariant: a newly added layout or
     // tab-selection shortcut cannot silently leave its chord bound in Ghostty.
-    let groups = AppShortcuts.groups.filter { $0.category == .layout || $0.category == .tabSelection }
+    let groups = AppShortcuts.groups.filter { $0.category == .panes || $0.category == .tabs }
     for shortcut in groups.flatMap(\.shortcuts) {
       guard let effective = shortcut.effective(from: [:]) else { continue }
       let keybind = effective.ghosttyKeybind

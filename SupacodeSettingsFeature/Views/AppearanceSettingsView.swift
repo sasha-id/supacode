@@ -8,8 +8,6 @@ public struct AppearanceSettingsView: View {
     entry("chromeTextSize", "Text size", ["font", "bigger", "larger", "zoom", "accessibility"]),
     entry("animationsEnabled", "Animations", ["motion", "movement", "accessibility"]),
     entry("appVisibility", "Show Supacode in", ["dock", "menu bar", "icon", "hide"]),
-    entry(
-      "globalToggleVisibilityHotkey", "Show Supacode from any app", ["global hotkey", "shortcut", "keys", "toggle"]),
     entry("defaultEditorID", "Open worktrees with", ["editor", "app", "ide", "xcode", "vs code", "zed"]),
     entry("openFileScript", "Open files with", ["editor", "default app", "script", "click"]),
   ]
@@ -57,44 +55,7 @@ public struct AppearanceSettingsView: View {
           "Show Supacode in", selection: $store.appVisibility.sending(\.setAppVisibility),
           options: AppVisibility.allCases, title: \.title)
       }
-      SettingsRow(
-        "Show Supacode from any app", id: "globalToggleVisibilityHotkey",
-        error: store.globalHotkeyRegistrationFailed ? "These keys do not work. Another app may already use them." : nil
-      ) {
-        GlobalHotkeyControl(store: store)
-      }
     }
-  }
-}
-
-/// Records here, because the Shortcuts page has no row for these keys.
-private struct GlobalHotkeyControl: View {
-  let store: StoreOf<SettingsFeature>
-  @State private var isRecording = false
-
-  var body: some View {
-    let isSet = store.globalToggleVisibilityHotkey != nil
-    KitKeyHint(store.globalToggleVisibilityHotkey?.displayString ?? "Not set")
-    KitButton(
-      "Change…", help: isSet ? "Record other keys, or right-click to remove them" : "Record the keys"
-    ) { isRecording = true }
-    .contextMenu {
-      Button("Remove Keys") { store.send(.setGlobalToggleHotkey(nil)) }.disabled(!isSet)
-    }
-    .popover(isPresented: $isRecording) {
-      HotkeyRecorderPopover(
-        onRecorded: { store.send(.setGlobalToggleHotkey($0)) }, onCancelled: { isRecording = false },
-        conflictChecker: conflictName)
-    }
-  }
-
-  /// These keys work in every app, so they would also take a shortcut away from Supacode.
-  private func conflictName(for override: AppShortcutOverride) -> String? {
-    let display = override.displayString
-    if AppShortcutOverride.allReservedDisplayStrings().contains(display) { return "the system" }
-    return AppShortcuts.all.first {
-      $0.effective(from: store.shortcutOverrides)?.display == display
-    }?.displayName
   }
 }
 

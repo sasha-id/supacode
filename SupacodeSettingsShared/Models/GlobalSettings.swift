@@ -40,20 +40,6 @@ public nonisolated enum GhosttyUserConfigMode: String, Codable, CaseIterable, Se
   /// Ignore the standard Ghostty config and read only the Supacode config. Falls
   /// back to the standard config when the Supacode file is missing or empty.
   case exclusive
-
-  public var label: String {
-    switch self {
-    case .mergeAfterDefault: "Merge after Ghostty config"
-    case .exclusive: "Use only the Supacode config"
-    }
-  }
-
-  public var subtitle: String {
-    switch self {
-    case .mergeAfterDefault: "Read your Ghostty config first, then apply the Supacode config on top."
-    case .exclusive: "Ignore your Ghostty config. Only the Supacode config is read."
-    }
-  }
 }
 
 /// Whether moving the pointer over a split pane focuses it (focus follows
@@ -64,13 +50,6 @@ public nonisolated enum HoverFocusMode: String, Codable, CaseIterable, Sendable 
   case never
   /// Hovering a terminal split pane focuses it, within the key window.
   case terminals
-
-  public var label: String {
-    switch self {
-    case .never: "Never"
-    case .terminals: "Terminals"
-    }
-  }
 }
 
 public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
