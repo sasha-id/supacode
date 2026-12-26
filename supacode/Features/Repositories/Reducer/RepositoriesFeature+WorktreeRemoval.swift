@@ -221,7 +221,9 @@ extension RepositoriesFeature {
             do {
               let verdict = try await deleteClient.deletionVerdict(order)
               guard case .proceed(let checked, let deletesBranch, let keptBranch) = verdict else {
-                await send(.sidebarItems(.element(id: worktree.id, action: .lifecycleChanged(.idle))))
+                await MainActor.run {
+                  send(.sidebarItems(.element(id: worktree.id, action: .lifecycleChanged(.idle))))
+                }
                 if verdict == .moreLosses {
                   let target = DeleteWorktreeTarget(worktreeID: worktree.id, repositoryID: repository.id)
                   await send(.requestDeleteSidebarItems([target], origin: order.origin, hasChanged: true))
