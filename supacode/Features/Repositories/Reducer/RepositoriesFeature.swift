@@ -483,7 +483,7 @@ struct RepositoriesFeature {
       repositoryID: Repository.ID,
       pendingID: Worktree.ID
     )
-    /// Never deletes anything: whatever git created before failing stays.
+    /// Never deletes anything: git may leave a branch or worktree behind.
     case createRandomWorktreeFailed(
       title: String,
       message: String,
@@ -2433,13 +2433,13 @@ struct RepositoriesFeature {
                 )
               )
             }
-            let keptNotice =
-              "\n\nNothing was deleted. If Git already created the worktree, it was kept and you can delete it "
-              + "in the sidebar. Its new branch may remain too."
+            let leftoverNotice =
+              "\n\nSupacode didn't remove anything. Git may have left a branch or worktree behind. "
+              + "Check the sidebar before trying again."
             await send(
               .createRandomWorktreeFailed(
                 title: "Unable to create worktree",
-                message: error.localizedDescription + (didStartCreation ? keptNotice : ""),
+                message: error.localizedDescription + (didStartCreation ? leftoverNotice : ""),
                 pendingID: pendingID,
                 previousSelection: previousSelection,
                 repositoryID: repository.id

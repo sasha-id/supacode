@@ -2705,8 +2705,8 @@ struct RepositoriesFeatureTests {
     } message: {
       TextState(
         "Git command failed: wt sw\nboom\n\n"
-          + "Nothing was deleted. If Git already created the worktree, it was kept and you can delete it "
-          + "in the sidebar. Its new branch may remain too."
+          + "Supacode didn't remove anything. Git may have left a branch or worktree behind. "
+          + "Check the sidebar before trying again."
       )
     }
 
