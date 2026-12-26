@@ -103,6 +103,7 @@ final class WorktreeInfoWatcherManager {
   private struct PullRequestSelectionCooldownTask {
     let id: UUID
     let task: Task<Void, Never>
+    var skippedRefresh = false
   }
 
   private struct RefreshTiming: Equatable {
@@ -160,7 +161,7 @@ final class WorktreeInfoWatcherManager {
     focusedInterval: Duration = .seconds(30),
     unfocusedInterval: Duration = .seconds(60),
     filesChangedDebounceInterval: Duration = .seconds(5),
-    pullRequestSelectionRefreshCooldown: Duration = .seconds(5),
+    pullRequestSelectionRefreshCooldown: Duration = .seconds(30),
     reconcileInterval: Duration = .seconds(300),
     reconcileStep: Duration = .seconds(2),
     automaticRefreshEnabled: Bool = true,
@@ -849,6 +850,7 @@ final class WorktreeInfoWatcherManager {
 
   private func shouldImmediatelyRefreshPullRequests(repositoryRootURL: URL) -> Bool {
     guard pullRequestSelectionCooldownTasksByRepo[repositoryRootURL] == nil else {
+      pullRequestSelectionCooldownTasksByRepo[repositoryRootURL]?.skippedRefresh = true
       return false
     }
     let cooldown = pullRequestSelectionRefreshCooldown
@@ -863,7 +865,14 @@ final class WorktreeInfoWatcherManager {
         else {
           return
         }
-        self.pullRequestSelectionCooldownTasksByRepo.removeValue(forKey: repositoryRootURL)
+        let ended = self.pullRequestSelectionCooldownTasksByRepo.removeValue(forKey: repositoryRootURL)
+        // Make up for a switch during the cooldown, so a pull request opened
+        // meanwhile does not wait for the reconcile sweep.
+        if ended?.skippedRefresh == true,
+          self.shouldImmediatelyRefreshPullRequests(repositoryRootURL: repositoryRootURL)
+        {
+          self.refreshPullRequests(repositoryRootURL: repositoryRootURL)
+        }
       }
     }
     pullRequestSelectionCooldownTasksByRepo[repositoryRootURL] = PullRequestSelectionCooldownTask(
