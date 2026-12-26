@@ -1328,10 +1328,7 @@ struct AppFeatureCommandAckTests {
     await sendDelete(worktree, to: store, responseFD: writeFD)
     let token = try #require(store.state.pendingCommandAcks[id: writeFD]?.token)
     await store.receive(\.repositories.deletionQuestion.lossesChecked)
-    store.dependencies.gitClient.deletionDetails = { _, _ in
-      try await Task.never()
-      return DeletionDetails()
-    }
+    store.dependencies.gitClient.deletionDetails = { _, _ in try await Task<DeletionDetails, Never>.never() }
     await store.send(.repositories(.deletionQuestion(.presented(.deleteTapped))))
     await store.send(.commandAckTimedOut(responseFD: writeFD, token: token))
     #expect(store.state.repositories.deletionQuestion?.isConfirming == true)

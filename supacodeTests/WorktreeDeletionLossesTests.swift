@@ -487,10 +487,10 @@ struct DeletionQuestionTests {
     _ names: [String],
     main: Worktree? = nil,
     removals: LockIsolated<Int> = LockIsolated(0),
-    verdict: (@Sendable (DeletionOrder) async throws -> DeletionVerdict)? = nil,
     details: @escaping @Sendable (Worktree, [String]) async throws -> DeletionDetails = { worktree, _ in
       DeletionDetails(checkedOutBranch: worktree.name)
-    }
+    },
+    verdict: (@Sendable (DeletionOrder) async throws -> DeletionVerdict)? = nil
   ) -> TestStoreOf<RepositoriesFeature> {
     var state = RepositoriesFeature.State()
     state.repositories = [
