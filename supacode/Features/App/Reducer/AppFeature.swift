@@ -1054,7 +1054,6 @@ struct AppFeature {
 
       case .renameSelectedTerminalTab:
         guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID),
-          !worktree.isMissing,
           let tabID = terminalClient.selectedTabID(worktree.id)
         else {
           return .none
@@ -1067,9 +1066,7 @@ struct AppFeature {
         // Works regardless of first responder (menu key-equivalent), so ⌘-number
         // switches tabs even when the sidebar holds focus. The index is clamped to
         // the last tab inside the terminal state.
-        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID),
-          !worktree.isMissing
-        else {
+        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
           return .none
         }
         return .run { _ in
@@ -1077,9 +1074,7 @@ struct AppFeature {
         }
 
       case .selectNextTerminalTab:
-        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID),
-          !worktree.isMissing
-        else {
+        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
           return .none
         }
         return .run { _ in
@@ -1087,9 +1082,7 @@ struct AppFeature {
         }
 
       case .selectPreviousTerminalTab:
-        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID),
-          !worktree.isMissing
-        else {
+        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
           return .none
         }
         return .run { _ in
@@ -1107,9 +1100,7 @@ struct AppFeature {
         }
 
       case .toggleWindowModeForFocusedPane:
-        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID),
-          !worktree.isMissing
-        else {
+        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
           return .none
         }
         return .run { _ in
@@ -1117,9 +1108,7 @@ struct AppFeature {
         }
 
       case .toggleSplitZoom:
-        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID),
-          !worktree.isMissing
-        else {
+        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
           return .none
         }
         return .run { _ in
@@ -1127,9 +1116,7 @@ struct AppFeature {
         }
 
       case .equalizeSplits:
-        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID),
-          !worktree.isMissing
-        else {
+        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
           return .none
         }
         return .run { _ in
@@ -1137,9 +1124,7 @@ struct AppFeature {
         }
 
       case .focusSplit(let direction):
-        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID),
-          !worktree.isMissing
-        else {
+        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
           return .none
         }
         return .run { _ in
@@ -1542,7 +1527,7 @@ struct AppFeature {
         bindWorktreeNewAck(pendingID: pendingID, to: worktree.id, state: &state)
         return .none
 
-      case .repositories(.createRandomWorktreeFailed(_, let message, let pendingID, _, _, _, _)):
+      case .repositories(.createRandomWorktreeFailed(_, let message, let pendingID, _, _)):
         return resolveCommandAcks(ok: false, error: message, state: &state) { match in
           if case .worktreeNew(let ackPendingID, _) = match { return ackPendingID == pendingID }
           return false
@@ -1781,8 +1766,6 @@ struct AppFeature {
         // Ghostty void actions emit bare tag names; no colon.
         let command: TerminalClient.Command
         if action == "prompt_surface_title" || action == "prompt_tab_title" {
-          // Skip missing worktrees so the palette matches the rename shortcut's guard.
-          guard !worktree.isMissing else { return .none }
           // Capture the focused tab synchronously so a fast tab switch between dispatch
           // and effect execution can't redirect the rename to the wrong tab.
           let tabID = terminalClient.selectedTabID(worktree.id)

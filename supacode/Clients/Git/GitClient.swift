@@ -118,39 +118,35 @@ struct GitClient {
 
   nonisolated func worktrees(for repoRoot: URL) async throws -> [Worktree] {
     let repositoryRootURL = repoRoot.standardizedFileURL
-    let output = try await runWtList(repoRoot: repoRoot)
-    let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmed.isEmpty {
-      return []
-    }
-    let data = Data(trimmed.utf8)
+    let output = try await runWorktreeList(repositoryRootURL: repositoryRootURL)
     let fileManager = FileManager.default
-    let entries = try JSONDecoder().decode([GitWtWorktreeEntry].self, from: data)
-      .filter { !$0.isBare }
-    let worktreeEntries = entries.enumerated().map { index, entry in
-      let worktreeURL = URL(fileURLWithPath: entry.path).standardizedFileURL
+    var worktreeEntries: [WorktreeSortEntry] = []
+    for (index, entry) in Self.parseWorktreeEntries(output).enumerated() {
+      let path = try await canonicalWorktreePath(entry.path)
+      let worktreeURL = Self.listedWorktreeURL(path: path)
       // Orphan signal: working dir is gone (lock state checked separately when reconciling).
-      let isMissing = !fileManager.fileExists(atPath: entry.path)
-      let isAttached = !entry.branch.isEmpty
-      let name = isAttached ? entry.branch : worktreeURL.lastPathComponent
+      let isMissing = !fileManager.fileExists(atPath: path)
+      let name = entry.branch ?? worktreeURL.lastPathComponent
       let detail = Self.relativePath(from: repositoryRootURL, to: worktreeURL)
       let resourceValues = try? worktreeURL.resourceValues(forKeys: [
         .creationDateKey, .contentModificationDateKey,
       ])
       let createdAt = resourceValues?.creationDate ?? resourceValues?.contentModificationDate
       let sortDate = createdAt ?? .distantPast
-      return WorktreeSortEntry(
-        worktree: Worktree(
-          location: .local(workingDirectory: worktreeURL, repositoryRoot: repositoryRootURL),
-          kind: .git,
-          name: name,
-          detail: detail,
-          createdAt: createdAt,
-          isMissing: isMissing,
-          isAttached: isAttached
-        ),
-        createdAt: sortDate,
-        index: index
+      worktreeEntries.append(
+        WorktreeSortEntry(
+          worktree: Worktree(
+            location: .local(workingDirectory: worktreeURL, repositoryRoot: repositoryRootURL),
+            kind: .git,
+            name: name,
+            detail: detail,
+            createdAt: createdAt,
+            isMissing: isMissing,
+            isAttached: entry.branch != nil
+          ),
+          createdAt: sortDate,
+          index: index
+        )
       )
     }
     return
@@ -164,36 +160,65 @@ struct GitClient {
       .map(\.worktree)
   }
 
-  /// Worktrees via standard `git worktree list --porcelain`. Used for remote
-  /// (SSH) repositories where the bundled `wt` shim isn't available; the only
-  /// requirement is `git` on the remote PATH. Returns the same `Worktree`
+  /// Git lists the path it registered, while worktree ids (which key the saved
+  /// layouts, pins and titles) are the path `rev-parse --show-toplevel` prints:
+  /// symlinks resolved, spelled as on disk. Only a directory without its own
+  /// `.git` needs git to tell: a submodule's main worktree is listed as its git
+  /// directory, and a broken worktree resolves up to an ancestor (#616).
+  nonisolated private func canonicalWorktreePath(_ listedPath: String) async throws -> String {
+    let listedURL = URL(filePath: listedPath, directoryHint: .isDirectory)
+    guard
+      let physicalPath = try? listedURL.resolvingSymlinksInPath()
+        .resourceValues(forKeys: [.canonicalPathKey]).canonicalPath
+    else { return listedPath }
+    guard Self.isGitdirLinkBroken(worktreeDirectory: listedURL) else { return physicalPath }
+    do {
+      let arguments = ["git", "-C", listedPath, "rev-parse", "--show-toplevel"]
+      let toplevel = try await shell.run(URL(filePath: "/usr/bin/env"), arguments, nil).stdout
+      return physicalPath.hasPrefix(toplevel + "/") ? physicalPath : toplevel
+    } catch let error as ShellClientError where error.exitCode == 128 {
+      // Git's own "no": outside any work tree. Anything else must not become an id.
+      return listedPath
+    }
+  }
+
+  /// Worktrees of a remote (SSH) repository, where the only requirement is
+  /// `git` on the remote PATH. Returns the same `Worktree`
   /// shape as `worktrees(for:)`; the caller injects `host` / host-keyed ids.
   /// Remote paths can't be stat'd locally, so `isMissing` is always false and
   /// there's no creation-date sort (git's listing order is kept, main first).
   nonisolated func gitWorktrees(for repoRoot: URL) async throws -> [Worktree] {
     let repositoryRootURL = repoRoot.standardizedFileURL
-    let output = try await runGit(
-      operation: .worktreeList,
-      arguments: ["-C", repositoryRootURL.path(percentEncoded: false), "worktree", "list", "--porcelain"]
-    )
+    let output = try await runWorktreeList(repositoryRootURL: repositoryRootURL)
     return Self.parseWorktreePorcelain(output, repositoryRootURL: repositoryRootURL)
   }
 
-  /// Parse `git worktree list --porcelain`: blank-line-separated blocks of
-  /// `worktree <path>` / `HEAD <sha>` / `branch refs/heads/<name>` (or
-  /// `detached`); a `bare` block for the bare root is skipped.
   nonisolated static func parseWorktreePorcelain(
     _ output: String,
     repositoryRootURL: URL
   ) -> [Worktree] {
-    var worktrees: [Worktree] = []
-    for block in output.components(separatedBy: "\n\n") {
+    parseWorktreeEntries(output).map { entry in
+      let worktreeURL = URL(fileURLWithPath: entry.path).standardizedFileURL
+      return Worktree(
+        location: .local(workingDirectory: worktreeURL, repositoryRoot: repositoryRootURL),
+        kind: .git,
+        name: entry.branch ?? worktreeURL.lastPathComponent,
+        detail: relativePath(from: repositoryRootURL, to: worktreeURL),
+        createdAt: nil,
+        isMissing: false,
+        isAttached: entry.branch != nil
+      )
+    }
+  }
+
+  /// Parse `git worktree list --porcelain`: blank-line-separated blocks of
+  /// `worktree <path>` / `HEAD <sha>` / `branch refs/heads/<name>` (or
+  /// `detached`, a nil branch); a `bare` block for the bare root is skipped.
+  nonisolated private static func parseWorktreeEntries(_ output: String) -> [(path: String, branch: String?)] {
+    output.components(separatedBy: "\n\n").compactMap { block in
       var path: String?
       var branch: String?
-      var isBare = false
-      var isDetached = false
-      for rawLine in block.split(whereSeparator: \.isNewline) {
-        let line = String(rawLine).trimmingCharacters(in: .whitespaces)
+      for line in block.split(separator: "\n") {
         if line.hasPrefix("worktree ") {
           path = String(line.dropFirst("worktree ".count))
         } else if line.hasPrefix("branch ") {
@@ -201,28 +226,12 @@ struct GitClient {
           let headsPrefix = "refs/heads/"
           branch = ref.hasPrefix(headsPrefix) ? String(ref.dropFirst(headsPrefix.count)) : ref
         } else if line == "bare" {
-          isBare = true
-        } else if line == "detached" {
-          isDetached = true
+          return nil
         }
       }
-      guard let path, !path.isEmpty, !isBare else { continue }
-      let worktreeURL = URL(fileURLWithPath: path).standardizedFileURL
-      let isAttached = (branch != nil) && !isDetached
-      let name = isAttached ? (branch ?? worktreeURL.lastPathComponent) : worktreeURL.lastPathComponent
-      worktrees.append(
-        Worktree(
-          location: .local(workingDirectory: worktreeURL, repositoryRoot: repositoryRootURL),
-          kind: .git,
-          name: name,
-          detail: relativePath(from: repositoryRootURL, to: worktreeURL),
-          createdAt: nil,
-          isMissing: false,
-          isAttached: isAttached
-        )
-      )
+      guard let path, !path.isEmpty else { return nil }
+      return (path, branch)
     }
-    return worktrees
   }
 
   /// Create a worktree via standard `git worktree add` (for remote repos where
@@ -487,7 +496,8 @@ struct GitClient {
         "-C",
         path,
         "for-each-ref",
-        "--format=%(refname:short)",
+        // Not `:short`, which prints `heads/<name>` when a tag has the same name.
+        "--format=%(refname:lstrip=2)",
         "refs/heads",
       ]
     )
@@ -1156,7 +1166,7 @@ struct GitClient {
     do {
       let diff = try await runGit(
         operation: .lineChanges,
-        arguments: ["-C", path, "diff", "HEAD", "--shortstat"]
+        arguments: ["-C", path, "--no-optional-locks", "diff", "HEAD", "--shortstat"]
       )
       let changes = parseShortstat(diff)
       return (added: changes.added, removed: changes.removed)
@@ -1318,19 +1328,18 @@ struct GitClient {
 
   nonisolated func removeWorktree(_ worktree: Worktree, deleteBranch: Bool) async throws -> URL {
     let rootPath = worktree.repositoryRootURL.path(percentEncoded: false)
-    // `worktreePath` feeds the git command, which runs over `shell` (ssh for a
-    // remote worktree), so it's the display path for either kind. Trailing slash
-    // stripped: once the directory is relocated below, git rejects `<path>/` as
-    // "not a working tree", stranding an entry the prune skipped (still locked).
-    let worktreePath = RepositoryLocation.normalizedRemotePath(
-      worktree.workingDirectory.standardizedFileURL.path(percentEncoded: false))
+    // `gitWorktreeURL` feeds the git command, which runs over `shell` (ssh for a
+    // remote worktree), so it's the display path for either kind.
+    var gitWorktreeURL = worktree.workingDirectory.standardizedFileURL
     // A worktree directory replaced by a symlink: unlocking, relocating and
     // `git worktree remove` would all act on the directory it points to.
+    // Trailing slash stripped, or the link itself would not be seen.
+    let directoryPath = RepositoryLocation.normalizedRemotePath(gitWorktreeURL.path(percentEncoded: false))
     if worktree.localWorkingDirectory != nil,
-      let attributes = try? FileManager.default.attributesOfItem(atPath: worktreePath),
+      let attributes = try? FileManager.default.attributesOfItem(atPath: directoryPath),
       attributes[.type] as? FileAttributeType == .typeSymbolicLink
     {
-      throw GitClientError.symlinkedWorktree(path: worktreePath)
+      throw GitClientError.symlinkedWorktree(path: directoryPath)
     }
     // The lock release / relocate / trash steps are *local* filesystem work, so
     // they run only when a local URL exists. A remote worktree's
@@ -1341,9 +1350,19 @@ struct GitClient {
     if let localWorktreeURL = worktree.localWorkingDirectory?.standardizedFileURL {
       await releaseSupacodeLock(forWorktreeAt: localWorktreeURL, repoRoot: worktree.repositoryRootURL)
       relocatedURL = Self.relocateWorktreeDirectory(localWorktreeURL)
+      // Git resolves a worktree whose directory is gone only by the exact path it registered.
+      if worktree.isMissing,
+        let entry = await adminEntry(forWorktreeAt: localWorktreeURL, repoRoot: worktree.repositoryRootURL)
+      {
+        gitWorktreeURL = entry.worktreeDirectory
+      }
     } else {
       relocatedURL = nil
     }
+    // Trailing slash stripped: with the directory relocated above, git rejects
+    // `<path>/` as "not a working tree", stranding an entry the prune skipped
+    // (still locked).
+    let worktreePath = RepositoryLocation.normalizedRemotePath(gitWorktreeURL.path(percentEncoded: false))
     // Prune is silent on still-locked entries; the --force --force
     // remove below is the actual guarantee.
     _ = try? await runGit(
@@ -1381,6 +1400,19 @@ struct GitClient {
       }
     }
     return worktree.workingDirectory
+  }
+
+  /// Whether deleting the worktree's branch would lose commits no other ref holds.
+  nonisolated func branchHasOwnCommits(_ worktree: Worktree) async throws -> Bool {
+    let output = try await runGit(
+      operation: .branchNames,
+      arguments: [
+        "-C", worktree.repositoryRootURL.path(percentEncoded: false),
+        "rev-list", "--max-count=1", "refs/heads/\(worktree.name)",
+        "--not", "--exclude=\(worktree.name)", "--branches", "--remotes", "--tags",
+      ]
+    )
+    return !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
   nonisolated private func parseShortstat(_ output: String) -> (added: Int, removed: Int) {
@@ -1472,14 +1504,10 @@ struct GitClient {
     }
   }
 
-  nonisolated private func runWtList(repoRoot: URL) async throws -> String {
-    let wtURL = try wtScriptURL()
-    let arguments = ["ls", "--json"]
-    return try await runBundledWtProcess(
+  nonisolated private func runWorktreeList(repositoryRootURL: URL) async throws -> String {
+    try await runGit(
       operation: .worktreeList,
-      executableURL: wtURL,
-      arguments: arguments,
-      currentDirectoryURL: repoRoot
+      arguments: ["-C", repositoryRootURL.path(percentEncoded: false), "worktree", "list", "--porcelain"]
     )
   }
 
@@ -1532,6 +1560,28 @@ struct GitClient {
       return "."
     }
     return result.joined(separator: "/")
+  }
+
+  /// A listed worktree's id must not change when its directory is deleted.
+  nonisolated static func listedWorktreeURL(path: String) -> URL {
+    normalizingExistingAncestor(of: URL(filePath: path, directoryHint: .isDirectory)) { $0.standardizedFileURL }
+  }
+
+  /// Foundation's normalizers (trailing slash, `/private` prefix, symlinks) only
+  /// apply to the parts of a path that exist on disk, so normalize the deepest
+  /// existing ancestor and re-append the missing components.
+  nonisolated private static func normalizingExistingAncestor(of url: URL, _ normalize: (URL) -> URL) -> URL {
+    var existing = url
+    var missingComponents: [String] = []
+    while existing.pathComponents.count > 1,
+      !FileManager.default.fileExists(atPath: existing.path(percentEncoded: false))
+    {
+      missingComponents.insert(existing.lastPathComponent, at: 0)
+      existing = existing.deletingLastPathComponent()
+    }
+    return missingComponents.reduce(normalize(existing)) { url, component in
+      url.appending(path: component, directoryHint: .isDirectory)
+    }
   }
 
   /// Stat the filesystem first so a directory URL built without a trailing-slash
@@ -1594,25 +1644,19 @@ struct GitClient {
       Self.removeSupacodeLock(at: adminDir)
       return
     }
-    guard let entries = try? await worktreeAdminEntries(for: repoRoot) else { return }
-    let target = Self.canonicalPath(of: worktreeURL)
-    guard
-      let match = entries.first(where: {
-        Self.canonicalPath(of: $0.worktreeDirectory) == target
-      })
-    else { return }
+    guard let match = await adminEntry(forWorktreeAt: worktreeURL, repoRoot: repoRoot) else { return }
     Self.removeSupacodeLock(at: match.adminDirectory)
   }
 
-  // `resolvingSymlinksInPath` skips the leaf when it's missing on disk;
-  // resolve the parent and re-append so orphan paths still normalize.
+  nonisolated private func adminEntry(forWorktreeAt worktreeURL: URL, repoRoot: URL) async -> WorktreeAdminEntry? {
+    guard let entries = try? await worktreeAdminEntries(for: repoRoot) else { return nil }
+    let target = Self.canonicalPath(of: worktreeURL)
+    return entries.first { Self.canonicalPath(of: $0.worktreeDirectory) == target }
+  }
+
   nonisolated private static func canonicalPath(of url: URL) -> String {
-    let standardized = url.standardizedFileURL
-    let parent = standardized.deletingLastPathComponent()
-    let resolvedParent = parent.resolvingSymlinksInPath()
-    let leaf = standardized.lastPathComponent
-    if leaf.isEmpty { return resolvedParent.path(percentEncoded: false) }
-    return resolvedParent.appending(path: leaf).path(percentEncoded: false)
+    normalizingExistingAncestor(of: url.standardizedFileURL) { $0.resolvingSymlinksInPath() }
+      .path(percentEncoded: false)
   }
 
   nonisolated static func relocateWorktreeDirectory(_ worktreeURL: URL) -> URL? {
@@ -1693,19 +1737,4 @@ nonisolated private func wrapShellError(
     )
   #endif
   return gitError
-}
-
-struct GitWtWorktreeEntry: Decodable, Equatable {
-  let branch: String
-  let path: String
-  let head: String
-  let isBare: Bool
-
-  enum CodingKeys: String, CodingKey {
-    case branch
-    case path
-    case head
-    case isBare = "is_bare"
-  }
-
 }

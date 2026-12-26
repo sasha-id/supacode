@@ -48,6 +48,11 @@ struct WorktreeDetailView: View {
       repositories: repositories, loadingInfo: loadingInfo,
       selectedWorktree: selectedWorktree, selectedWorktreeSummaries: selectedWorktreeSummaries
     )
+    // A missing worktree keeps its open tabs reachable but takes no new shells.
+    let showsTerminals =
+      hasActiveWorktree
+      || (loadingInfo == nil && selectedWorktreeSummaries.count <= 1
+        && selectedWorktree.map(showsMissingWorktreeTerminals(of:)) == true)
     // `toolbarNotificationGroupsCache` is observed inside `ToolbarNotificationsButtonHost`
     // instead; reading it here would re-render the body on every notification.
     let inspectorPane = repositories.inspectorPane
@@ -125,6 +130,7 @@ struct WorktreeDetailView: View {
     return WorktreeDetailFocusedActions(
       store: store,
       hasActiveWorktree: hasActiveWorktree,
+      showsTerminals: showsTerminals,
       canRevealLocally: hasActiveWorktree && selectedWorktree?.host == nil,
       selectedWorktree: selectedWorktree
     ) {
@@ -260,6 +266,16 @@ struct WorktreeDetailView: View {
       && selectedWorktree?.isMissing != true
   }
 
+  /// Reads the terminals state only for a missing worktree, so a healthy one never
+  /// ties the detail body to layout churn.
+  private func showsMissingWorktreeTerminals(of worktree: Worktree) -> Bool {
+    worktree.isMissing && Self.hasOpenTerminals(in: store.state, worktreeID: worktree.id)
+  }
+
+  static func hasOpenTerminals(in state: AppFeature.State, worktreeID: Worktree.ID) -> Bool {
+    state.terminals.layouts[id: worktreeID]?.layout.panes.isEmpty == false
+  }
+
   @ViewBuilder
   private func detailContent(
     repositoriesStore: StoreOf<RepositoriesFeature>,
@@ -278,7 +294,7 @@ struct WorktreeDetailView: View {
     let terminalWorktree: Worktree? = {
       guard !repositories.isShowingArchivedWorktrees, !showsMultiSelection, loadingInfo == nil,
         repositories.selectedFailedRepositoryID == nil,
-        let selectedWorktree, !selectedWorktree.isMissing
+        let selectedWorktree, !selectedWorktree.isMissing || showsMissingWorktreeTerminals(of: selectedWorktree)
       else { return nil }
       return selectedWorktree
     }()
@@ -377,6 +393,7 @@ struct WorktreeDetailView: View {
   fileprivate struct WorktreeDetailFocusedActions<Content: View>: View {
     let store: StoreOf<AppFeature>
     let hasActiveWorktree: Bool
+    let showsTerminals: Bool
     let canRevealLocally: Bool
     let selectedWorktree: Worktree?
     let content: Content
@@ -384,12 +401,14 @@ struct WorktreeDetailView: View {
     init(
       store: StoreOf<AppFeature>,
       hasActiveWorktree: Bool,
+      showsTerminals: Bool,
       canRevealLocally: Bool,
       selectedWorktree: Worktree?,
       @ViewBuilder content: () -> Content
     ) {
       self.store = store
       self.hasActiveWorktree = hasActiveWorktree
+      self.showsTerminals = showsTerminals
       self.canRevealLocally = canRevealLocally
       self.selectedWorktree = selectedWorktree
       self.content = content()
@@ -428,41 +447,41 @@ struct WorktreeDetailView: View {
         .focusedSceneAction(\.newTerminalAction, enabled: hasActiveWorktree) {
           store.send(.newTerminal)
         }
-        // Lock and validity are enforced by the terminal model, so this only gates on an active worktree.
-        .focusedSceneAction(\.renameTabAction, enabled: hasActiveWorktree) {
+        // Lock and validity are enforced by the terminal model, so this only gates on visible terminals.
+        .focusedSceneAction(\.renameTabAction, enabled: showsTerminals) {
           store.send(.renameSelectedTerminalTab)
         }
         .focusedAction(\.splitTerminalAction, enabled: hasActiveWorktree) { direction in
           store.send(.splitTerminal(direction))
         }
-        .focusedSceneAction(\.toggleWindowModeAction, enabled: hasActiveWorktree) {
+        .focusedSceneAction(\.toggleWindowModeAction, enabled: showsTerminals) {
           store.send(.toggleWindowModeForFocusedPane)
         }
-        .focusedAction(\.toggleSplitZoomAction, enabled: hasActiveWorktree) {
+        .focusedAction(\.toggleSplitZoomAction, enabled: showsTerminals) {
           store.send(.toggleSplitZoom)
         }
-        .focusedAction(\.equalizeSplitsAction, enabled: hasActiveWorktree) {
+        .focusedAction(\.equalizeSplitsAction, enabled: showsTerminals) {
           store.send(.equalizeSplits)
         }
-        .focusedAction(\.focusSplitAction, enabled: hasActiveWorktree) { direction in
+        .focusedAction(\.focusSplitAction, enabled: showsTerminals) { direction in
           store.send(.focusSplit(direction))
         }
-        .focusedAction(\.closeTabAction, enabled: hasActiveWorktree && hasFocusedTab) {
+        .focusedAction(\.closeTabAction, enabled: showsTerminals && hasFocusedTab) {
           store.send(.closeTab)
         }
-        .focusedAction(\.closeSurfaceAction, enabled: hasActiveWorktree && hasFocusedTab) {
+        .focusedAction(\.closeSurfaceAction, enabled: showsTerminals && hasFocusedTab) {
           store.send(.closeSurface)
         }
-        .focusedSceneAction(\.startSearchAction, enabled: hasActiveWorktree) {
+        .focusedSceneAction(\.startSearchAction, enabled: showsTerminals) {
           store.send(.startSearch)
         }
-        .focusedSceneAction(\.searchSelectionAction, enabled: hasActiveWorktree) {
+        .focusedSceneAction(\.searchSelectionAction, enabled: showsTerminals) {
           store.send(.searchSelection)
         }
-        .focusedSceneAction(\.navigateSearchNextAction, enabled: hasActiveWorktree) {
+        .focusedSceneAction(\.navigateSearchNextAction, enabled: showsTerminals) {
           store.send(.navigateSearchNext)
         }
-        .focusedSceneAction(\.navigateSearchPreviousAction, enabled: hasActiveWorktree) {
+        .focusedSceneAction(\.navigateSearchPreviousAction, enabled: showsTerminals) {
           store.send(.navigateSearchPrevious)
         }
         .focusedSceneAction(\.runScriptAction, enabled: hasActiveWorktree) {
