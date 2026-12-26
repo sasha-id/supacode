@@ -3,14 +3,13 @@ import Foundation
 import SupacodeSettingsShared
 
 /// Namespace for the pure data layer behind the sidebar's branch-nesting
-/// renderer. Holds the row enum + indicator value type + the trie builder.
+/// renderer. Holds the row enum + the trie builder.
 /// Static-only "namespace enum" so call sites read as `SidebarBranchNesting.x`
 /// rather than free symbols polluting the module scope.
 enum SidebarBranchNesting {
 
   /// A single render row produced by `buildRows`. Group headers carry the
-  /// slash-separated `prefix` plus all leaves they cover so the view can
-  /// render aggregated indicators without re-walking the flat list.
+  /// slash-separated `prefix` plus all leaves they cover.
   enum Row: Equatable, Sendable, Identifiable {
     /// - `prefix`: full slash-joined path from root. Used as the persistence key
     ///   for collapse state and as the SwiftUI identity.
@@ -45,38 +44,6 @@ enum SidebarBranchNesting {
       case .groupHeader(let prefix, _, _, _, _): "group:\(prefix)"
       }
     }
-  }
-
-  /// Indicator union for a collapsed group header. Empty when the
-  /// group is fully idle. Caps cardinalities at `maxIndicators` to
-  /// keep the row width bounded; the underlying union is preserved
-  /// across renders so the cap is deterministic.
-  struct GroupIndicators: Equatable, Sendable {
-    static let maxIndicators = 3
-
-    var hasNotification: Bool
-    var runningScriptColors: [RepositoryColor]
-    var agents: [AgentPresenceFeature.AgentInstance]
-
-    static let empty = GroupIndicators(
-      hasNotification: false,
-      runningScriptColors: [],
-      agents: []
-    )
-
-    var isEmpty: Bool {
-      !hasNotification && runningScriptColors.isEmpty && agents.isEmpty
-    }
-  }
-
-  /// Snapshot of one leaf's group-relevant state, collected via per-leaf store
-  /// scoping at the call site. Keeping aggregation purely data-in / data-out
-  /// lets the view do the bounded observation work and lets the algorithm
-  /// stay unit-testable.
-  struct LeafIndicatorSnapshot: Equatable, Sendable {
-    var hasUnseenNotifications: Bool
-    var runningScriptColors: [RepositoryColor]
-    var agents: [AgentPresenceFeature.AgentInstance]
   }
 
   /// Build a flat, render-ordered list of `Row` values for a single bucket.
@@ -120,44 +87,6 @@ enum SidebarBranchNesting {
       into: &rows
     )
     return rows
-  }
-
-  /// Compute aggregated indicators for a collapsed group header by
-  /// walking `leafSnapshots` in projection order. Empty when no descendant
-  /// has indicators. Caps each cardinality at `GroupIndicators.maxIndicators`
-  /// while preserving the first-seen insertion order.
-  static func aggregateIndicators(
-    from leafSnapshots: [LeafIndicatorSnapshot]
-  ) -> GroupIndicators {
-    var hasNotification = false
-    var seenColors: Set<RepositoryColor> = []
-    var colors: [RepositoryColor] = []
-    var seenAgents: Set<AgentPresenceFeature.AgentInstance> = []
-    var agents: [AgentPresenceFeature.AgentInstance] = []
-
-    for snapshot in leafSnapshots {
-      if snapshot.hasUnseenNotifications {
-        hasNotification = true
-      }
-      for color in snapshot.runningScriptColors {
-        if colors.count >= GroupIndicators.maxIndicators { break }
-        if seenColors.insert(color).inserted {
-          colors.append(color)
-        }
-      }
-      for agent in snapshot.agents {
-        if agents.count >= GroupIndicators.maxIndicators { break }
-        if seenAgents.insert(agent).inserted {
-          agents.append(agent)
-        }
-      }
-    }
-
-    return GroupIndicators(
-      hasNotification: hasNotification,
-      runningScriptColors: colors,
-      agents: agents
-    )
   }
 
   /// Walks `branchName`'s `/`-separated prefixes (e.g. `feature/tools/api`

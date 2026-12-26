@@ -329,14 +329,8 @@ struct SupacodeApp: App {
         isSurfaceViewed: { surfaceID in
           terminalManager.isViewedSurface(surfaceID)
         },
-        latestUnreadNotification: {
-          terminalManager.latestUnreadNotificationLocation()
-        },
         markNotificationRead: { worktreeID, notificationID in
           terminalManager.markNotificationRead(worktreeID: worktreeID, notificationID: notificationID)
-        },
-        markAllNotificationsRead: {
-          terminalManager.markAllNotificationsRead()
         },
         hasInflightBlockingScripts: {
           terminalManager.hasInflightBlockingScripts

@@ -526,27 +526,17 @@ extension RepositoriesFeature.State {
     openActionByRepositoryID = openActionByRepositoryID.filter { repositories[id: $0.key] != nil }
   }
 
-  /// Equatable-diffs the toolbar notification snapshot against the cache so a
-  /// per-row notification append only invalidates SwiftUI when the toolbar
-  /// projection actually changes.
-  mutating func recomputeToolbarNotificationGroupsIfChanged() {
-    let new = computeToolbarNotificationGroups()
-    if new != toolbarNotificationGroupsCache {
-      toolbarNotificationGroupsCache = new
-    }
-  }
-
   mutating func recomputeEarlierEntriesIfChanged() {
     let new = sidebarPane == .notifications ? computeEarlierEntries() : []
     if new != earlierEntries { earlierEntries = new }
   }
 
-  /// Equatable-diffs the menu bar sections against the cache so the status menu
-  /// only rebuilds when the rows it renders actually change.
-  mutating func recomputeMenuBarSectionsIfChanged() {
-    let new = computeMenuBarSections()
-    if new != menuBarSectionsCache {
-      menuBarSectionsCache = new
+  /// Equatable-diffs the agent list against the cache so the menu bar and the
+  /// bell's list only rebuild when the rows they render actually change.
+  mutating func recomputeAgentListIfChanged() {
+    let new = computeAgentList()
+    if new != agentList {
+      agentList = new
     }
   }
 }
@@ -559,7 +549,7 @@ struct CacheInvalidations: OptionSet {
   let rawValue: UInt8
   static let sidebarStructure = CacheInvalidations(rawValue: 1 << 0)
   static let selectedWorktreeSlice = CacheInvalidations(rawValue: 1 << 1)
-  static let toolbarNotificationGroups = CacheInvalidations(rawValue: 1 << 2)
+  static let notifications = CacheInvalidations(rawValue: 1 << 2)
   static let sidebarSelectionSlice = CacheInvalidations(rawValue: 1 << 3)
   /// Barely a cache recompute: the post-reduce hook prunes entries for dropped
   /// repositories (pure) and launches the off-main resolution effect (the read).
@@ -573,7 +563,7 @@ struct CacheInvalidations: OptionSet {
   /// which is keyed by repository: no worktree-level mutation (rename, archive,
   /// delete, customize) can change the open-action map.
   static let allSidebar: CacheInvalidations = [
-    .sidebarStructure, .selectedWorktreeSlice, .toolbarNotificationGroups, .sidebarSelectionSlice,
+    .sidebarStructure, .selectedWorktreeSlice, .notifications, .sidebarSelectionSlice,
     .agentOverview,
   ]
   /// Every bit: the row-derived caches plus the roster-scoped open-action resolution.
@@ -594,11 +584,9 @@ extension SidebarItemFeature.Action {
     // this is the per-leaf terminal tick and the selection slice projects none
     // of what it carries, so it must not walk the selection on every notification.
     case .terminalProjectionChanged:
-      return [.sidebarStructure, .selectedWorktreeSlice, .toolbarNotificationGroups]
-    // `.toolbarNotificationGroups` because the notification header bakes the
-    // row's resolved pull-request glyph into that cache.
+      return [.sidebarStructure, .selectedWorktreeSlice, .notifications]
     case .pullRequestChanged, .pullRequestDetailApplied:
-      return [.selectedWorktreeSlice, .toolbarNotificationGroups]
+      return .selectedWorktreeSlice
     case .diffStatsChanged,
       .dragSessionChanged,
       .focusTerminalRequested, .focusTerminalConsumed:
@@ -682,9 +670,7 @@ extension RepositoriesFeature.Action {
       return []
 
     // `worktreeBranchNameLoaded` mutates `worktree.name` via `updateWorktreeName`,
-    // which feeds `computeToolbarNotificationGroups()` (notification group title).
-    // Without `.toolbarNotificationGroups` the popover would show the old name
-    // until an unrelated bulk action recomputed the cache.
+    // which feeds the titles in `agentList` and `earlierEntries`.
     case .worktreeBranchNameLoaded:
       return .allSidebar
 
@@ -718,7 +704,7 @@ extension RepositoriesFeature.Action {
 
     // Fills or empties `earlierEntries`.
     case .toggleNotificationsPane:
-      return .toolbarNotificationGroups
+      return .notifications
 
     // Selection changes refresh both selection-derived caches.
     case .selectionChanged, .selectWorktree, .selectArchivedWorktrees,
@@ -823,16 +809,13 @@ extension RepositoriesFeature.State {
     if invalidations.contains(.sidebarSelectionSlice) {
       recomputeSidebarSelectionSliceIfChanged()
     }
-    if invalidations.contains(.toolbarNotificationGroups) {
-      recomputeToolbarNotificationGroupsIfChanged()
-    }
     // A message alone changes the list only through the question of an agent that waits.
     if invalidations.contains(.agentOverview)
-      || (invalidations.contains(.toolbarNotificationGroups) && !menuBarSectionsCache.needsYou.isEmpty)
+      || (invalidations.contains(.notifications) && !agentList.needsYou.isEmpty)
     {
-      recomputeMenuBarSectionsIfChanged()
+      recomputeAgentListIfChanged()
     }
-    if !invalidations.isDisjoint(with: [.agentOverview, .toolbarNotificationGroups]) {
+    if !invalidations.isDisjoint(with: [.agentOverview, .notifications]) {
       recomputeEarlierEntriesIfChanged()
     }
     if invalidations.contains(.openActionResolution) {

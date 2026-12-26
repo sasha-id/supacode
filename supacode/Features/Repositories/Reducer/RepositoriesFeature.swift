@@ -260,16 +260,11 @@ struct RepositoriesFeature {
     /// `sidebarItems`, which would observation-track every row. Recomputed via
     /// `recomputeSidebarSelectionSliceIfChanged()`.
     var sidebarSelectionSlice: SidebarSelectionSlice = .empty
-    /// Cached toolbar notification snapshot. Detail body reads this instead of
-    /// iterating `sidebarItems` (which would observe every per-row notification
-    /// mutation across all worktrees). Recomputed via
-    /// `recomputeToolbarNotificationGroupsIfChanged()`.
-    var toolbarNotificationGroupsCache: [ToolbarNotificationRepositoryGroup] = []
-    /// Cached menu bar sections. The `MenuBarExtra` scene reads this instead of
-    /// `sidebarItems`, which would subscribe the status menu to every per-row
+    /// Cached agent list. The bell's list and the `MenuBarExtra` scene read this instead of
+    /// `sidebarItems`, which would subscribe them to every per-row
     /// notification and agent tick. Recomputed via
-    /// `recomputeMenuBarSectionsIfChanged()`.
-    var menuBarSectionsCache = MenuBarSections()
+    /// `recomputeAgentListIfChanged()`.
+    var agentList = AgentList()
     /// The bell's Earlier entries; empty while its list is closed.
     var earlierEntries: [AgentList.Entry] = []
     /// Cached worktree counts for the filter chips, and per repository for the
@@ -1864,7 +1859,7 @@ struct RepositoriesFeature {
     )
   }
 
-  /// Pin / customization transfer record produced by `prunedPendingWorktrees`
+  /// Pin transfer record produced by `prunedPendingWorktrees`
   /// and consumed by `seedTransferForDiscoveredWorktree`. A struct rather
   /// than a tuple so the two helpers can pass the payload around without
   /// tripping the `large_tuple` lint.
@@ -1872,18 +1867,16 @@ struct RepositoriesFeature {
     let pendingID: Worktree.ID
     let repositoryID: Repository.ID
     let worktreeName: String
-    let customization: PendingWorktree.Customization?
     let pinned: Bool
   }
 
   /// Filter `state.pendingWorktrees` against a freshly-loaded roster, which holds
   /// no worktree of a creation that still runs. Pending
   /// rows whose `worktreeName` matches a newly-discovered worktree are pruned
-  /// and (when customized or pinned) hand their title / color / pin to the
-  /// caller for transfer onto the bucketed Item. Unnamed rows always survive:
+  /// and hand their pin to the caller for transfer onto the bucketed Item. Unnamed rows always survive:
   /// no name means `git worktree add` hasn't run yet, so a discovery can only
   /// be a sibling's and dropping here would delete the wrong creation's
-  /// pin / customization / background state.
+  /// pin / background state.
   private func prunedPendingWorktrees(
     state: State,
     repositories: [Repository],
@@ -1907,13 +1900,12 @@ struct RepositoriesFeature {
       else { continue }
       remainingDiscoveredNamesByRepo[pending.repositoryID]?.remove(pendingName)
       // Every match transfers, payload or not, so the pending → real id
-      // resolution lands even for a plain uncustomized row.
+      // resolution lands even for a plain row.
       transfers.append(
         PendingWorktreeTransfer(
           pendingID: pending.id,
           repositoryID: pending.repositoryID,
           worktreeName: pendingName,
-          customization: pending.customization.flatMap { $0.hasContent ? $0 : nil },
           pinned: pending.pinned,
         )
       )
@@ -1932,11 +1924,8 @@ struct RepositoriesFeature {
     return (filtered, transfers)
   }
 
-  /// Write each transferred pending pin / customization onto the bucketed Item
-  /// for the matching newly-discovered worktree, and record the pending → real
-  /// id resolution. Pins first so the merged Item lands on the `.pinned`
-  /// bucket; merge skips fields the user has already set via Customize
-  /// Worktree… so the bucketed Item stays authoritative once non-nil.
+  /// Write each transferred pending pin onto the bucketed Item for the matching
+  /// newly-discovered worktree, and record the pending → real id resolution.
   private func seedTransferForDiscoveredWorktree(
     transfers: [PendingWorktreeTransfer],
     repositories: [Repository],
@@ -1951,7 +1940,7 @@ struct RepositoriesFeature {
             .worktrees.first(where: { $0.name == transfer.worktreeName })?.id
         else {
           // Transfers are minted from this same roster, so a miss means the
-          // id resolution (and any pin / customization) silently evaporated;
+          // id resolution (and any pin) silently evaporated;
           // make that visible.
           repositoriesLogger.warning("No discovered worktree matches pending transfer \(transfer.worktreeName).")
           continue
@@ -1961,14 +1950,6 @@ struct RepositoriesFeature {
         )
         if transfer.pinned {
           sidebar.pin(worktree: worktreeID, in: transfer.repositoryID)
-        }
-        if let customization = transfer.customization {
-          sidebar.mergeCustomization(
-            title: customization.title,
-            color: customization.color,
-            worktree: worktreeID,
-            in: transfer.repositoryID
-          )
         }
       }
     }

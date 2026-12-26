@@ -44,7 +44,7 @@ struct NothingSelectedPage: Equatable {
   let sections: [Section]
 
   init(_ state: RepositoriesFeature.State) {
-    self.init(state.menuBarSectionsCache) { state.recentWorktrees }
+    self.init(state.agentList) { state.recentWorktrees }
   }
 
   /// `recent` is asked only when no agent has anything for the person.

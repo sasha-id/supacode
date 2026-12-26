@@ -48,8 +48,7 @@ extension RepositoriesFeature.State {
     let structure = sidebarStructure
     let selectionSlice = sidebarSelectionSlice
     let selectedSlice = selectedWorktreeSlice
-    let notificationGroups = toolbarNotificationGroupsCache
-    let menuBarSections = menuBarSectionsCache
+    let agents = agentList
     let earlier = earlierEntries
     let counts = statusCounts
     let failed = failedRowIDs
@@ -66,8 +65,7 @@ extension RepositoriesFeature.State {
     #expect(sidebarStructure == structure, "\(message) sidebarStructure.")
     #expect(sidebarSelectionSlice == selectionSlice, "\(message) sidebarSelectionSlice.")
     #expect(selectedWorktreeSlice == selectedSlice, "\(message) selectedWorktreeSlice.")
-    #expect(toolbarNotificationGroupsCache == notificationGroups, "\(message) toolbarNotificationGroupsCache.")
-    #expect(menuBarSectionsCache == menuBarSections, "\(message) menuBarSectionsCache.")
+    #expect(agentList == agents, "\(message) agentList.")
     #expect(earlierEntries == earlier, "\(message) earlierEntries.")
     #expect(statusCounts == counts, "\(message) statusCounts.")
     #expect(failedRowIDs == failed, "\(message) failedRowIDs.")
@@ -79,8 +77,7 @@ extension RepositoriesFeature.State {
     sidebarStructure = structure
     sidebarSelectionSlice = selectionSlice
     selectedWorktreeSlice = selectedSlice
-    toolbarNotificationGroupsCache = notificationGroups
-    menuBarSectionsCache = menuBarSections
+    agentList = agents
     earlierEntries = earlier
     statusCounts = counts
     failedRowIDs = failed

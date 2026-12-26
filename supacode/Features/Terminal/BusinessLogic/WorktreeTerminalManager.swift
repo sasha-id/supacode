@@ -46,7 +46,6 @@ final class WorktreeTerminalManager {
   @ObservationIgnored
   @Shared(.settingsFile) private var settingsFile: SettingsFile
   private var notificationsEnabled = true
-  private var lastNotificationIndicatorCount: Int?
   // Cached so views read one Bool instead of iterating sidebarItems.
   private var lastEmittedHasAnyTerminalSurface: Bool?
   /// Per-worktree dedup of `worktreeProjectionChanged`; identical projections
@@ -115,7 +114,6 @@ final class WorktreeTerminalManager {
     case worktreeProjection(Worktree.ID)
     case taskStatus(Worktree.ID)
     case focus(Worktree.ID)
-    case notificationIndicator
     case hasAnySurface
   }
 
@@ -127,7 +125,6 @@ final class WorktreeTerminalManager {
     case .worktreeProjectionChanged(let worktreeID, _): .worktreeProjection(worktreeID)
     case .taskStatusChanged(let worktreeID, _): .taskStatus(worktreeID)
     case .focusChanged(let worktreeID, _): .focus(worktreeID)
-    case .notificationIndicatorChanged: .notificationIndicator
     case .terminalHasAnySurfaceChanged: .hasAnySurface
     default: nil
     }
@@ -695,7 +692,6 @@ final class WorktreeTerminalManager {
       bufferingPolicy: .bufferingNewest(eventBufferCap)
     )
     eventContinuation = continuation
-    lastNotificationIndicatorCount = nil
     // Reset dedup state before replaying so the replay re-seeds both caches; a
     // fresh subscriber then has the latest value recorded for every key.
     lastEmittedProjections.removeAll()
@@ -705,16 +701,11 @@ final class WorktreeTerminalManager {
       let bufferedEvents = pendingEvents
       pendingEvents.removeAll()
       for event in bufferedEvents {
-        // Re-emitted fresh below, so drop the buffered copy.
-        if case .notificationIndicatorChanged = event {
-          continue
-        }
         // Route through emit() (not a raw yield) so a coalescable buffered event
         // seeds lastEmittedCoalescable and the first identical live event dedups.
         emit(event)
       }
     }
-    emitNotificationIndicatorCountIfNeeded()
     // Seed hasAny so a new subscriber starts at the correct value.
     lastEmittedHasAnyTerminalSurface = false
     emitHasAnyTerminalSurfaceIfNeeded()
@@ -826,8 +817,7 @@ final class WorktreeTerminalManager {
       )
       self?.emitProjection(for: worktree.id)
     }
-    host.onNotificationIndicatorChanged = { [weak self] in
-      self?.emitNotificationIndicatorCountIfNeeded()
+    host.onNotificationsChanged = { [weak self] in
       self?.emitProjection(for: worktree.id)
     }
     host.onReportedTitleChanged = { [weak self] in
@@ -1584,7 +1574,6 @@ final class WorktreeTerminalManager {
     emit(.worktreeStateTornDown(worktreeID: worktreeID))
     cancelPendingIdleHooks(forSurfaceIDs: closedSurfaceIDs)
     invalidateCaches(forPrunedWorktree: worktreeID)
-    emitNotificationIndicatorCountIfNeeded()
     emitHasAnyTerminalSurfaceIfNeeded()
     refreshFocusedSurfaceBackground()
     let remoteSessions = remoteHost.map { host in
@@ -1641,7 +1630,6 @@ final class WorktreeTerminalManager {
     hosts = hosts.filter { shouldKeep($0.key, $0.value) }
     cancelPendingIdleHooks(forSurfaceIDs: prunedSurfaceIDs)
     for (id, _) in removed { invalidateCaches(forPrunedWorktree: id) }
-    emitNotificationIndicatorCountIfNeeded()
     emitHasAnyTerminalSurfaceIfNeeded()
     refreshFocusedSurfaceBackground()
     killZmxSessions(
@@ -2024,45 +2012,10 @@ final class WorktreeTerminalManager {
     for host in hosts.values {
       host.setNotificationsEnabled(enabled)
     }
-    emitNotificationIndicatorCountIfNeeded()
   }
 
   func hasUnseenNotifications(for worktreeID: Worktree.ID) -> Bool {
     hosts[worktreeID]?.hasUnseenNotification == true
-  }
-
-  /// Locates the most recent unread notification across all managed
-  /// worktrees whose surface still exists. Notifications whose surface has
-  /// been closed are skipped in favour of the next-newest focusable unread.
-  func latestUnreadNotificationLocation() -> NotificationLocation? {
-    var best: NotificationLocation?
-    var bestCreatedAt: Date?
-    var skippedClosedSurface = false
-    for (worktreeID, host) in hosts {
-      for notification in host.unreadNotifications() {
-        if let bestCreatedAt, bestCreatedAt >= notification.createdAt { break }
-        guard let tabID = host.tabID(containing: notification.surfaceID) else {
-          skippedClosedSurface = true
-          terminalLogger.debug(
-            "latestUnreadNotificationLocation: skipping closed surface \(notification.surfaceID) "
-              + "in \(worktreeID); trying older unread."
-          )
-          continue
-        }
-        best = NotificationLocation(
-          worktreeID: worktreeID,
-          tabID: tabID,
-          surfaceID: notification.surfaceID,
-          notificationID: notification.id,
-        )
-        bestCreatedAt = notification.createdAt
-        break
-      }
-    }
-    if best == nil, skippedClosedSurface {
-      terminalLogger.debug("latestUnreadNotificationLocation: all unread notifications point at closed surfaces.")
-    }
-    return best
   }
 
   /// Resolves the tab containing the given surface, if any.
@@ -2081,14 +2034,6 @@ final class WorktreeTerminalManager {
   func markTabRead(worktreeID: Worktree.ID, surfaceID: UUID) {
     hosts[worktreeID]?.markNotificationsRead(forSurfaceID: surfaceID)
     emit(.tabMarkedRead(surfaceID: surfaceID))
-  }
-
-  func markAllNotificationsRead() {
-    let unread = hosts.values.count(where: \.hasUnseenNotification)
-    terminalLogger.info("markAllNotificationsRead: clearing unread in \(unread) worktree(s).")
-    for host in hosts.values {
-      host.markAllNotificationsRead()
-    }
   }
 
   /// Quit only: blocks the main thread until every opened layout is stored.
@@ -2270,8 +2215,6 @@ final class WorktreeTerminalManager {
     switch shed {
     case .worktreeProjectionChanged(let worktreeID, _):
       lastEmittedProjections.removeValue(forKey: worktreeID)
-    case .notificationIndicatorChanged:
-      lastNotificationIndicatorCount = nil
     case .terminalHasAnySurfaceChanged(let hasAny):
       // Invert instead of nil: the gate defaults nil to false, which would
       // mask a shed `false` and strand a consumer at `true`.
@@ -2324,14 +2267,6 @@ final class WorktreeTerminalManager {
     pendingShedProjectionReplays.remove(id)
     for key in Self.invalidatedCoalesceKeys(by: .worktreeStateTornDown(worktreeID: id)) {
       lastEmittedCoalescable.removeValue(forKey: key)
-    }
-  }
-
-  private func emitNotificationIndicatorCountIfNeeded() {
-    let count = hosts.values.reduce(0) { $0 + $1.totalUnseenNotificationCount }
-    if count != lastNotificationIndicatorCount {
-      lastNotificationIndicatorCount = count
-      emit(.notificationIndicatorChanged(count: count))
     }
   }
 

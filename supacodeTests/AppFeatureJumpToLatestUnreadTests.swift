@@ -49,7 +49,7 @@ struct AppFeatureJumpToLatestUnreadTests {
     await store.send(.terminalEvent(.surfaceViewed(surfaceID: surfaceID)))
     await store.finish()
     await store.skipReceivedActions()
-    #expect(store.state.repositories.menuBarSectionsCache.needsYou.map(\.surfaceID) == [surfaceID])
+    #expect(store.state.repositories.agentList.needsYou.map(\.surfaceID) == [surfaceID])
   }
 
   @Test(.dependencies) func markFinishedKeepsFailed() async throws {
@@ -61,13 +61,13 @@ struct AppFeatureJumpToLatestUnreadTests {
     await store.send(.terminalEvent(.agentHookEventReceived(event)))
     await store.finish()
     await store.skipReceivedActions()
-    #expect(store.state.repositories.menuBarSectionsCache.finished.map(\.surfaceID) == [surfaceID])
+    #expect(store.state.repositories.agentList.finished.map(\.surfaceID) == [surfaceID])
 
     await store.send(.repositories(.agentStatus(.markAllFinishedRead)))
     await store.finish()
     await store.skipReceivedActions()
-    #expect(store.state.repositories.menuBarSectionsCache.finished.isEmpty)
-    #expect(store.state.repositories.menuBarSectionsCache.failed.map(\.surfaceID) == [otherSurfaceID])
+    #expect(store.state.repositories.agentList.finished.isEmpty)
+    #expect(store.state.repositories.agentList.failed.map(\.surfaceID) == [otherSurfaceID])
   }
 
   // MARK: - Helpers.

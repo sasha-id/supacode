@@ -22,7 +22,7 @@ enum TabEnding: Equatable {
       // `login` reports 0 for every program it starts, so 0 says nothing.
       return exitCode == 0 ? "Ended right away" : "Ended right away, exit \(exitCode)"
     case .connectionLost(let since):
-      let age = MenuBarSections.ageText(since: since, now: now)
+      let age = AgentList.ageText(since: since, now: now)
       return age == "now" ? "Connection lost" : "Connection lost, \(age) ago"
     }
   }

@@ -13,15 +13,6 @@ enum WorktreeAccent: Hashable, Sendable {
     if isPinned { return .pinned }
     return .default
   }
-
-  func shapeStyle(emphasized: Bool) -> AnyShapeStyle {
-    guard !emphasized else { return AnyShapeStyle(.secondary) }
-    return switch self {
-    case .main: AnyShapeStyle(.yellow)
-    case .pinned: AnyShapeStyle(.orange)
-    case .default: AnyShapeStyle(.tertiary)
-    }
-  }
 }
 
 /// Per-row sidebar feature. The view body reads exclusively from this state;
@@ -159,12 +150,6 @@ struct SidebarItemFeature {
     /// True when every tab in the worktree is hibernated. Drives the sleep marker.
     var allTabsDormant: Bool = false
     var notifications: IdentifiedArrayOf<WorktreeTerminalNotification> = []
-    /// Per-surface outstanding unread counts. Survives cap trimming of
-    /// `notifications`; the inspector synthesizes a row for a surface here whose
-    /// notifications were all pruned.
-    var unseenSurfaces: [WorktreeUnseenSurface] = []
-    /// True when either Ghostty progress is busy or an agent is busy on a surface.
-    var isTaskRunning: Bool { isProgressBusy || hasAgentActivity }
 
     var isDragging: Bool = false
     /// One-shot focus token: set when a selection arrives with `focusTerminal: true`.
@@ -244,9 +229,6 @@ struct SidebarItemFeature {
           state.allTabsDormant = projection.allTabsDormant
         }
         if state.notifications != projection.notifications { state.notifications = projection.notifications }
-        if state.unseenSurfaces != projection.unseenSurfaces {
-          state.unseenSurfaces = projection.unseenSurfaces
-        }
         if state.runningScripts != projection.runningScripts {
           state.runningScripts = projection.runningScripts
         }
@@ -347,7 +329,6 @@ enum SidebarDisplayName {
 extension SidebarItemFeature.State.Lifecycle {
   var isBusy: Bool { self != .idle }
   var isPending: Bool { self == .pending }
-  var isArchiving: Bool { self == .archiving }
   var isDeleting: Bool { self == .deleting || self == .deletingScript }
 }
 
@@ -359,22 +340,11 @@ struct WorktreeRowProjection: Equatable, Sendable {
   let isProgressBusy: Bool
   let hasUnseenNotifications: Bool
   let notifications: IdentifiedArrayOf<WorktreeTerminalNotification>
-  /// Per-surface outstanding unread counts, decoupled from `notifications` so
-  /// the cap can prune the log without clearing an indicator. Powers the
-  /// toolbar bell count and the inspector's pruned-unread rows.
-  var unseenSurfaces: [WorktreeUnseenSurface] = []
   /// Terminal-tracked user scripts; the sole populator of the row's
   /// `runningScripts`, so the dropdown can't drift from process state (#573).
   var runningScripts: IdentifiedArrayOf<SidebarItemFeature.State.RunningScript> = []
   /// True when every tab in the worktree is hibernated. Drives the sidebar sleep marker.
   var allTabsDormant: Bool = false
-}
-
-/// A surface with outstanding unread notifications. `count` counts unread
-/// arrivals not yet read/dismissed, including any the cap trimmed from the log.
-struct WorktreeUnseenSurface: Equatable, Sendable, Identifiable {
-  let id: UUID
-  let count: Int
 }
 
 /// Value-typed projection of the focused row's display fields, cached on

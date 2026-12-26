@@ -418,17 +418,16 @@ extension RepositoriesFeature {
         if state.worktreeCreationPrompt?.creation?.id == pendingID {
           state.worktreeCreationPrompt?.creation = nil
         }
-        // Capture the pending row's cargo (customization, pin intent, background
+        // Capture the pending row's cargo (pin intent, background
         // opt-out) BEFORE the pending drops so the bucketed Item reflects it from
         // the first paint after the swap to the real worktree.
         let carried = state.pendingWorktrees.first(where: { $0.id == pendingID })
         if carried == nil {
-          // Either the roster-reload transfer already landed the pin / customization
+          // Either the roster-reload transfer already landed the pin
           // on the real id, or the row was pruned and the cargo is lost; log rather
           // than silently stealing focus.
           repositoriesLogger.warning("Pending worktree \(pendingID) vanished before its creation landed.")
         }
-        let carriedCustomization = carried?.customization
         let carriedBackground = carried?.background ?? false
         state.resolvedPendingWorktrees[pendingID] = .init(
           worktreeID: worktree.id,
@@ -445,23 +444,8 @@ extension RepositoriesFeature {
         }
         state.insertWorktree(worktree, repositoryID: repositoryID)
         if carried?.pinned == true {
-          // Pin before the customization merge so the merged Item lands on the
-          // `.pinned` bucket instead of manufacturing an `.unpinned` sibling.
           state.$sidebar.withLock { sidebar in
             sidebar.pin(worktree: worktree.id, in: repositoryID)
-          }
-        }
-        if let carriedCustomization, carriedCustomization.hasContent {
-          // Seed customization into whatever bucket currently holds the row (falls back to
-          // `.unpinned` for a brand-new worktree). The bucket probe avoids manufacturing a
-          // phantom double-bucket entry against a persisted `.pinned` Item.
-          state.$sidebar.withLock { sidebar in
-            sidebar.mergeCustomization(
-              title: carriedCustomization.title,
-              color: carriedCustomization.color,
-              worktree: worktree.id,
-              in: repositoryID
-            )
           }
         }
         Self.syncSidebar(&state)

@@ -60,10 +60,6 @@ extension AppFeature {
         return alertEffect(
           worktreeID: worktreeID, surfaceID: surfaceID, event: agent ?? "", body: body, state: state)
 
-      case .terminalEvent(.notificationIndicatorChanged(let count)):
-        state.notificationIndicatorCount = count
-        return .none
-
       default:
         return .none
       }
