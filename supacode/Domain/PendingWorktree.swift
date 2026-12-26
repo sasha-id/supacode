@@ -28,7 +28,7 @@ struct PendingWorktree: Identifiable, Equatable {
   /// The branch existed before this creation, so cancelling must leave it alone.
   let reusesExistingBranch: Bool
   /// Why the creation failed; the row then stays until it is edited or dismissed.
-  var failure: String?
+  var failure: RowFailure?
   /// What was typed, to open the prompt again with it. `nil` when no prompt was used.
   var draft: WorktreeCreationPromptFeature.State?
 
@@ -39,7 +39,8 @@ struct PendingWorktree: Identifiable, Equatable {
     customization: Customization? = nil,
     background: Bool = false,
     pinned: Bool = false,
-    reusesExistingBranch: Bool = false
+    reusesExistingBranch: Bool = false,
+    draft: WorktreeCreationPromptFeature.State? = nil
   ) {
     self.id = id
     self.repositoryID = repositoryID
@@ -48,5 +49,6 @@ struct PendingWorktree: Identifiable, Equatable {
     self.background = background
     self.pinned = pinned
     self.reusesExistingBranch = reusesExistingBranch
+    self.draft = draft
   }
 }

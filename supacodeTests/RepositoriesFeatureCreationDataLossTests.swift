@@ -422,7 +422,7 @@ struct RepositoriesFeatureCreationDataLossTests {
       await store.skipReceivedActions()
     }
 
-    #expect(store.state.alert?.title == TextState("Branch already checked out"))
+    #expect(store.state.messages.first?.detail?.contains("already checked out") == true)
     let created = sandbox.baseDirectory.appending(path: "existing").path(percentEncoded: false)
     #expect(FileManager.default.fileExists(atPath: created))
     try await expectUntouched(tip: tip, in: sandbox)
@@ -445,7 +445,7 @@ struct RepositoriesFeatureCreationDataLossTests {
     await store.receive(\.createRandomWorktreeFailed, timeout: .seconds(60))
     await store.finish(timeout: .seconds(60))
 
-    #expect(store.state.alert?.title == TextState("Worktree folder already exists"))
+    #expect(store.state.messages.first?.detail?.contains("already exists") == true)
     let contents = try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))
     #expect(contents == (isEmpty ? [] : ["keep.txt"]))
     try await expectUntouched(tip: tip, in: sandbox)
@@ -483,7 +483,7 @@ struct RepositoriesFeatureCreationDataLossTests {
     await store.receive(\.createRandomWorktreeFailed, timeout: .seconds(60))
     await store.finish(timeout: .seconds(60))
 
-    #expect(store.state.alert?.title == (isCancelled ? nil : TextState("Branch already checked out")))
+    #expect(store.state.messages.first?.detail?.contains("already checked out") == (isCancelled ? nil : true))
     #expect(FileManager.default.fileExists(atPath: uncommitted.path(percentEncoded: false)))
     #expect((try? Data(contentsOf: lock)) == lockReason.map { Data($0.utf8) })
     try await expectUntouched(tip: tip, in: sandbox)

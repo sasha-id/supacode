@@ -2718,7 +2718,7 @@ struct AppFeatureDeeplinkTests {
     await store.finish()
 
     #expect(checkedBranch.value == "feature-x")
-    #expect(store.state.repositories.alert?.title == TextState("Branch already checked out"))
+    #expect(store.state.repositories.messages.first?.detail?.contains("already checked out") == true)
   }
 
   @Test(.dependencies, arguments: [nil, "", "  "])
