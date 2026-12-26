@@ -1700,7 +1700,8 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
           to: [worktree2.id, worktree3.id, worktree1.id]
         )
       }
-      RepositoriesFeature.syncSidebar(&$0)
+      // Also the caches: a flat list shows the new order at once.
+      $0.reconcileSidebarForTesting()
     }
   }
 
