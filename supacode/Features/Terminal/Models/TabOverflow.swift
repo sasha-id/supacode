@@ -28,9 +28,10 @@ nonisolated struct TabOverflow: Equatable {
       .compactMap(\.self).joined(separator: ", ")
   }
 
-  /// Less than half of the tab shows. `visible` is the strip's visible part in the tab's own coordinates.
-  static func isOutOfView(_ tab: CGSize, visible: CGRect) -> Bool {
-    guard visible.width > 0 else { return false }
+  /// Less than half of the tab shows. `visible` is the strip's visible part in the tab's own coordinates,
+  /// nil until the strip is measured.
+  static func isOutOfView(_ tab: CGSize, visible: CGRect?) -> Bool {
+    guard let visible else { return false }
     return min(tab.width, visible.maxX) - max(0, visible.minX) < tab.width / 2
   }
 
@@ -43,7 +44,36 @@ nonisolated struct TabOverflow: Equatable {
 }
 
 /// How wide the tabs of a strip are: their own width, capped to one common width where they do not fit.
-nonisolated enum TabWidths {
+/// Keeps what it measured, so one changed title measures one tab.
+nonisolated struct TabWidths {
+  /// Everything a tab's own width depends on.
+  struct Key: Hashable {
+    var title = ""
+    var digits = 1
+    var isEditing = false
+    var scale: CGFloat = 1
+  }
+
+  private var natural: [Key: CGFloat] = [:]
+  private var keys: [Key] = []
+  private var room: CGFloat = 0
+  private var fitted: [CGFloat] = []
+
+  mutating func widths(
+    for keys: [Key], room: CGFloat, spacing: CGFloat, limits: ClosedRange<CGFloat>, measure: (Int) -> CGFloat
+  ) -> [CGFloat] {
+    guard keys != self.keys || room != self.room else { return fitted }
+    var measured: [Key: CGFloat] = [:]
+    for (index, key) in keys.enumerated() where measured[key] == nil {
+      measured[key] = natural[key] ?? measure(index)
+    }
+    natural = measured
+    self.keys = keys
+    self.room = room
+    fitted = Self.fit(keys.map { measured[$0] ?? 0 }, room: room, spacing: spacing, limits: limits)
+    return fitted
+  }
+
   static func fit(
     _ natural: [CGFloat], room: CGFloat, spacing: CGFloat, limits: ClosedRange<CGFloat>
   ) -> [CGFloat] {

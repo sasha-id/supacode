@@ -67,8 +67,9 @@ struct TabOverflowTests {
     #expect(TabOverflow.isOutOfView(tab, visible: CGRect(x: 51, y: 0, width: 400, height: 34)))
     #expect(TabOverflow.isOutOfView(tab, visible: CGRect(x: 120, y: 0, width: 400, height: 34)))
     #expect(!TabOverflow.isOutOfView(tab, visible: CGRect(x: -300, y: 0, width: 800, height: 34)))
-    // Before the strip has a size nothing is out of view.
-    #expect(!TabOverflow.isOutOfView(tab, visible: .zero))
+    // Before the strip is measured nothing is out of view; in one without room everything is.
+    #expect(!TabOverflow.isOutOfView(tab, visible: nil))
+    #expect(TabOverflow.isOutOfView(tab, visible: .zero))
   }
 
   // MARK: - Zoom.
@@ -101,6 +102,25 @@ struct TabOverflowTests {
     #expect(TabWidths.fit([60, 140, 100], room: 304, spacing: 2, limits: 128...220) == [60, 140, 100])
     #expect(TabWidths.fit([60, 400], room: .infinity, spacing: 2, limits: 128...220) == [60, 220])
     #expect(TabWidths.fit([], room: 100, spacing: 2, limits: 128...220) == [])
+  }
+
+  @Test func onlyAChangedTitleIsMeasured() {
+    var widths = TabWidths()
+    var measured: [Int] = []
+    func pass(_ titles: [String], room: CGFloat = 1000) -> [CGFloat] {
+      widths.widths(for: titles.map { .init(title: $0) }, room: room, spacing: 2, limits: 10...220) { index in
+        measured.append(index)
+        return CGFloat(titles[index].count * 10)
+      }
+    }
+    #expect(pass(["one", "three", "four"]) == [30, 50, 40])
+    #expect(pass(["one", "three", "four"]) == [30, 50, 40])
+    #expect(measured == [0, 1, 2])
+    #expect(pass(["one", "seven77", "four"]) == [30, 70, 40])
+    #expect(measured == [0, 1, 2, 1])
+    #expect(pass(["one", "seven77", "four"], room: 114) == [30, 40, 40])
+    #expect(pass(["four", "one"]) == [40, 30])
+    #expect(measured == [0, 1, 2, 1])
   }
 
   @Test func theLongestTitlesGiveWayFirst() {

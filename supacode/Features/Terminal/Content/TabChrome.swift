@@ -7,13 +7,15 @@ import SupacodeSettingsShared
 /// strip reads it as an observable leaf, bounding invalidation to one tab.
 @MainActor
 protocol TabChrome: AnyObject {
-  /// The agent that leads the tab, for its tooltip and the list of all tabs.
-  var agentName: String? { get }
+  /// The most urgent agent of the tab.
+  var agent: AgentStatus? { get }
   /// The tab's mark: its agents and programs, most urgent first. The strip reads
-  /// it even while hidden: it changes rarely, and a waiting agent counts there too.
+  /// it even while hidden, so it is written only when it changes.
+  var status: ActivityStatus { get }
+  /// The mark and since when.
   var activity: ActivityState { get }
-  /// Progress the tab's program reports.
-  var progress: TerminalTabProgressDisplay? { get }
+  /// Progress of the tab's program; a hidden strip keeps the last one it showed.
+  var presentedProgress: TerminalTabProgressDisplay? { get }
   /// Whether the terminal refuses input (a completed blocking script's parked
   /// shell).
   var isReadOnly: Bool { get }
@@ -29,13 +31,20 @@ protocol TabChrome: AnyObject {
 }
 
 extension TabChrome {
-  var agentName: String? { nil }
+  var agent: AgentStatus? { nil }
+  var presentedProgress: TerminalTabProgressDisplay? { nil }
   // Content kinds that never report a title fall back to the layout's own.
   var reportedTitle: String? { nil }
   var presentedTitle: String? { reportedTitle }
+  var status: ActivityStatus { activity.status }
   var activity: ActivityState { .idle }
   // Chrome with no presentation of its own has nothing to pause.
   func setPresentation(active: Bool, selected: Bool) {}
+
+  /// The agent behind `status`, nil when the status comes from a program or the worktree.
+  func agentName(showing status: ActivityStatus) -> String? {
+    agent.flatMap { $0.state.status == status ? $0.agent.displayName : nil }
+  }
 }
 
 /// Resolves what a tab shows, and what the layout should store for it, from the
@@ -73,9 +82,17 @@ enum TabTitle {
 @MainActor
 @Observable
 final class TerminalTabChrome: TabChrome {
-  var agents: [AgentPresenceFeature.AgentInstance] = []
-  var agentActivity: ActivityState = .idle
-  var progress: TerminalTabProgressDisplay?
+  var agent: AgentStatus? {
+    didSet { updateStatus() }
+  }
+  private(set) var status = ActivityStatus.idle
+  @ObservationIgnored var progress: TerminalTabProgressDisplay? {
+    didSet {
+      updateStatus()
+      if presentationActive { publishProgress() }
+    }
+  }
+  private(set) var presentedProgress: TerminalTabProgressDisplay?
   var isReadOnly = false
   @ObservationIgnored var reportedTitle: String? {
     didSet {
@@ -103,6 +120,7 @@ final class TerminalTabChrome: TabChrome {
     let shouldFlush = active && (!presentationActive || (selected && !titleSelected))
     presentationActive = active
     titleSelected = selected
+    if active { publishProgress() }
     if !active {
       titlePublicationTask?.cancel()
       titlePublicationTask = nil
@@ -133,12 +151,19 @@ final class TerminalTabChrome: TabChrome {
     }
   }
 
-  // The producer sorts failed and waiting agents to the front.
-  var agentName: String? { agents.first?.agent.displayName }
+  private func publishProgress() {
+    if presentedProgress != progress { presentedProgress = progress }
+  }
+
+  private func updateStatus() {
+    let current = activity.status
+    if status != current { status = current }
+  }
 
   // A running program counts as work, but nothing reports when it began.
   var activity: ActivityState {
-    guard let progress else { return agentActivity }
-    return .mostUrgent([agentActivity, ActivityState(progress.style == .error ? .failed : .working)])
+    let agentState = agent?.state ?? .idle
+    guard let progress else { return agentState }
+    return .mostUrgent([agentState, ActivityState(progress.style == .error ? .failed : .working)])
   }
 }

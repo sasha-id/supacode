@@ -1,5 +1,6 @@
 import Clocks
 import ConcurrencyExtras
+import Foundation
 import Observation
 import SupacodeSettingsShared
 import Testing
@@ -132,34 +133,75 @@ struct TabTitleTests {
     try await clock.checkSuspension()
   }
 
+  private func agent(_ status: ActivityStatus) -> AgentStatus {
+    AgentStatus(agent: .claude, surfaceID: UUID(), state: ActivityState(status))
+  }
+
   /// The strip counts hidden tabs, and a worktree switch must not redraw every mark.
   @Test func theMarkSurvivesHidingAndFollowsAHiddenAgent() {
     let chrome = TerminalTabChrome()
-    chrome.agents = [.init(agent: .claude, activity: .busy)]
-    chrome.agentActivity = ActivityState(.working)
-    #expect(chrome.agentName == SkillAgent.claude.displayName)
+    chrome.agent = agent(.working)
     let changes = LockIsolated(0)
     withObservationTracking {
-      _ = chrome.activity
+      _ = chrome.status
     } onChange: {
       changes.withValue { $0 += 1 }
     }
     chrome.setPresentation(active: false, selected: false)
     #expect(changes.value == 0)
-    chrome.agentActivity = ActivityState(.waiting)
+    chrome.agent = agent(.waiting)
     #expect(changes.value == 1)
-    #expect(chrome.activity.status == .waiting)
+    #expect(chrome.status == .waiting)
   }
 
   @Test func aProgramThatReportsAnErrorFailed() {
     let chrome = TerminalTabChrome()
     chrome.progress = .init(style: .error)
-    #expect(chrome.activity.status == .failed)
-    chrome.agentActivity = ActivityState(.waiting)
-    #expect(chrome.activity.status == .waiting)
-    chrome.agentActivity = .idle
+    #expect(chrome.status == .failed)
+    chrome.agent = agent(.waiting)
+    #expect(chrome.status == .waiting)
+    chrome.agent = nil
     chrome.progress = .init(style: .paused)
-    #expect(chrome.activity.status == .working)
+    #expect(chrome.status == .working)
+  }
+
+  @Test func theNamedAgentIsTheOneBehindTheMark() {
+    let chrome = TerminalTabChrome()
+    chrome.agent = agent(.working)
+    #expect(chrome.agentName(showing: chrome.status) == SkillAgent.claude.displayName)
+    // The program failed, not the agent.
+    chrome.progress = .init(style: .error)
+    #expect(chrome.agentName(showing: chrome.status) == nil)
+  }
+
+  @Test func hiddenProgressStaysQuietAndCatchesUpOnReveal() {
+    let chrome = TerminalTabChrome()
+    chrome.progress = .init(style: .determinate(percent: 5))
+    chrome.setPresentation(active: false, selected: false)
+    let changes = LockIsolated(0)
+    func track() {
+      withObservationTracking {
+        _ = chrome.status
+        _ = chrome.presentedProgress
+      } onChange: {
+        changes.withValue { $0 += 1 }
+      }
+    }
+    track()
+    chrome.progress = .init(style: .determinate(percent: 75))
+    #expect(changes.value == 0)
+    #expect(chrome.status == .working)
+    chrome.setPresentation(active: true, selected: false)
+    #expect(changes.value == 1)
+    #expect(chrome.presentedProgress == .init(style: .determinate(percent: 75)))
+
+    track()
+    chrome.setPresentation(active: true, selected: false)
+    #expect(changes.value == 1)
+    chrome.progress = nil
+    #expect(changes.value == 2)
+    #expect(chrome.presentedProgress == nil)
+    #expect(chrome.status == .idle)
   }
 
   @Test func rawReportsDoNotInvalidateTheObservedLabelAndEmptyTitlesEventuallyClearIt() async throws {

@@ -59,6 +59,10 @@ extension PaneTabDragModel: Equatable {
   private(set) var outOfView: Set<TabID> = []
   /// False when all tabs fit: then selecting a tab has nothing to scroll.
   @ObservationIgnored var isScrollable = false
+  /// How wide all tabs are together.
+  var contentWidth: CGFloat = 0
+  /// Counts the wishes to see the selected tab again after scrolling away from it.
+  var revealRequests = 0
 
   func setOutOfView(_ isOutOfView: Bool, _ tabID: TabID) {
     guard outOfView.contains(tabID) != isOutOfView else { return }
@@ -101,7 +105,8 @@ struct PaneTabStrip: View {
       tabsScroller
       PaneNewTabButton(contentID: pane.selectedTab?.content.id, store: store)
       HStack(spacing: spacing) {
-        PaneTabOverflowButton(pane: pane, scroll: scroll, isCompact: isCompact, store: store, runtime: runtime)
+        PaneTabOverflowButton(
+          pane: pane, scroll: scroll, room: tabRoom, isCompact: isCompact, store: store, runtime: runtime)
         if isZoomed {
           PaneExitZoomButton(paneID: pane.id, isCompact: isCompact, store: store, runtime: runtime)
             .onGeometryChange(for: CGFloat.self) {
@@ -136,7 +141,7 @@ struct PaneTabStrip: View {
     }
   }
 
-  /// The room the tabs have before anything is out of view.
+  /// The room the tabs have without the overflow button, so the button cannot decide about itself.
   private var tabRoom: CGFloat {
     guard let stripWidth else { return .infinity }
     let splitButton = spacing + (isWindowed ? 0 : metrics.toolWidth)
@@ -182,7 +187,13 @@ struct PaneTabStrip: View {
       } action: { _, isScrollable in
         scroll.isScrollable = isScrollable
       }
+      .onScrollGeometryChange(for: CGFloat.self) {
+        $0.contentSize.width
+      } action: { _, width in
+        scroll.contentWidth = width
+      }
       .onAppear { reveal(pane.selectedTabID, in: scrollReader) }
+      .onChange(of: scroll.revealRequests) { reveal(pane.selectedTabID, in: scrollReader) }
       .onChange(of: pane.selectedTabID) { _, tabID in
         guard scroll.isScrollable else { return }
         reveal(tabID, in: scrollReader)
@@ -234,21 +245,30 @@ private struct PaneTabRowLayout: Layout {
   let spacing: CGFloat
   let limits: ClosedRange<CGFloat>
 
+  struct WidthKey: LayoutValueKey {
+    static let defaultValue = TabWidths.Key()
+  }
+
   /// Width a tab uses only under the pointer; its title gives way for it.
   struct TransientWidth: LayoutValueKey {
     static let defaultValue: CGFloat = 0
   }
 
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let widths = widths(subviews)
+  func makeCache(subviews: Subviews) -> TabWidths { TabWidths() }
+
+  /// The default would forget every width.
+  func updateCache(_ cache: inout TabWidths, subviews: Subviews) {}
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout TabWidths) -> CGSize {
+    let widths = widths(subviews, &cache)
     return CGSize(
       width: widths.reduce(0, +) + spacing * CGFloat(max(0, widths.count - 1)),
       height: proposal.replacingUnspecifiedDimensions().height)
   }
 
-  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout TabWidths) {
     var left = bounds.minX
-    for (subview, width) in zip(subviews, widths(subviews)) {
+    for (subview, width) in zip(subviews, widths(subviews, &cache)) {
       subview.place(
         at: CGPoint(x: left, y: bounds.midY), anchor: .leading,
         proposal: ProposedViewSize(width: width, height: bounds.height))
@@ -256,10 +276,10 @@ private struct PaneTabRowLayout: Layout {
     }
   }
 
-  private func widths(_ subviews: Subviews) -> [CGFloat] {
-    TabWidths.fit(
-      subviews.map { ($0.sizeThatFits(.unspecified).width - $0[TransientWidth.self]).rounded(.up) },
-      room: room, spacing: spacing, limits: limits)
+  private func widths(_ subviews: Subviews, _ cache: inout TabWidths) -> [CGFloat] {
+    cache.widths(for: subviews.map { $0[WidthKey.self] }, room: room, spacing: spacing, limits: limits) {
+      (subviews[$0].sizeThatFits(.unspecified).width - subviews[$0][TransientWidth.self]).rounded(.up)
+    }
   }
 }
 
@@ -408,15 +428,15 @@ private struct PaneTabView: View {
     // Content-owned observable chrome: reads register per-tab observation, so
     // an agent storm or progress tick re-renders only this tab.
     let chrome = runtime.content(for: tab.content.id)?.chrome
-    let activity = activity(chrome)
+    let status = status(chrome)
     let title = TabTitle.resolved(for: tab, chrome: chrome)
     let closeWidth = metrics.smallIcon + metrics.scaled(6)
     Button {
       store.send(.selectTab(id: tab.id))
     } label: {
       KitTab(
-        title, number: index + 1, status: activity.status, isSelected: isSelected, isPaneFocused: isFilled,
-        help: tooltip(title: title, activity: activity, chrome: chrome)
+        title, number: index + 1, status: status, isSelected: isSelected, isPaneFocused: isFilled,
+        help: tooltip(title: title, status: status, chrome: chrome)
       ) {
         // Room for the close button, which lies above this button.
         if isHovering { Color.clear.frame(width: metrics.smallIcon, height: 1) }
@@ -424,7 +444,7 @@ private struct PaneTabView: View {
     }
     .buttonStyle(.plain)
     .accessibilityLabel(title)
-    .accessibilityValue(accessibilityValue(activity: activity, chrome: chrome))
+    .accessibilityValue(accessibilityValue(status: status, chrome: chrome))
     .accessibilityAddTraits(isSelected ? .isSelected : [])
     .accessibilityAction(named: "Close Tab", requestClose)
     .draggable(PaneTabDragPayload(tabID: tab.id.rawValue)) {
@@ -455,12 +475,10 @@ private struct PaneTabView: View {
     .overlay {
       if isEditing { renameField }
     }
-    .layoutValue(key: PaneTabRowLayout.TransientWidth.self, value: isHovering && !isEditing ? closeWidth : 0)
     .contentShape(.rect)
     .onHover { isHovering = $0 }
     .onGeometryChange(for: Bool.self) { proxy in
-      proxy.bounds(of: .scrollView(axis: .horizontal))
-        .map { TabOverflow.isOutOfView(proxy.size, visible: $0) } ?? false
+      TabOverflow.isOutOfView(proxy.size, visible: proxy.bounds(of: .scrollView(axis: .horizontal)))
     } action: {
       scroll.setOutOfView($0, tab.id)
     }
@@ -514,30 +532,41 @@ private struct PaneTabView: View {
       isDropTargeted = $0
     }
     .contextMenu { contextMenuItems }
+    // Last: the modifiers above would hide them from the row.
+    .layoutValue(
+      key: PaneTabRowLayout.WidthKey.self,
+      value: TabWidths.Key(
+        title: title, digits: index < 9 ? 1 : index < 99 ? 2 : 3, isEditing: isEditing, scale: metrics.scale)
+    )
+    .layoutValue(key: PaneTabRowLayout.TransientWidth.self, value: isHovering && !isEditing ? closeWidth : 0)
   }
 
   /// Work on the worktree itself shows on the tab you are in.
-  private func activity(_ chrome: (any TabChrome)?) -> ActivityState {
-    let own = chrome?.activity ?? .idle
-    return isLifecycleBusy ? .mostUrgent([own, ActivityState(.working)]) : own
+  private func status(_ chrome: (any TabChrome)?) -> ActivityStatus {
+    let own = chrome?.status ?? .idle
+    return isLifecycleBusy && ActivityStatus.working.urgency < own.urgency ? .working : own
   }
 
   /// Full title, agent and state, and the key. The last parts are read only
   /// under the pointer, so they stay current without waking the tab.
-  private func tooltip(title: String, activity: ActivityState, chrome: (any TabChrome)?) -> String {
-    let state = activity.status.title
-    guard isHovering else { return "\(title)\n\(state)" }
-    let agent = chrome?.agentName
+  private func tooltip(title: String, status: ActivityStatus, chrome: (any TabChrome)?) -> String {
+    guard isHovering else { return "\(title)\n\(status.title)" }
+    let agent = chrome?.agentName(showing: status)
+    let activity = chrome?.activity
+    let since = activity?.status == status ? activity?.since : nil
     var lines = [title]
     lines.append(
-      [agent, agent == nil ? state : state.lowercased(), activity.since.map(Self.age)]
+      [agent, agent == nil ? status.title : status.title.lowercased(), since.map(Self.age)]
         .compactMap(\.self).joined(separator: ", "))
+    if tab.isLocked { lines.append(Self.lockedText) }
     // Only the focused pane's tabs answer the number keys.
     if store.layout.focusedPaneID == paneID, let key = commandKeyObserver.tabSelectionHint(atSlot: index) {
       lines.append("Go to tab \(key)")
     }
     return lines.joined(separator: "\n")
   }
+
+  private static let lockedText = "Script tab, cannot be renamed"
 
   private static func age(since start: Date) -> String {
     let age = Duration.seconds(max(0, Date.now.timeIntervalSince(start)))
@@ -548,11 +577,12 @@ private struct PaneTabView: View {
         fractionalPart: .hide(rounded: .down)))
   }
 
-  private func accessibilityValue(activity: ActivityState, chrome: (any TabChrome)?) -> String {
-    var parts = ["Tab \(index + 1)", activity.status.title]
-    if case .determinate = chrome?.progress?.style, let progress = chrome?.progress {
+  private func accessibilityValue(status: ActivityStatus, chrome: (any TabChrome)?) -> String {
+    var parts = ["Tab \(index + 1)", status.title]
+    if let progress = chrome?.presentedProgress, case .determinate = progress.style {
       parts.append(progress.accessibilityValue)
     }
+    if tab.isLocked { parts.append(Self.lockedText) }
     return parts.joined(separator: ", ")
   }
 
@@ -717,11 +747,12 @@ private struct PaneHiddenCount: View {
   }
 }
 
-/// Appears when tabs are out of view and opens the list of all tabs. Its own
+/// Appears when the tabs do not fit and opens the list of all tabs. Its own
 /// view: it reads the marks of hidden tabs, and no title until it is open.
 private struct PaneTabOverflowButton: View {
   let pane: Pane
   let scroll: PaneTabScrollModel
+  let room: CGFloat
   let isCompact: Bool
   let store: StoreOf<LayoutFeature>
   let runtime: ContentRuntime
@@ -731,24 +762,35 @@ private struct PaneTabOverflowButton: View {
   @State private var isPresented = false
 
   var body: some View {
-    let outOfView = scroll.outOfView
-    let overflow = TabOverflow(pane.tabs.filter { outOfView.contains($0.id) }.map(runtime.status(of:)))
-    if overflow.hidden > 0 {
+    if scroll.contentWidth > room {
+      let outOfView = scroll.outOfView
+      let overflow = TabOverflow(pane.tabs.filter { outOfView.contains($0.id) }.map(runtime.status(of:)))
+      // Between two cut tabs that both count as visible.
+      let isAll = overflow.hidden == 0
       Button {
         isPresented.toggle()
       } label: {
         HStack(spacing: metrics.scaled(6)) {
-          PaneHiddenCount(overflow: overflow, word: "more", isCompact: isCompact)
+          if isAll {
+            Text("All tabs")
+          } else {
+            PaneHiddenCount(overflow: overflow, word: "more", isCompact: isCompact)
+          }
           KitIcon(.down, size: 11)
         }
         .fixedSize()
       }
       .buttonStyle(KitChipButtonStyle(isOn: isPresented))
       .help("Show all tabs")
-      .accessibilityLabel(overflow.text("more"))
+      .accessibilityLabel(isAll ? "All tabs" : overflow.text("more"))
       .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-        PaneTabList(pane: pane, outOfView: outOfView, store: store, runtime: runtime) { isPresented = false }
-          .presentationBackground(theme.raised)
+        PaneTabList(pane: pane, outOfView: outOfView, store: store, runtime: runtime) { tabID in
+          isPresented = false
+          store.send(.selectTab(id: tabID))
+          // Selecting it again changes nothing, so nothing would scroll.
+          if tabID == pane.selectedTabID { scroll.revealRequests += 1 }
+        }
+        .presentationBackground(theme.raised)
       }
     }
   }
@@ -760,7 +802,7 @@ private struct PaneTabList: View {
   let outOfView: Set<TabID>
   let store: StoreOf<LayoutFeature>
   let runtime: ContentRuntime
-  let dismiss: () -> Void
+  let select: (TabID) -> Void
 
   @Environment(\.kitMetrics) private var metrics
   @Environment(CommandKeyObserver.self) private var commandKeyObserver
@@ -826,25 +868,24 @@ private struct PaneTabList: View {
 
   private func row(_ entry: Entry) -> some View {
     let chrome = runtime.content(for: entry.tab.content.id)?.chrome
+    let status = chrome?.status ?? .idle
+    // Only the focused pane's tabs answer the number keys.
+    let key =
+      store.layout.focusedPaneID == pane.id ? commandKeyObserver.tabSelectionHint(atSlot: entry.number - 1) : nil
     return KitMenuRow(
       TabTitle.resolved(for: entry.tab, chrome: chrome),
-      mark: .status(chrome?.activity.status ?? .idle), number: entry.number,
+      mark: .status(status), number: entry.number,
       isHighlighted: highlighted == entry.id
     ) {
       select(entry.id)
     } end: {
-      if let agent = chrome?.agentName { Text(agent).lineLimit(1) }
-      Text(commandKeyObserver.tabSelectionHint(atSlot: entry.number - 1) ?? "")
+      if let agent = chrome?.agentName(showing: status) { Text(agent).lineLimit(1) }
+      Text(key ?? "")
         .kitFont(.mono)
         .fixedSize()
         .frame(minWidth: metrics.scaled(20), alignment: .trailing)
     }
     .id(entry.id)
-  }
-
-  private func select(_ tabID: TabID) {
-    dismiss()
-    store.send(.selectTab(id: tabID))
   }
 }
 
@@ -881,7 +922,7 @@ private struct PaneExitZoomButton: View {
 extension ContentRuntime {
   /// The live mark, also of a tab in a strip that is not on screen.
   fileprivate func status(of tab: TabItem) -> ActivityStatus {
-    content(for: tab.content.id)?.chrome?.activity.status ?? .idle
+    content(for: tab.content.id)?.chrome?.status ?? .idle
   }
 }
 

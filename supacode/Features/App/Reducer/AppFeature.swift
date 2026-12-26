@@ -1793,10 +1793,9 @@ struct AppFeature {
         let chrome = contentRuntime.content(for: ContentID(rawValue: surfaceID))?.chrome
           as? TerminalTabChrome
       else { continue }
-      let snapshot = presence.rowSnapshot(across: [surfaceID])
-      chrome.agents = snapshot.agents
-      let activity = ActivityState.mostUrgent(snapshot.statuses.map(\.state))
-      if chrome.agentActivity != activity { chrome.agentActivity = activity }
+      // Sorted, so the first is the most urgent.
+      let agent = presence.rowSnapshot(across: [surfaceID]).statuses.first
+      if chrome.agent != agent { chrome.agent = agent }
     }
   }
 
