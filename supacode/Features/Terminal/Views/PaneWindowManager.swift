@@ -38,6 +38,7 @@ enum PaneWindowShortcut {
     case exitWindowMode
     case newTab(ContentID)
     case closeTab(ContentID)
+    case split(ContentID, TerminalSplitMenuDirection)
     case beginRename(TabID)
     case selectTab(TabID)
     case runScript
@@ -96,19 +97,30 @@ enum PaneWindowShortcut {
       guard !event.isARepeat, isWorktreeSelected else { return .ignore }
       return isRunScript ? .runScript : .stopRunScripts
     }
-    // Splits, neighbor focus, zoom, and equalize are unavailable in a pane
-    // window; consume them so the menu cannot apply them to the selected
+    return layoutIntent(for: event, pane: pane, matched: matched)
+  }
+
+  private static let splits: [(shortcut: AppShortcut, direction: TerminalSplitMenuDirection)] = [
+    (AppShortcuts.splitRight, .right), (AppShortcuts.splitLeft, .left),
+    (AppShortcuts.splitDown, .down), (AppShortcuts.splitUp, .up),
+  ]
+
+  private static func layoutIntent(
+    for event: NSEvent, pane: Pane, matched: (AppShortcut) -> Bool
+  ) -> Intent? {
+    if let split = splits.first(where: { matched($0.shortcut) }) {
+      guard !event.isARepeat, let contentID = pane.selectedTab?.content.id else { return .ignore }
+      return .split(contentID, split.direction)
+    }
+    // Neighbor focus, zoom, and equalize are unavailable in a pane window;
+    // consume them so the menu cannot apply them to the selected
     // worktree's layout instead.
     let unavailable = [
-      AppShortcuts.splitRight, AppShortcuts.splitLeft, AppShortcuts.splitDown, AppShortcuts.splitUp,
       AppShortcuts.focusSplitLeft, AppShortcuts.focusSplitRight,
       AppShortcuts.focusSplitUp, AppShortcuts.focusSplitDown,
       AppShortcuts.toggleSplitZoom, AppShortcuts.equalizeSplits,
     ]
-    if unavailable.contains(where: matched) {
-      return .ignore
-    }
-    return nil
+    return unavailable.contains(where: matched) ? .ignore : nil
   }
 }
 
@@ -135,6 +147,8 @@ final class PaneWindowManager {
   /// The most recent live, non-windowed focused pane per worktree; where
   /// focus returns when a pane window hands it back.
   private var lastEmbeddedFocusPaneIDs: [Worktree.ID: PaneID] = [:]
+  /// The panes each worktree had, to notice the closed ones.
+  private var knownPaneIDs: [Worktree.ID: Set<PaneID>] = [:]
   private var appObservers: [NSObjectProtocol] = []
   private var isReconciling = false
 
@@ -173,6 +187,7 @@ final class PaneWindowManager {
       lastEmbeddedFocusPaneIDs[worktreeID] = focused
     }
     tearDownControllers(for: worktreeID, keeping: windowed)
+    forgetFrames(for: worktreeID, keeping: Set(layout.layout.panes.ids))
     for paneID in windowed {
       let key = Key(worktreeID: worktreeID, paneID: paneID)
       guard controllers[key] == nil else { continue }
@@ -192,6 +207,32 @@ final class PaneWindowManager {
   func closeAll(for worktreeID: Worktree.ID) {
     lastEmbeddedFocusPaneIDs.removeValue(forKey: worktreeID)
     tearDownControllers(for: worktreeID)
+    forgetFrames(for: worktreeID, keeping: [])
+  }
+
+  /// AppKit keeps where a pane's window was, so it opens there again. The entry
+  /// goes with the pane.
+  static func frameName(for paneID: PaneID) -> String { "PaneWindow.\(paneID.rawValue.uuidString)" }
+
+  func forgetFrames(for worktreeID: Worktree.ID, keeping panes: Set<PaneID>) {
+    guard let known = knownPaneIDs.updateValue(panes, forKey: worktreeID), known != panes else { return }
+    for paneID in known.subtracting(panes) { NSWindow.removeFrame(usingName: Self.frameName(for: paneID)) }
+  }
+
+  /// `frame`, moved into the first screen when no screen shows enough of its
+  /// top edge to grab.
+  static func reachable(_ frame: NSRect, on screens: [NSRect]) -> NSRect {
+    let grip = NSRect(x: frame.minX, y: frame.maxY - 28, width: frame.width, height: 28)
+    let isReachable = screens.contains {
+      let shown = $0.intersection(grip)
+      return shown.width >= 100 && shown.height >= 14
+    }
+    guard !isReachable, let screen = screens.first else { return frame }
+    let size = NSSize(width: min(frame.width, screen.width), height: min(frame.height, screen.height))
+    return NSRect(
+      x: min(max(frame.minX, screen.minX), screen.maxX - size.width),
+      y: min(max(frame.minY, screen.minY), screen.maxY - size.height),
+      width: size.width, height: size.height)
   }
 
   private func tearDownControllers(for worktreeID: Worktree.ID, keeping keep: Set<PaneID> = []) {
@@ -309,6 +350,9 @@ final class PaneWindowManager {
       terminalManager.sendLayout(worktreeID, .contentRequestedNewTab(content: contentID))
     case .closeTab(let contentID):
       terminalManager.sendLayout(worktreeID, .contentRequestedClose(content: contentID, scope: .tab))
+    case .split(let contentID, let direction):
+      terminalManager.sendLayout(
+        worktreeID, .contentRequestedSplit(content: contentID, direction: direction.newSplitDirection))
     case .beginRename(let tabID):
       terminalManager.sendLayout(worktreeID, .beginTabRename(id: tabID))
     case .selectTab(let tabID):
@@ -329,8 +373,8 @@ final class PaneWindowManager {
   /// view body.
   private func beginHeaderTracking(for key: Key) {
     guard let model = controllers[key]?.headerModel, let store = terminalManager?.appStore else { return }
-    let title = withObservationTracking {
-      Self.headerInfo(for: key.worktreeID, in: store.repositories)
+    let header = withObservationTracking {
+      Self.header(for: key.worktreeID, in: store.repositories)
     } onChange: { [weak self] in
       Task { @MainActor [weak self] in
         // Same-model check: a torn-down and reopened window would otherwise
@@ -339,19 +383,22 @@ final class PaneWindowManager {
         self.beginHeaderTracking(for: key)
       }
     }
-    if model.title != title {
-      model.title = title
+    if model.header != header {
+      model.header = header
     }
   }
 
-  /// The header's "repository / worktree" line, mirroring the notification
-  /// pane's section titles.
-  private static func headerInfo(for worktreeID: Worktree.ID, in repositories: RepositoriesFeature.State) -> String {
-    guard let row = repositories.sidebarItems[id: worktreeID] else { return "" }
+  private static func header(
+    for worktreeID: Worktree.ID, in repositories: RepositoriesFeature.State
+  ) -> PaneWindowHeaderModel.Header {
+    guard let row = repositories.sidebarItems[id: worktreeID] else { return .init() }
     let worktreeName = SidebarDisplayName.resolved(custom: row.customTitle, fallback: row.name) ?? row.name
-    guard let repositoryID = repositories.repositoryID(containing: worktreeID) else { return worktreeName }
+    guard let repositoryID = repositories.repositoryID(containing: worktreeID) else {
+      return .init(name: worktreeName, place: worktreeName)
+    }
     let repositoryName = repositories.repositoryName(for: repositoryID) ?? "Repository"
-    return "\(repositoryName) / \(worktreeName)"
+    let color = repositories.repositories[id: repositoryID].flatMap { repositories.sidebar.customColor(for: $0) }
+    return .init(name: worktreeName, place: "\(repositoryName) / \(worktreeName)", color: color)
   }
 
   private func makeController(worktreeID: Worktree.ID, paneID: PaneID) -> PaneWindowController? {
@@ -405,12 +452,18 @@ final class PaneWindowManager {
     window.performShortcut = { [weak self] event in
       self?.handleShortcut(event, worktreeID: worktreeID, paneID: paneID) ?? false
     }
-    window.minSize = NSSize(width: 320, height: 240)
+    window.minSize = NSSize(width: 480, height: 240)
     window.title =
       terminalManager.layoutState(for: worktreeID)?.layout.panes[id: paneID]
       .map { WindowedPaneRootView.title(for: $0, runtime: ContentRuntime.liveValue) } ?? "Terminal"
-    window.center()
-    cascadePoint = window.cascadeTopLeft(from: cascadePoint)
+    let frameName = Self.frameName(for: paneID)
+    if window.setFrameUsingName(frameName) {
+      window.setFrame(Self.reachable(window.frame, on: NSScreen.screens.map(\.visibleFrame)), display: false)
+    } else {
+      window.center()
+      cascadePoint = window.cascadeTopLeft(from: cascadePoint)
+    }
+    window.setFrameAutosaveName(frameName)
     let headerModel = PaneWindowHeaderModel()
     let root = WindowedPaneRootView(
       store: layoutStore,
@@ -420,12 +473,13 @@ final class PaneWindowManager {
       worktreeID: worktreeID,
       ghosttyShortcuts: ghosttyShortcuts,
       commandKeyObserver: commandKeyObserver,
+      host: terminalManager.hostIfExists(for: worktreeID)?.worktree.host,
       windowIsKey: { [weak window] in window?.isKeyWindow == true },
       updateWindowTitle: { [weak window] title in window?.title = title },
       header: headerModel
     )
     let hostingView = PaneWindowHostingView(rootView: root)
-    // Full-size content: the header row occupies the titlebar band itself.
+    // Full-size content: the tab strip occupies the titlebar band itself.
     hostingView.safeAreaRegions = []
     // Let the window own its size; the hosting view would otherwise drive
     // the window frame from the content's reported bounds.
@@ -452,7 +506,14 @@ final class PaneWindowManager {
 @MainActor
 @Observable
 final class PaneWindowHeaderModel {
-  var title = ""
+  struct Header: Equatable {
+    var name = ""
+    /// "repository / worktree"
+    var place = ""
+    var color: RepositoryColor?
+  }
+
+  var header = Header()
 }
 
 /// A pane window's controller: the close button exits window mode through the
@@ -477,6 +538,8 @@ private final class PaneWindowController: NSWindowController, NSWindowDelegate {
     self.onKeyChanged = onKeyChanged
     self.onActivityChanged = onActivityChanged
     super.init(window: window)
+    // It would move the window off the place it remembers.
+    shouldCascadeWindows = false
     window.delegate = self
   }
 
@@ -512,6 +575,8 @@ private final class PaneWindowController: NSWindowController, NSWindowDelegate {
 
   func tearDown() {
     window?.delegate = nil
+    // The window object lives on for a while; the next one needs the name.
+    window?.setFrameAutosaveName("")
     // Release the content tree, not just the window: a retained NSHostingView
     // keeps its focused values and shortcuts registered app-wide, shadowing
     // the live windows' publications.
@@ -541,13 +606,14 @@ private final class PaneWindowHostingView: NSHostingView<WindowedPaneRootView> {
 /// once the pane leaves window mode or the layout. Publishes pane-scoped
 /// menu actions and hosts the pane's close confirmation.
 private struct WindowedPaneRootView: View {
-  @Bindable var store: StoreOf<LayoutFeature>
+  let store: StoreOf<LayoutFeature>
   let paneID: PaneID
   let runtime: ContentRuntime
   let manager: WorktreeTerminalManager
   let worktreeID: Worktree.ID
   let ghosttyShortcuts: GhosttyShortcutManager?
   let commandKeyObserver: CommandKeyObserver?
+  let host: RemoteHost?
   /// Perform-time guard: the scene arbitration between this window's focused
   /// values and the main scene's is undefined, so a leaked action must no-op
   /// rather than act while another window is key.
@@ -564,18 +630,16 @@ private struct WindowedPaneRootView: View {
     let services = manager.renderServices(for: worktreeID)
     Group {
       if let pane = store.layout.panes[id: paneID], store.windowedPaneIDs.contains(paneID) {
-        VStack(spacing: 0) {
-          PaneWindowHeaderView(title: header.title)
-          PaneStripView(
-            pane: pane,
-            windowedPaneIDs: [],
-            store: store,
-            runtime: runtime,
-            services: services,
-            context: .windowed,
-            dragModel: services.dragModel
-          )
-        }
+        PaneStripView(
+          pane: pane,
+          windowedPaneIDs: [],
+          store: store,
+          runtime: runtime,
+          services: services,
+          context: .windowed,
+          dragModel: services.dragModel,
+          windowHeader: header
+        )
         .onAppear {
           updateWindowTitle(Self.title(for: pane, runtime: runtime))
         }
@@ -613,10 +677,17 @@ private struct WindowedPaneRootView: View {
           // One content per tab: closing the surface closes the tab.
           requestCloseSelectedTab(of: pane)
         }
-        // Published disabled: a pane window takes no splits, zoom, or
-        // neighbor focus, and the main scene's actions would otherwise hit
+        .focusedAction(
+          \.splitTerminalAction,
+          enabled: pane.selectedTab != nil,
+          token: pane.selectedTab?.content.id
+        ) { (direction: TerminalSplitMenuDirection) in
+          guard windowIsKey(), let contentID = pane.selectedTab?.content.id else { return }
+          store.send(.contentRequestedSplit(content: contentID, direction: direction.newSplitDirection))
+        }
+        // Published disabled: a pane window takes no zoom or neighbor focus,
+        // and the main scene's actions would otherwise hit
         // the selected worktree.
-        .focusedAction(\.splitTerminalAction, enabled: false) { (_: TerminalSplitMenuDirection) in }
         .focusedAction(\.focusSplitAction, enabled: false) { (_: TerminalSplitMenuDirection) in }
         .focusedAction(\.toggleSplitZoomAction, enabled: false) {}
         .focusedAction(\.equalizeSplitsAction, enabled: false) {}
@@ -659,13 +730,9 @@ private struct WindowedPaneRootView: View {
         Color.clear
       }
     }
-    .background {
-      // Confirmations raised from this pane present here; the main layout's
-      // host skips them, which matters when its worktree is not selected.
-      if store.alertPaneID == paneID {
-        Color.clear.alert($store.scope(state: \.alert, action: \.alert))
-      }
-    }
+    // Questions raised from this pane are asked here; the main layout's host
+    // skips them, which matters when its worktree is not selected.
+    .closeTabsQuestion(store: store, isHere: store.closeQuestion?.paneID == paneID, runtime: runtime, host: host)
     // The same chrome stack as the main window: the backdrop carries the
     // tint minus this window's surfaces, and the observer keeps the window
     // background and appearance applied through mounts and config changes.
@@ -698,23 +765,31 @@ private struct WindowedPaneRootView: View {
   }
 }
 
-/// The pane window's titlebar band: the repository and worktree line, drawn
-/// by the content because the system title is hidden. Hit-testing stays off
-/// so titlebar drags and the traffic lights work through it.
-private struct PaneWindowHeaderView: View {
-  let title: String
+/// The end of a pane window's tab strip: whose terminals these are, and the way
+/// back. The name takes no clicks, so the window can be dragged by it.
+struct PaneWindowHeaderView: View {
+  let model: PaneWindowHeaderModel
+  let moveBack: () -> Void
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+  @Shared(.settingsFile) private var settingsFile
 
   var body: some View {
-    Text(title)
-      .appFont(.caption)
-      .fontWeight(.semibold)
-      .foregroundStyle(.secondary)
-      .lineLimit(1)
-      .frame(maxWidth: .infinity)
-      // Symmetric inset clears the traffic lights and keeps the line centered.
-      .padding(.horizontal, 80)
-      .frame(minHeight: 28)
+    let header = model.header
+    let key = AppShortcuts.toggleWindowMode.effective(from: settingsFile.global.shortcutOverrides)?.display
+    HStack(spacing: metrics.scaled(6)) {
+      HStack(spacing: metrics.scaled(6)) {
+        KitStripe(header.color)
+        Text(header.name).kitFont(.body).foregroundStyle(theme.text2).lineLimit(1)
+          .frame(maxWidth: metrics.scaled(160), alignment: .leading)
+          .fixedSize(horizontal: true, vertical: false)
+      }
       .allowsHitTesting(false)
-      .accessibilityHidden(true)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(header.place)
+      KitButton("Move Back", help: "Move back to the main window" + (key.map { " (\($0))" } ?? ""), action: moveBack)
+        .fixedSize()
+    }
+    .padding(.trailing, metrics.scaled(5))
   }
 }

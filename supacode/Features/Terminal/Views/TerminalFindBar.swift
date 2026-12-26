@@ -40,115 +40,72 @@ private struct TerminalFindBarSlot: View {
   }
 }
 
-/// A native-styled find bar floating over the top trailing corner of a terminal
-/// tab: a search field with a match count and inline clear, previous/next
-/// navigation, and a Done control. Holds no search state of its own.
+/// The find bar floating over the top trailing corner of a terminal: the text,
+/// how many matches there are, a step to either side and Close. Holds no search
+/// state of its own.
 struct TerminalFindBar: View {
   let surfaceView: GhosttySurfaceView
   let search: GhosttySurfaceSearch
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
   @Shared(.settingsFile) private var settingsFile
-
-  // One height for the field and the controls so nothing sits taller than a
-  // small bordered button.
-  private let controlHeight: CGFloat = 22
+  @State private var isFocused = false
 
   var body: some View {
-    HStack(spacing: 8) {
-      searchField
-
-      ControlGroup {
-        Button {
+    let hasNothing = search.needle.isEmpty || search.total == 0
+    HStack(spacing: metrics.scaled(2)) {
+      searchField.padding(.trailing, metrics.scaled(3))
+      // Matches count from the newest, so the next one is older and stands above.
+      Group {
+        KitToolButton(.up, label: "Next match", key: display(AppShortcuts.findNext)) { search.navigate(.next) }
+        KitToolButton(.down, label: "Previous match", key: display(AppShortcuts.findPrevious)) {
           search.navigate(.previous)
-        } label: {
-          Label("Find Previous", systemImage: "chevron.left")
         }
-        .help("Find Previous\(shortcutSuffix(for: AppShortcuts.findPrevious))")
-
-        Button {
-          search.navigate(.next)
-        } label: {
-          Label("Find Next", systemImage: "chevron.right")
-        }
-        .help("Find Next\(shortcutSuffix(for: AppShortcuts.findNext))")
       }
-      .controlGroupStyle(.navigation)
-      .fixedSize()
-
-      Button("Done") {
-        close()
-      }
-      .buttonStyle(.bordered)
-      .fixedSize()
-      .help("Hide the find bar (esc)")
+      .disabled(hasNothing)
+      .opacity(hasNothing ? 0.4 : 1)
+      KitToolButton(.close, label: "Close", key: "Esc", action: close)
     }
-    .controlSize(.small)
-    .padding(.horizontal, 8)
-    .padding(.vertical, 6)
-    // Small, as it covers the row Ghostty scrolls a match to; a narrow pane
-    // takes the rest from the field.
-    .frame(maxWidth: 300)
-    .background {
-      RoundedRectangle(cornerRadius: 8, style: .continuous)
-        .fill(.bar)
-        .shadow(radius: 4)
-    }
-    .padding(8)
+    .padding(metrics.scaled(5))
+    // A narrow pane takes the rest from the field.
+    .frame(maxWidth: metrics.scaled(330))
+    .kitSurface(.message)
+    .padding(.top, metrics.scaled(6))
+    .padding(.trailing, metrics.space3)
+    .padding([.leading, .bottom], metrics.space2)
   }
 
-  /// The rounded search field: magnifier, editable needle, match count, and an
-  /// inline clear. A fixed height keeps it level with the bar's controls.
   private var searchField: some View {
-    HStack(spacing: 4) {
-      Image(systemName: "magnifyingglass")
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-
+    HStack(spacing: metrics.scaled(7)) {
+      KitIcon(.search).foregroundStyle(theme.text2)
       GhosttySearchField(
         surfaceView: surfaceView,
         search: search,
         needle: search.needle,
         wantsFocus: search.wantsFocus,
+        look: .init(size: metrics.scaled(12), text: theme.text, placeholder: theme.text2),
+        onFocusChange: { isFocused = $0 },
         onEscape: { close() }
       )
       .frame(minWidth: 30)
-
-      FindMatchLabel(text: Self.matchCountText(selected: search.selected, total: search.total))
-
-      Button {
-        search.search(for: "")
-        search.wantsFocus = true
-      } label: {
-        Image(systemName: "xmark.circle.fill")
-          .accessibilityHidden(true)
+      if let words = Self.words(needle: search.needle, selected: search.selected, total: search.total) {
+        Text(words).monospacedDigit().foregroundStyle(theme.text2).lineLimit(1).layoutPriority(1)
       }
-      .buttonStyle(.borderless)
-      .foregroundStyle(.secondary)
-      .help("Clear the search")
-      .accessibilityLabel("Clear the search")
-      .opacity(search.needle.isEmpty ? 0 : 1)
-      .disabled(search.needle.isEmpty)
     }
-    .padding(.horizontal, 6)
-    .frame(height: controlHeight)
-    .background(
-      RoundedRectangle(cornerRadius: 6, style: .continuous)
-        .fill(Color(nsColor: .textBackgroundColor))
-    )
+    .kitField(isFocused: isFocused)
   }
 
-  /// The count shown inside the field: "selected/total" once a match is
-  /// current, "-/total" while total is known but none is selected, else nil.
-  static func matchCountText(selected: Int?, total: Int?) -> String? {
-    if let selected, let total {
-      return "\(selected + 1)/\(total)"
-    }
-    guard let total else { return nil }
-    return "-/\(total)"
+  /// "3 of 16"; nothing until there is a count for this text.
+  static func words(needle: String, selected: Int?, total: Int?) -> String? {
+    guard !needle.isEmpty, let total else { return nil }
+    guard total > 0 else { return "No results" }
+    guard let selected else { return total == 1 ? "1 match" : "\(total) matches" }
+    let place = "\(selected + 1) of \(total)"
+    return total > 1 && selected + 1 == total ? "Last match, \(place)" : place
   }
 
-  private func shortcutSuffix(for shortcut: AppShortcut) -> String {
-    guard let effective = shortcut.effective(from: settingsFile.global.shortcutOverrides) else { return "" }
-    return " (\(effective.display))"
+  private func display(_ shortcut: AppShortcut) -> String? {
+    shortcut.effective(from: settingsFile.global.shortcutOverrides)?.display
   }
 
   private func close() {
@@ -157,26 +114,12 @@ struct TerminalFindBar: View {
   }
 }
 
-/// The match count rendered inside the search field; the needle gives
-/// way to it when space is short.
-private struct FindMatchLabel: View {
-  let text: String?
-
-  var body: some View {
-    Text(text ?? "")
-      .font(.caption.monospacedDigit())
-      .lineLimit(1)
-      .layoutPriority(1)
-      .foregroundStyle(.secondary)
-      .accessibilityLabel(text.map { "\($0) matches" } ?? "")
-  }
-}
-
 /// The find bar's text field. Taking the keyboard makes its pane the focused
 /// one, so the menu's Find, Close, and split commands act on the terminal the
 /// user is searching.
 final class FindTextField: NSTextField {
   weak var surfaceView: GhosttySurfaceView?
+  var onFocusChange: ((Bool) -> Void)?
 
   /// Whether the keyboard is in the find bar of `surfaceView`; while it is, the
   /// window's first responder is the field editor, not the field.
@@ -188,6 +131,7 @@ final class FindTextField: NSTextField {
   override func becomeFirstResponder() -> Bool {
     guard super.becomeFirstResponder() else { return false }
     surfaceView?.onFocusChange?(true)
+    onFocusChange?(true)
     return true
   }
 }
@@ -200,7 +144,15 @@ private struct GhosttySearchField: NSViewRepresentable {
   let search: GhosttySurfaceSearch
   let needle: String
   let wantsFocus: Bool
+  let look: Look
+  let onFocusChange: (Bool) -> Void
   let onEscape: () -> Void
+
+  struct Look: Equatable {
+    let size: CGFloat
+    let text: Color
+    let placeholder: Color
+  }
 
   func makeCoordinator() -> Coordinator {
     Coordinator(search: search, onEscape: onEscape)
@@ -212,11 +164,9 @@ private struct GhosttySearchField: NSViewRepresentable {
     field.isBordered = false
     field.drawsBackground = false
     field.focusRingType = .none
-    field.placeholderString = "Search"
     field.usesSingleLineMode = true
     field.lineBreakMode = .byTruncatingTail
     field.cell?.isScrollable = true
-    field.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .regular)
     return field
   }
 
@@ -224,6 +174,16 @@ private struct GhosttySearchField: NSViewRepresentable {
     context.coordinator.search = search
     context.coordinator.onEscape = onEscape
     field.surfaceView = surfaceView
+    field.onFocusChange = onFocusChange
+    // Not at every typed letter.
+    if context.coordinator.look != look {
+      context.coordinator.look = look
+      let font = NSFont.systemFont(ofSize: look.size)
+      field.font = font
+      field.textColor = NSColor(look.text)
+      field.placeholderAttributedString = NSAttributedString(
+        string: "Find", attributes: [.font: font, .foregroundColor: NSColor(look.placeholder)])
+    }
     // Never replace text an input method is still composing.
     if field.stringValue != needle, (field.currentEditor() as? NSTextView)?.hasMarkedText() != true {
       field.stringValue = needle
@@ -240,6 +200,7 @@ private struct GhosttySearchField: NSViewRepresentable {
   final class Coordinator: NSObject, NSTextFieldDelegate {
     var search: GhosttySurfaceSearch
     var onEscape: () -> Void
+    var look: Look?
 
     init(search: GhosttySurfaceSearch, onEscape: @escaping () -> Void) {
       self.search = search
@@ -249,6 +210,10 @@ private struct GhosttySearchField: NSViewRepresentable {
     func controlTextDidChange(_ obj: Notification) {
       guard let field = obj.object as? NSTextField else { return }
       search.search(for: field.stringValue)
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+      (obj.object as? FindTextField)?.onFocusChange?(false)
     }
 
     // The field editor consumes keyDown, so Return and Escape reach us as
