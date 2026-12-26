@@ -466,8 +466,8 @@ public struct KitLineCounts: View {
 
   public var body: some View {
     HStack(spacing: metrics.scaled(6)) {
-      Text("+\(added)").foregroundStyle(theme.green)
-      Text("−\(removed)").foregroundStyle(theme.red)
+      Text(verbatim: "+\(added)").foregroundStyle(theme.green)
+      Text(verbatim: "−\(removed)").foregroundStyle(theme.red)
     }
     .kitFont(.mono)
     .fixedSize()
