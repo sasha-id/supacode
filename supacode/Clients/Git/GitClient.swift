@@ -1258,7 +1258,7 @@ struct GitClient {
         }
       }
       for try await status in group {
-        losses.changedFiles += GitStatusSnapshot.parse(porcelainV2: status).statuses.count
+        losses.changedFiles += GitStatusSnapshot.parse(porcelainV2: Data(status.utf8)).statuses.count
         // The first record is "# branch.oid <HEAD commit>".
         tips.append(String(status.prefix { $0 != "\0" }.dropFirst("# branch.oid ".count)))
       }
