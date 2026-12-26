@@ -38,7 +38,8 @@ struct WorktreePullRequestDisplayTests {
       baseRefName: "main",
       commitsCount: 1,
       authorLogin: "khoi",
-      statusCheckRollup: nil
+      statusCheckRollup: nil,
+      mergeQueueEntry: nil
     )
     return WorktreePullRequestDisplay(worktreeName: "feature", pullRequest: pullRequest).pullRequest
   }
