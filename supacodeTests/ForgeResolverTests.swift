@@ -133,7 +133,7 @@ struct ForgePullRequestProjectTests {
   }
 
   @MainActor
-  @Test func mergeAndCloseRefuseAProjectOfAnotherForge() async throws {
+  @Test func mergeCloseAndReadyRefuseAProjectOfAnotherForge() async throws {
     let root = URL(fileURLWithPath: "/tmp/repo")
     let githubProject = try pullRequest(url: "https://github.com/a/b/pull/42").project
     let gitlabProject = try pullRequest(url: "https://gitlab.com/a/b/-/merge_requests/42").project
@@ -144,12 +144,15 @@ struct ForgePullRequestProjectTests {
     await withDependencies {
       $0[GithubCLIClient.self].mergePullRequest = { _, _, _, _ in calls.withValue { $0 += 1 } }
       $0[GithubCLIClient.self].closePullRequest = { _, _, _ in calls.withValue { $0 += 1 } }
+      $0[GithubCLIClient.self].markPullRequestReady = { _, _, _ in calls.withValue { $0 += 1 } }
       $0[GitLabCLIClient.self].mergeMergeRequest = { _, _, _, _, _ in calls.withValue { $0 += 1 } }
       $0[GitLabCLIClient.self].closeMergeRequest = { _, _, _, _ in calls.withValue { $0 += 1 } }
+      $0[GitLabCLIClient.self].markMergeRequestReady = { _, _, _, _ in calls.withValue { $0 += 1 } }
     } operation: {
       for (forge, project) in cases {
         await #expect(throws: (any Error).self) { try await forge.mergePullRequest(root, project, 42, .merge) }
         await #expect(throws: (any Error).self) { try await forge.closePullRequest(root, project, 42) }
+        await #expect(throws: (any Error).self) { try await forge.markPullRequestReady(root, project, 42) }
       }
     }
     #expect(calls.value == 0)
