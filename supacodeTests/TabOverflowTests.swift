@@ -59,14 +59,16 @@ struct TabOverflowTests {
     #expect(overflow(tabs, outOfView: outOfView, [waiting: .waiting]).text("more") == "1 more")
   }
 
-  @Test func partlyVisibleCountsHidden() {
+  @Test func onlyAWholeTabIsInView() {
     let tab = CGSize(width: 100, height: 24)
     // The visible part of the strip, seen from the tab.
-    #expect(TabOverflow.isOutOfView(tab, visible: CGRect(x: -300, y: 0, width: 349, height: 34)))
-    #expect(!TabOverflow.isOutOfView(tab, visible: CGRect(x: -300, y: 0, width: 350, height: 34)))
-    #expect(TabOverflow.isOutOfView(tab, visible: CGRect(x: 51, y: 0, width: 400, height: 34)))
+    #expect(TabOverflow.isOutOfView(tab, visible: CGRect(x: -300, y: 0, width: 398, height: 34)))
+    #expect(!TabOverflow.isOutOfView(tab, visible: CGRect(x: -300, y: 0, width: 400, height: 34)))
+    #expect(TabOverflow.isOutOfView(tab, visible: CGRect(x: 2, y: 0, width: 400, height: 34)))
     #expect(TabOverflow.isOutOfView(tab, visible: CGRect(x: 120, y: 0, width: 400, height: 34)))
     #expect(!TabOverflow.isOutOfView(tab, visible: CGRect(x: -300, y: 0, width: 800, height: 34)))
+    // A tab that fills a very narrow strip shows.
+    #expect(!TabOverflow.isOutOfView(tab, visible: CGRect(x: 0, y: 0, width: 60, height: 34)))
     // Before the strip is measured nothing is out of view; in one without room everything is.
     #expect(!TabOverflow.isOutOfView(tab, visible: nil))
     #expect(TabOverflow.isOutOfView(tab, visible: .zero))
@@ -130,5 +132,18 @@ struct TabOverflowTests {
 
   @Test func tabsStopShrinkingAtTheMinimum() {
     #expect(TabWidths.fit([60, 200, 200, 200], room: 200, spacing: 2, limits: 128...220) == [60, 128, 128, 128])
+  }
+
+  @Test func anOrdinaryTitleKeepsItsWidthWhenTabsOverflow() {
+    #expect(TabWidths.fit([137, 165, 300, 137], room: 400, spacing: 2, limits: 176...220) == [137, 165, 176, 137])
+  }
+
+  @Test func aTabAloneGivesWayInsteadOfOverflowing() {
+    #expect(TabWidths.fit([137], room: 90, spacing: 2, limits: 176...220) == [90])
+    #expect(TabWidths.fit([137], room: 300, spacing: 2, limits: 176...220) == [137])
+  }
+
+  @Test func noTabIsWiderThanWhatShows() {
+    #expect(TabWidths.fit([137, 60, 200], room: 180, visible: 100, spacing: 2, limits: 176...220) == [100, 60, 100])
   }
 }

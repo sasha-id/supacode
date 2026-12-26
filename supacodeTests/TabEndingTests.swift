@@ -245,6 +245,9 @@ struct TabEndingTests {
     let id = UUID()
     harness.manager.handleCommand(.createTab(harness.worktree, runSetupScriptIfNew: false, id: id))
     defer { harness.removeContents() }
+    var requests = harness.requests.makeAsyncIterator()
+    // The tab opens a turn later.
+    _ = await requests.next()
     let contentID = ContentID(rawValue: id)
     let chrome = ContentRuntime.liveValue.content(for: contentID)?.chrome as? TerminalTabChrome
     try #require(chrome).ending = .connectionLost(since: .distantPast)
@@ -252,9 +255,8 @@ struct TabEndingTests {
     harness.manager.restartEndedTab(TabID(rawValue: id), worktreeID: harness.worktree.id)
 
     var restarted: ContentRequest?
-    for await request in harness.requests where request.origin == .restored {
-      restarted = request
-      break
+    while restarted == nil, let request = await requests.next() {
+      if request.origin == .restored { restarted = request }
     }
     #expect(restarted?.tabID == TabID(rawValue: id))
     #expect(restarted?.contentID == contentID)

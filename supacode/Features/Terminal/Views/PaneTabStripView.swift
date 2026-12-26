@@ -61,6 +61,8 @@ extension PaneTabDragModel: Equatable {
   @ObservationIgnored var isScrollable = false
   /// How wide all tabs are together.
   var contentWidth: CGFloat = 0
+  /// The person scrolled, so the strip stays there until the next selection.
+  @ObservationIgnored var isScrolledByHand = false
   /// Counts the wishes to see the selected tab again after scrolling away from it.
   var revealRequests = 0
 
@@ -94,6 +96,7 @@ struct PaneTabStrip: View {
   @State private var scroll = PaneTabScrollModel()
   @State private var stripWidth: CGFloat?
   @State private var zoomButtonWidth: CGFloat = 0
+  @State private var overflowButtonWidth: CGFloat = 0
   @State private var isAppendDropTargeted = false
 
   private var spacing: CGFloat { metrics.scaled(2) }
@@ -106,7 +109,8 @@ struct PaneTabStrip: View {
       PaneNewTabButton(contentID: pane.selectedTab?.content.id, store: store)
       HStack(spacing: spacing) {
         PaneTabOverflowButton(
-          pane: pane, scroll: scroll, room: tabRoom, isCompact: isCompact, store: store, runtime: runtime)
+          pane: pane, scroll: scroll, room: tabRoom, isCompact: isCompact, store: store, runtime: runtime,
+          width: $overflowButtonWidth)
         if isZoomed {
           PaneExitZoomButton(paneID: pane.id, isCompact: isCompact, store: store, runtime: runtime)
             .onGeometryChange(for: CGFloat.self) {
@@ -153,7 +157,8 @@ struct PaneTabStrip: View {
     ScrollViewReader { scrollReader in
       ScrollView(.horizontal) {
         PaneTabRowLayout(
-          room: tabRoom, spacing: spacing, limits: metrics.scaled(128)...metrics.scaled(220)
+          room: tabRoom, visible: tabRoom - overflowButtonWidth - spacing, spacing: spacing,
+          limits: metrics.scaled(176)...metrics.scaled(220)
         ) {
           ForEach(Array(pane.tabs.enumerated()), id: \.element.id) { index, tab in
             let isSelected = pane.selectedTabID == tab.id
@@ -191,6 +196,15 @@ struct PaneTabStrip: View {
         $0.contentSize.width
       } action: { _, width in
         scroll.contentWidth = width
+        keepSelectedInView(in: scrollReader)
+      }
+      .onScrollGeometryChange(for: CGFloat.self) {
+        $0.containerSize.width
+      } action: { _, _ in
+        keepSelectedInView(in: scrollReader)
+      }
+      .onScrollPhaseChange { _, phase in
+        if phase == .interacting { scroll.isScrolledByHand = true }
       }
       .onAppear { reveal(pane.selectedTabID, in: scrollReader) }
       .onChange(of: scroll.revealRequests) { reveal(pane.selectedTabID, in: scrollReader) }
@@ -208,9 +222,16 @@ struct PaneTabStrip: View {
     }
   }
 
+  /// A longer title or a wider button at the end can push the selected tab out.
+  private func keepSelectedInView(in scrollReader: ScrollViewProxy) {
+    guard scroll.isScrollable, !scroll.isScrolledByHand else { return }
+    reveal(pane.selectedTabID, in: scrollReader)
+  }
+
   /// Without an anchor a tab that already shows stays where it is.
   private func reveal(_ tabID: TabID?, in scrollReader: ScrollViewProxy) {
     guard let tabID else { return }
+    scroll.isScrolledByHand = false
     scrollReader.scrollTo(tabID)
   }
 }
@@ -242,6 +263,7 @@ private struct PaneTabStripLayout: Layout {
 /// The tabs themselves, each as wide as its title where there is room.
 private struct PaneTabRowLayout: Layout {
   let room: CGFloat
+  let visible: CGFloat
   let spacing: CGFloat
   let limits: ClosedRange<CGFloat>
 
@@ -277,7 +299,8 @@ private struct PaneTabRowLayout: Layout {
   }
 
   private func widths(_ subviews: Subviews, _ cache: inout TabWidths) -> [CGFloat] {
-    cache.widths(for: subviews.map { $0[WidthKey.self] }, room: room, spacing: spacing, limits: limits) {
+    let keys = subviews.map { $0[WidthKey.self] }
+    return cache.widths(for: keys, room: room, visible: visible, spacing: spacing, limits: limits) {
       (subviews[$0].sizeThatFits(.unspecified).width - subviews[$0][TransientWidth.self]).rounded(.up)
     }
   }
@@ -416,6 +439,7 @@ private struct PaneTabView: View {
   @State private var initialEditingTitle = ""
   @State private var cancelOnExit = false
   @State private var isDropTargeted = false
+  @State private var isOutOfView = false
   @FocusState private var isFieldFocused: Bool
   @Environment(CommandKeyObserver.self) private var commandKeyObserver
   @Environment(\.kitMetrics) private var metrics
@@ -483,6 +507,7 @@ private struct PaneTabView: View {
     .onGeometryChange(for: Bool.self) { proxy in
       TabOverflow.isOutOfView(proxy.size, visible: proxy.bounds(of: .scrollView(axis: .horizontal)))
     } action: {
+      isOutOfView = $0
       scroll.setOutOfView($0, tab.id)
     }
     .simultaneousGesture(
@@ -535,6 +560,9 @@ private struct PaneTabView: View {
       isDropTargeted = $0
     }
     .contextMenu { contextMenuItems }
+    // Only whole tabs show and take clicks.
+    .opacity(isOutOfView ? 0 : 1)
+    .allowsHitTesting(!isOutOfView)
     // Last: the modifiers above would hide them from the row.
     .layoutValue(
       key: PaneTabRowLayout.WidthKey.self,
@@ -761,16 +789,17 @@ private struct PaneTabOverflowButton: View {
   let isCompact: Bool
   let store: StoreOf<LayoutFeature>
   let runtime: ContentRuntime
+  @Binding var width: CGFloat
 
   @Environment(\.kitTheme) private var theme
   @Environment(\.kitMetrics) private var metrics
   @State private var isPresented = false
 
   var body: some View {
-    if scroll.contentWidth > room {
+    if pane.tabs.count > 1, scroll.contentWidth > room {
       let outOfView = scroll.outOfView
       let overflow = TabOverflow(pane.tabs.filter { outOfView.contains($0.id) }.map(runtime.status(of:)))
-      // Between two cut tabs that both count as visible.
+      // Until the tabs are measured.
       let isAll = overflow.hidden == 0
       Button {
         isPresented.toggle()
@@ -786,6 +815,11 @@ private struct PaneTabOverflowButton: View {
         .fixedSize()
       }
       .buttonStyle(KitChipButtonStyle(isOn: isPresented))
+      .onGeometryChange(for: CGFloat.self) {
+        $0.size.width
+      } action: {
+        width = $0
+      }
       .help("Show all tabs")
       .accessibilityLabel(isAll ? "All tabs" : overflow.text("more"))
       .popover(isPresented: $isPresented, arrowEdge: .bottom) {
