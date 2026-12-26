@@ -1738,7 +1738,8 @@ extension AppFeature {
     if !isShown, !state.waitingLinks.contains(link) {
       if state.waitingLinks.count < Self.maxWaitingLinks {
         state.waitingLinks.append(link)
-        state.deeplinkInputConfirmation?.waitingLinks = state.waitingLinks.count
+        let count = state.waitingLinks.count
+        state.deeplinkInputConfirmation?.waitingLinks = count
       } else {
         deeplinkLogger.warning("Dropping a link: \(Self.maxWaitingLinks) are waiting already.")
       }
