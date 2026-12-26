@@ -1653,6 +1653,15 @@ struct AppFeatureDeeplinkTests {
     #expect(hasDestroy)
   }
 
+  @Test(.dependencies) func tabSendFromAURLAsksBeforeTyping() async {
+    let worktree = makeWorktree()
+    let store = makeStore(worktree: worktree)
+
+    await store.send(
+      .deeplink(.worktree(id: worktree.id, action: .tabSend(tabID: UUID(), input: "run the tests"))))
+    #expect(store.state.deeplinkInputConfirmation?.message == .command("run the tests"))
+  }
+
   @Test(.dependencies) func surfaceWithInputShowsConfirmation() async {
     let worktree = makeWorktree()
     let tabUUID = UUID()

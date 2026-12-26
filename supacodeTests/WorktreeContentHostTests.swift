@@ -151,6 +151,50 @@ struct WorktreeContentHostTests {
     #expect(view.recordedBindingActions == ["paste:typed", "paste:run the tests", "text:\\r"])
   }
 
+  @Test func sentInputInBackgroundIsSubmittedWithoutSelectingTheTab() {
+    let view = makeSurfaceView(id: UUID())
+    let content = makeContent(view)
+    let runtime = ContentRuntime()
+    let host = makeHost(layout: singleTabLayout(contentID: view.id), runtime: runtime)
+    #expect(runtime.provision(content, at: .fallback))
+    defer { runtime.remove(content.id, tombstone: false) }
+    var actions: [LayoutFeature.Action] = []
+    host.sendLayoutAction = { actions.append($0) }
+    let tabID = TabID(rawValue: view.id)
+
+    #expect(host.sendInput("run the tests", toTab: tabID, focusing: false) == .delivered)
+
+    #expect(view.recordedBindingActions == ["paste:run the tests", "text:\\r"])
+    #expect(actions == [.wakeTab(id: tabID)])
+  }
+
+  @Test func sentInputToAHibernatedTabWakesItWithoutTypingOrShowingIt() {
+    let contentID = UUID()
+    let host = makeHost(layout: singleTabLayout(contentID: contentID))
+    var actions: [LayoutFeature.Action] = []
+    host.sendLayoutAction = { actions.append($0) }
+    let tabID = TabID(rawValue: contentID)
+
+    #expect(host.sendInput("run the tests", toTab: tabID, focusing: false) == .waking)
+
+    #expect(actions == [.wakeTab(id: tabID)])
+  }
+
+  @Test func sentInputToAReadOnlyOrMissingTabTypesNothing() {
+    let view = makeSurfaceView(id: UUID())
+    let content = makeContent(view)
+    let runtime = ContentRuntime()
+    let host = makeHost(layout: singleTabLayout(contentID: view.id), runtime: runtime)
+    #expect(runtime.provision(content, at: .fallback))
+    defer { runtime.remove(content.id, tombstone: false) }
+    view.enableReadOnly()
+    let recorded = view.recordedBindingActions
+
+    #expect(host.sendInput("ls", toTab: TabID(rawValue: view.id), focusing: false) == .readOnly)
+    #expect(host.sendInput("ls", toTab: TabID(rawValue: UUID()), focusing: false) == .noTerminal)
+    #expect(view.recordedBindingActions == recorded)
+  }
+
   @Test func inputLatchedDuringAWakeKeepsItsOrderAndSubmits() {
     let view = makeSurfaceView(id: UUID())
     let content = makeContent(view)
