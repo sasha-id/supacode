@@ -178,6 +178,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     // concatenates the row change ahead of the delegate.
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .archiving
+      $0.applyPostReduceCacheRecomputes()
     }
     await store.receive(\.delegate.runBlockingScript)
   }
@@ -195,6 +196,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     var state = makeState(repositories: [repository])
     state.reconcileSidebarForTesting()
     state.sidebarItems[id: featureWorktree.id]?.lifecycle = .archiving
+    state.applyPostReduceCacheRecomputes()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     }
@@ -211,6 +213,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     }
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
+      $0.applyPostReduceCacheRecomputes()
     }
   }
 
@@ -259,6 +262,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     var state = makeState(repositories: [repository])
     state.reconcileSidebarForTesting()
     state.sidebarItems[id: featureWorktree.id]?.lifecycle = .archiving
+    state.applyPostReduceCacheRecomputes()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     }
@@ -274,6 +278,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     }
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
+      $0.applyPostReduceCacheRecomputes()
     }
     #expect(store.state.archivedWorktreeIDs.isEmpty)
   }
@@ -330,6 +335,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     var state = makeState(repositories: [repository])
     state.reconcileSidebarForTesting()
     state.sidebarItems[id: featureWorktree.id]?.lifecycle = .archiving
+    state.applyPostReduceCacheRecomputes()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     }
@@ -337,6 +343,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     await store.send(.archiveScriptCompleted(worktreeID: featureWorktree.id, exitCode: nil, tabId: nil))
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
+      $0.applyPostReduceCacheRecomputes()
     }
     #expect(store.state.alert == nil)
     #expect(store.state.archivedWorktreeIDs.isEmpty)
@@ -459,6 +466,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     var state = makeState(repositories: [repository])
     state.reconcileSidebarForTesting()
     state.sidebarItems[id: featureWorktree.id]?.lifecycle = .archiving
+    state.applyPostReduceCacheRecomputes()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     }
@@ -474,6 +482,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     }
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
+      $0.applyPostReduceCacheRecomputes()
     }
     #expect(store.state.archivedWorktreeIDs.isEmpty)
   }
@@ -593,6 +602,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     var state = makeState(repositories: [repository])
     state.reconcileSidebarForTesting()
     state.sidebarItems[id: featureWorktree.id]?.lifecycle = .archiving
+    state.applyPostReduceCacheRecomputes()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     }
@@ -609,6 +619,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     }
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
+      $0.applyPostReduceCacheRecomputes()
     }
     #expect(store.state.archivedWorktreeIDs.isEmpty)
   }
@@ -625,6 +636,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     var state = makeState(repositories: [repository])
     state.reconcileSidebarForTesting()
     state.sidebarItems[id: featureWorktree.id]?.lifecycle = .archiving
+    state.applyPostReduceCacheRecomputes()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     }
@@ -633,6 +645,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     await store.send(.archiveScriptCompleted(worktreeID: featureWorktree.id, exitCode: nil, tabId: nil))
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
+      $0.applyPostReduceCacheRecomputes()
     }
     #expect(store.state.archivedWorktreeIDs.isEmpty)
     #expect(store.state.alert == nil)

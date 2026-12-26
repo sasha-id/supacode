@@ -13,6 +13,7 @@ struct WorktreeDetailView: View {
   // which environment objects do not cross.
   @Environment(GhosttyShortcutManager.self) private var ghosttyShortcuts
   @Environment(CommandKeyObserver.self) private var commandKeyObserver
+  @State private var toolbarRoom = ToolbarRoom()
 
   var body: some View {
     detailBody(repositoriesStore: store.scope(state: \.repositories, action: \.repositories))
@@ -65,6 +66,7 @@ struct WorktreeDetailView: View {
       selectedSlice: selectedRow,
       selectedWorktreeSummaries: selectedWorktreeSummaries
     )
+    .onGeometryChange(for: CGFloat.self, of: ToolbarRoom.width) { toolbarRoom.width = $0 }
     .toolbar(removing: .title)
     .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     .toolbar {
@@ -80,7 +82,8 @@ struct WorktreeDetailView: View {
         selectedRow: selectedRow,
         repositories: repositories,
         inspectorPane: inspectorPane,
-        inspectorPresented: inspectorPresented
+        inspectorPresented: inspectorPresented,
+        room: toolbarRoom
       )
     }
     return WorktreeDetailFocusedActions(
