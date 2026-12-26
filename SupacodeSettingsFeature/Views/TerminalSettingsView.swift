@@ -103,7 +103,7 @@ public struct TerminalSettingsView: View {
       }
       Section("Persistence") {
         Toggle(isOn: $store.terminateSessionsOnQuit) {
-          Text("Terminate sessions on quit")
+          Text("Stop all terminals on quit")
           Text(
             """
             Close all tabs and stop background shells when quitting.

@@ -1990,18 +1990,14 @@ struct SidebarStructureTests {
     let targets = [
       RepositoriesFeature.DeleteWorktreeTarget(worktreeID: "/tmp/repo/wt", repositoryID: "/tmp/repo")
     ]
-    let confirmItems = RepositoriesFeature.Action.alert(
-      .presented(.confirmDeleteSidebarItems(targets, disposition: .gitWorktreeDelete))
-    )
-    let confirmRepository = RepositoriesFeature.Action.alert(
-      .presented(.confirmDeleteRepository("/tmp/repo"))
-    )
+    let confirmItems = RepositoriesFeature.Action.confirmDeleteSidebarItems(targets, disposition: .folderUnlink)
+    let confirmRepository = RepositoriesFeature.Action.confirmDeleteRepository("/tmp/repo")
     #expect(confirmItems.cacheInvalidations == .allSidebar)
     #expect(confirmRepository.cacheInvalidations == .allSidebar)
 
-    // The remaining alert arms only clear the alert and forward.
+    // The answers themselves only clear the question and forward.
     let dismiss = RepositoriesFeature.Action.alert(.dismiss)
-    let remove = RepositoriesFeature.Action.alert(.presented(.confirmRemoveFailedRepository("/tmp/repo")))
+    let remove = RepositoriesFeature.Action.removalQuestion(.presented(.remove))
     #expect(dismiss.cacheInvalidations.isEmpty)
     #expect(remove.cacheInvalidations.isEmpty)
   }

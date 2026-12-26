@@ -1167,12 +1167,11 @@ struct AppFeatureDeeplinkTests {
 
     await store.send(.deeplink(.worktree(id: folderWorktree.id, action: .delete)))
     await store.receive(\.repositories.requestDeleteSidebarItems)
-    let alert = store.state.repositories.alert
-    #expect(alert != nil, "folder alert should be presented")
-    let message = alert?.message.map { String(state: $0) }
-    #expect(message?.hasPrefix("A link opened outside Supacode asks for this, for ") == true)
-    // Return takes the first button that is not destructive.
-    #expect(alert?.buttons.map(\.role) == [.destructive, .destructive, .cancel])
+    let question = store.state.repositories.removalQuestion
+    #expect(question?.text.hasPrefix("A link opened outside Supacode asks for this.") == true)
+    // Nothing that a link opened answers to a key that removes.
+    let actions = question?.actions(cancel: {}, send: { _ in }) ?? []
+    #expect(actions.filter { $0.title != "Cancel" }.allSatisfy(\.shortcuts.isEmpty))
   }
 
   @Test(.dependencies) func deleteWorktreeDeeplinkWithUnknownIDShowsAlert() async {
@@ -3862,7 +3861,7 @@ struct AppFeatureDeeplinkTests {
     await store.finish()
 
     #expect(terminated.value)
-    #expect(store.state.alert == nil)
+    #expect(store.state.quitQuestion == nil)
   }
 
   @Test(.dependencies) func requestQuitWithAlwaysModeShowsAlert() async {
@@ -3884,7 +3883,7 @@ struct AppFeatureDeeplinkTests {
     await store.send(.requestQuit)
     await store.finish()
 
-    #expect(store.state.alert != nil)
+    #expect(store.state.quitQuestion != nil)
   }
 
   @Test(.dependencies) func requestQuitInAutoModeWithBlockingScriptShowsAlert() async {
@@ -3904,7 +3903,7 @@ struct AppFeatureDeeplinkTests {
     await store.send(.requestQuit)
     await store.finish()
 
-    #expect(store.state.alert != nil)
+    #expect(store.state.quitQuestion != nil)
   }
 
   @Test(.dependencies, arguments: [AgentPresenceFeature.Activity.awaitingInput, .idle])
@@ -3932,7 +3931,7 @@ struct AppFeatureDeeplinkTests {
     await store.send(.requestQuit)
     await store.finish()
 
-    #expect((store.state.alert != nil) == (activity == .awaitingInput))
+    #expect((store.state.quitQuestion != nil) == (activity == .awaitingInput))
   }
 
   @Test(.dependencies) func confirmQuitAndTerminateInvokesTerminateAllSessions() async {
@@ -3943,7 +3942,7 @@ struct AppFeatureDeeplinkTests {
       repositories: makeRepositoriesState(worktree: worktree),
       settings: SettingsFeature.State(),
     )
-    initialState.alert = AlertState { TextState("Quit Supacode?") }
+    initialState.quitQuestion = QuitQuestion(.quit, in: initialState, hasScripts: false, endsTerminals: false)
     let store = TestStore(initialState: initialState) {
       AppFeature()
     } withDependencies: {
@@ -3952,12 +3951,12 @@ struct AppFeatureDeeplinkTests {
     }
     store.exhaustivity = .off
 
-    await store.send(.alert(.presented(.confirmQuitAndTerminate)))
+    await store.send(.quitQuestion(.presented(.quitAndStopAll)))
     await store.finish()
 
     #expect(terminateSessionsCalled.value)
     #expect(terminated.value)
-    #expect(store.state.alert == nil)
+    #expect(store.state.quitQuestion == nil)
   }
 
   @Test(.dependencies) func dialogDismissDrainsPendingResponseFD() async {
@@ -3989,7 +3988,7 @@ struct AppFeatureDeeplinkTests {
   @Test(.dependencies) func cancelQuitAlertPreservesPendingResponseFD() async {
     // Regression guard for the deleted pre-three-button-alert test: dismissing
     // the quit confirmation must NOT drain a pending CLI socket response FD.
-    // Only `confirmQuit` / `confirmQuitAndTerminate` should trigger the drain.
+    // Only an answer that quits should trigger the drain.
     let worktree = makeWorktree()
     let (readFD, writeFD) = makePipe()
     defer { close(readFD) }
@@ -4013,11 +4012,11 @@ struct AppFeatureDeeplinkTests {
     store.exhaustivity = .off
 
     await store.send(.requestQuit)
-    #expect(store.state.alert != nil)
+    #expect(store.state.quitQuestion != nil)
     let priorFD = store.state.deeplinkInputConfirmation?.responseFD
-    await store.send(.alert(.dismiss))
+    await store.send(.quitQuestion(.dismiss))
 
-    #expect(store.state.alert == nil)
+    #expect(store.state.quitQuestion == nil)
     // Critical: the FD must still be live on the confirmation state, NOT drained.
     #expect(store.state.deeplinkInputConfirmation?.responseFD == priorFD)
     // No JSON should have been written by the dismiss; the FD stays open for
@@ -4048,7 +4047,7 @@ struct AppFeatureDeeplinkTests {
     await store.send(.requestQuit)
     await store.finish()
 
-    #expect(store.state.alert == nil)
+    #expect(store.state.quitQuestion == nil)
     #expect(terminated.value)
   }
 
@@ -4074,7 +4073,7 @@ struct AppFeatureDeeplinkTests {
     await store.send(.requestQuit)
     await store.finish()
 
-    #expect(store.state.alert != nil)
+    #expect(store.state.quitQuestion != nil)
   }
 
   @Test(.dependencies) func requestQuitInAutoModeWithPendingLifecycleShowsAlert() async {
@@ -4097,7 +4096,7 @@ struct AppFeatureDeeplinkTests {
     await store.send(.requestQuit)
     await store.finish()
 
-    #expect(store.state.alert != nil)
+    #expect(store.state.quitQuestion != nil)
   }
 
   @Test(.dependencies) func failedCreationDoesNotHoldUpQuitting() async {
@@ -4122,7 +4121,7 @@ struct AppFeatureDeeplinkTests {
     #expect(store.state.repositories.sidebarItems[id: failed.id]?.activity.status == .failed)
     await store.send(.requestQuit)
     await store.finish()
-    #expect(store.state.alert == nil)
+    #expect(store.state.quitQuestion == nil)
   }
 
   @Test(.dependencies) func terminateAllTerminalSessionsClosesEveryTabAndNothingElse() async {
@@ -4153,14 +4152,14 @@ struct AppFeatureDeeplinkTests {
     store.exhaustivity = .off
 
     await store.send(.requestTerminateAllTerminalSessions)
-    #expect(store.state.alert != nil)
+    #expect(store.state.quitQuestion != nil)
     #expect(store.state.terminals.layouts.allSatisfy { !$0.layout.panes.isEmpty })
 
-    await store.send(.alert(.presented(.confirmTerminateAllTerminalSessions)))
+    await store.send(.quitQuestion(.presented(.stopAll)))
     await store.finish()
     await store.skipReceivedActions()
 
-    #expect(store.state.alert == nil)
+    #expect(store.state.quitQuestion == nil)
     // No tab is left to show "Restoring", and none is waking up again.
     #expect(store.state.terminals.layouts.count == 2)
     #expect(store.state.terminals.layouts.allSatisfy { $0.layout.panes.isEmpty && $0.wakingTabs.isEmpty })
@@ -4171,7 +4170,7 @@ struct AppFeatureDeeplinkTests {
   }
 
   /// Two panes side by side, the first with two tabs.
-  private static func splitLayout(worktreeID: Worktree.ID) -> LayoutFeature.State {
+  static func splitLayout(worktreeID: Worktree.ID) -> LayoutFeature.State {
     func pane(tabs count: Int) -> Pane {
       let tabs = (0..<count).map { index in
         TabItem(

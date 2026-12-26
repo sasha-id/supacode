@@ -923,6 +923,8 @@ final class WorktreeTerminalManager {
       ? nil
       : hosts[worktreeID]?.worktree.host
         ?? appStore?.withState { $0.repositories.worktree(for: worktreeID)?.host }
+        // Its repository is not loaded.
+        ?? RepositoriesFeature.parseRemoteRoot(worktreeID.rawValue)?.host
     guard killLocal || remoteHost != nil else { return }
     await zmxClient.killSurfaceSessions(
       sessionID: ZmxSessionID.make(surfaceID: contentID.rawValue),
@@ -1850,12 +1852,12 @@ final class WorktreeTerminalManager {
 
   /// Tear down every tracked surface AND reap any orphans the daemon still
   /// hosts. zmx is a long-lived per-user daemon that outlives our app quit,
-  /// so "Quit and Terminate" must explicitly sweep orphan sessions or they
+  /// so "Quit and Stop All" must explicitly sweep orphan sessions or they
   /// would survive forever.
   func terminateAllSessions(killBudget: Duration = WorktreeTerminalManager.quitKillBudget) async {
     let trackedSurfaceIDs = hosts.values.flatMap(\.allSurfaceIDs)
     let trackedSessionIDs = Set(trackedSurfaceIDs.map(ZmxSessionID.make(surfaceID:)))
-    // "Quit and Terminate" promises nothing keeps running, so the host-side
+    // "Quit and Stop All" promises nothing keeps running, so the host-side
     // sessions of remote worktrees are swept too (best-effort over SSH).
     let trackedRemoteSessions = Self.remoteSessions(in: Array(hosts.values))
     for host in hosts.values {

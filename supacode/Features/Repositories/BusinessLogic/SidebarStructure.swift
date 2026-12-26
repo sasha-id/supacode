@@ -747,14 +747,12 @@ extension RepositoriesFeature.Action {
     // sidebar. `syncSidebar` is the only path that births or kills a row, and it
     // flips a pending row's lifecycle to `.deleting`, which every row-derived
     // cache projects (the context menu gates archive / delete / rename on it).
-    case .alert(.presented(.confirmDeleteSidebarItems)),
-      .alert(.presented(.confirmDeleteRepository)):
+    case .confirmDeleteSidebarItems, .confirmDeleteRepository:
       return .allSidebar
-    // The remaining alert arms only clear `state.alert` and forward an action;
+    // The alert arms only clear `state.alert` and forward an action;
     // the forwarded action declares its own invalidations. Listed one by one so a
     // new alert that mutates a row cannot default into this bucket.
-    case .alert(.presented(.confirmRemoveFailedRepository)),
-      .alert(.presented(.viewTerminalTab)),
+    case .alert(.presented(.viewTerminalTab)),
       .alert(.dismiss):
       return []
 
@@ -762,7 +760,7 @@ extension RepositoriesFeature.Action {
     case .task, .setOpenPanelPresented,
       .agentStatus,
       .requestAddRemoteRepository, .requestEditRemoteRepository, .remoteConnectionForm,
-      .requestCloneRepository, .cloneRepositoryForm,
+      .requestCloneRepository, .cloneRepositoryForm, .clone,
       .loadPersistedRepositories,
       .removeRemoteRepository,
       .refreshWorktrees, .reloadRepositories,
@@ -780,7 +778,7 @@ extension RepositoriesFeature.Action {
       .archiveWorktreeConfirmed,
       .requestDeleteSidebarItems, .deletionRefused, .deleteSidebarItemConfirmed,
       .deleteWorktreeFailed,
-      .requestDeleteRepository, .requestRemoveFailedRepository,
+      .requestDeleteRepository, .requestRemoveFailedRepository, .removalQuestion,
       .presentAlert,
       .refreshGithubIntegrationAvailability,
       .githubIntegrationAvailabilityUpdated,

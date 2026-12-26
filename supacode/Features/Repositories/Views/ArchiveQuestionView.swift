@@ -34,13 +34,7 @@ struct ArchiveQuestionView: View {
   private func group(_ title: String, _ items: [ArchiveQuestionFeature.Item]) -> some View {
     if !items.isEmpty {
       KitHeading(title, count: items.count, isOpaque: false)
-      ForEach(items) { item in
-        KitRow(
-          .name(item.subject.worktree), mark: .status(item.status), subtitle: item.summary,
-          repository: item.repositoryName
-        )
-        .help([item.subject.worktree, item.summary].compactMap(\.self).joined(separator: "\n"))
-      }
+      BusyWorktreeRows(items: items)
     }
   }
 

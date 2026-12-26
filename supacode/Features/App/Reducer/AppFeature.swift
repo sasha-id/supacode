@@ -145,7 +145,8 @@ struct AppFeature {
     /// A question of the repositories is on its way to the screen.
     var isOpeningQuestion = false
     var isAsking: Bool {
-      isOpeningQuestion || deeplinkInputConfirmation != nil || alert != nil || repositories.isShowingDialog
+      isOpeningQuestion || deeplinkInputConfirmation != nil || alert != nil || quitQuestion != nil
+        || repositories.isShowingDialog
     }
     var isDeeplinkReferenceRequested = false
     /// Cached projection of every primitive the menu-bar `WorktreeCommands`
@@ -155,6 +156,7 @@ struct AppFeature {
     /// system menu and drop hover state (#289).
     var worktreeMenuSnapshot: WorktreeMenuSnapshot = .init()
     @Presents var alert: AlertState<Alert>?
+    @Presents var quitQuestion: QuitQuestion?
     @Presents var deeplinkInputConfirmation: DeeplinkInputConfirmationFeature.State?
     /// CLI socket commands whose ack is deferred until the operation is
     /// observably complete, keyed by the open client fd. A watchdog drains each
@@ -340,15 +342,13 @@ struct AppFeature {
     case settingsRelocationDidNotFinish(problems: [String])
     case settingsStoreUnreadable
     case alert(PresentationAction<Alert>)
+    case quitQuestion(PresentationAction<QuitQuestion.Answer>)
     case deeplinkInputConfirmation(PresentationAction<DeeplinkInputConfirmationFeature.Action>)
     case terminalEvent(TerminalClient.Event)
   }
 
   enum Alert: Equatable {
     case dismiss
-    case confirmQuit
-    case confirmQuitAndTerminate
-    case confirmTerminateAllTerminalSessions
   }
 
   @Dependency(AppLifecycleClient.self) var appLifecycleClient
@@ -1384,7 +1384,7 @@ struct AppFeature {
           return false
         }
 
-      case .repositories(.alert(.dismiss)):
+      case .repositories(.removalQuestion(.dismiss)):
         // A pre-confirmation cancel drains the folder ack; one already past
         // confirmation (its repo is removing) resolves on repositoryRemovalCompleted,
         // so an unrelated dismissal must not drain it.
@@ -1436,9 +1436,10 @@ struct AppFeature {
       case .settings:
         return .none
 
-      case .requestQuit, .requestTerminateAllTerminalSessions, .jumpToLatestUnread, .menuBarWorktreeSelected,
-        .markAllNotificationsRead, .agentAlertDue, .agentMessageDue, .deeplinkReceived, .deeplink, .commandAckTimedOut,
-        .deeplinkConfirmationTimedOut, .deeplinkReferenceOpened, .deeplinkInputConfirmation:
+      case .requestQuit, .requestTerminateAllTerminalSessions, .quitQuestion, .jumpToLatestUnread,
+        .menuBarWorktreeSelected, .markAllNotificationsRead, .agentAlertDue, .agentMessageDue, .deeplinkReceived,
+        .deeplink, .commandAckTimedOut, .deeplinkConfirmationTimedOut, .deeplinkReferenceOpened,
+        .deeplinkInputConfirmation:
         // Handled by `quitReducer`, `notificationsReducer` and `deeplinkReducer` (combined below).
         return .none
 
@@ -1693,6 +1694,7 @@ struct AppFeature {
     }
     core
     quitReducer
+      .ifLet(\.$quitQuestion, action: \.quitQuestion) { EmptyReducer<QuitQuestion, QuitQuestion.Answer>() }
     notificationsReducer
     deeplinkReducer
     commandPaletteReducer

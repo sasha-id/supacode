@@ -2024,7 +2024,7 @@ struct AppFeatureCommandAckTests {
     let store = makeFolderAckStore(match: .folderRemoved(repositoryID: "/tmp/repo"))
     defer { close(store.readFD) }
 
-    await store.store.send(.repositories(.alert(.dismiss)))
+    await store.store.send(.repositories(.removalQuestion(.dismiss)))
     await store.store.finish()
 
     #expect(store.store.state.pendingCommandAcks.isEmpty)
@@ -2044,14 +2044,15 @@ struct AppFeatureCommandAckTests {
     )
     initial.pendingCommandAcks[id: writeFD] = AppFeature.PendingCommandAck(
       responseFD: writeFD, token: 1, match: .folderRemoved(repositoryID: "/tmp/repo"))
-    // Past confirmation: removal is in flight, so an unrelated alert dismissal
+    // Past confirmation: removal is in flight, so an unrelated dismissal
     // must not cancel the ack (it resolves on `repositoryRemovalCompleted`).
     initial.repositories.removingRepositoryIDs["/tmp/repo"] =
       RepositoriesFeature.RepositoryRemovalRecord(disposition: .folderTrash, batchID: UUID())
+    initial.repositories.removalQuestion = RemoveRepositoryQuestion(.unloaded("/tmp/repo"), in: initial.repositories)
     let store = TestStore(initialState: initial) { AppFeature() }
     store.exhaustivity = .off
 
-    await store.send(.repositories(.alert(.dismiss)))
+    await store.send(.repositories(.removalQuestion(.dismiss)))
     await store.finish()
 
     #expect(store.state.pendingCommandAcks[id: writeFD] != nil)
@@ -2094,6 +2095,7 @@ struct AppFeatureCommandAckTests {
     )
     initial.pendingCommandAcks[id: writeFD] = AppFeature.PendingCommandAck(
       responseFD: writeFD, token: 1, match: match)
+    initial.repositories.removalQuestion = RemoveRepositoryQuestion(.unloaded("/tmp/repo"), in: initial.repositories)
     let store = TestStore(initialState: initial) { AppFeature() }
     store.exhaustivity = .off
     return (store, readFD)

@@ -40,7 +40,6 @@ private struct ArchivePage: View {
   @FocusState private var focus: Field?
 
   var body: some View {
-    let confirmAlert = store.confirmWorktreeAlert
     let period = store.autoDeleteArchivedWorktreesAfterDays
     Group {
       if let list {
@@ -55,9 +54,6 @@ private struct ArchivePage: View {
     }
     .kitFont(.body)
     .foregroundStyle(theme.text)
-    .focusedSceneAction(\.confirmWorktreeAction, enabled: confirmAlert != nil, token: confirmAlert) {
-      if let confirmAlert { store.send(.alert(.presented(confirmAlert))) }
-    }
   }
 
   private func page(_ list: ArchiveList, period: AutoDeletePeriod?, now: Date) -> some View {

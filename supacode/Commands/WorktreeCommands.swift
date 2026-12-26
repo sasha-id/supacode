@@ -184,21 +184,13 @@ private struct SelectWorktreeSubmenuItems: View {
 /// along on every per-row mutation.
 private struct WorktreeFileMenu: Commands {
   @Bindable var store: StoreOf<AppFeature>
-  @FocusedValue(\.confirmWorktreeAction) private var confirmWorktreeAction
 
   var body: some Commands {
     let overrides = store.worktreeMenuSnapshot.shortcutOverrides
     let openRepo = AppShortcuts.openRepository.effective(from: overrides)
     let addRemoteRepo = AppShortcuts.addRemoteRepository.effective(from: overrides)
     let cloneRepo = AppShortcuts.cloneRepository.effective(from: overrides)
-    let confirm = AppShortcuts.confirmWorktreeAction.effective(from: overrides)
     CommandGroup(replacing: .newItem) {
-      if let question = store.repositories.questionMenuTitle, confirmWorktreeAction?.isEnabled == true {
-        Button(question) { confirmWorktreeAction?() }
-          .appKeyboardShortcut(confirm)
-          .help("\(question) (\(confirm?.display ?? "none"))")
-        Divider()
-      }
       Menu("Add Repository or Folder") {
         Button("Add Local Repository or Folder...") {
           store.send(.repositories(.setOpenPanelPresented(true)))
@@ -251,10 +243,6 @@ private struct DeleteWorktreeActionKey: FocusedValueKey {
   typealias Value = FocusedAction<Void>
 }
 
-private struct ConfirmWorktreeActionKey: FocusedValueKey {
-  typealias Value = FocusedAction<Void>
-}
-
 extension FocusedValues {
   var openSelectedWorktreeAction: FocusedAction<Void>? {
     get { self[OpenSelectedWorktreeActionKey.self] }
@@ -269,11 +257,6 @@ extension FocusedValues {
   var openActionSelection: OpenWorktreeAction? {
     get { self[OpenActionSelectionKey.self] }
     set { self[OpenActionSelectionKey.self] = newValue }
-  }
-
-  var confirmWorktreeAction: FocusedAction<Void>? {
-    get { self[ConfirmWorktreeActionKey.self] }
-    set { self[ConfirmWorktreeActionKey.self] = newValue }
   }
 
   var archiveWorktreeAction: FocusedAction<Void>? {

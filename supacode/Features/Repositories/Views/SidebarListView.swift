@@ -96,6 +96,7 @@ struct SidebarListView: View {
               } : nil
           )
           .listRowSeparator(.hidden)
+          if !isFiltered { SidebarCloneRows(store: store) }
         }
         // Full-bleed rows without the padding of `.sidebar`; `KitRow` draws selection and hover.
         .listStyle(.plain)

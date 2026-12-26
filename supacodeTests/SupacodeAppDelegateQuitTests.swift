@@ -21,7 +21,7 @@ struct SupacodeAppDelegateQuitTests {
     )
   }
 
-  /// A delegate over a store that asks before every quit, so an alert proves
+  /// A delegate over a store that asks before every quit, so a question proves
   /// the quit went through the Cmd-Q rules.
   private func makeDelegate(
     confirmQuitMode: ConfirmQuitMode = .always,
@@ -48,7 +48,7 @@ struct SupacodeAppDelegateQuitTests {
     let delegate = makeDelegate()
 
     #expect(delegate.terminateReply(to: Self.event()) == .terminateCancel)
-    #expect(delegate.appStore?.withState { $0.alert != nil } == true)
+    #expect(delegate.appStore?.withState { $0.quitQuestion != nil } == true)
   }
 
   @Test(.dependencies) func dockQuitHonorsTerminateOnQuit() async {
@@ -76,7 +76,7 @@ struct SupacodeAppDelegateQuitTests {
 
     #expect(delegate.terminateReply(to: asAttribute) == .terminateNow)
     #expect(delegate.terminateReply(to: asParameter) == .terminateNow)
-    #expect(delegate.appStore?.withState { $0.alert == nil } == true)
+    #expect(delegate.appStore?.withState { $0.quitQuestion == nil } == true)
   }
 
   @Test(.dependencies) func ownTerminateIsNotAskedAgain() {
@@ -84,6 +84,6 @@ struct SupacodeAppDelegateQuitTests {
 
     #expect(delegate.terminateReply(to: nil) == .terminateNow)
     #expect(delegate.terminateReply(to: Self.event(id: kAEReopenApplication)) == .terminateNow)
-    #expect(delegate.appStore?.withState { $0.alert == nil } == true)
+    #expect(delegate.appStore?.withState { $0.quitQuestion == nil } == true)
   }
 }

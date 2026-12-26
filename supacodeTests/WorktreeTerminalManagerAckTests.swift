@@ -538,6 +538,17 @@ struct WorktreeTerminalManagerAckTests {
     #expect(kill?.1 == ZmxSessionID.make(surfaceID: contentID))
   }
 
+  @Test(.dependencies) func aClosedTabEndsItsHostSessionAlsoWhereTheRepositoryIsNotLoaded() async {
+    let killed = LockIsolated<[String]>([])
+    let harness = makeHarness(killRemoteSession: { host, session in killed.withValue { $0 += [host.alias, session] } })
+    let contentID = UUID()
+    let worktreeID = RepositoriesFeature.remoteWorktreeID(
+      host: RemoteHost(alias: "build-box"), worktreePath: "/srv/app")
+
+    await harness.manager.killSession(for: ContentID(rawValue: contentID), worktreeID: worktreeID)
+    #expect(killed.value == ["build-box", ZmxSessionID.make(surfaceID: contentID)])
+  }
+
   @Test(.dependencies) func anchoredCreateLandsInTheAnchorsPane() async {
     let harness = makeHarness()
     let pump = CreationEvents(harness.manager)

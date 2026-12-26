@@ -86,7 +86,7 @@ struct ContentView: View {
     ) { renameStore in
       RenameBranchView(store: renameStore)
     }
-    .modifier(QuestionSheets(store: repositoriesStore))
+    .modifier(QuestionSheets(appStore: store, store: repositoriesStore))
     .onChange(of: repositoriesStore.renaming != nil) { _, isRenaming in
       if isRenaming { leftSidebarVisibility = .all }
     }
@@ -163,15 +163,22 @@ struct ContentView: View {
 
 /// Apart from `ContentView.body` to keep it within the type-checker's limit.
 private struct QuestionSheets: ViewModifier {
+  @Bindable var appStore: StoreOf<AppFeature>
   @Bindable var store: StoreOf<RepositoriesFeature>
 
   func body(content: Content) -> some View {
     content
+      .sheet(item: $appStore.scope(state: \.quitQuestion, action: \.quitQuestion)) {
+        QuitQuestionView(store: $0)
+      }
       .sheet(item: $store.scope(state: \.deletionQuestion, action: \.deletionQuestion)) {
         DeletionQuestionView(store: $0)
       }
       .sheet(item: $store.scope(state: \.archiveQuestion, action: \.archiveQuestion)) {
         ArchiveQuestionView(store: $0)
+      }
+      .sheet(item: $store.scope(state: \.removalQuestion, action: \.removalQuestion)) {
+        RemoveRepositoryQuestionView(store: $0)
       }
       .sheet(item: $store.scope(state: \.pullRequestQuestion, action: \.pullRequestQuestion)) {
         PullRequestQuestionView(store: $0)

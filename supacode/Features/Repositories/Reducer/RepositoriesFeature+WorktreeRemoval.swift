@@ -49,8 +49,6 @@ extension RepositoriesFeature {
           return .none
         }
         // NOTE: we do NOT clear `state.alert` here.
-        //   - Alert-confirmed path: `.confirmDeleteSidebarItems`
-        //     already cleared its own confirm alert at entry.
         //   - Auto-delete / merged-sweep path: this action fires
         //     programmatically; an unconditional clear here would
         //     wipe unrelated alerts, specifically the consolidated
@@ -354,16 +352,6 @@ extension RepositoriesFeature {
         guard state.sidebarItems[id: worktreeID]?.lifecycle == .deleting else { return .none }
         return state.setRowLifecycleEffect(worktreeID, .idle)
 
-      case .requestDeleteRepository(let repositoryID):
-        state.alert = confirmationAlertForRepositoryRemoval(repositoryID: repositoryID, state: state)
-        return .none
-
-      case .requestRemoveFailedRepository(let repositoryID):
-        state.alert = confirmationAlertForFailedRepositoryRemoval(
-          repositoryID: repositoryID, state: state
-        )
-        return .none
-
       case .removeFailedRepository(let repositoryID):
         state.loadFailuresByID.removeValue(forKey: repositoryID)
         state.resolvedForgeByRepositoryID.removeValue(forKey: repositoryID)
@@ -397,18 +385,13 @@ extension RepositoriesFeature {
         }
         .cancellable(id: CancelID.load, cancelInFlight: true)
 
-      case .alert(.presented(.confirmRemoveFailedRepository(let repositoryID))):
-        state.alert = nil
-        return .send(.removeFailedRepository(repositoryID))
-
-      case .alert(.presented(.confirmDeleteRepository(let repositoryID))):
+      case .confirmDeleteRepository(let repositoryID):
         guard let repository = state.repositories[id: repositoryID] else {
           return .none
         }
         if state.removingRepositoryIDs[repository.id] != nil {
           return .none
         }
-        state.alert = nil
         // Remote repos aren't on disk locally, so removing one just drops its
         // persisted config + reloads; the remote files are untouched.
         if repository.host != nil {

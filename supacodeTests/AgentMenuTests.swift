@@ -49,18 +49,6 @@ struct AgentMenuTests {
     #expect(state.computeWorktreeMenuSnapshot().hasFinishedAgents)
   }
 
-  @Test(.dependencies) func menuTitlesFromSnapshot() {
-    var repositories = makeState(nil).repositories
-    #expect(repositories.questionMenuTitle == nil)
-
-    repositories.alert = AlertState {
-      TextState("Remove?")
-    } actions: {
-      ButtonState(action: .confirmDeleteRepository("/tmp/repo")) { TextState("Remove") }
-    }
-    #expect(repositories.questionMenuTitle == "Confirm Action")
-  }
-
   @Test func theBuildNamesItsVersionAndCommit() {
     let full = BuildIdentity(info: [
       "CFBundleShortVersionString": "0.12.6", "CFBundleVersion": "164", "SupacodeCommit": "3f9c2ab",
