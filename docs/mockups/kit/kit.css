@@ -163,3 +163,4 @@
 .k .s-idle { color: color-mix(in oklab, var(--text) 62%, var(--terminal)); }
 /* With several panes only the one you type in has a filled tab. */
 .k .win:has(.pane.focus) .pane:not(.focus) .tab[aria-selected=true] { background: none; }
+.k .set .check { align-items: center; }
