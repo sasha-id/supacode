@@ -386,9 +386,8 @@ final class WorktreeContentHost {
     emitNotificationStateChanged()
   }
 
-  func dismissAllNotifications() {
-    notifications.removeAll()
-    clearAllUnseenCounters()
+  func dismissReadNotifications(ofSurfaces surfaceIDs: Set<UUID>) {
+    notifications.removeAll { $0.isRead && surfaceIDs.contains($0.surfaceID) }
     emitNotificationStateChanged()
   }
 

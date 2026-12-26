@@ -1106,6 +1106,243 @@ struct SidebarStructureTests {
     #expect(reordered == ["b", "a", "c", "d"])
   }
 
+  // MARK: - What rows and headings show.
+
+  /// `main` and one worktree per name in one repository, each with its status.
+  private func makeState(
+    _ statuses: KeyValuePairs<String, ActivityStatus>, collapsed prefixes: Set<String> = []
+  ) -> RepositoriesFeature.State {
+    let root = URL(fileURLWithPath: "/tmp/repo")
+    let worktrees = statuses.map { makeWorktree(id: "/tmp/repo/\($0.key)", name: $0.key, repoRoot: root) }
+    let repository = Repository(
+      id: RepositoryID("/tmp/repo"), rootURL: root, name: "repo",
+      worktrees: IdentifiedArray(uniqueElements: [makeMainWorktree(repoRoot: root)] + worktrees))
+    var state = makeState(repositories: [repository])
+    for (name, status) in statuses {
+      state.sidebarItems[id: WorktreeID("/tmp/repo/\(name)")]?.agentSnapshot.statuses = [
+        AgentStatus(
+          agent: .claude, surfaceID: UUID(),
+          state: ActivityState(status, since: Date(timeIntervalSince1970: 1)))
+      ]
+    }
+    state.$sidebar.withLock { sidebar in
+      sidebar.sections[repository.id, default: .init()].buckets[.unpinned, default: .init()]
+        .collapsedBranchPrefixes = prefixes
+    }
+    state.reconcileSidebarForTesting()
+    return state
+  }
+
+  private func nestedRows(_ state: RepositoriesFeature.State) -> [SidebarBranchNesting.Row] {
+    state.sidebarStructure.sections.flatMap { section in
+      if case .repository(_, let groups) = section { groups.flatMap(\.rows) } else { [SidebarBranchNesting.Row]() }
+    }
+  }
+
+  private static let bugfixes: KeyValuePairs<String, ActivityStatus> = [
+    "bugfix/a": .failed, "bugfix/b": .waiting, "bugfix/c": .working, "bugfix/d": .working,
+  ]
+
+  @Test func closedGroupCounts() {
+    let state = makeState(Self.bugfixes, collapsed: ["bugfix"])
+
+    // All four stand at the top. The group stays, so nothing in it can hide.
+    guard case .groupHeader("bugfix", _, 0, true, let members)? = nestedRows(state).last else {
+      Issue.record("Expected the closed group, got \(nestedRows(state))")
+      return
+    }
+    #expect(members.count == 4)
+    let counts = state.statusCountsByRepositoryID["/tmp/repo"]?.byBranchPrefix["bugfix"]
+    #expect(counts == StatusCounts([.failed, .waiting, .working, .working]))
+  }
+
+  @Test func aNameGroupKeepsItsNamesWhenOneOfTwoLeaves() {
+    let quiet = makeState(["docs/a": .idle, "docs/b": .idle])
+    let busy = makeState(["docs/a": .idle, "docs/b": .working])
+
+    let row = SidebarBranchNesting.Row.leaf(id: "/tmp/repo/docs/a", depth: 1, displayName: "a")
+    #expect(nestedRows(quiet).contains(row))
+    #expect(nestedRows(busy).contains(row))
+    #expect(!nestedRows(busy).contains { $0.id == "leaf:/tmp/repo/docs/b" })
+  }
+
+  @Test func similarNamesKeepWhatTellsThemApart() {
+    let window = "bugfix/stop-map-tiles-reloading-when-the-window-resizes"
+    let language = "bugfix/stop-map-tiles-reloading-when-the-language-changes"
+    let state = makeState([window: .idle, language: .waiting])
+
+    let tails = state.sidebarStructure.nameTailByID
+    #expect(tails[WorktreeID("/tmp/repo/\(window)")] == "window-resizes".count)
+    #expect(tails[WorktreeID("/tmp/repo/\(language)")] == "language-changes".count)
+  }
+
+  @Test func headingsFollowTheRepository() {
+    var state = makeState(["a": .idle])
+    state.$sidebar.withLock { sidebar in
+      sidebar.sections["/tmp/repo", default: .init()].title = "Shop"
+      sidebar.sections["/tmp/repo", default: .init()].color = .green
+      sidebar.sections["/tmp/repo", default: .init()].collapsed = true
+    }
+    state.recomputeSidebarStructureIfChanged()
+
+    #expect(
+      state.sidebarStructure.headingByID == [
+        "/tmp/repo": SidebarRepositoryHeading(name: "Shop", color: .green, hostInfo: nil, isExpanded: false)
+      ])
+  }
+
+  @Test func onlyRowsThatNeedThePersonAreMarked() {
+    var state = makeState(["a": .waiting, "b": .failed, "c": .working, "d": .idle])
+    // Needs you 22 (its heading is above the list), Failed 25 + 22, Working 25 + 22, repository 25 + 2 * 22.
+    let height: CGFloat = 185
+    #expect(
+      state.sidebarStructure.scrollMarks == [
+        KitScrollMark(position: 11 / height, status: .waiting),
+        KitScrollMark(position: (22 + 25 + 11) / height, status: .failed),
+      ])
+
+    state.showAgentsThatNeedYouAtTop = false
+    state.sidebarItems[id: "/tmp/repo/c"]?.agentSnapshot.statuses = []
+    state.recomputeSidebarStructureIfChanged()
+    // The heading, then main, a, b, c, d.
+    #expect(state.sidebarStructure.scrollMarks.map(\.status) == [.waiting, .failed])
+    #expect(state.sidebarStructure.scrollMarks.first?.position == (25 + 22 + 11) / (25 + 5 * 22))
+  }
+
+  @Test func aLineAndLittleGapsSeparateTheSections() {
+    let quiet = makeState(repositories: [
+      makeRepository(path: "/tmp/one"), makeRepository(path: "/tmp/two"),
+      Repository(
+        id: "/tmp/three", rootURL: URL(fileURLWithPath: "/tmp/three"), name: "three",
+        worktrees: IdentifiedArray(
+          uniqueElements: ["x", "y"].map {
+            makeWorktree(id: "/tmp/three/\($0)", name: $0, repoRoot: URL(fileURLWithPath: "/tmp/three"))
+          })),
+    ])
+    #expect(quiet.computeSidebarStructure().raisedSectionIDs == [.repository("/tmp/three")])
+    #expect(quiet.computeSidebarStructure().groupAboveDivider == nil)
+
+    let busy = makeState(["a": .waiting, "b": .working]).sidebarStructure
+    #expect(busy.groupAboveDivider == .working)
+    #expect(busy.raisedSectionIDs.isEmpty)
+
+    var filtered = makeState(["a": .waiting])
+    filtered.statusFilter = .waiting
+    #expect(filtered.computeSidebarStructure().groupAboveDivider == nil)
+  }
+
+  @Test func aStatusChangeKeepsTheNamesAndARenameDoesNot() {
+    var state = makeState(["a": .idle, "b": .idle])
+    let headings = state.sidebarStructure.headingByID
+    let tails = state.sidebarStructure.nameTailByID
+    // Poisoned, so that computing them again shows.
+    state.sidebarStructure.headingByID = [:]
+    state.sidebarStructure.nameTailByID = ["/tmp/repo/a": 99]
+
+    state.sidebarItems[id: "/tmp/repo/a"]?.agentSnapshot.statuses = []
+    state.sidebarItems[id: "/tmp/repo/b"]?.isProgressBusy = true
+    state.recomputeSidebarStructureIfChanged()
+    #expect(state.sidebarStructure.hoistedRowIDs == ["/tmp/repo/b"])
+    #expect(state.sidebarStructure.nameTailByID == ["/tmp/repo/a": 99])
+    #expect(state.sidebarStructure.headingByID.isEmpty)
+
+    state.sidebarItems[id: "/tmp/repo/a"]?.branchName = "renamed"
+    state.recomputeSidebarStructureIfChanged()
+    #expect(state.sidebarStructure.nameTailByID["/tmp/repo/a"] == "renamed".count)
+    #expect(state.sidebarStructure.nameTailByID["/tmp/repo/b"] == tails["/tmp/repo/b"])
+    #expect(state.sidebarStructure.headingByID == headings)
+  }
+
+  @Test func closedPinnedRowsAreSkippedByKeysAndMarks() {
+    withDependencies {
+      $0.defaultInMemoryStorage = InMemoryStorage()
+    } operation: {
+      let pinned = WorktreeID("/tmp/repo/pinned")
+      var state = makeState(["pinned": .waiting, "quiet": .idle])
+      state.showAgentsThatNeedYouAtTop = false
+      state.$sidebar.withLock { $0.insert(worktree: pinned, in: "/tmp/repo", bucket: .pinned) }
+      state.$sidebar.withLock {
+        $0.sections["/tmp/repo"]?.buckets[.unpinned]?.items.removeValue(forKey: pinned)
+      }
+      state.reconcileSidebarForTesting()
+      #expect(state.sidebarStructure.hotkeySlots.first?.id == pinned)
+      #expect(state.sidebarStructure.scrollMarks.map(\.status) == [.waiting])
+
+      @Shared(.sidebarPinnedClosed) var isPinnedClosed
+      $isPinnedClosed.withLock { $0 = true }
+      state.recomputeSidebarStructureIfChanged()
+
+      #expect(state.sidebarStructure.sections.first == .highlight(kind: .pinned, rowIDs: [pinned]))
+      #expect(!state.sidebarStructure.hotkeySlots.map(\.id).contains(pinned))
+      #expect(state.sidebarStructure.slotByID[pinned] == nil)
+      #expect(state.sidebarStructure.scrollMarks.isEmpty)
+      state.selection = .worktree("/tmp/repo/quiet")
+      #expect(state.worktreeID(byOffset: 1) == "/tmp/repo")
+      #expect(state.worktreeID(byOffset: -1) == "/tmp/repo")
+    }
+  }
+
+  @Test func aFilterTakesHiddenRowsOutOfTheTargets() async {
+    let finished = WorktreeID("/tmp/repo/finished")
+    let quiet = WorktreeID("/tmp/repo/quiet")
+    var state = makeState(["finished": .finished, "quiet": .idle])
+    state.selection = .worktree(quiet)
+    state.sidebarSelectedWorktreeIDs = [finished, quiet]
+    state.applyPostReduceCacheRecomputes()
+    let store = TestStore(initialState: state) { RepositoriesFeature() }
+    store.exhaustivity = .off
+    #expect(store.state.sidebarSelectionSlice.deleteTargets.count == 2)
+
+    await store.send(.setStatusFilter(.finished))
+    #expect(store.state.sidebarSelectionSlice.rows.map(\.id) == [finished])
+    #expect(store.state.sidebarSelectionSlice.archiveTargets.map(\.worktreeID) == [finished])
+    #expect(store.state.sidebarSelectionSlice.deleteTargets.map(\.worktreeID) == [finished])
+    #expect(store.state.selectedWorktreeID == quiet)
+    #expect(store.state.isHiddenByFilter(quiet))
+    #expect(!store.state.isHiddenByFilter(finished))
+
+    // Its status changes, so it leaves the list and the targets.
+    await store.send(.sidebarItems(.element(id: finished, action: .agentSnapshotChanged(.init()))))
+    #expect(store.state.sidebarSelectionSlice.rows.isEmpty)
+    #expect(store.state.sidebarSelectionSlice.archiveTargets.isEmpty)
+    #expect(store.state.sidebarSelectionSlice.deleteTargets.isEmpty)
+
+    await store.send(.setStatusFilter(.all))
+    #expect(store.state.sidebarSelectionSlice.deleteTargets.count == 2)
+    #expect(!store.state.isHiddenByFilter(quiet))
+  }
+
+  @Test func groupingKeepsAnArchivedRowWhoseDeleteScriptRuns() {
+    var state = makeState(["docs/a": .idle, "docs/b": .idle])
+    let archived = WorktreeID("/tmp/repo/docs/b")
+    state.$sidebar.withLock { sidebar in
+      sidebar.sections["/tmp/repo"]?.buckets[.unpinned]?.items.removeValue(forKey: archived)
+      sidebar.insert(
+        worktree: archived, in: "/tmp/repo", bucket: .archived,
+        item: .init(archivedAt: Date(timeIntervalSince1970: 0)))
+    }
+    state.reconcileSidebarForTesting()
+    state.sidebarItems[id: archived]?.lifecycle = .deletingScript
+
+    let groups = SidebarItemGroup.computeSlots(
+      in: state, repositoryID: "/tmp/repo", pendingIDs: [], hoistedRowIDs: [], nestWorktreesByBranch: true)
+    #expect(
+      groups.flatMap(\.rows).contains(.leaf(id: archived, depth: 1, displayName: "b")))
+  }
+
+  @Test func aSelectionReachesOnlyItsOwnSection() {
+    let context = SidebarListContext(
+      nameTailByID: ["a": 3], shortcutHintByID: [:], selectedRowIDs: ["a"], isFocused: true)
+    #expect(
+      context.restricted(to: ["a", "b"]).row("a")
+        == SidebarRowContext(nameTail: 3, isSelected: true, isFocused: true))
+    #expect(context.row("b") == SidebarRowContext())
+
+    let other = context.restricted(to: ["b"])
+    #expect(other.selectedRowIDs.isEmpty)
+    #expect(!other.isFocused)
+  }
+
   // MARK: - Selection slice cache.
 
   /// Poisons the cache so a recompute is observable: if the action's

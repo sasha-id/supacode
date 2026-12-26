@@ -10,45 +10,9 @@ struct CommandPaletteItem: Identifiable, Equatable {
   let subtitle: String?
   let kind: Kind
   let priorityTier: Int
-  /// `true` for the worktree-switcher row that represents the worktree the
-  /// user is already in. The switcher still renders it (so you can see
-  /// where you are), but the overlay skips it for the default selection so
-  /// ⌘P then Enter lands on the previous worktree instead of being a
-  /// no-op. Always `false` outside the worktree switcher.
-  let isCurrentWorktree: Bool
-  /// Presentation for a worktree-switcher row: text tints, leading icon, and
-  /// the remote host, mirroring the sidebar. `nil` for every non-switcher item.
-  let worktreeStyle: WorktreeRowStyle?
   /// Tints the subtitle to match the target's sidebar color. Used by the
   /// customize-appearance actions so the palette echoes the sidebar tint.
   let subtitleTint: RepositoryColor?
-
-  /// Tints, leading icon, and the remote host for a worktree-switcher row.
-  /// Colors are applied to the title / subtitle text directly, matching the
-  /// sidebar.
-  struct WorktreeRowStyle: Equatable {
-    /// Tints the title (the worktree name, or a folder row's own name).
-    var titleTint: RepositoryColor?
-    /// Tints the repo-name subtitle. `nil` for folder rows, which have no subtitle.
-    var repoTint: RepositoryColor?
-    /// SSH authority for a remote row; drives a `wifi` badge. `nil` when local.
-    var hostInfo: String?
-    /// Leading glyph, mirroring the sidebar row's icon. Every switcher row has one.
-    var icon: WorktreeRowIcon
-  }
-
-  /// Leading glyph for a worktree-switcher row, mirroring the sidebar. The
-  /// switcher lists only idle rows, so the sidebar's lifecycle variants collapse
-  /// to these three outcomes.
-  enum WorktreeRowIcon: Equatable {
-    /// Git worktree: a template asset (`git-branch` or a pull-request variant),
-    /// optionally badged with the pull request's aggregate check state.
-    case pullRequest(SidebarPullRequestIcon, checkBadge: SidebarCheckBadgeState?)
-    /// A folder row.
-    case folder
-    /// A worktree whose working directory is missing.
-    case missing
-  }
 
   init(
     id: String,
@@ -56,8 +20,6 @@ struct CommandPaletteItem: Identifiable, Equatable {
     subtitle: String?,
     kind: Kind,
     priorityTier: Int = defaultPriorityTier,
-    isCurrentWorktree: Bool = false,
-    worktreeStyle: WorktreeRowStyle? = nil,
     subtitleTint: RepositoryColor? = nil
   ) {
     self.id = id
@@ -65,15 +27,12 @@ struct CommandPaletteItem: Identifiable, Equatable {
     self.subtitle = subtitle
     self.kind = kind
     self.priorityTier = priorityTier
-    self.isCurrentWorktree = isCurrentWorktree
-    self.worktreeStyle = worktreeStyle
     self.subtitleTint = subtitleTint
   }
 
   enum Kind: Equatable {
     case openRepository
     case addRemoteRepository
-    case worktreeSelect(Worktree.ID)
     case openSettings
     case newWorktree
     case removeWorktree(Worktree.ID, Repository.ID)
@@ -115,7 +74,7 @@ struct CommandPaletteItem: Identifiable, Equatable {
       .rerunFailedJobs,
       .openFailingCheckDetails:
       true
-    case .worktreeSelect, .removeWorktree, .archiveWorktree:
+    case .removeWorktree, .archiveWorktree:
       false
     case .renameBranch, .customizeRepositoryAppearance, .customizeWorktreeAppearance:
       true
@@ -143,7 +102,6 @@ struct CommandPaletteItem: Identifiable, Equatable {
       .copyCiFailureLogs,
       .rerunFailedJobs,
       .openFailingCheckDetails,
-      .worktreeSelect,
       .removeWorktree,
       .archiveWorktree,
       .renameBranch,
@@ -178,7 +136,6 @@ struct CommandPaletteItem: Identifiable, Equatable {
       .copyCiFailureLogs,
       .rerunFailedJobs,
       .openFailingCheckDetails,
-      .worktreeSelect,
       .removeWorktree,
       .archiveWorktree,
       .renameBranch,

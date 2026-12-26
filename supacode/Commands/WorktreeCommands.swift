@@ -120,12 +120,12 @@ private struct WorktreeMainMenu: Commands {
       .appKeyboardShortcut(stop)
       .help("Stop Script (\(stop?.display ?? "none"))")
       .disabled(stopRunScriptAction?.isEnabled != true)
-      Button("Jump to Latest Unread", systemImage: "bell.badge") {
+      Button("Next Agent That Needs You", systemImage: "bell.badge") {
         store.send(.jumpToLatestUnread)
       }
       .appKeyboardShortcut(jumpToLatestUnread)
-      .help("Jump to Latest Unread Notification (\(jumpToLatestUnread?.display ?? "none"))")
-      .disabled(snapshot.notificationIndicatorCount == 0)
+      .help("Next Agent That Needs You (\(jumpToLatestUnread?.display ?? "none"))")
+      .disabled(!snapshot.canShowNextAgent)
       Divider()
       // Always-enabled; the reducer beeps when there's no worktree to move to.
       Button("Select Next", systemImage: "chevron.down") {

@@ -35,7 +35,6 @@ struct WorktreeLayoutView: View {
         LayoutContentView(
           store: layoutStore,
           runtime: runtime,
-          dividerColor: manager.splitDividerColor(),
           unfocusedOverlay: manager.unfocusedSplitOverlay(),
           services: manager.renderServices(for: worktree.id),
           isLifecycleBusy: isLifecycleBusy
