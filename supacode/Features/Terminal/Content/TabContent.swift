@@ -184,12 +184,12 @@ final class TerminalContent: TabContent {
   // is the gate, NOT Ghostty's read-only bit, which a user can toggle on a
   // genuinely busy terminal.
   var isBusy: Bool {
-    guard let surfaceView, !terminalChrome.isReadOnly else { return false }
+    guard let surfaceView, !terminalChrome.isReadOnly, terminalChrome.ending == nil else { return false }
     return surfaceView.needsCloseConfirmation
   }
 
-  // Only a zmx-backed live surface can drop its renderer and reattach.
-  var isHibernatable: Bool { surfaceView != nil && usesZmx }
+  // Only a zmx-backed live surface can drop its renderer and reattach. An ended one would come back as a new shell.
+  var isHibernatable: Bool { surfaceView != nil && usesZmx && terminalChrome.ending == nil }
 
   func startSession(at geometry: ContentGeometry) {
     guard surfaceView == nil else { return }

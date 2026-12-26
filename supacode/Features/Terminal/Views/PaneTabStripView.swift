@@ -419,6 +419,7 @@ private struct PaneTabView: View {
   @FocusState private var isFieldFocused: Bool
   @Environment(CommandKeyObserver.self) private var commandKeyObserver
   @Environment(\.kitMetrics) private var metrics
+  @Environment(\.kitTheme) private var theme
 
   private var isEditing: Bool {
     store.editingTabID == tab.id
@@ -431,6 +432,7 @@ private struct PaneTabView: View {
     let status = status(chrome)
     let title = TabTitle.resolved(for: tab, chrome: chrome)
     let closeWidth = metrics.smallIcon + metrics.scaled(6)
+    let note = isSelected ? chrome?.ending?.tabNote : nil
     Button {
       store.send(.selectTab(id: tab.id))
     } label: {
@@ -438,6 +440,7 @@ private struct PaneTabView: View {
         title, number: index + 1, status: status, isSelected: isSelected, isPaneFocused: isFilled,
         help: tooltip(title: title, status: status, chrome: chrome)
       ) {
+        if let note { Text(note).kitFont(.body).foregroundStyle(theme.text2).fixedSize() }
         // Room for the close button, which lies above this button.
         if isHovering { Color.clear.frame(width: metrics.smallIcon, height: 1) }
       }
@@ -536,7 +539,8 @@ private struct PaneTabView: View {
     .layoutValue(
       key: PaneTabRowLayout.WidthKey.self,
       value: TabWidths.Key(
-        title: title, digits: index < 9 ? 1 : index < 99 ? 2 : 3, isEditing: isEditing, scale: metrics.scale)
+        title: title, digits: index < 9 ? 1 : index < 99 ? 2 : 3, isEditing: isEditing, scale: metrics.scale,
+        note: note)
     )
     .layoutValue(key: PaneTabRowLayout.TransientWidth.self, value: isHovering && !isEditing ? closeWidth : 0)
   }
@@ -582,6 +586,7 @@ private struct PaneTabView: View {
     if let progress = chrome?.presentedProgress, case .determinate = progress.style {
       parts.append(progress.accessibilityValue)
     }
+    if let note = chrome?.ending?.tabNote { parts.append(note) }
     if tab.isLocked { parts.append(Self.lockedText) }
     return parts.joined(separator: ", ")
   }

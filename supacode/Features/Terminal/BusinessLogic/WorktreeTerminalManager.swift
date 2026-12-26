@@ -38,6 +38,8 @@ final class WorktreeTerminalManager {
   /// Sessions closing without an explicit user action; the session killer
   /// consumes an entry to spare the remote host-side session.
   private var sessionsToKillLocalOnly: Set<UUID> = []
+  /// Tabs whose old session is still being ended for a restart.
+  @ObservationIgnored private var restartingTabs: Set<TabID> = []
   /// Worktrees with a deferred activity re-assert already queued, so a burst
   /// of layout actions (a divider drag) coalesces into one pass per tick.
   private var pendingActivityReasserts: Set<Worktree.ID> = []
@@ -932,6 +934,32 @@ final class WorktreeTerminalManager {
       worktreeID, .runtime(.contentCommitted(content.snapshot(), title: content.chrome?.reportedTitle)))
   }
 
+  /// Runs the script of a finished script tab again, in the same pane.
+  func runScriptAgain(in tabID: TabID, worktreeID: Worktree.ID) {
+    guard let host = hosts[worktreeID], let script = host.scriptToRunAgain(in: tabID) else { return }
+    runBlockingScript(in: host.worktree, kind: .script(script), script: script.command, focusing: true)
+  }
+
+  /// Starts a new shell in the folder of an ended tab. A session of it that still waits on this Mac ends first; one on
+  /// the host stays, and the new connection attaches to it.
+  func restartEndedTab(_ tabID: TabID, worktreeID: Worktree.ID) {
+    guard let host = hosts[worktreeID], let contentID = host.tab(withID: tabID)?.content.id,
+      host.ending(of: contentID) != nil, restartingTabs.insert(tabID).inserted
+    else { return }
+    sendLayout(worktreeID, .selectTab(id: tabID))
+    commitLiveState(of: contentID, worktreeID: worktreeID)
+    sessionsToKillLocalOnly.insert(contentID.rawValue)
+    Task { @MainActor [weak self] in
+      await self?.killSession(for: contentID, worktreeID: worktreeID)
+      guard let self else { return }
+      self.restartingTabs.remove(tabID)
+      guard host.tab(withID: tabID)?.content.id == contentID else { return }
+      ContentRuntime.liveValue.remove(contentID, tombstone: false)
+      self.sendLayout(worktreeID, .wakeTab(id: tabID))
+      if host.focusedTab?.id == tabID { host.focusSelectedTab() }
+    }
+  }
+
   /// An unexpected zmx exit: probe the session, then spare, kill, or reattach.
   func handleUnexpectedZmxClose(_ view: GhosttySurfaceView, worktreeID: Worktree.ID) {
     let surfaceID = view.id
@@ -1211,13 +1239,14 @@ final class WorktreeTerminalManager {
       initialInput = prepared.commandInput
       launchDirectory = prepared.directoryURL
     }
-    // Replace a lingering completed/cancelled tab of this kind.
-    if let lingering = host.lingeringBlockingScriptTab(for: kind) {
-      host.untrackBlockingScript(tabID: lingering)
-      sendLayout(worktree.id, .closeTab(id: lingering))
-    }
+    // Replace a lingering completed/cancelled tab of this kind, in its own pane. The new tab comes first: closing the
+    // only tab would close the pane with it.
+    let lingering = host.lingeringBlockingScriptTab(for: kind)
+    if let lingering { host.untrackBlockingScript(tabID: lingering) }
     let layout = layoutState(for: worktree.id)?.layout
-    let paneID = layout?.focusedPaneID ?? layout?.panes.first?.id ?? PaneID()
+    let paneID =
+      lingering.flatMap { layout?.pane(containingTab: $0)?.id } ?? layout?.focusedPaneID ?? layout?.panes.first?.id
+      ?? PaneID()
     let tabID = TabID()
     let contentID = ContentID()
     // Tracking must exist BEFORE the surface builds so the env markers resolve.
@@ -1239,11 +1268,13 @@ final class WorktreeTerminalManager {
       select: focusing
     )
     sendLayout(worktree.id, .newTab(inPane: paneID, spec: spec))
+    if let lingering { sendLayout(worktree.id, .closeTab(id: lingering)) }
     guard layoutState(for: worktree.id)?.layout.pane(containingTab: tabID) != nil else {
       host.untrackBlockingScript(tabID: tabID)
       host.reportBlockingScriptLaunchFailure(kind, "Could not create the script tab.")
       return
     }
+    host.blockingScriptDidLaunch(in: tabID)
     host.emitTaskStatusIfChanged()
     terminalLogger.info("Started \(kind.tabTitle) for worktree \(worktree.id)")
   }

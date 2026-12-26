@@ -219,7 +219,7 @@ final class LayoutAXContainerView: NSView {
 /// layout always has a visible node; this only renders if that invariant slips.
 private struct EmptyLayoutView: View {
   var body: some View {
-    ContentUnavailableView("No Terminals", systemImage: "terminal")
+    KitEmptyState("No open tabs", icon: .terminal)
   }
 }
 
@@ -265,9 +265,8 @@ private struct PaneNodeView: View {
       }
     } else {
       // Tree and panes disagree; render an explicit fallback, never a hole.
-      EmptyTerminalPaneView(
-        message: "This pane is unavailable.",
-        hint: Text("Reopen the worktree to rebuild its layout.")
+      KitEmptyState(
+        "This pane could not be opened", text: "Open the worktree again to rebuild it.", icon: .warning
       )
       .onAppear {
         Self.logger.error("Tree leaf \(paneID.rawValue) has no pane; layout state is inconsistent.")
@@ -389,10 +388,11 @@ struct PaneStripView: View {
         dragModel: dragModel
       )
       Group {
-        if let contentID = pane.selectedTab?.content.id {
+        if let tab = pane.selectedTab {
           PaneRendererView(
-            contentID: contentID, runtime: runtime,
-            isUnavailable: pane.selectedTab.map { store.wakeFailedTabs.contains($0.id) } ?? false,
+            contentID: tab.content.id, runtime: runtime,
+            unavailable: store.wakeFailedTabs.contains(tab.id)
+              ? UnavailableTabView(tab: tab, isPaneFocused: isFocused, store: store) : nil,
             isDimmed: isDimmed, unfocusedOverlay: unfocusedOverlay)
         } else {
           Color.clear
@@ -426,6 +426,10 @@ struct PaneStripView: View {
           }
         }
       }
+      // Beside the content here: nothing runs in it any more, and the last lines stay readable.
+      if let tab = pane.selectedTab {
+        PaneEndingLine(tab: tab, store: store, runtime: runtime, services: services)
+      }
     }
     .overlay { paneEdge.allowsHitTesting(false) }
   }
@@ -445,7 +449,8 @@ struct PaneStripView: View {
 struct PaneRendererView: View {
   let contentID: ContentID
   let runtime: ContentRuntime
-  var isUnavailable = false
+  /// Set when the terminal did not come back.
+  var unavailable: UnavailableTabView?
   var isDimmed = false
   var unfocusedOverlay = UnfocusedSplitOverlay()
 
@@ -457,8 +462,8 @@ struct PaneRendererView: View {
             fill.opacity(unfocusedOverlay.opacity).allowsHitTesting(false)
           }
         }
-    } else if isUnavailable {
-      EmptyTerminalPaneView(message: "This terminal is unavailable.")
+    } else if let unavailable {
+      unavailable
     } else {
       TerminalLoadingView(contentID: contentID.rawValue)
     }
@@ -850,6 +855,7 @@ private struct ContentHostView: NSViewRepresentable {
   func makeNSView(context: Context) -> NSView {
     let container = NSView()
     claim(context.coordinator)
+    (renderer as? GhosttySurfaceView)?.coverTheme = context.environment.kitTheme
     mount(into: container)
     return container
   }
@@ -861,6 +867,7 @@ private struct ContentHostView: NSViewRepresentable {
       claim(context.coordinator)
     }
     guard runtime.isCurrentRenderHost(context.coordinator.claim, for: contentID) else { return }
+    (renderer as? GhosttySurfaceView)?.coverTheme = context.environment.kitTheme
     mount(into: container)
   }
 

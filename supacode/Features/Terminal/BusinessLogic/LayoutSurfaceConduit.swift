@@ -47,6 +47,11 @@ struct LayoutSurfaceConduit {
       guard let view, isLive(view) else { return }
       host.sendLayoutAction(.contentRequestedSplit(content: contentID, direction: direction.newSplitDirection))
     }
+    view.menuPlace = { host.menuPlace(of: contentID) }
+    view.onToggleZoomMenuSelection = { [weak view] in
+      guard let view, isLive(view) else { return }
+      host.sendLayoutAction(.contentRequestedToggleZoom(content: contentID))
+    }
     view.bridge.onPromptTitle = { [weak view] in
       guard let view, isLive(view), let tabID = host.tabID(containing: surfaceID) else { return }
       host.sendLayoutAction(.beginTabRename(id: tabID))
@@ -83,7 +88,8 @@ struct LayoutSurfaceConduit {
     }
     view.bridge.onChildExited = { [weak view] exitCode in
       guard let view, isLive(view), let tabID = host.tabID(containing: surfaceID) else { return }
-      host.handleBlockingScriptChildExited(tabID: tabID, exitCode: exitCode)
+      host.handleChildExited(
+        tabID: tabID, exitCode: exitCode, runtimeMilliseconds: view.bridge.state.childExitTimeMs ?? .max)
     }
     view.bridge.onDesktopNotification = { [weak view] title, body in
       guard let view, isLive(view) else { return }
@@ -95,6 +101,12 @@ struct LayoutSurfaceConduit {
     }
     view.bridge.onContextSignal = { [weak view] _, id, metadata in
       guard let view, isLive(view) else { return }
+      if id == SSHReconnectLoop.connectionLostSignal, host.worktree.host != nil,
+        let tabID = host.tabID(containing: surfaceID)
+      {
+        host.handleConnectionLost(tabID: tabID)
+        return
+      }
       host.handleContextSignal(surfaceID: surfaceID, id: id, metadata: metadata)
     }
     view.bridge.onColorChanged = { [weak view] in
@@ -140,6 +152,8 @@ struct LayoutSurfaceConduit {
       return
     }
     let isExplicit = host.consumeExplicitClose(for: surfaceID)
+    // The tab stays to show how it ended; Ghostty also asks to close it at every key.
+    if !isExplicit, host.ending(of: contentID) != nil { return }
     // A live zmx-backed content is exactly a hibernatable one.
     if !isExplicit, runtime.content(for: contentID)?.isHibernatable == true {
       // Not user-initiated and zmx-backed: probe before deciding to kill,

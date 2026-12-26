@@ -52,6 +52,8 @@ nonisolated struct TabWidths {
     var digits = 1
     var isEditing = false
     var scale: CGFloat = 1
+    /// Said after the title.
+    var note: String?
   }
 
   private var natural: [Key: CGFloat] = [:]

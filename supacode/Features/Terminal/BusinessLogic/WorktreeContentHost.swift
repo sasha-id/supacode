@@ -99,6 +99,7 @@ final class WorktreeContentHost {
     didSet { scheduleRunningScriptsProjectionEmit() }
   }
   @ObservationIgnored private var blockingScriptLaunchDirectories: [TabID: URL] = [:]
+  @ObservationIgnored private var blockingScriptStarts: [TabID: any InstantProtocol<Duration>] = [:]
   @ObservationIgnored private var lastBlockingScriptTabByKind: [BlockingScriptKind: TabID] = [:]
   /// Blocking tabs whose script already finished; their parked shell must not
   /// count as busy nor confirm on close.
@@ -990,6 +991,22 @@ final class WorktreeContentHost {
     pendingSetupScript = false
   }
 
+  // MARK: - Terminal menu.
+
+  /// What the right-click menu of a terminal can do where it is now.
+  func menuPlace(of contentID: ContentID) -> TerminalMenuPlace {
+    guard let layout = layout(), let (pane, tab) = layout.tab(containingContent: contentID) else {
+      return TerminalMenuPlace()
+    }
+    let isWindowed = windowedPaneIDs().contains(pane.id)
+    return TerminalMenuPlace(
+      isZoomed: layout.tree.zoomed == .leaf(view: pane.id),
+      canSplit: !isWindowed,
+      canZoom: !isWindowed && layout.tree.isSplit,
+      canRename: !tab.isLocked
+    )
+  }
+
   // MARK: - Blocking scripts.
 
   func isBlockingScriptRunning(kind: BlockingScriptKind) -> Bool {
@@ -1056,6 +1073,30 @@ final class WorktreeContentHost {
     emitTaskStatusIfChanged()
   }
 
+  /// The launched script's tab exists: it shows as working until the script ends.
+  func blockingScriptDidLaunch(in tabID: TabID) {
+    guard blockingScripts[tabID] != nil else { return }
+    blockingScriptStarts[tabID] = clock.now
+    terminalChrome(for: tabID)?.isScriptRunning = true
+  }
+
+  /// The person's script a finished tab ran, nil for the archive and delete scripts.
+  func finishedScript(in tabID: TabID) -> ScriptDefinition? {
+    guard completedBlockingScriptTabs.contains(tabID),
+      case .script(let ran) = lastBlockingScriptTabByKind.first(where: { $0.value == tabID })?.key
+    else { return nil }
+    return ran
+  }
+
+  /// The finished script as its settings file has it today. Reads the disk.
+  func scriptToRunAgain(in tabID: TabID) -> ScriptDefinition? {
+    guard let ran = finishedScript(in: tabID) else { return nil }
+    let settings = RepositorySettingsKey(rootURL: worktree.repositoryRootURL, host: worktree.host).currentSettings()
+    @Shared(.settingsFile) var settingsFile: SettingsFile
+    let scripts: [ScriptDefinition] = .merged(repo: settings.scripts, global: settingsFile.global.globalScripts)
+    return scripts.first { $0.id == ran.id } ?? ran
+  }
+
   func blockingScriptEnvironment(for tabID: TabID) -> [String: String] {
     guard let kind = blockingScripts[tabID] else { return [:] }
     let scope: ScriptScope? =
@@ -1079,7 +1120,36 @@ final class WorktreeContentHost {
   func handleBlockingScriptCommandFinished(tabID: TabID, exitCode: Int?) {
     guard let kind = blockingScripts.removeValue(forKey: tabID) else { return }
     Self.logger.info("Blocking script \(kind.tabTitle) finished with exit \(exitCode.map(String.init) ?? "nil")")
+    var exitCode = exitCode
+    // The person stopped their own script; that is no failure.
+    if case .script = kind, exitCode == BlockingScriptRunner.interruptedExitCode { exitCode = nil }
+    if let exitCode, let start = blockingScriptStarts[tabID] {
+      terminalChrome(for: tabID)?.ending = .script(
+        exitCode: exitCode, duration: AgentSignal.elapsed(from: start, to: clock.now))
+    }
     completeBlockingScript(kind, tabID: tabID, exitCode: exitCode, reportedTabID: tabID)
+  }
+
+  /// The tab's program ended. Keeps the tab when that was right after its start; any other end closes it.
+  func handleChildExited(tabID: TabID, exitCode: UInt32, runtimeMilliseconds: UInt64) {
+    handleBlockingScriptChildExited(tabID: tabID, exitCode: exitCode)
+    guard runtimeMilliseconds <= GhosttySurfaceBridge.abnormalRuntimeMilliseconds,
+      let chrome = terminalChrome(for: tabID), chrome.ending == nil
+    else { return }
+    chrome.ending = .endedRightAway(exitCode: Int(exitCode))
+  }
+
+  /// The SSH connection is gone and nothing tries to bring it back. Its session waits without a program, so typing
+  /// must not reach it.
+  func handleConnectionLost(tabID: TabID) {
+    @Dependency(\.date.now) var now
+    guard let contentID = tab(withID: tabID)?.content.id, let chrome = terminalChrome(for: contentID) else { return }
+    chrome.ending = .connectionLost(since: now)
+    liveSurface(contentID.rawValue)?.enableReadOnly()
+  }
+
+  func ending(of contentID: ContentID) -> TabEnding? {
+    terminalChrome(for: contentID)?.ending
   }
 
   /// The shell itself exited before the command finished (cancellation), or
@@ -1088,7 +1158,8 @@ final class WorktreeContentHost {
     guard let kind = blockingScripts.removeValue(forKey: tabID) else { return }
     if worktree.host != nil {
       Self.logger.warning("Remote blocking script \(kind.tabTitle) shell exited (\(exitCode)); forcing failure.")
-      completeBlockingScript(kind, tabID: tabID, exitCode: 1, reportedTabID: nil)
+      handleConnectionLost(tabID: tabID)
+      completeBlockingScript(kind, tabID: tabID, exitCode: 1, reportedTabID: tabID)
     } else {
       Self.logger.info("Blocking script \(kind.tabTitle) cancelled by shell exit.")
       completeBlockingScript(kind, tabID: tabID, exitCode: nil, reportedTabID: nil)
@@ -1099,6 +1170,7 @@ final class WorktreeContentHost {
   func handleBlockingScriptTabClosed(tabID: TabID) {
     cleanupBlockingScriptLaunchDirectory(for: tabID)
     completedBlockingScriptTabs.remove(tabID)
+    blockingScriptStarts.removeValue(forKey: tabID)
     for (kind, tracked) in lastBlockingScriptTabByKind where tracked == tabID {
       lastBlockingScriptTabByKind.removeValue(forKey: kind)
     }
@@ -1112,6 +1184,7 @@ final class WorktreeContentHost {
   func untrackBlockingScript(tabID: TabID) {
     blockingScripts.removeValue(forKey: tabID)
     completedBlockingScriptTabs.remove(tabID)
+    blockingScriptStarts.removeValue(forKey: tabID)
     for (kind, tracked) in lastBlockingScriptTabByKind where tracked == tabID {
       lastBlockingScriptTabByKind.removeValue(forKey: kind)
     }
@@ -1125,6 +1198,8 @@ final class WorktreeContentHost {
     reportedTabID: TabID?
   ) {
     completedBlockingScriptTabs.insert(tabID)
+    blockingScriptStarts.removeValue(forKey: tabID)
+    terminalChrome(for: tabID)?.isScriptRunning = false
     // Freeze the parked runner BEFORE the async completion callback.
     if let contentID = tab(withID: tabID)?.content.id.rawValue {
       liveSurface(contentID)?.enableReadOnly()

@@ -346,8 +346,8 @@ struct AppFeatureRunScriptTests {
     #expect(store.state.loadedRepoScripts?.source == source)
   }
 
-  @Test(.dependencies) func scriptCompletedFailureAlertsWithoutTrackedRow() async {
-    // The failure alert must not depend on the row mirror still tracking the
+  @Test(.dependencies) func scriptCompletedFailureShowsAMessageWithoutTrackedRow() async {
+    // The failure message must not depend on the row mirror still tracking the
     // script: the projection may reconcile the removal before the completion
     // event lands (#573).
     let worktree = makeWorktree()
@@ -374,7 +374,9 @@ struct AppFeatureRunScriptTests {
         )
       )
     )
-    #expect(store.state.repositories.alert != nil)
+    await store.receive(\.repositories.showMessage)
+    #expect(store.state.repositories.alert == nil)
+    #expect(store.state.repositories.messages.map(\.title) == ["Dev failed"])
   }
 
   @Test(.dependencies) func allScriptsMergesRepoAndGlobalScripts() {

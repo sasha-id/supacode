@@ -23,6 +23,19 @@ final class PaneRenderServices {
     manager?.markTabRead(worktreeID: worktreeID, surfaceID: surfaceID)
   }
 
+  /// Whether a finished tab ran a script of the person, which can run again.
+  func canRunAgain(_ tabID: TabID) -> Bool {
+    manager?.hostIfExists(for: worktreeID)?.finishedScript(in: tabID) != nil
+  }
+
+  func runScriptAgain(in tabID: TabID) {
+    manager?.runScriptAgain(in: tabID, worktreeID: worktreeID)
+  }
+
+  func restartEndedTab(_ tabID: TabID) {
+    manager?.restartEndedTab(tabID, worktreeID: worktreeID)
+  }
+
   /// Brings a windowed pane's window to the front.
   func showWindowedPane(_ paneID: PaneID) {
     manager?.paneWindows.orderFront(worktreeID: worktreeID, paneID: paneID)

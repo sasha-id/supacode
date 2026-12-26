@@ -43,11 +43,11 @@ final class TerminalPresentation {
     onChange?()
     timeout = Task { [weak self, clock] in
       do {
-        try await clock.sleep(for: .milliseconds(150))
+        try await clock.sleep(for: .milliseconds(300))
         guard let self, self.generation == token else { return }
         self.showsProgress = true
         self.onChange?()
-        try await clock.sleep(for: .milliseconds(1850))
+        try await clock.sleep(for: .milliseconds(1700))
         guard self.generation == token else { return }
         self.timedOutSize = self.expectedSize
         SupaLogger("TerminalPresentation").warning("First frame timed out; releasing presentation cover")
