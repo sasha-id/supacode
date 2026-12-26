@@ -2917,10 +2917,9 @@ struct RepositoriesFeature {
                 unavailableAction: "mark a pull request as ready"
               )
             else { return }
-            let project = await forge.resolveProject(repoRoot)
             await send(.showToast(.inProgress("Marking PR ready…")))
             do {
-              try await forge.markPullRequestReady(worktreeRoot, project, pullRequest.number)
+              try await forge.markPullRequestReady(worktreeRoot, pullRequest.project, pullRequest.number)
               await send(.showToast(.success("Pull request marked ready")))
               await send(.delayedPullRequestRefresh(worktreeID))
             } catch {

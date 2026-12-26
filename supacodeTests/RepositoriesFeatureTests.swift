@@ -6687,6 +6687,26 @@ struct RepositoriesFeatureTests {
     #expect(requests.value == ["ready 1212"])
   }
 
+  @Test func markingPullRequestReadyTargetsItsOwnRepository() async throws {
+    let (state, featureID) = makePullRequestConfirmationState()
+    let project = try #require(state.sidebarItems[id: featureID]?.pullRequest).project
+    let remotes = LockIsolated<[GithubRemoteInfo?]>([])
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.githubIntegration.isAvailable = { true }
+      $0.githubCLI.resolveRemoteInfo = { _ in GithubRemoteInfo(host: "github.com", owner: "other", repo: "other") }
+      $0.githubCLI.markPullRequestReady = { _, remote, _ in remotes.withValue { $0.append(remote) } }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.pullRequestAction(featureID, .markReadyForReview))
+    await store.receive(\.delayedPullRequestRefresh)
+    await store.finish()
+    #expect(remotes.value == [GithubRemoteInfo(project)])
+  }
+
   @Test func pullRequestActionMergeRefreshesImmediatelyWithoutSyntheticMergedState() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
