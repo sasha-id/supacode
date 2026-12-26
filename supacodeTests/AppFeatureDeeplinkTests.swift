@@ -2069,6 +2069,20 @@ struct AppFeatureDeeplinkTests {
     #expect(store.state.isOpeningQuestion == false)
     #expect(store.state.repositories.worktreeCreationPrompt?.linkQuestion?.command == "npm ci")
     #expect(store.state.repositories.worktreeCreationPrompt?.isRepositoryFixed == true)
+    #expect(store.state.repositories.worktreeCreationPrompt?.showAdvancedOptions == false)
+    await store.skipInFlightEffects(strict: false)
+  }
+
+  @Test(.dependencies) func anUpstreamFromALinkIsShownInTheSheet() async {
+    let store = makeStore(worktree: makeWorktree())
+    await store.send(
+      .deeplink(
+        .repoWorktreeNew(
+          repositoryID: "/tmp/repo", branch: nil, baseRef: nil, upstream: "origin/x", fetchOrigin: false,
+          worktreeName: nil, worktreePath: nil)))
+    await store.receive(\.repositories.createRandomWorktreeInRepository)
+    #expect(store.state.repositories.worktreeCreationPrompt?.selectedUpstream == .branch("origin/x"))
+    #expect(store.state.repositories.worktreeCreationPrompt?.showAdvancedOptions == true)
     await store.skipInFlightEffects(strict: false)
   }
 
@@ -2346,12 +2360,55 @@ struct AppFeatureDeeplinkTests {
       sent.value.contains(
         .createTab(
           worktree,
-          runSetupScriptIfNew: true,
+          runSetupScriptIfNew: false,
           id: tabID,
           title: "implement"
         )
       )
     )
+  }
+
+  /// The setup script was agreed to when the worktree was made, not by a link that comes later.
+  @Test(.dependencies, arguments: [false, true], [false, true])
+  func aNewTabRunsTheSetupScriptOnlyInANewWorktree(isNew: Bool, background: Bool) async {
+    let worktree = makeWorktree()
+    let sent = LockIsolated<[TerminalClient.Command]>([])
+    var repositories = makeRepositoriesState(worktree: worktree)
+    repositories.reconcileSidebarForTesting()
+    repositories.sidebarItems[id: worktree.id]?.lifecycle = isNew ? .pending : .idle
+    let store = TestStore(
+      initialState: AppFeature.State(repositories: repositories, settings: SettingsFeature.State())
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.terminalClient.send = { command in sent.withValue { $0.append(command) } }
+    }
+    store.exhaustivity = .off
+
+    let action = Deeplink.WorktreeAction.tabNew(input: nil, id: nil)
+    await store.send(.deeplink(.worktree(id: worktree.id, action: action, background: background)))
+    await store.finish()
+    #expect(
+      sent.value.contains(
+        .createTab(worktree, runSetupScriptIfNew: isNew, id: nil, title: nil, focusing: !background)))
+  }
+
+  /// `.runScript` would run the script the open terminal still remembers.
+  @Test(.dependencies) func runLinkWithoutAScriptOpensItsSettings() async {
+    let worktree = makeWorktree()
+    let store = makeStore(worktree: worktree)
+    let sent = LockIsolated<[TerminalClient.Command]>([])
+    store.dependencies.terminalClient.send = { command in sent.withValue { $0.append(command) } }
+
+    await store.send(.deeplink(.worktree(id: worktree.id, action: .run)))
+    await store.receive(\.settings.setSelection)
+    #expect(store.state.settings.selection == .repositoryScripts("/tmp/repo"))
+    await store.skipInFlightEffects(strict: false)
+    #expect(
+      !sent.value.contains {
+        if case .runBlockingScript = $0 { return true }
+        return false
+      })
   }
 
   @Test(.dependencies) func tabNewWithInputPreservesTitleThroughConfirmation() async {

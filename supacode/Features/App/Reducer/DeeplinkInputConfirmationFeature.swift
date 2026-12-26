@@ -118,24 +118,25 @@ extension DeeplinkQuestion {
   /// Nothing has looked into the folder yet, so there is only its path to show.
   static func opening(_ folder: URL) -> Self {
     DeeplinkQuestion(
-      title: "Open a folder in Supacode?", detail: "Supacode adds this folder to the sidebar and runs Git in it:",
+      title: "Open a folder in Supacode?",
+      detail: "Supacode adds this folder, or the repository it is in, to the sidebar and runs Git in it:",
       button: "Open Folder", command: visible(folder.path(percentEncoded: false)))
   }
 
   static func creating(_ worktree: NewWorktree) -> Self {
-    let start = worktree.base.map { "“\(oneLine($0))”" } ?? "the default branch"
+    let start = worktree.base.map { "“\(whole($0))”" } ?? "the default branch"
     var sentences: [String] = []
-    if let branch = worktree.branch.map({ "“\(oneLine($0))”" }) {
+    if let branch = worktree.branch.map({ "“\(whole($0))”" }) {
       sentences.append(
         worktree.reusesBranch ? "It checks out the branch \(branch)." : "It makes the branch \(branch) from \(start).")
     } else {
       sentences.append("It makes a branch with a new name from \(start).")
     }
-    if let upstream = worktree.upstream, !upstream.isEmpty { sentences.append("It tracks “\(oneLine(upstream))”.") }
+    if let upstream = worktree.upstream, !upstream.isEmpty { sentences.append("It tracks “\(whole(upstream))”.") }
     if worktree.fetches, !worktree.reusesBranch { sentences.append("The newest commits are fetched first.") }
     if let path = worktree.folder {
       let folder = path.hasSuffix("/") ? String(path.dropLast()) : path
-      sentences.append("\(worktree.branch == nil ? "It goes into" : "Its folder is") \(oneLine(folder, limit: 1024)).")
+      sentences.append("\(worktree.branch == nil ? "It goes into" : "Its folder is") \(whole(folder)).")
     }
     let hasScript = !worktree.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     if hasScript { sentences.append("This setup script runs in it:") }
@@ -207,6 +208,11 @@ extension DeeplinkQuestion {
   static func oneLine(_ name: String, limit: Int = 120) -> String {
     let line = visible(name).split(whereSeparator: \.isWhitespace).joined(separator: " ")
     return line.count > limit ? String(line.prefix(limit - 1)) + "…" : line
+  }
+
+  /// A name inside a sentence, uncut. A line break in it is written out, so that it cannot look like more of the text.
+  private static func whole(_ name: String) -> String {
+    visible(name).replacing("\n", with: "\\u{A}").replacing("\t", with: "\\u{9}")
   }
 
   /// Writes out what would not be seen, such as a carriage return or a change of the writing direction.

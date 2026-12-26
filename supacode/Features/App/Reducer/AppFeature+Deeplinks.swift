@@ -505,11 +505,14 @@ extension AppFeature {
         return .none
       }
       guard let definition = mergedScripts(in: worktree).primaryScript else {
-        // A foreground call on the selected worktree keeps the old affordance of
-        // opening the pane where the missing script would be configured. Anything
-        // else alerts: opening a window interrupts more than a focus move.
-        if !background, worktreeID == state.repositories.selectedWorktreeID {
-          return .send(.runScript)
+        // A foreground call on the selected worktree opens the pane where the missing
+        // script would be configured. Anything else alerts: opening a window
+        // interrupts more than a focus move. Never `.runScript`: it runs the script
+        // as it was when the terminal opened, and asks nothing.
+        if !background, worktreeID == state.repositories.selectedWorktreeID,
+          let repositoryID = state.repositories.repositoryID(containing: worktreeID)
+        {
+          return .send(.settings(.setSelection(.repositoryScripts(repositoryID.rawValue))))
         }
         state.alert = scriptAlert(
           title: "No run script",
@@ -670,9 +673,11 @@ extension AppFeature {
         return .none
       }
       guard let input, !input.isEmpty else {
+        // Only a new worktree has its setup script still to run. In an older one a link would start it unasked.
+        let isNew = state.repositories.sidebarItems[id: worktreeID]?.lifecycle == .pending
         let effect = sendTerminalCommand(worktreeID: worktreeID, state: &state) { worktree in
           .createTab(
-            worktree, runSetupScriptIfNew: true, id: id, title: title, focusing: !background,
+            worktree, runSetupScriptIfNew: isNew, id: id, title: title, focusing: !background,
             anchor: pane)
         }
         return awaitingCompletion(
