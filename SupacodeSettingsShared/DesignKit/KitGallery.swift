@@ -13,7 +13,8 @@
     @State private var size = "Regular"
 
     private let counts = StatusCounts([.waiting, .waiting, .failed, .working, .working, .finished, .idle])
-    private let names = [
+    private static let tails = KitNameShortener.tailLengths(in: names)
+    private static let names = [
       "bugfix/stop-map-tiles-reloading-when-the-window-resizes",
       "bugfix/stop-map-tiles-reloading-when-the-language-changes",
       "bugfix/marker-labels-overlap-on-small-screens",
@@ -50,7 +51,7 @@
         KitSearchField("Go to worktree", text: $search, key: "⌘P")
         KitFilterBar(counts: counts, selection: $filter).padding(.top, 4)
         KitHeading("Needs you", count: 1) { KitKeyHint("⇧⌘U") }
-        KitRow(.name(names[1]), mark: .status(.waiting), repository: "atlas-web", age: "6m", isSelected: true)
+        KitRow(.name(Self.names[1]), mark: .status(.waiting), repository: "atlas-web", age: "6m", isSelected: true)
         KitRow(
           .name("feature/monthly-statements"), mark: .status(.waiting), subtitle: "ledger-api, Codex",
           note: "Which rounding rule should statements use?", age: "9m")
@@ -63,9 +64,8 @@
           KitStatusCounts(counts)
         }
         KitHeading(repository: "atlas-web", color: .blue, count: 24, isExpanded: $isOn)
-        let tails = KitNameShortener.tailLengths(in: names)
-        ForEach(names, id: \.self) { name in
-          KitRow(.name(name, tail: tails[name]), mark: .status(.working), age: "now", isNested: true)
+        ForEach(Self.names, id: \.self) { name in
+          KitRow(.name(name, tail: Self.tails[name]), mark: .status(.working), age: "now", isNested: true)
         }
         KitRow(.name("docs/getting-started"), mark: .status(.finished), age: "4d", isDimmed: true, isFocused: true)
       }
@@ -77,7 +77,17 @@
         LazyVGrid(columns: Array(repeating: GridItem(.fixed(20), spacing: 4), count: 13), alignment: .leading) {
           ForEach(KitIcon.Name.allCases, id: \.self) { KitIcon($0) }
         }
-        KitLineCounts(added: 412, removed: 96)
+        HStack {
+          KitLineCounts(added: 412, removed: 96)
+          KitPullRequestNumber(318)
+        }
+        ScrollView {
+          VStack(alignment: .leading, spacing: 0) {
+            ForEach(1..<40, id: \.self) { KitRow(.text("Row \($0)"), mark: .blank) }
+          }
+        }
+        .frame(height: 120)
+        .kitScrollLine(marks: [KitScrollMark(position: 0.6), KitScrollMark(position: 0.8, status: .failed)])
       }
     }
 
@@ -124,7 +134,9 @@
 
     private var settings: some View {
       KitSettingsSection("Cleaning up") {
-        KitSettingsRow("Fetch first") { Toggle("Fetch first", isOn: $isOn).toggleStyle(.kitSwitch) }
+        KitSettingsRow("Fetch first", error: "The server did not answer.") {
+          Toggle("Fetch first", isOn: $isOn).toggleStyle(.kitSwitch)
+        }
         KitSettingsRow("Delete archived worktrees", note: "Changes never committed are lost.", isMarked: true) {
           KitPopup("Delete archived worktrees", value: "After 7 days") {}
         }

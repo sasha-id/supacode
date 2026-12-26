@@ -33,16 +33,18 @@ public struct KitSettingsRow<Control: View>: View {
   @Environment(\.kitMetrics) private var metrics
   private let label: String
   private let note: String?
+  private let error: String?
   private let isMarked: Bool
   private let control: Control
 
-  /// `isMarked` is the row a search led to.
+  /// `isMarked` is the row a search led to; `error` says below the setting what is wrong with it.
   public init(
-    _ label: String, note: String? = nil, isMarked: Bool = false,
-    @ViewBuilder control: () -> Control
+    _ label: String, note: String? = nil, error: String? = nil, isMarked: Bool = false,
+    @ViewBuilder control: () -> Control = { EmptyView() }
   ) {
     self.label = label
     self.note = note
+    self.error = error
     self.isMarked = isMarked
     self.control = control()
   }
@@ -52,6 +54,7 @@ public struct KitSettingsRow<Control: View>: View {
       VStack(alignment: .leading, spacing: 0) {
         Text(label).kitFont(.large)
         if let note { Text(note).kitFont(.small).foregroundStyle(theme.text2) }
+        if let error { Text(error).kitFont(.small).foregroundStyle(theme.redText) }
       }
       .fixedSize(horizontal: false, vertical: true)
       .frame(maxWidth: .infinity, alignment: .leading)

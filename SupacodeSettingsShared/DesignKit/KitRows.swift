@@ -51,14 +51,20 @@ public struct KitStripe: View {
       .accessibilityHidden(true)
   }
 
+  private static var images: [Color: NSImage] = [:]
+
   /// A sample of the colour for a native menu, where a view cannot be drawn.
   public static func image(_ color: RepositoryColor?, theme: KitTheme) -> NSImage {
-    let fill = NSColor(theme.color(for: color))
-    return NSImage(size: NSSize(width: 10, height: 10), flipped: false) { rect in
+    let color = theme.color(for: color)
+    if let image = images[color] { return image }
+    let fill = NSColor(color)
+    let image = NSImage(size: NSSize(width: 10, height: 10), flipped: false) { rect in
       fill.setFill()
       NSBezierPath(roundedRect: rect, xRadius: 1, yRadius: 1).fill()
       return true
     }
+    images[color] = image
+    return image
   }
 }
 
@@ -430,8 +436,24 @@ public struct KitLineCounts: View {
       Text("−\(removed)").foregroundStyle(theme.red)
     }
     .kitFont(.mono)
-    .lineLimit(1)
+    .fixedSize()
     .accessibilityElement()
     .accessibilityLabel("\(added) lines added, \(removed) removed")
+  }
+}
+
+/// A pull request's number, as in "#318".
+public struct KitPullRequestNumber: View {
+  @Environment(\.kitTheme) private var theme
+  private let number: Int
+
+  public init(_ number: Int) { self.number = number }
+
+  public var body: some View {
+    Text(verbatim: "#\(number)")
+      .kitFont(.mono)
+      .foregroundStyle(theme.text2)
+      .lineLimit(1)
+      .accessibilityLabel("Pull request \(number)")
   }
 }

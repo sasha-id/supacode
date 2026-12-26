@@ -274,9 +274,15 @@ public struct KitTextField<End: View>: View {
   public var body: some View {
     HStack(spacing: 7) {
       if let icon { KitIcon(icon).foregroundStyle(theme.text2) }
-      TextField(placeholder, text: $text, prompt: Text(placeholder).foregroundStyle(theme.text2))
+      // The field draws a prompt in its own text colour, so the placeholder is a view of its own.
+      TextField(placeholder, text: $text, prompt: Text(verbatim: ""))
         .textFieldStyle(.plain)
         .focused($isFocused)
+        .background(alignment: .leading) {
+          if text.isEmpty {
+            Text(placeholder).foregroundStyle(theme.text2).lineLimit(1).accessibilityHidden(true)
+          }
+        }
       end
     }
     .kitField(isFocused: isFocused, isWrong: isWrong, size: size)
