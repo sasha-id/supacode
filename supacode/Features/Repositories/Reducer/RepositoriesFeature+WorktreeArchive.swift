@@ -241,7 +241,9 @@ extension RepositoriesFeature {
         // this a pure forward; mutating here re-arms the crash.
         return .run { send in await send(.archiveWorktreeCommit(worktreeID, repositoryID)) }
 
-      case .archiveWorktreeCommit(let worktreeID, let repositoryID):
+      case .archiveWorktreeCommit(let worktreeID, let repositoryID, let archivedAt):
+        // Undo must not take away a worktree that is being deleted meanwhile.
+        if archivedAt != nil, state.sidebarItems[id: worktreeID]?.lifecycle != .idle { return .none }
         guard state.removingRepositoryIDs[repositoryID] == nil else {
           // Repo removal began while the archive ran; the archived end state would
           // vanish with it, so fail the ack instead of recording a false success.
@@ -280,7 +282,7 @@ extension RepositoriesFeature {
           // `.unpinned` before this runs.
           state.$sidebar.withLock { sidebar in
             let from = sidebar.currentBucket(of: worktreeID, in: repositoryID) ?? .unpinned
-            sidebar.archive(worktree: worktreeID, in: repositoryID, from: from, at: now)
+            sidebar.archive(worktree: worktreeID, in: repositoryID, from: from, at: archivedAt ?? now)
           }
           if selectionWasRemoved {
             let nextWorktreeID = nextSelection ?? state.firstAvailableWorktreeID(in: repositoryID)
@@ -311,21 +313,26 @@ extension RepositoriesFeature {
 
       case .unarchiveWorktree(let worktreeID):
         guard let repositoryID = state.repositoryID(containing: worktreeID),
-          state.sidebar.isArchived(worktreeID, in: repositoryID)
+          !unarchive([.init(worktreeID: worktreeID, repositoryID: repositoryID)], state: &state).isEmpty
         else {
           return .none
         }
-        withAnimation {
-          state.$sidebar.withLock { sidebar in
-            sidebar.unarchive(worktree: worktreeID, in: repositoryID)
-          }
-          Self.syncSidebar(&state)
-        }
-        let repositories = state.repositories
-        return .send(.delegate(.repositoriesChanged(repositories)))
+        return .send(.delegate(.repositoriesChanged(state.repositories)))
 
-      case .unarchiveWorktrees:
-        return .none
+      case .unarchiveWorktrees(let targets, let open):
+        let unarchived = unarchive(targets, state: &state)
+        guard let first = unarchived.first else { return .none }
+        let row = state.sidebarItems[id: first.worktreeID]
+        let name = row.map { SidebarDisplayName.resolved(custom: $0.customTitle, fallback: $0.name) ?? $0.name }
+        let message = SidebarMessage(
+          id: uuid(), kind: .success, title: "Unarchived",
+          detail: unarchived.count == 1 ? name : "\(unarchived.count) worktrees",
+          action: .undoUnarchive(unarchived))
+        return .merge(
+          .send(.delegate(.repositoriesChanged(state.repositories))),
+          .send(.showMessage(message)),
+          open ? .send(.selectWorktree(first.worktreeID, focusTerminal: true)) : .none
+        )
 
       case .archiveQuestion:
         return .none
@@ -486,5 +493,31 @@ extension RepositoriesFeature {
         return .none
       }
     }
+  }
+
+  /// Takes out of the archive what is still in it, and returns that with the date it was archived.
+  private func unarchive(_ targets: [ArchiveWorktreeTarget], state: inout State) -> [ArchiveWorktreeTarget] {
+    let archived = targets.compactMap { target -> ArchiveWorktreeTarget? in
+      // A row that is not idle is being deleted.
+      guard state.sidebarItems[id: target.worktreeID]?.lifecycle ?? .idle == .idle,
+        state.removingRepositoryIDs[target.repositoryID] == nil,
+        state.worktree(for: target.worktreeID) != nil,
+        let item = state.sidebar.sections[target.repositoryID]?.buckets[.archived]?.items[target.worktreeID]
+      else { return nil }
+      var target = target
+      target.archivedAt = item.archivedAt
+      return target
+    }
+    guard !archived.isEmpty else { return [] }
+    withAnimation {
+      state.$sidebar.withLock { sidebar in
+        // From the last to the first: each goes to the top.
+        for target in archived.reversed() {
+          sidebar.unarchive(worktree: target.worktreeID, in: target.repositoryID)
+        }
+      }
+      Self.syncSidebar(&state)
+    }
+    return archived
   }
 }

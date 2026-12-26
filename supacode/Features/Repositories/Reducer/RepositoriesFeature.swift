@@ -480,7 +480,8 @@ struct RepositoriesFeature {
     case archiveWorktreeConfirmed(Worktree.ID, Repository.ID, background: Bool = false)
     case archiveScriptCompleted(worktreeID: Worktree.ID, exitCode: Int?, tabId: TabID?)
     case archiveWorktreeApply(Worktree.ID, Repository.ID)
-    case archiveWorktreeCommit(Worktree.ID, Repository.ID)
+    /// `archivedAt` puts back what was unarchived, with its old date.
+    case archiveWorktreeCommit(Worktree.ID, Repository.ID, archivedAt: Date? = nil)
     case archiveWorktreeApplied(Worktree.ID)
     case archiveWorktreeApplyFailed(Worktree.ID)
     case unarchiveWorktree(Worktree.ID)
@@ -645,6 +646,8 @@ struct RepositoriesFeature {
   struct ArchiveWorktreeTarget: Hashable {
     let worktreeID: Worktree.ID
     let repositoryID: Repository.ID
+    /// Since when it was archived, to undo unarchiving.
+    var archivedAt: Date?
   }
 
   private struct ApplyRepositoriesResult {
@@ -2183,17 +2186,22 @@ extension RepositoriesFeature.State {
   /// Builds the `sidebarSelectionSlice` cache. Reads `sidebarItems[id:]` per
   /// selected row, so it belongs to the reducer: calling it from a view body
   /// would observation-track every row's properties.
-  func computeSidebarSelectionSlice() -> SidebarSelectionSlice {
-    let rows = effectiveSidebarSelectedRows()
+  func computeSidebarSelectionSlice(
+    isHidden: (SidebarItemID) -> Bool = { _ in false }
+  ) -> SidebarSelectionSlice {
+    let rows = effectiveSidebarSelectedRows().filter { !isHidden($0.id) }
+    let idle = rows.filter { $0.lifecycle == .idle }
+    // Of several, the main worktree stays, and folders are only removed when nothing else is left to delete.
+    let worktrees = idle.filter { !$0.isFolder && !$0.isMainWorktree }
+    let deletable = rows.count == 1 ? idle : worktrees.isEmpty ? idle.filter(\.isFolder) : worktrees
     return SidebarSelectionSlice(
       rows: rows,
       archiveTargets:
-        rows
-        .filter { $0.lifecycle == .idle && !$0.isMainWorktree }
+        idle
+        .filter { !$0.isMainWorktree }
         .map { RepositoriesFeature.ArchiveWorktreeTarget(worktreeID: $0.id, repositoryID: $0.repositoryID) },
       deleteTargets:
-        rows
-        .filter { $0.lifecycle == .idle }
+        deletable
         .map { RepositoriesFeature.DeleteWorktreeTarget(worktreeID: $0.id, repositoryID: $0.repositoryID) },
       hasMixedKindSelection: rows.count > 1 && Set(rows.map(\.kind)).count > 1,
       isAllFoldersBulk: rows.count > 1 && rows.allSatisfy(\.isFolder)
@@ -2838,10 +2846,12 @@ extension RepositoriesFeature.State {
   @discardableResult
   mutating func updatePendingWorktreeProgress(
     _ id: Worktree.ID,
-    progress: WorktreeCreationProgress
+    progress: WorktreeCreationProgress,
+    now: Date
   ) -> Bool {
     guard let index = pendingWorktrees.firstIndex(where: { $0.id == id }) else { return false }
     pendingWorktrees[index].progress = progress
+    pendingWorktrees[index].stepStarts.record(WorktreeCreationStep(progress.stage), at: now)
     return true
   }
 
@@ -3117,7 +3127,8 @@ extension RepositoriesFeature.State {
       recordWorktreeMRU(worktreeID: nextSelectedWorktreeID)
     }
     var effects: [Effect<RepositoriesFeature.Action>] = []
-    if focusTerminal,
+    // While several are being chosen, the keyboard stays in the list.
+    if focusTerminal, nextSidebarSelectedWorktreeIDs.count == 1,
       let nextSelectedWorktreeID,
       previousSelection != nextSelectedWorktreeID,
       sidebarItems[id: nextSelectedWorktreeID] != nil

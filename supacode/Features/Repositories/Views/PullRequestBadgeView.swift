@@ -36,22 +36,3 @@ enum PullRequestBadgeStyle {
     }
   }
 }
-
-struct PullRequestBadgeView: View {
-  let text: String
-  let color: Color
-
-  var body: some View {
-    Text(text)
-      .appFont(.caption2)
-      .foregroundStyle(color)
-      .padding(.horizontal, 6)
-      .padding(.vertical, 2)
-      .fixedSize(horizontal: true, vertical: false)
-      .overlay {
-        RoundedRectangle(cornerRadius: 4)
-          .stroke(color, lineWidth: 1)
-      }
-      .accessibilityLabel(text)
-  }
-}

@@ -304,7 +304,7 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     await store.receive(\.delegate.selectedWorktreeChanged)
   }
 
-  @Test func sidebarSelectionChangedChoosesFirstVisibleWorktreeAndFocusesTerminal() async {
+  @Test func sidebarSelectionChangedOpensFirstOfSeveralAndLeavesTheKeyboardInTheList() async {
     let wt1 = makeWorktree(id: "/tmp/repo/wt1", name: "wt1", repoRoot: "/tmp/repo")
     let wt2 = makeWorktree(id: "/tmp/repo/wt2", name: "wt2", repoRoot: "/tmp/repo")
     let wt3 = makeWorktree(id: "/tmp/repo/wt3", name: "wt3", repoRoot: "/tmp/repo")
@@ -325,7 +325,6 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
       $0.sidebarSelectedWorktreeIDs = [wt2.id, wt3.id]
       $0.worktreeHistoryBackStack = [wt1.id]
       $0.worktreeMRU = [wt2.id]
-      $0.sidebarItems[id: wt2.id]?.shouldFocusTerminal = true
     }
     await store.receive(\.delegate.selectedWorktreeChanged)
   }

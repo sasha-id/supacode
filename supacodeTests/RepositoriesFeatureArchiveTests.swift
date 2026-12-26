@@ -696,6 +696,51 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     expectNoDifference(store.state.archivedWorktreeIDs, [])
   }
 
+  @Test func unarchiveSeveralAndUndoKeepsTheArchiveDates() async {
+    let repoRoot = "/tmp/repo"
+    let main = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let names = ["owl", "fox", "elk"]
+    let worktrees = names.map { makeWorktree(id: "\(repoRoot)/\($0)", name: $0, repoRoot: repoRoot) }
+    let repository = makeRepository(id: repoRoot, worktrees: [main] + worktrees)
+    var state = makeState(repositories: [repository])
+    let dates = [1_000, 2_000, 3_000].map { Date(timeIntervalSince1970: $0) }
+    state.$sidebar.withLock { sidebar in
+      for (worktree, date) in zip(worktrees, dates) {
+        sidebar.insert(worktree: worktree.id, in: repository.id, bucket: .archived, item: .init(archivedAt: date))
+      }
+    }
+    state.reconcileSidebarForTesting()
+    // This one is being deleted, so it stays where it is.
+    state.sidebarItems[id: worktrees[2].id]?.lifecycle = .deleting
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.uuid = .incrementing
+      $0.date = .constant(Date(timeIntervalSince1970: 1_000_000))
+      $0.continuousClock = TestClock()
+    }
+    store.exhaustivity = .off
+
+    let targets = worktrees.map {
+      RepositoriesFeature.ArchiveWorktreeTarget(worktreeID: $0.id, repositoryID: repository.id)
+    }
+    await store.send(.unarchiveWorktrees(targets, open: false))
+    #expect(Set(store.state.archivedWorktreeIDs) == [worktrees[2].id])
+    await store.receive(\.showMessage)
+    let message = store.state.messages.first
+    #expect(message?.title == "Unarchived")
+    #expect(message?.detail == "2 worktrees")
+
+    guard let message else { return }
+    await store.send(.messageActionTapped(message.id))
+    await store.receive(\.archiveWorktreeCommit)
+    await store.receive(\.archiveWorktreeCommit)
+    let archived = store.state.sidebar.sections[repository.id]?.buckets[.archived]?.items
+    #expect(archived?[worktrees[0].id]?.archivedAt == dates[0])
+    #expect(archived?[worktrees[1].id]?.archivedAt == dates[1])
+    await store.skipInFlightEffects()
+  }
+
   // MARK: - Auto-Delete Expired Archived Worktrees
 
   @Test func autoDeleteExpiredArchivedWorktreesDeletesExpiredWorktrees() async {

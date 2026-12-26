@@ -1978,8 +1978,27 @@ struct SidebarStructureTests {
 
     state.applyCacheRecomputes(.sidebarSelectionSlice)
 
-    // Archive spares the main worktree; delete spares only the non-idle row.
+    // Both spare the main worktree and the non-idle row.
     #expect(state.sidebarSelectionSlice.archiveTargets.map(\.worktreeID) == [idle.id])
-    #expect(state.sidebarSelectionSlice.deleteTargets.map(\.worktreeID) == [main.id, idle.id])
+    #expect(state.sidebarSelectionSlice.deleteTargets.map(\.worktreeID) == [idle.id])
+  }
+
+  @Test func rowsInAClosedRepositoryAreNoTargetsOfSeveral() {
+    let root = URL(fileURLWithPath: "/tmp/repo")
+    let worktrees = ["a", "b"].map { makeWorktree(id: "/tmp/repo/\($0)", name: $0, repoRoot: root) }
+    let repository = Repository(
+      id: RepositoryID("/tmp/repo"), rootURL: root, name: "repo",
+      worktrees: IdentifiedArray(uniqueElements: [makeMainWorktree(repoRoot: root)] + worktrees))
+    var state = makeState(repositories: [repository])
+    state.reconcileSidebarForTesting()
+    state.sidebarSelectedWorktreeIDs = Set(worktrees.map(\.id))
+    state.applyCacheRecomputes([.sidebarStructure, .sidebarSelectionSlice])
+    #expect(state.sidebarSelectionSlice.deleteTargets.count == 2)
+
+    state.$sidebar.withLock { $0.sections[repository.id, default: .init()].collapsed = true }
+    state.applyCacheRecomputes(.sidebarStructure)
+    #expect(state.sidebarSelectionSlice.rows.isEmpty)
+    #expect(state.sidebarSelectionSlice.archiveTargets.isEmpty)
+    #expect(state.sidebarSelectionSlice.deleteTargets.isEmpty)
   }
 }

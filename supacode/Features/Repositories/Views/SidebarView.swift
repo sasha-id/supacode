@@ -24,7 +24,7 @@ struct SidebarView: View {
       }
       .safeAreaInset(edge: .bottom, spacing: 0) {
         VStack(spacing: 0) {
-          SidebarDetailStrip(store: store)
+          SidebarFoot(store: store)
           SidebarMessagesView(store: store)
         }
       }

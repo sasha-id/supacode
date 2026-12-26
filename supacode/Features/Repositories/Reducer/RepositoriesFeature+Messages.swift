@@ -54,7 +54,13 @@ extension RepositoriesFeature {
     case .undoArchive(let targets):
       return .send(.unarchiveWorktrees(targets, open: false))
     case .undoUnarchive(let targets):
-      return .merge(targets.map { .send(.archiveWorktreeConfirmed($0.worktreeID, $0.repositoryID)) })
+      // From a task, for the reason `archiveWorktreeApply` gives.
+      return .run { send in
+        for target in targets {
+          await send(
+            .archiveWorktreeCommit(target.worktreeID, target.repositoryID, archivedAt: target.archivedAt))
+        }
+      }
     }
   }
 }
