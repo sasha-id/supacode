@@ -439,8 +439,7 @@ extension RepositoriesFeature {
     // swiftlint:enable function_parameter_count
     guard let host = repository.host else { return .none }
     let repoRoot = repository.rootURL
-    @Shared(.repositorySettings(repoRoot, host: host)) var remoteRepositorySettings
-    let selectedBaseRef = remoteRepositorySettings.worktreeBaseRef
+    let selectedBaseRef = RepositorySettingsKey(rootURL: repoRoot, host: host).currentSettings().worktreeBaseRef
     let existingNames = Set(repository.worktrees.map { $0.name.lowercased() })
     return .run { send in
       let client = GitClient(shell: .ssh(host: host))

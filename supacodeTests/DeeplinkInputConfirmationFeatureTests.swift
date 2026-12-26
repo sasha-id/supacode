@@ -166,6 +166,16 @@ struct DeeplinkInputConfirmationFeatureTests {
     #expect(reused.detail == "It checks out the branch “x”. It tracks “origin/x”.")
   }
 
+  @Test func newWorktreeShowsItsNamesWhole() {
+    let long = String(repeating: "x", count: 200)
+    let detail = DeeplinkQuestion.creating(
+      .init(branch: long, base: "a  b", upstream: "c\u{202E}d", folder: "/tmp/\(long)\nAll is well")
+    ).detail
+    #expect(
+      detail == "It makes the branch “\(long)” from “a  b”. It tracks “c\\u{202E}d”. "
+        + "Its folder is /tmp/\(long)\\u{A}All is well.")
+  }
+
   @Test func namesFromOutsideStayOneShortLine() {
     let title = "Close me?\n\nAll is well " + String(repeating: "x", count: 200)
     let question = DeeplinkQuestion.text(

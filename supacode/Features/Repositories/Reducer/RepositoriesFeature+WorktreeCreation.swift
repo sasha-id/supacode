@@ -146,7 +146,11 @@ extension RepositoriesFeature {
         }
         state.worktreeCreationPrompt?.linkQuestion = linkQuestion
         // The question names the setup script of this repository.
-        if linkQuestion != nil { state.worktreeCreationPrompt?.isRepositoryFixed = true }
+        if linkQuestion != nil {
+          state.worktreeCreationPrompt?.isRepositoryFixed = true
+          // What the link chose has to be seen.
+          if upstream != .automatic { state.worktreeCreationPrompt?.showAdvancedOptions = true }
+        }
         let checkEffect: Effect<Action> =
           branchName == nil ? .none : .send(.worktreeCreationPrompt(.presented(.checkBranch)))
         return .merge(supersededAckEffects + [loadPromptData(for: repository), checkEffect])
@@ -586,7 +590,9 @@ extension RepositoriesFeature {
         // Honor a deeplink-supplied pending id so a CLI completion ack can
         // correlate this exact creation through to its success / failure.
         let pendingID = providedPendingID ?? WorktreeID("\(WorktreeID.pendingPrefix)\(uuid().uuidString)")
-        @Shared(.repositorySettings(repository.rootURL, host: repository.host)) var repositorySettings
+        // Read anew, as the question of a link that creates a worktree shows them.
+        let repositorySettings = RepositorySettingsKey(rootURL: repository.rootURL, host: repository.host)
+          .currentSettings()
         let baseRef = if case .explicit(let ref) = baseRefSource { ref } else { repositorySettings.worktreeBaseRef }
         if let problem = Self.requestProblem(name: nameSource, refs: [baseRef, upstream.deeplinkValue]) {
           return .send(
@@ -1159,7 +1165,8 @@ extension RepositoriesFeature {
 
   private func makePrompt(for repository: Repository, state: State) -> WorktreeCreationPromptFeature.State {
     @Shared(.settingsFile) var settingsFile
-    @Shared(.repositorySettings(repository.rootURL, host: repository.host)) var repositorySettings
+    let repositorySettings = RepositorySettingsKey(rootURL: repository.rootURL, host: repository.host)
+      .currentSettings()
     let defaultFolder = SupacodePaths.worktreeBaseDirectory(
       for: repository.rootURL,
       globalDefaultPath: settingsFile.global.defaultWorktreeBaseDirectoryPath,

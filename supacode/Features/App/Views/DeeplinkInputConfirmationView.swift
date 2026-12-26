@@ -17,10 +17,14 @@ struct DeeplinkInputConfirmationView: View {
       openWindow(id: WindowID.settings)
     }
     KitDialog(question.title, actions: actions) {
-      HStack(alignment: .top, spacing: metrics.space2) {
-        KitMarkView(.icon(store.responseFD == nil ? .link : .terminal))
-        Text(store.text).kitFont(.large).foregroundStyle(theme.text2)
-          .fixedSize(horizontal: false, vertical: true)
+      // A name in it can be of any length, and is never cut.
+      ShortList {
+        HStack(alignment: .top, spacing: metrics.space2) {
+          KitMarkView(.icon(store.responseFD == nil ? .link : .terminal))
+          Text(store.text).kitFont(.large).foregroundStyle(theme.text2)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
       }
       if let command = question.command {
         CommandBox(command)
