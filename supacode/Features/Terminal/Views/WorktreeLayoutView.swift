@@ -4,8 +4,8 @@ import SupacodeSettingsShared
 import SwiftUI
 
 /// One worktree's terminal area on the layout engine: the pane tree, its
-/// window-activity sync, and terminal auto-focus. The close-confirmation alert
-/// presents outside this tree, from `WorktreeLayoutAlertPresenter`.
+/// window-activity sync, and terminal auto-focus. The question before closing tabs
+/// presents outside this tree, from `CloseTabsQuestionHost`.
 struct WorktreeLayoutView: View {
   let worktree: Worktree
   let manager: WorktreeTerminalManager
@@ -93,11 +93,26 @@ struct WorktreeLayoutView: View {
   }
 }
 
-/// Asks one worktree's question before closing tabs. Mounted alongside the
-/// terminal stack rather than inside it: the stack hosts each worktree's tree
-/// in its own `NSHostingView`, and only the selected worktree's question may
-/// present over the window.
-struct WorktreeLayoutAlertPresenter: View {
+/// Asks the selected worktree's question before closing tabs. Mounted at the
+/// window's root, like every sheet (see `QuestionSheets`), and a view of its own
+/// so that layout changes re-run nothing else.
+struct CloseTabsQuestionHost: View {
+  let terminalsStore: StoreOf<TerminalsFeature>
+  let repositoriesStore: StoreOf<RepositoriesFeature>
+
+  var body: some View {
+    if let worktree = repositoriesStore.state.worktree(for: repositoriesStore.selectedWorktreeID),
+      let layoutStore = terminalsStore.scope(
+        state: \.layouts[id: worktree.id],
+        action: \.layouts[id: worktree.id]
+      )
+    {
+      CloseTabsQuestionPresenter(store: layoutStore, host: worktree.host)
+    }
+  }
+}
+
+private struct CloseTabsQuestionPresenter: View {
   let store: StoreOf<LayoutFeature>
   let host: RemoteHost?
 

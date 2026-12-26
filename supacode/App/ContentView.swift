@@ -156,6 +156,8 @@ struct ContentView: View {
   }
 }
 
+/// Every sheet of the window hangs on its root. From inside a column of the split view one with a background of its own
+/// brings the system's window ground back behind the panes, tinted by the desktop, and leaves it there.
 /// Apart from `ContentView.body` to keep it within the type-checker's limit.
 private struct QuestionSheets: ViewModifier {
   @Bindable var appStore: StoreOf<AppFeature>
@@ -177,6 +179,16 @@ private struct QuestionSheets: ViewModifier {
       }
       .sheet(item: $store.scope(state: \.pullRequestQuestion, action: \.pullRequestQuestion)) {
         PullRequestQuestionView(store: $0)
+      }
+      .sheet(item: $store.scope(state: \.remoteConnectionForm, action: \.remoteConnectionForm)) {
+        RemoteConnectionFormView(store: $0)
+      }
+      .sheet(item: $store.scope(state: \.cloneRepositoryForm, action: \.cloneRepositoryForm)) {
+        CloneRepositoryFormView(store: $0)
+      }
+      .background {
+        CloseTabsQuestionHost(
+          terminalsStore: appStore.scope(state: \.terminals, action: \.terminals), repositoriesStore: store)
       }
   }
 }

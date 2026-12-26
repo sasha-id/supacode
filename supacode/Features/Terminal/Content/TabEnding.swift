@@ -12,18 +12,26 @@ enum TabEnding: Equatable {
     if case .script(exitCode: 0, _) = self { .finished } else { .failed }
   }
 
-  /// "Failed, exit 1, 2m 14s"
-  func text(now: Date) -> String {
+  var title: String {
+    switch self {
+    case .script(let exitCode, _): exitCode == 0 ? "Finished" : "Failed"
+    case .endedRightAway: "Ended right away"
+    case .connectionLost: "Connection lost"
+    }
+  }
+
+  /// What follows the title: "exit 1, 2m 14s". Empty when there is nothing to add.
+  func detail(now: Date) -> String {
     switch self {
     case .script(let exitCode, let duration):
       let time = Self.time(duration)
-      return exitCode == 0 ? "Finished, \(time)" : "Failed, exit \(exitCode), \(time)"
+      return exitCode == 0 ? time : "exit \(exitCode), \(time)"
     case .endedRightAway(let exitCode):
       // `login` reports 0 for every program it starts, so 0 says nothing.
-      return exitCode == 0 ? "Ended right away" : "Ended right away, exit \(exitCode)"
+      return exitCode == 0 ? "" : "exit \(exitCode)"
     case .connectionLost(let since):
       let age = AgentList.ageText(since: since, now: now)
-      return age == "now" ? "Connection lost" : "Connection lost, \(age) ago"
+      return age == "now" ? "" : "\(age) ago"
     }
   }
 

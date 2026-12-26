@@ -84,15 +84,15 @@ struct TabEndingTests {
   @Test func textNamesTheCodeAndTheTime() {
     let start = Date(timeIntervalSince1970: 0)
     func text(_ ending: TabEnding, after seconds: TimeInterval = 0) -> String {
-      ending.text(now: start.addingTimeInterval(seconds))
+      "\(ending.title) | \(ending.detail(now: start.addingTimeInterval(seconds)))"
     }
-    #expect(text(.script(exitCode: 1, duration: .seconds(134))) == "Failed, exit 1, 2m 14s")
-    #expect(text(.script(exitCode: 0, duration: .milliseconds(48_900))) == "Finished, 48s")
-    #expect(text(.script(exitCode: 0, duration: .seconds(3_780))) == "Finished, 1h 3m")
-    #expect(text(.endedRightAway(exitCode: 127)) == "Ended right away, exit 127")
-    #expect(text(.endedRightAway(exitCode: 0)) == "Ended right away")
-    #expect(text(.connectionLost(since: start), after: 30) == "Connection lost")
-    #expect(text(.connectionLost(since: start), after: 8 * 3_600) == "Connection lost, 8h ago")
+    #expect(text(.script(exitCode: 1, duration: .seconds(134))) == "Failed | exit 1, 2m 14s")
+    #expect(text(.script(exitCode: 0, duration: .milliseconds(48_900))) == "Finished | 48s")
+    #expect(text(.script(exitCode: 0, duration: .seconds(3_780))) == "Finished | 1h 3m")
+    #expect(text(.endedRightAway(exitCode: 127)) == "Ended right away | exit 127")
+    #expect(text(.endedRightAway(exitCode: 0)) == "Ended right away | ")
+    #expect(text(.connectionLost(since: start), after: 30) == "Connection lost | ")
+    #expect(text(.connectionLost(since: start), after: 8 * 3_600) == "Connection lost | 8h ago")
   }
 
   @Test(.dependencies) func anOrdinaryExitDoesNotKeepTheTab() throws {
