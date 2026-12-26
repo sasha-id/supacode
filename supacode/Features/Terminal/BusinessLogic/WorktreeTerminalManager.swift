@@ -927,15 +927,14 @@ final class WorktreeTerminalManager {
     )
   }
 
-  /// Hands the content's last reported title back to the layout. The title is
-  /// carried by the content's chrome alone, so every teardown that keeps the
-  /// tab — a reattach rebuild, quit-time termination — must commit it first or
-  /// the tab falls back to its creation-time name.
-  private func commitReportedTitle(of contentID: ContentID, worktreeID: Worktree.ID) {
-    guard let title = ContentRuntime.liveValue.content(for: contentID)?.chrome?.reportedTitle,
-      !title.isEmpty
-    else { return }
-    sendLayout(worktreeID, .runtime(.titleCommitted(id: contentID, title: title)))
+  /// Hands the content's live state (working directory, grid) and last reported
+  /// title back to the layout. Only the content carries them, so every teardown
+  /// that keeps the tab — a reattach rebuild, quit-time termination — must
+  /// commit them first or the tab falls back to its creation-time state.
+  private func commitLiveState(of contentID: ContentID, worktreeID: Worktree.ID) {
+    guard let content = ContentRuntime.liveValue.content(for: contentID) else { return }
+    sendLayout(
+      worktreeID, .runtime(.contentCommitted(content.snapshot(), title: content.chrome?.reportedTitle)))
   }
 
   /// An unexpected zmx exit: probe the session, then spare, kill, or reattach.
@@ -957,7 +956,7 @@ final class WorktreeTerminalManager {
         self.sendLayout(worktreeID, .closeTab(id: tabID))
       case .alive(otherClients: 0):
         // Reattachable: rebuild the same content at its persisted geometry.
-        self.commitReportedTitle(of: ContentID(rawValue: surfaceID), worktreeID: worktreeID)
+        self.commitLiveState(of: ContentID(rawValue: surfaceID), worktreeID: worktreeID)
         ContentRuntime.liveValue.remove(ContentID(rawValue: surfaceID), tombstone: false)
         self.sendLayout(worktreeID, .wakeTab(id: tabID))
       case .alive:
@@ -1846,8 +1845,8 @@ final class WorktreeTerminalManager {
         let contentID = ContentID(rawValue: surfaceID)
         guard ContentRuntime.liveValue.content(for: contentID) != nil else { continue }
         // The quit-time snapshot save runs after this sweep has emptied the
-        // runtime, so the titles have to be in the layout by then.
-        commitReportedTitle(of: contentID, worktreeID: worktreeID)
+        // runtime, so the live state has to be in the layout by then.
+        commitLiveState(of: contentID, worktreeID: worktreeID)
         ContentRuntime.liveValue.hibernate(contentID)
         ContentRuntime.liveValue.remove(contentID, tombstone: false)
       }
@@ -2082,6 +2081,12 @@ final class WorktreeTerminalManager {
       )
       changes[id.rawValue] = record.layout.panes.isEmpty ? .delete : .record(record)
     }
+    // Terminate All also clears layouts no host was ever made for; quit drops
+    // their debounced delete, so it has to go out here.
+    for layout in appStore?.withState({ $0.terminals.layouts }) ?? []
+    where hosts[layout.id] == nil && layout.layout.panes.isEmpty {
+      changes[layout.id.rawValue] = .delete
+    }
     layoutsWriter.flushSync(records: changes)
   }
 
@@ -2313,11 +2318,10 @@ final class WorktreeTerminalManager {
   }
 
   /// Emits only on flip; nil previous treated as false to match the reducer's
-  /// default and avoid a stream-start `hasAny: false` echo. Uses
-  /// `hasAnySurface` (O(1) on `surfaces.isEmpty`) so the per-projection check
-  /// doesn't walk every split tree.
+  /// default and avoid a stream-start `hasAny: false` echo. Reads the layouts,
+  /// not the hosts, so saved tabs of a worktree not opened yet count too.
   private func emitHasAnyTerminalSurfaceIfNeeded() {
-    let hasAny = hosts.values.contains(where: \.hasAnySurface)
+    let hasAny = appStore?.withState { $0.terminals.layouts.contains { !$0.layout.panes.isEmpty } } ?? false
     let previous = lastEmittedHasAnyTerminalSurface ?? false
     guard hasAny != previous else { return }
     lastEmittedHasAnyTerminalSurface = hasAny
