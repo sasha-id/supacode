@@ -78,10 +78,10 @@ extension AppShortcutOverride {
 
   public static func displaySymbols(for keyCode: UInt16, modifiers: ModifierFlags) -> [String] {
     var parts: [String] = []
-    if modifiers.contains(.command) { parts.append("⌘") }
-    if modifiers.contains(.shift) { parts.append("⇧") }
-    if modifiers.contains(.option) { parts.append("⌥") }
     if modifiers.contains(.control) { parts.append("⌃") }
+    if modifiers.contains(.option) { parts.append("⌥") }
+    if modifiers.contains(.shift) { parts.append("⇧") }
+    if modifiers.contains(.command) { parts.append("⌘") }
     parts.append(displayCharacter(for: keyCode))
     return parts
   }

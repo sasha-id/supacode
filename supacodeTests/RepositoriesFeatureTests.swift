@@ -1508,6 +1508,13 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     return state
   }
 
+  @Test(.dependencies) func worktreesAreAFlatListUntilTheUserGroupsThem() {
+    @Shared(.sidebarNestWorktreesByBranch) var isNested
+    #expect(!isNested)
+    $isNested.withLock { $0 = true }
+    #expect(RepositoriesFeature.State().sidebarNestWorktreesByBranch)
+  }
+
   @Test func orderedSidebarItemIDsAlphabetizesWhenNestingIsOn() {
     let state = makeAlphabeticNestingState()
     // Main first, then unpinned tail in alphabetical order (alpha, feature/a,
