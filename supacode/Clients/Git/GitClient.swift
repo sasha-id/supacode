@@ -40,6 +40,7 @@ enum GitOperation: String {
 
 enum GitClientError: LocalizedError {
   case commandFailed(command: String, message: String)
+  case symlinkedWorktree(path: String)
 
   var errorDescription: String? {
     switch self {
@@ -48,6 +49,8 @@ enum GitClientError: LocalizedError {
         return "Git command failed: \(command)"
       }
       return "Git command failed: \(command)\n\(message)"
+    case .symlinkedWorktree(let path):
+      return "Nothing was deleted: \(path) is a symbolic link to another folder. Remove the link, then try again."
     }
   }
 }
@@ -1321,6 +1324,14 @@ struct GitClient {
     // "not a working tree", stranding an entry the prune skipped (still locked).
     let worktreePath = RepositoryLocation.normalizedRemotePath(
       worktree.workingDirectory.standardizedFileURL.path(percentEncoded: false))
+    // A worktree directory replaced by a symlink: unlocking, relocating and
+    // `git worktree remove` would all act on the directory it points to.
+    if worktree.localWorkingDirectory != nil,
+      let attributes = try? FileManager.default.attributesOfItem(atPath: worktreePath),
+      attributes[.type] as? FileAttributeType == .typeSymbolicLink
+    {
+      throw GitClientError.symlinkedWorktree(path: worktreePath)
+    }
     // The lock release / relocate / trash steps are *local* filesystem work, so
     // they run only when a local URL exists. A remote worktree's
     // `localWorkingDirectory` is nil, so a coincidental local path at the same
@@ -1619,11 +1630,7 @@ struct GitClient {
       return nil
     }
     let destinationPath = trashURL.appending(path: worktreeURL.lastPathComponent).path(percentEncoded: false)
-    // No trailing slash: rename(2) would follow a symlink there and trash the
-    // directory it points to instead of the link.
-    var sourcePath = worktreePath
-    while sourcePath.count > 1, sourcePath.hasSuffix("/") { sourcePath.removeLast() }
-    guard rename(sourcePath, destinationPath) == 0 else {
+    guard rename(worktreePath, destinationPath) == 0 else {
       try? fileManager.removeItem(at: trashURL)
       return nil
     }

@@ -71,26 +71,46 @@ struct GitClientRemoveWorktreeTests {
     #expect(try Data(contentsOf: relocatedFile) == Data("x".utf8))
   }
 
-  /// A worktree directory replaced by a symlink must lose only the link. The
-  /// directory URL ends in "/", which rename(2) takes as "follow the link".
-  @Test func relocateWorktreeDirectoryLeavesASymlinksTargetAlone() throws {
+  /// A worktree moved elsewhere with a symlink left at its old path: git resolves
+  /// the link to the moved worktree, so the delete must refuse and touch nothing.
+  @Test func removeWorktreeRefusesASymlinkedDirectory() async throws {
     let fileManager = FileManager.default
     let scratch = fileManager.temporaryDirectory
       .appending(path: "wt-link-\(UUID().uuidString)", directoryHint: .isDirectory)
-    let targetURL = scratch.appending(path: "target", directoryHint: .isDirectory)
-    try fileManager.createDirectory(at: targetURL, withIntermediateDirectories: true)
+    let repoURL = scratch.appending(path: "repo", directoryHint: .isDirectory)
+    let movedURL = scratch.appending(path: "moved", directoryHint: .isDirectory)
+    let linkURL = scratch.appending(path: "wt", directoryHint: .isDirectory)
+    try fileManager.createDirectory(at: repoURL, withIntermediateDirectories: true)
     defer { try? fileManager.removeItem(at: scratch) }
-    let sentinelURL = targetURL.appending(path: "file")
+    let repoPath = repoURL.path(percentEncoded: false)
+    let movedPath = movedURL.path(percentEncoded: false)
+    try Self.git(["init", "-q", repoPath])
+    try Self.git([
+      "-C", repoPath, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",
+      "-m", "i",
+    ])
+    try Self.git(["-C", repoPath, "worktree", "add", "-q", "-b", "wt", movedPath])
+    GitClient.writeSupacodeLock(at: repoURL.appending(path: ".git/worktrees/moved"))
+    let sentinelURL = movedURL.appending(path: "file")
     try Data("x".utf8).write(to: sentinelURL)
-    let worktreeURL = scratch.appending(path: "wt", directoryHint: .isDirectory)
     try fileManager.createSymbolicLink(
-      atPath: scratch.appending(path: "wt").path(percentEncoded: false),
-      withDestinationPath: targetURL.path(percentEncoded: false))
+      atPath: scratch.appending(path: "wt").path(percentEncoded: false), withDestinationPath: movedPath)
 
-    let relocated = try #require(GitClient.relocateWorktreeDirectory(worktreeURL))
-    try fileManager.removeItem(at: relocated)
+    let worktree = Worktree(
+      id: WorktreeID(linkURL.path(percentEncoded: false)),
+      name: "wt",
+      detail: "",
+      workingDirectory: linkURL,
+      repositoryRootURL: repoURL
+    )
+    await #expect(throws: GitClientError.self) {
+      _ = try await GitClient(shell: .liveValue).removeWorktree(worktree, deleteBranch: true)
+    }
 
     #expect(try Data(contentsOf: sentinelURL) == Data("x".utf8))
+    let entries = try Self.git(["-C", repoPath, "worktree", "list", "--porcelain"])
+    #expect(entries.contains("branch refs/heads/wt\n"))
+    #expect(entries.contains("\nlocked"))
   }
 
   /// With the directory neither relocated nor removed by git, the delete failed
