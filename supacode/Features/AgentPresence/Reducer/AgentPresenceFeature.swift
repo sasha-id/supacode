@@ -10,12 +10,11 @@ struct AgentPresenceFeature {
   /// Canonical lifecycle for the two attention states:
   ///
   /// - `error`: the turn died, so no `idle` ever follows it. Sticky, and only
-  ///   `busy` (a new turn), `sessionStart` (a restart), or `clearAttention`
-  ///   (the user focused the surface) may leave it. Any other event is dropped,
-  ///   or Claude's 60s-idle `Notification` would quietly downgrade it.
+  ///   `busy` (a new turn) or a new process may leave it. Any other event is
+  ///   dropped.
   /// - `compacting`: transient, cleared by the turn's next event or by the
   ///   `sessionStart` Claude fires once compaction finishes.
-  enum Activity: String, Sendable, Equatable {
+  nonisolated enum Activity: String, Sendable, Equatable {
     case awaitingInput
     case busy
     case idle
@@ -26,8 +25,17 @@ struct AgentPresenceFeature {
     /// running turn, so it must not read as a stalled agent.
     var isWorking: Bool { self == .busy || self == .compacting }
 
-    /// Parked on the user, so focusing the surface answers it.
+    /// Parked on the user until the agent continues or they mark it as read.
     var isAttention: Bool { self == .error || self == .awaitingInput }
+
+    var status: ActivityStatus {
+      switch self {
+      case .awaitingInput: .waiting
+      case .error: .failed
+      case .busy, .compacting: .working
+      case .idle: .idle
+      }
+    }
   }
 
   /// One badge worth of state. Surface ID is redundant; callers scope by surface set.
@@ -47,7 +55,6 @@ struct AgentPresenceFeature {
     /// Every agent on the row with its status, whether or not badges are shown.
     var statuses: [AgentStatus] = []
     var isWorking = false
-    var hasError = false
   }
 
   // `nonisolated` so `stageRestore` (off-main at launch) can use Hashable.
@@ -57,18 +64,51 @@ struct AgentPresenceFeature {
   }
 
   nonisolated struct PresenceRecord: Equatable, Sendable {
-    var activity: Activity = .idle
+    /// What the agent last reported. Agents repeat it, so it stays after the user
+    /// marked it as read and only a different report counts as news.
+    private(set) var activity: Activity
+    /// What the user is shown, and since when.
+    private(set) var state: ActivityState
     /// Local pids attributed to this record. Empty means the OSC presence was
     /// emitted without a local pid (SSH attach); `pids.isEmpty` is the
     /// discriminator for the pid-less lifecycle branches below. Every event
     /// arrives over OSC now, so there is no "socket-owned" record to defend
     /// against.
     var pids: Set<pid_t>
+
+    init(activity: Activity = .idle, pids: Set<pid_t>, since: Date? = nil) {
+      self.activity = activity
+      self.state = ActivityState(activity.status, since: since)
+      self.pids = pids
+    }
+
+    /// The badge follows what the user has read, not only what was reported.
+    var shownActivity: Activity { activity.isAttention && state.status == .idle ? .idle : activity }
+
+    /// A turn that ends is finished until the user looks at the tab. One that
+    /// failed finished nothing.
+    mutating func report(_ next: Activity, at now: Date, isViewed: Bool) {
+      let status = next == .idle && activity != .error && !isViewed ? .finished : next.status
+      activity = next
+      if state.status != status { state = ActivityState(status, since: now) }
+    }
+
+    /// A session began: idle, and nothing finished.
+    mutating func restart(at now: Date) {
+      activity = .idle
+      state = ActivityState(.idle, since: now)
+    }
+
+    /// Ends these statuses. `since` stays: the agent has been still from then on.
+    mutating func markRead(_ statuses: Set<ActivityStatus>) -> Bool {
+      guard statuses.contains(state.status) else { return false }
+      state.status = .idle
+      return true
+    }
   }
 
   nonisolated struct RestoredRecord: Sendable {
     let alivePids: Set<pid_t>
-    let activity: Activity
   }
 
   // `nonisolated` is load-bearing here. Without it the @Reducer macro
@@ -78,16 +118,14 @@ struct AgentPresenceFeature {
 
   enum Action {
     case delegate(Delegate)
-    case hookEventReceived(AgentHookEvent)
+    /// `isViewed`: the user is looking at the agent's tab right now.
+    case hookEventReceived(AgentHookEvent, isViewed: Bool = false)
     case livenessSweepTick
     case livenessSweepResult(snapshot: [PresenceKey: Set<pid_t>], alive: [PresenceKey: Set<pid_t>])
     case start
     case stop
     case surfaceClosed(UUID)
     case surfacesClosed(Set<UUID>)
-    /// The user focused these surfaces, so the states parked on them (`error`,
-    /// `awaitingInput`) return to `idle`.
-    case clearAttention(surfaces: Set<UUID>)
     /// The user looked at this tab: finished ends, waiting and failed stay.
     case viewed(surfaceID: UUID)
     /// The user marked these tabs as read: waiting, failed and finished end.
@@ -129,8 +167,8 @@ struct AgentPresenceFeature {
       case .delegate:
         return .none
 
-      case .hookEventReceived(let event):
-        let changed = Self.apply(event: event, into: &state)
+      case .hookEventReceived(let event, let isViewed):
+        let changed = Self.apply(event: event, isViewed: isViewed, into: &state)
         return Self.surfacesChangedEffect(changed)
 
       case .livenessSweepTick:
@@ -167,12 +205,15 @@ struct AgentPresenceFeature {
         Self.drop(surfaces: ids, from: &state)
         return Self.surfacesChangedEffect(ids)
 
-      case .clearAttention(let surfaces):
-        let changed = Self.clearAttention(on: surfaces, into: &state)
-        return Self.surfacesChangedEffect(changed)
+      case .viewed(let surfaceID):
+        return Self.surfacesChangedEffect(Self.markRead([.finished], on: [surfaceID], into: &state))
 
-      case .viewed, .markRead, .markAllFinishedRead:
-        return .none
+      case .markRead(let surfaces):
+        return Self.surfacesChangedEffect(
+          Self.markRead([.waiting, .failed, .finished], on: surfaces, into: &state))
+
+      case .markAllFinishedRead:
+        return Self.surfacesChangedEffect(Self.markRead([.finished], on: nil, into: &state))
 
       case .restoreFromSnapshot(let staged):
         guard !staged.isEmpty else { return .none }
@@ -180,7 +221,7 @@ struct AgentPresenceFeature {
           let checked = staged.compactMapValues { stage -> RestoredRecord? in
             let alive = stage.pids.filter { Self.isAlive($0) }
             guard !alive.isEmpty else { return nil }
-            return RestoredRecord(alivePids: alive, activity: stage.activity)
+            return RestoredRecord(alivePids: alive)
           }
           guard !checked.isEmpty else { return }
           await send(.restoreFromSnapshotChecked(records: checked))
@@ -202,7 +243,9 @@ struct AgentPresenceFeature {
 
   /// Returns the surface IDs whose row-visible state changed, so the parent can fan
   /// out per-row `agentSnapshotChanged` deltas without inspecting `bySurface` itself.
-  private static func apply(event: AgentHookEvent, into state: inout State) -> Set<UUID> {
+  private static func apply(
+    event: AgentHookEvent, isViewed: Bool, into state: inout State
+  ) -> Set<UUID> {
     guard let agent = SkillAgent(rawValue: event.agent) else { return [] }
     let key = PresenceKey(agent: agent, surfaceID: event.surfaceID)
     switch event.eventName {
@@ -227,15 +270,15 @@ struct AgentPresenceFeature {
       rebuildPresence(forSurface: event.surfaceID, in: &state)
       return [event.surfaceID]
     case .busy:
-      return applyActivity(.busy, event: event, key: key, into: &state) ? [event.surfaceID] : []
+      return applyActivity(.busy, event: event, key: key, isViewed: isViewed, into: &state)
     case .awaitingInput:
-      return applyActivity(.awaitingInput, event: event, key: key, into: &state) ? [event.surfaceID] : []
+      return applyActivity(.awaitingInput, event: event, key: key, isViewed: isViewed, into: &state)
     case .idle:
-      return applyActivity(.idle, event: event, key: key, into: &state) ? [event.surfaceID] : []
+      return applyActivity(.idle, event: event, key: key, isViewed: isViewed, into: &state)
     case .error:
-      return applyActivity(.error, event: event, key: key, into: &state) ? [event.surfaceID] : []
+      return applyActivity(.error, event: event, key: key, isViewed: isViewed, into: &state)
     case .compacting:
-      return applyActivity(.compacting, event: event, key: key, into: &state) ? [event.surfaceID] : []
+      return applyActivity(.compacting, event: event, key: key, isViewed: isViewed, into: &state)
     case .notification, .none:
       return []
     }
@@ -244,48 +287,38 @@ struct AgentPresenceFeature {
   /// A pid is the local-hook source; a missing pid is a remote surface, whose pid
   /// the ingest strips because this sweep's `kill(pid, 0)` only means anything for
   /// local processes. A remote surface is therefore tracked by the receiving
-  /// surface alone. Either way the restart clears a sticky state, or an SSH
-  /// session that errored would never recover.
+  /// surface alone.
+  ///
+  /// Agents repeat `sessionStart` for the process we already know, so only a new
+  /// process clears an error. Compaction ends on any of them: that event is the
+  /// one Claude sends when it is done.
   private static func applySessionStart(
     event: AgentHookEvent, key: PresenceKey, into state: inout State
   ) -> Set<UUID> {
-    if let pid = event.pid {
-      var record = state.records[key] ?? PresenceRecord(pids: [])
-      let inserted = record.pids.insert(pid).inserted
-      let cleared = Self.normalizeStickyOnRestart(&record)
-      state.records[key] = record
-      rebuildPresence(forSurface: event.surfaceID, in: &state)
-      return (inserted || cleared) ? [event.surfaceID] : []
-    }
-    // Pid-less OSC seed: don't clobber a record that already carries a pid.
+    @Dependency(\.date) var date
+    let pids = event.pid.map { Set([$0]) } ?? []
     guard var record = state.records[key] else {
-      state.records[key] = PresenceRecord(pids: [])
+      state.records[key] = PresenceRecord(pids: pids, since: date.now)
       rebuildPresence(forSurface: event.surfaceID, in: &state)
       return [event.surfaceID]
     }
-    guard Self.normalizeStickyOnRestart(&record) else { return [] }
+    let isNewProcess = !pids.isSubset(of: record.pids)
+    let restarts = record.activity == .compacting || (record.activity == .error && isNewProcess)
+    guard isNewProcess || restarts else { return [] }
+    record.pids.formUnion(pids)
+    if restarts { record.restart(at: date.now) }
     state.records[key] = record
-    rebuildPresence(forSurface: event.surfaceID, in: &state)
     return [event.surfaceID]
   }
 
-  /// Resets a sticky `error` / `compacting` record to `idle` on a restart.
-  /// Returns whether it changed anything.
-  private static func normalizeStickyOnRestart(_ record: inout PresenceRecord) -> Bool {
-    guard record.activity == .error || record.activity == .compacting else { return false }
-    record.activity = .idle
-    return true
-  }
-
-  /// Resets the states parked on the user (`error`, `awaitingInput`) to `idle`
-  /// on the surfaces they focused. Returns the surfaces whose record flipped.
-  private static func clearAttention(on surfaces: Set<UUID>, into state: inout State) -> Set<UUID> {
+  /// Returns the surfaces whose status ended. `surfaces` nil means everywhere.
+  private static func markRead(
+    _ statuses: Set<ActivityStatus>, on surfaces: Set<UUID>?, into state: inout State
+  ) -> Set<UUID> {
     var changed: Set<UUID> = []
-    for (key, record) in state.records
-    where surfaces.contains(key.surfaceID) && record.activity.isAttention {
-      var updated = record
-      updated.activity = .idle
-      state.records[key] = updated
+    for (key, var record) in state.records where surfaces?.contains(key.surfaceID) ?? true {
+      guard record.markRead(statuses) else { continue }
+      state.records[key] = record
       changed.insert(key.surfaceID)
     }
     return changed
@@ -300,22 +333,23 @@ struct AgentPresenceFeature {
   /// its per-turn `on_session_end` emits idle only (no `session_end`), so over
   /// SSH its badge clears on surface close rather than at process exit.
   private static func applyActivity(
-    _ activity: Activity, event: AgentHookEvent, key: PresenceKey, into state: inout State
-  ) -> Bool {
+    _ activity: Activity, event: AgentHookEvent, key: PresenceKey, isViewed: Bool, into state: inout State
+  ) -> Set<UUID> {
+    @Dependency(\.date) var date
     if var record = state.records[key] {
-      guard record.activity != activity else { return false }
-      // A dead turn stays dead: only a new turn (`busy`) may overwrite `error`.
-      // Claude's 60s-idle `Notification` fires `awaitingInput` on exactly the
-      // session that just died, and would otherwise downgrade it to "waiting".
-      guard record.activity != .error || activity == .busy else { return false }
-      record.activity = activity
+      // Agents repeat their state: that is not news, also after it was read.
+      guard record.activity != activity else { return [] }
+      // A dead turn stays dead: until it was read, only a new turn (`busy`) may
+      // overwrite `error`.
+      guard record.state.status != .failed || activity == .busy else { return [] }
+      record.report(activity, at: date.now, isViewed: isViewed)
       state.records[key] = record
-      return true
+      return [event.surfaceID]
     }
-    guard event.pid == nil, activity != .idle else { return false }
-    state.records[key] = PresenceRecord(activity: activity, pids: [])
+    guard event.pid == nil, activity != .idle else { return [] }
+    state.records[key] = PresenceRecord(activity: activity, pids: [], since: date.now)
     rebuildPresence(forSurface: event.surfaceID, in: &state)
-    return true
+    return [event.surfaceID]
   }
 
   private static func drop(surfaces: Set<UUID>, from state: inout State) {
@@ -364,7 +398,6 @@ struct AgentPresenceFeature {
 
   struct StagedRestore: Sendable {
     let pids: Set<pid_t>
-    let activity: Activity
   }
 
   /// Build the staged-restore dict from the persisted v2 layouts file. No
@@ -393,9 +426,7 @@ struct AgentPresenceFeature {
           // pid, so they drop here and re-seed on the next OSC event post-relaunch.
           let pids = Set(record.pids.filter { $0 > 0 })
           guard !pids.isEmpty else { continue }
-          let activity = Activity(rawValue: record.activity) ?? .idle
-          staged[PresenceKey(agent: agent, surfaceID: surfaceID)] =
-            StagedRestore(pids: pids, activity: activity)
+          staged[PresenceKey(agent: agent, surfaceID: surfaceID)] = StagedRestore(pids: pids)
         }
       }
     }
@@ -422,7 +453,8 @@ struct AgentPresenceFeature {
     for (key, record) in records {
       if state.records[key] != nil { continue }
       // Restored records always have alive pids (pid-less OSC records are dropped in stageRestore).
-      state.records[key] = PresenceRecord(activity: record.activity, pids: record.alivePids)
+      // What happened while the app was closed is unknown: idle until it reports.
+      state.records[key] = PresenceRecord(pids: record.alivePids)
       dirtySurfaces.insert(key.surfaceID)
     }
     for surfaceID in dirtySurfaces { rebuildPresence(forSurface: surfaceID, in: &state) }
@@ -484,7 +516,7 @@ extension AgentPresenceFeature.State {
       .flatMap { surfaceID -> [AgentPresenceFeature.AgentInstance] in
         (bySurface[surfaceID] ?? []).map { agent in
           let activity =
-            records[AgentPresenceFeature.PresenceKey(agent: agent, surfaceID: surfaceID)]?.activity ?? .idle
+            records[AgentPresenceFeature.PresenceKey(agent: agent, surfaceID: surfaceID)]?.shownActivity ?? .idle
           return AgentPresenceFeature.AgentInstance(agent: agent, activity: activity)
         }
       }
@@ -498,24 +530,23 @@ extension AgentPresenceFeature.State {
   }
 
   /// The badge lineup and the aggregates a sidebar row derives from it, in a
-  /// single pass over `records`. The error is carried by the badge itself, so it
-  /// only surfaces when badges are on; the shimmer is a generic "this worktree is
-  /// doing work" signal and stays independent of the toggle.
+  /// single pass over `records`. Statuses and the shimmer say what the worktree is
+  /// doing, so they stay independent of the badge toggle.
   func rowSnapshot(
     across surfaceIDs: some Sequence<UUID>,
     badgesEnabled: Bool,
   ) -> AgentPresenceFeature.RowSnapshot {
     let surfaceSet = Set(surfaceIDs)
+    var statuses: [AgentStatus] = []
     var isWorking = false
-    var hasError = false
     for (key, record) in records where surfaceSet.contains(key.surfaceID) {
+      statuses.append(AgentStatus(agent: key.agent, surfaceID: key.surfaceID, state: record.state))
       if record.activity.isWorking { isWorking = true }
-      if record.activity == .error, badgesEnabled { hasError = true }
     }
     return AgentPresenceFeature.RowSnapshot(
       agents: agents(across: surfaceSet, badgesEnabled: badgesEnabled),
-      isWorking: isWorking,
-      hasError: hasError
+      statuses: statuses.sorted { $0.isBefore($1) },
+      isWorking: isWorking
     )
   }
 
@@ -533,7 +564,7 @@ extension AgentPresenceFeature.State {
   func hasError(in surfaceIDs: some Sequence<UUID>) -> Bool {
     let surfaceSet = Set(surfaceIDs)
     return records.contains { entry in
-      entry.value.activity == .error && surfaceSet.contains(entry.key.surfaceID)
+      entry.value.shownActivity == .error && surfaceSet.contains(entry.key.surfaceID)
     }
   }
 

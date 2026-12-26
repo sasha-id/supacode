@@ -8,11 +8,18 @@ nonisolated struct AgentStatus: Hashable, Sendable, Identifiable {
   let state: ActivityState
 
   var id: AgentPresenceFeature.PresenceKey { .init(agent: agent, surfaceID: surfaceID) }
+
+  /// Total order, so an agent that left a list still has a place in it.
+  func isBefore(_ other: Self) -> Bool {
+    if state != other.state { return state.isMoreUrgent(than: other.state) }
+    if surfaceID != other.surfaceID { return surfaceID.uuidString < other.surfaceID.uuidString }
+    return agent.rawValue < other.agent.rawValue
+  }
 }
 
 /// Every agent the user has something to do with, in the one order used
 /// everywhere: needs you, failed, finished, each with the longest wait first.
-/// Read by the bell, the Dock number, the menu bar and "next agent".
+/// Read by the bell, the Dock number, the menu bar and "next / previous agent".
 nonisolated struct AgentOverview: Equatable, Sendable {
   nonisolated struct Item: Hashable, Sendable, Identifiable {
     let worktreeID: SidebarItemID
@@ -21,15 +28,6 @@ nonisolated struct AgentOverview: Equatable, Sendable {
 
     var id: AgentPresenceFeature.PresenceKey { agent.id }
     var status: ActivityStatus { agent.state.status }
-
-    /// Total order, so an item that left the list still has a place in it.
-    func isBefore(_ other: Item) -> Bool {
-      if agent.state != other.agent.state { return agent.state.isMoreUrgent(than: other.agent.state) }
-      if agent.surfaceID != other.agent.surfaceID {
-        return agent.surfaceID.uuidString < other.agent.surfaceID.uuidString
-      }
-      return agent.agent.rawValue < other.agent.agent.rawValue
-    }
   }
 
   private(set) var items: [Item] = []
@@ -38,7 +36,7 @@ nonisolated struct AgentOverview: Equatable, Sendable {
   init(items: [Item] = []) {
     workingCount = items.count { $0.status == .working }
     self.items = items.filter { $0.status.needsAttention || $0.status == .finished }
-      .sorted { $0.isBefore($1) }
+      .sorted { $0.agent.isBefore($1.agent) }
   }
 
   func items(_ status: ActivityStatus) -> [Item] { items.filter { $0.status == status } }
@@ -50,7 +48,13 @@ nonisolated struct AgentOverview: Equatable, Sendable {
   /// The item after `current`, wrapping round; the first one without a `current`.
   func next(after current: Item?) -> Item? {
     guard let current else { return items.first }
-    return items.first { current.isBefore($0) } ?? items.first
+    return items.first { current.agent.isBefore($0.agent) } ?? items.first
+  }
+
+  /// The item before `current`, wrapping round; the last one without a `current`.
+  func previous(before current: Item?) -> Item? {
+    guard let current else { return items.last }
+    return items.last { $0.agent.isBefore(current.agent) } ?? items.last
   }
 }
 

@@ -445,7 +445,6 @@ private struct SidebarItemContainer: View {
   var displayNameOverride: String?
   var nestDepth: Int = 0
   var highlightSubtitle: SidebarHighlightRepoTag?
-  @Shared(.appStorage("worktreeRowHideSubtitleOnMatch")) private var hideSubtitleOnMatch = true
 
   var body: some View {
     SidebarItemBody(
@@ -458,8 +457,7 @@ private struct SidebarItemContainer: View {
       shortcutHint: shortcutHint,
       displayNameOverride: displayNameOverride,
       nestDepth: nestDepth,
-      highlightSubtitle: highlightSubtitle,
-      hideSubtitleOnMatch: hideSubtitleOnMatch
+      highlightSubtitle: highlightSubtitle
     )
   }
 }
@@ -475,7 +473,6 @@ private struct SidebarItemBody: View {
   let displayNameOverride: String?
   let nestDepth: Int
   let highlightSubtitle: SidebarHighlightRepoTag?
-  let hideSubtitleOnMatch: Bool
 
   var body: some View {
     let rowID = store.state.id
@@ -490,7 +487,6 @@ private struct SidebarItemBody: View {
     SidebarItemView(
       store: store,
       hideSubtitle: hideSubtitle,
-      hideSubtitleOnMatch: hideSubtitleOnMatch,
       showsPullRequestInfo: !isDragging,
       shortcutHint: shortcutHint,
       displayNameOverride: displayNameOverride,

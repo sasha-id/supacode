@@ -307,6 +307,9 @@ struct SupacodeApp: App {
         selectedSurfaceID: { worktreeID in
           terminalManager.hostIfExists(for: worktreeID)?.focusedContentID
         },
+        isSurfaceViewed: { surfaceID in
+          terminalManager.isViewedSurface(surfaceID)
+        },
         latestUnreadNotification: {
           terminalManager.latestUnreadNotificationLocation()
         },

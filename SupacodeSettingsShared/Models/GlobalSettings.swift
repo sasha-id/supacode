@@ -106,7 +106,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
   public var notificationSound: NotificationSound
   public var systemNotificationsEnabled: Bool
   public var muteNotificationsForActiveSurface: Bool
-  public var moveNotifiedWorktreeToTop: Bool
   public var notificationRetentionLimit: NotificationRetentionLimit
   public var analyticsEnabled: Bool
   public var crashReportsEnabled: Bool
@@ -194,7 +193,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     notificationSound: .hero,
     systemNotificationsEnabled: false,
     muteNotificationsForActiveSurface: true,
-    moveNotifiedWorktreeToTop: false,
     notificationRetentionLimit: .defaultValue,
     analyticsEnabled: true,
     crashReportsEnabled: true,
@@ -237,7 +235,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     notificationSound: NotificationSound = .hero,
     systemNotificationsEnabled: Bool = false,
     muteNotificationsForActiveSurface: Bool = true,
-    moveNotifiedWorktreeToTop: Bool,
     notificationRetentionLimit: NotificationRetentionLimit = .defaultValue,
     analyticsEnabled: Bool,
     crashReportsEnabled: Bool,
@@ -282,7 +279,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     self.notificationSound = notificationSound
     self.systemNotificationsEnabled = systemNotificationsEnabled
     self.muteNotificationsForActiveSurface = muteNotificationsForActiveSurface
-    self.moveNotifiedWorktreeToTop = moveNotifiedWorktreeToTop
     self.notificationRetentionLimit = notificationRetentionLimit
     self.analyticsEnabled = analyticsEnabled
     self.crashReportsEnabled = crashReportsEnabled
@@ -359,9 +355,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     muteNotificationsForActiveSurface =
       try container.decodeIfPresent(Bool.self, forKey: .muteNotificationsForActiveSurface)
       ?? Self.default.muteNotificationsForActiveSurface
-    moveNotifiedWorktreeToTop =
-      try container.decodeIfPresent(Bool.self, forKey: .moveNotifiedWorktreeToTop)
-      ?? Self.default.moveNotifiedWorktreeToTop
     // Reject unrecognized values from corrupted or hand-edited settings files.
     notificationRetentionLimit =
       (try container.decodeIfPresent(Int.self, forKey: .notificationRetentionLimit))

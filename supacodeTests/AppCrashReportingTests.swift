@@ -39,7 +39,6 @@ struct AppCrashReportingTests {
           appearanceMode: .system,
           defaultEditorID: OpenWorktreeAction.automaticSettingsID,
           inAppNotificationsEnabled: true,
-          moveNotifiedWorktreeToTop: true,
           analyticsEnabled: true,
           crashReportsEnabled: false,
           githubIntegrationEnabled: true,

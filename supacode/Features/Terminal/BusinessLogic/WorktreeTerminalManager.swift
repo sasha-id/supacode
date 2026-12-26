@@ -277,6 +277,11 @@ final class WorktreeTerminalManager {
     }
   }
 
+  /// Whether the user has this surface on screen, in the key window.
+  func isViewedSurface(_ surfaceID: UUID) -> Bool {
+    hosts.values.contains { $0.isViewedSurface(surfaceID) }
+  }
+
   private func applyHookEvent(_ event: AgentHookEvent) {
     emit(.agentHookEventReceived(event))
   }
@@ -825,6 +830,9 @@ final class WorktreeTerminalManager {
     host.onFocusChanged = { [weak self] surfaceID in
       self?.emit(.focusChanged(worktreeID: worktree.id, surfaceID: surfaceID))
       self?.refreshFocusedSurfaceBackground()
+    }
+    host.onSurfaceViewed = { [weak self] surfaceID in
+      self?.emit(.surfaceViewed(surfaceID: surfaceID))
     }
     host.onFocusedSurfaceColorChanged = { [weak self] in
       self?.refreshFocusedSurfaceBackground()

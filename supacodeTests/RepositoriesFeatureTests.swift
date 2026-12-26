@@ -885,21 +885,6 @@ struct RepositoriesFeatureTests {
     }
   }
 
-  @Test func revealHoistedWorktreeInSidebarRevealsTheGivenWorktree() async {
-    let worktree = makeWorktree(id: "/tmp/repo/wt", name: "wt")
-    let repository = makeRepository(id: "/tmp/repo", worktrees: [worktree])
-    let store = TestStore(initialState: makeState(repositories: [repository])) {
-      RepositoriesFeature()
-    }
-
-    // No selection and no uncollapse: the target lives in a highlight section,
-    // and the action reveals the id it is handed directly.
-    await store.send(.revealHoistedWorktreeInSidebar(worktree.id)) {
-      $0.nextPendingSidebarRevealID = 1
-      $0.pendingSidebarReveal = .init(id: 1, worktreeID: worktree.id)
-    }
-  }
-
   @Test func consumePendingSidebarRevealClearsMatchingRequest() async {
     let worktree = makeWorktree(id: "/tmp/repo/wt", name: "wt")
     let repository = makeRepository(id: "/tmp/repo", worktrees: [worktree])
@@ -5398,19 +5383,6 @@ struct RepositoriesFeatureTests {
     await store.finish()
     #expect((store.state.sidebarItems[id: featureWorktree.id]?.lifecycle ?? .idle) == .idle)
     #expect(store.state.alert != nil)
-  }
-
-  @Test func setMoveNotifiedWorktreeToTopUpdatesState() async {
-    var state = makeState(repositories: [])
-    state.moveNotifiedWorktreeToTop = true
-    state.reconcileSidebarForTesting()
-    let store = TestStore(initialState: state) {
-      RepositoriesFeature()
-    }
-
-    await store.send(.setMoveNotifiedWorktreeToTop(false)) {
-      $0.moveNotifiedWorktreeToTop = false
-    }
   }
 
   @Test func worktreeBranchNameLoadedPreservesCreatedAt() async {
@@ -10430,7 +10402,7 @@ struct RepositoriesFeatureTests {
     initial.isInitialLoadComplete = true
     // The starting state really does render a blocked warning row.
     #expect(
-      initial.computeSidebarStructure(groupPinned: false, groupActive: false).sections.contains {
+      initial.computeSidebarStructure().sections.contains {
         if case .environmentBlockedRepository(let id, _, _, _) = $0 { return id == gitID }
         return false
       })
@@ -10452,7 +10424,7 @@ struct RepositoriesFeatureTests {
     let structure = store.state.sidebarStructure
     #expect(
       structure.sections.contains {
-        if case .repository(let id, _) = $0 { return id == gitID }
+        if case .singleWorktree(let id, _) = $0 { return id == gitID }
         return false
       })
     #expect(

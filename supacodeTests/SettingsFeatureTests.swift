@@ -18,7 +18,6 @@ struct SettingsFeatureTests {
       defaultEditorID: OpenWorktreeAction.automaticSettingsID,
       inAppNotificationsEnabled: false,
       systemNotificationsEnabled: true,
-      moveNotifiedWorktreeToTop: false,
       analyticsEnabled: false,
       crashReportsEnabled: true,
       githubIntegrationEnabled: true,
@@ -44,7 +43,6 @@ struct SettingsFeatureTests {
       $0.appearanceMode = .dark
       $0.defaultEditorID = OpenWorktreeAction.automaticSettingsID
       $0.inAppNotificationsEnabled = false
-      $0.moveNotifiedWorktreeToTop = false
       $0.systemNotificationsEnabled = true
       $0.analyticsEnabled = false
       $0.crashReportsEnabled = true
@@ -67,7 +65,6 @@ struct SettingsFeatureTests {
       defaultEditorID: OpenWorktreeAction.automaticSettingsID,
       inAppNotificationsEnabled: false,
       systemNotificationsEnabled: false,
-      moveNotifiedWorktreeToTop: true,
       analyticsEnabled: true,
       crashReportsEnabled: false,
       githubIntegrationEnabled: true,
@@ -90,7 +87,6 @@ struct SettingsFeatureTests {
       defaultEditorID: initialSettings.defaultEditorID,
       inAppNotificationsEnabled: initialSettings.inAppNotificationsEnabled,
       systemNotificationsEnabled: initialSettings.systemNotificationsEnabled,
-      moveNotifiedWorktreeToTop: initialSettings.moveNotifiedWorktreeToTop,
       analyticsEnabled: initialSettings.analyticsEnabled,
       crashReportsEnabled: initialSettings.crashReportsEnabled,
       githubIntegrationEnabled: initialSettings.githubIntegrationEnabled,
@@ -625,7 +621,6 @@ struct SettingsFeatureTests {
       defaultEditorID: OpenWorktreeAction.automaticSettingsID,
       inAppNotificationsEnabled: false,
       systemNotificationsEnabled: true,
-      moveNotifiedWorktreeToTop: true,
       analyticsEnabled: true,
       crashReportsEnabled: false,
       githubIntegrationEnabled: true,
@@ -638,7 +633,6 @@ struct SettingsFeatureTests {
       $0.appearanceMode = .light
       $0.defaultEditorID = OpenWorktreeAction.automaticSettingsID
       $0.inAppNotificationsEnabled = false
-      $0.moveNotifiedWorktreeToTop = true
       $0.systemNotificationsEnabled = true
       $0.analyticsEnabled = true
       $0.crashReportsEnabled = false

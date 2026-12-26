@@ -9,7 +9,6 @@ import SwiftUI
 struct WorktreeDetailView: View {
   @Bindable var store: StoreOf<AppFeature>
   let terminalManager: WorktreeTerminalManager
-  @Shared(.appStorage("worktreeRowHideSubtitleOnMatch")) private var hideSubtitleOnMatch = true
   @Shared(.settingsFile) private var settingsFile: SettingsFile
   // Captured here and re-injected past the terminal stack's hosting boundary,
   // which environment objects do not cross.
@@ -90,7 +89,6 @@ struct WorktreeDetailView: View {
         selectedWorktree: selectedWorktree,
         selectedRow: selectedRow,
         repositories: repositories,
-        hideSubtitleOnMatch: hideSubtitleOnMatch,
         inspectorPane: inspectorPane,
         inspectorPresented: inspectorPresented,
         onSelectNotification: selectToolbarNotification
@@ -825,7 +823,6 @@ struct WorktreeDetailView: View {
     let selectedWorktree: Worktree?
     let selectedRow: SelectedWorktreeSlice?
     let repositories: RepositoriesFeature.State
-    let hideSubtitleOnMatch: Bool
     let inspectorPane: WorktreeInspectorPane
     let inspectorPresented: Bool
     let onSelectNotification: (Worktree.ID, WorktreeTerminalNotification) -> Void
@@ -855,8 +852,7 @@ struct WorktreeDetailView: View {
         let titleContent = WorktreeDetailView.makeToolbarTitleContent(
           selectedWorktree: selectedWorktree,
           selectedRow: selectedRow,
-          repositories: repositories,
-          hideSubtitleOnMatch: hideSubtitleOnMatch
+          repositories: repositories
         )
         // `runningScriptIDs` comes off the projected slice so an unrelated per-leaf
         // agent mutation on the focused row doesn't re-publish the toolbar.
@@ -1010,7 +1006,7 @@ struct WorktreeDetailView: View {
     selectedWorktree: Worktree,
     selectedRow: SelectedWorktreeSlice?,
     repositories: RepositoriesFeature.State,
-    hideSubtitleOnMatch: Bool
+    hideSubtitleOnMatch: Bool = true
   ) -> WorktreeToolbarTitleContent {
     let repositoryID = selectedRow?.repositoryID
     let repository = repositoryID.flatMap { repositories.repositories[id: $0] }

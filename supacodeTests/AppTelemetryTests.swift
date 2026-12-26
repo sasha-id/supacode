@@ -64,7 +64,6 @@ struct AppTelemetryTests {
           appearanceMode: .system,
           defaultEditorID: OpenWorktreeAction.automaticSettingsID,
           inAppNotificationsEnabled: true,
-          moveNotifiedWorktreeToTop: true,
           analyticsEnabled: false,
           crashReportsEnabled: true,
           githubIntegrationEnabled: true,

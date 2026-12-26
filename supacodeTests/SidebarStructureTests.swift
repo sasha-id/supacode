@@ -11,8 +11,8 @@ import Testing
 @testable import supacode
 
 /// Integration coverage for `RepositoriesFeature.State.computeSidebarStructure(...)`.
-/// The pure helpers (`SidebarHighlightOrdering`, `SidebarActiveClassification`) have
-/// their own unit suites; this file locks the contract on how they fuse: section
+/// `SidebarHighlightOrdering` and the groups by status (`SidebarStatusGroupsTests`)
+/// have their own suites; this file locks the contract on how they fuse: section
 /// ordering, dedupe, hotkey numbering, placeholder mode, failed-repo positioning,
 /// and the across-bucket dedupe inside `SidebarItemGroup.computeSlots`.
 @MainActor
@@ -52,7 +52,7 @@ struct SidebarStructureTests {
     state.isInitialLoadComplete = false
     state.repositories = []
 
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: true)
+    let structure = state.computeSidebarStructure()
 
     #expect(structure.sections == [.placeholder])
     #expect(structure.hoistedRowIDs.isEmpty)
@@ -62,9 +62,9 @@ struct SidebarStructureTests {
     #expect(structure.reorderableRepositoryIDs.isEmpty)
   }
 
-  // MARK: - Both toggles off → no hoisting.
+  // MARK: - Quiet worktrees.
 
-  @Test func bothTogglesOffProducesNoHighlights() {
+  @Test func quietWorktreesProduceNoHighlights() {
     let repoRoot = URL(fileURLWithPath: "/tmp/repo")
     let main = makeMainWorktree(repoRoot: repoRoot)
     let feature = makeWorktree(id: "/tmp/repo/wt", name: "feature", repoRoot: repoRoot)
@@ -76,7 +76,7 @@ struct SidebarStructureTests {
     )
     let state = makeState(repositories: [repository])
 
-    let structure = state.computeSidebarStructure(groupPinned: false, groupActive: false)
+    let structure = state.computeSidebarStructure()
 
     let highlightKinds = structure.sections.compactMap { section -> SidebarStructure.HighlightKind? in
       if case .highlight(let kind, _) = section { return kind }
@@ -107,7 +107,7 @@ struct SidebarStructureTests {
       sidebar.sections[repository.id] = section
     }
 
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: true)
+    let structure = state.computeSidebarStructure()
 
     let pinnedIDs = structure.sections.compactMap { section -> [Worktree.ID]? in
       if case .highlight(.pinned, let ids) = section { return ids }
@@ -117,10 +117,7 @@ struct SidebarStructureTests {
     #expect(!structure.hoistedRowIDs.contains(main.id))
   }
 
-  @Test func pinnedPendingWorktreeHoistsIntoPinnedHighlight() {
-    // A still-creating row with transient pin intent hoists into the Pinned
-    // section (its id is never in the persisted `.pinned` bucket); with the
-    // grouping off it stays in the move-disabled `.pending` slot.
+  @Test func pinnedPendingWorktreeIsWorkingUntilItIsReady() {
     let repoRoot = URL(fileURLWithPath: "/tmp/repo")
     let main = makeMainWorktree(repoRoot: repoRoot)
     let repository = Repository(
@@ -141,21 +138,8 @@ struct SidebarStructureTests {
     ]
     state.reconcileSidebarForTesting()
 
-    let grouped = state.computeSidebarStructure(groupPinned: true, groupActive: false)
-    let pinnedIDs = grouped.sections.compactMap { section -> [Worktree.ID]? in
-      if case .highlight(.pinned, let ids) = section { return ids }
-      return nil
-    }.flatMap { $0 }
-    #expect(pinnedIDs == [pendingID])
-    #expect(grouped.hoistedRowIDs.contains(pendingID))
-
-    let ungrouped = state.computeSidebarStructure(groupPinned: false, groupActive: false)
-    #expect(ungrouped.hoistedRowIDs.isEmpty)
-    let slots = ungrouped.sections.compactMap { section -> [SidebarItemGroup]? in
-      if case .repository(repositoryID: repository.id, groups: let groups) = section { return groups }
-      return nil
-    }.flatMap { $0 }
-    #expect(slots.first(where: { $0.rowIDs.contains(pendingID) })?.slot == .pending)
+    let grouped = state.computeSidebarStructure()
+    #expect(grouped.sections.first == .highlight(kind: .working, rowIDs: [pendingID]))
   }
 
   // MARK: - Hotkey order dedupes hoisted rows.
@@ -181,7 +165,7 @@ struct SidebarStructureTests {
       sidebar.sections[repository.id] = section
     }
 
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: false)
+    let structure = state.computeSidebarStructure()
 
     let hotkeyIDs = structure.hotkeySlots.map(\.id)
     #expect(hotkeyIDs.filter { $0 == pinned.id }.count == 1)
@@ -397,7 +381,7 @@ struct SidebarStructureTests {
     state.$sidebarNestWorktreesByBranch.withLock { $0 = true }
     state.reconcileSidebarForTesting()
 
-    let structure = state.computeSidebarStructure(groupPinned: false, groupActive: false)
+    let structure = state.computeSidebarStructure()
 
     let expectedOrderAfterMain = [alpha.id, bravo.id, charlie.id]
     let mainSlot = structure.slotByID[main.id]
@@ -411,9 +395,9 @@ struct SidebarStructureTests {
     #expect(structure.hotkeySlots.map(\.id) == [main.id] + expectedOrderAfterMain)
   }
 
-  // MARK: - Active classification.
+  // MARK: - Working.
 
-  @Test func qualifyingRowsLandInActiveAndNotInPerRepoTail() {
+  @Test func workingRowsLandInWorkingAndNotInPerRepoTail() {
     let repoRoot = URL(fileURLWithPath: "/tmp/repo")
     let main = makeMainWorktree(repoRoot: repoRoot)
     let busy = makeWorktree(id: "/tmp/repo/busy", name: "busy", repoRoot: repoRoot)
@@ -425,14 +409,12 @@ struct SidebarStructureTests {
       worktrees: IdentifiedArray(uniqueElements: [main, busy, idle])
     )
     var state = makeState(repositories: [repository])
-    // `runningScripts` non-empty is the simplest single flag that classifies
-    // a row (unread alone returns nil, needs to be paired with another flag).
     state.sidebarItems[id: busy.id]?.runningScripts.append(.init(id: UUID(), tint: .blue))
 
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: true)
+    let structure = state.computeSidebarStructure()
 
     let activeIDs = structure.sections.compactMap { section -> [Worktree.ID]? in
-      if case .highlight(.active, let ids) = section { return ids }
+      if case .highlight(.working, let ids) = section { return ids }
       return nil
     }.flatMap { $0 }
     #expect(activeIDs == [busy.id])
@@ -445,71 +427,6 @@ struct SidebarStructureTests {
       return nil
     }.flatMap { $0 }
     #expect(!perRepoTailIDs.contains(busy.id))
-  }
-
-  private func activeIDs(in structure: SidebarStructure) -> [Worktree.ID] {
-    structure.sections.compactMap { section -> [Worktree.ID]? in
-      if case .highlight(.active, let ids) = section { return ids }
-      return nil
-    }.flatMap { $0 }
-  }
-
-  @Test func activeSectionSortsAlphabeticallyRegardlessOfClassification() {
-    // #678: agent state (errored / awaiting / running) must not drive order.
-    // An errored row no longer floats to the top; every row sorts by name.
-    let repoRoot = URL(fileURLWithPath: "/tmp/repo")
-    let main = makeMainWorktree(repoRoot: repoRoot)
-    let charlie = makeWorktree(id: "/tmp/repo/charlie", name: "charlie", repoRoot: repoRoot)
-    let alpha = makeWorktree(id: "/tmp/repo/alpha", name: "alpha", repoRoot: repoRoot)
-    let bravo = makeWorktree(id: "/tmp/repo/bravo", name: "bravo", repoRoot: repoRoot)
-    let repository = Repository(
-      id: RepositoryID(repoRoot.path(percentEncoded: false)),
-      rootURL: repoRoot,
-      name: "repo",
-      worktrees: IdentifiedArray(uniqueElements: [main, charlie, alpha, bravo])
-    )
-    var state = makeState(repositories: [repository])
-    // Three distinct classifications whose priority order (errored, agent,
-    // running) is the reverse of alphabetical, proving classification no longer
-    // drives order.
-    state.sidebarItems[id: charlie.id]?.agentSnapshot.hasError = true
-    state.sidebarItems[id: bravo.id]?.agentSnapshot.agents = [.init(agent: .claude, activity: .idle)]
-    state.sidebarItems[id: alpha.id]?.runningScripts.append(.init(id: UUID(), tint: .blue))
-
-    let structure = state.computeSidebarStructure(groupPinned: false, groupActive: true)
-    #expect(activeIDs(in: structure) == [alpha.id, bravo.id, charlie.id])
-  }
-
-  @Test func unreadRowFloatsToTopOfActiveOnlyWhenPrioritized() {
-    let repoRoot = URL(fileURLWithPath: "/tmp/repo")
-    let main = makeMainWorktree(repoRoot: repoRoot)
-    let alpha = makeWorktree(id: "/tmp/repo/alpha", name: "alpha", repoRoot: repoRoot)
-    let bravo = makeWorktree(id: "/tmp/repo/bravo", name: "bravo", repoRoot: repoRoot)
-    let zulu = makeWorktree(id: "/tmp/repo/zulu", name: "zulu", repoRoot: repoRoot)
-    let repository = Repository(
-      id: RepositoryID(repoRoot.path(percentEncoded: false)),
-      rootURL: repoRoot,
-      name: "repo",
-      worktrees: IdentifiedArray(uniqueElements: [main, alpha, bravo, zulu])
-    )
-    var state = makeState(repositories: [repository])
-    // Every row classifies into Active via a running script; zulu is also unread.
-    for id in [alpha.id, bravo.id, zulu.id] {
-      state.sidebarItems[id: id]?.runningScripts.append(.init(id: UUID(), tint: .blue))
-    }
-    state.sidebarItems[id: zulu.id]?.hasUnseenNotifications = true
-
-    state.moveNotifiedWorktreeToTop = false
-    #expect(
-      activeIDs(in: state.computeSidebarStructure(groupPinned: false, groupActive: true))
-        == [alpha.id, bravo.id, zulu.id]
-    )
-
-    state.moveNotifiedWorktreeToTop = true
-    #expect(
-      activeIDs(in: state.computeSidebarStructure(groupPinned: false, groupActive: true))
-        == [zulu.id, alpha.id, bravo.id]
-    )
   }
 
   // MARK: - Archived filter.
@@ -535,7 +452,7 @@ struct SidebarStructureTests {
       sidebar.sections[repository.id] = section
     }
 
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: true)
+    let structure = state.computeSidebarStructure()
     #expect(!structure.hoistedRowIDs.contains(archived.id))
   }
 
@@ -584,13 +501,11 @@ struct SidebarStructureTests {
     #expect(state.orderedRepositoryIDs() == persisted)
     #expect(Array(state.sidebar.sections.keys) == persisted)
 
-    let unsorted = state.computeSidebarStructure(
-      groupPinned: false, groupActive: false, sectionSort: .manual)
+    let unsorted = state.computeSidebarStructure(sectionSort: .manual)
     #expect(repositorySectionIDs(in: unsorted) == persisted)
     #expect(unsorted.reorderableRepositoryIDs == persisted)
 
-    let sorted = state.computeSidebarStructure(
-      groupPinned: false, groupActive: false, sectionSort: .alphabetical)
+    let sorted = state.computeSidebarStructure(sectionSort: .alphabetical)
     #expect(repositorySectionIDs(in: sorted) == [alpha.id, mango.id, zebra.id])
     // Drag mapping stays in persisted order; the view drops `.onMove` while sorted.
     #expect(sorted.reorderableRepositoryIDs == persisted)
@@ -606,8 +521,7 @@ struct SidebarStructureTests {
       sidebar.sections[zebra.id, default: .init()].title = "aardvark"
     }
 
-    let sorted = state.computeSidebarStructure(
-      groupPinned: false, groupActive: false, sectionSort: .alphabetical)
+    let sorted = state.computeSidebarStructure(sectionSort: .alphabetical)
     #expect(repositorySectionIDs(in: sorted) == [zebra.id, alpha.id])
   }
 
@@ -622,8 +536,7 @@ struct SidebarStructureTests {
       sidebar.sections[folder.id, default: .init()].title = "aaa-stale"
     }
 
-    let sorted = state.computeSidebarStructure(
-      groupPinned: false, groupActive: false, sectionSort: .alphabetical)
+    let sorted = state.computeSidebarStructure(sectionSort: .alphabetical)
     // "aaa-stale" would sort the folder first; its rendered name "mmm-folder" does not.
     #expect(repositorySectionIDs(in: sorted) == [git.id, folder.id])
   }
@@ -638,8 +551,7 @@ struct SidebarStructureTests {
       sidebar.sections[alphaLower.id, default: .init()].title = "ALPHA"
     }
 
-    let sorted = state.computeSidebarStructure(
-      groupPinned: false, groupActive: false, sectionSort: .alphabetical)
+    let sorted = state.computeSidebarStructure(sectionSort: .alphabetical)
     // Equal names fall back to repository id so the order cannot flip.
     let ids = repositorySectionIDs(in: sorted)
     #expect(ids.last == bravo.id)
@@ -656,8 +568,7 @@ struct SidebarStructureTests {
     state.repositoryRoots.append(failedRoot)
     state.loadFailuresByID[failedID] = "boom"
 
-    let sorted = state.computeSidebarStructure(
-      groupPinned: false, groupActive: false, sectionSort: .alphabetical)
+    let sorted = state.computeSidebarStructure(sectionSort: .alphabetical)
     #expect(repositorySectionIDs(in: sorted) == [failedID, folder.id, zebra.id])
   }
 
@@ -678,8 +589,7 @@ struct SidebarStructureTests {
       sidebar.sections[zebra.id] = section
     }
 
-    let structure = state.computeSidebarStructure(
-      groupPinned: true, groupActive: false, sectionSort: .alphabetical)
+    let structure = state.computeSidebarStructure(sectionSort: .alphabetical)
     #expect(
       {
         if case .highlight(.pinned, let ids) = structure.sections.first { return ids == [pinned.id] }
@@ -707,12 +617,10 @@ struct SidebarStructureTests {
       sidebar.sections = reordered
     }
 
-    let unsorted = state.computeSidebarStructure(
-      groupPinned: false, groupActive: false, sectionSort: .manual)
+    let unsorted = state.computeSidebarStructure(sectionSort: .manual)
     #expect(repositorySectionIDs(in: unsorted) == [localZebra.id, remote.id])
 
-    let sorted = state.computeSidebarStructure(
-      groupPinned: false, groupActive: false, sectionSort: .alphabetical)
+    let sorted = state.computeSidebarStructure(sectionSort: .alphabetical)
     #expect(repositorySectionIDs(in: sorted) == [remote.id, localZebra.id])
     #expect(state.orderedRepositoryIDs() == [localZebra.id, remote.id])
   }
@@ -722,15 +630,13 @@ struct SidebarStructureTests {
     let alpha = makeRepository(path: "/tmp/alpha")
     var state = makeState(repositories: [zebra, alpha])
 
-    var sorted = state.computeSidebarStructure(
-      groupPinned: false, groupActive: false, sectionSort: .alphabetical)
+    var sorted = state.computeSidebarStructure(sectionSort: .alphabetical)
     #expect(repositorySectionIDs(in: sorted) == [alpha.id, zebra.id])
 
     state.$sidebar.withLock { sidebar in
       sidebar.sections[alpha.id, default: .init()].title = "zzz-renamed"
     }
-    sorted = state.computeSidebarStructure(
-      groupPinned: false, groupActive: false, sectionSort: .alphabetical)
+    sorted = state.computeSidebarStructure(sectionSort: .alphabetical)
     #expect(repositorySectionIDs(in: sorted) == [zebra.id, alpha.id])
   }
 
@@ -741,12 +647,10 @@ struct SidebarStructureTests {
     let zebraMain = zebra.worktrees[0].id
     let alphaMain = alpha.worktrees[0].id
 
-    let unsorted = state.computeSidebarStructure(
-      groupPinned: false, groupActive: false, sectionSort: .manual)
+    let unsorted = state.computeSidebarStructure(sectionSort: .manual)
     #expect(unsorted.hotkeySlots.map(\.id) == [zebraMain, alphaMain])
 
-    let sorted = state.computeSidebarStructure(
-      groupPinned: false, groupActive: false, sectionSort: .alphabetical)
+    let sorted = state.computeSidebarStructure(sectionSort: .alphabetical)
     #expect(sorted.hotkeySlots.map(\.id) == [alphaMain, zebraMain])
   }
 
@@ -766,8 +670,7 @@ struct SidebarStructureTests {
         reordered[alpha.id] = sidebar.sections[alpha.id] ?? .init()
         sidebar.sections = reordered
       }
-      state.sidebarStructure = state.computeSidebarStructure(
-        groupPinned: false, groupActive: false, sectionSort: .manual)
+      state.sidebarStructure = state.computeSidebarStructure(sectionSort: .manual)
       #expect(repositorySectionIDs(in: state.sidebarStructure) == [zebra.id, alpha.id])
 
       @Shared(.sidebarSectionSort) var sectionSort
@@ -799,14 +702,14 @@ struct SidebarStructureTests {
     state.repositoryRoots.append(failedRoot)
     state.loadFailuresByID[failedID] = "boom"
 
-    let structure = state.computeSidebarStructure(groupPinned: false, groupActive: false)
+    let structure = state.computeSidebarStructure()
 
     let failedIndex = structure.sections.firstIndex {
       if case .failedRepository(let id, _, _, _, _) = $0 { return id == failedID }
       return false
     }
     let repoIndex = structure.sections.firstIndex {
-      if case .repository(let id, _) = $0 { return id == repository.id }
+      if case .singleWorktree(let id, _) = $0 { return id == repository.id }
       return false
     }
     #expect(failedIndex != nil)
@@ -825,7 +728,7 @@ struct SidebarStructureTests {
     state.repositoryRoots.append(gitRoot)
     state.gitEnvironmentError = .xcodeLicenseNotAccepted
 
-    let structure = state.computeSidebarStructure(groupPinned: false, groupActive: false)
+    let structure = state.computeSidebarStructure()
 
     #expect(
       structure.sections.contains {
@@ -845,7 +748,7 @@ struct SidebarStructureTests {
     var state = makeState(repositories: [])
     state.repositoryRoots.append(URL(fileURLWithPath: "/tmp/loading-repo"))
 
-    let structure = state.computeSidebarStructure(groupPinned: false, groupActive: false)
+    let structure = state.computeSidebarStructure()
 
     #expect(
       !structure.sections.contains {
@@ -864,7 +767,7 @@ struct SidebarStructureTests {
     state.loadFailuresByID[failedID] = "directory not found"
     state.gitEnvironmentError = .xcodeLicenseNotAccepted
 
-    let structure = state.computeSidebarStructure(groupPinned: false, groupActive: false)
+    let structure = state.computeSidebarStructure()
 
     #expect(
       structure.sections.contains {
@@ -915,7 +818,7 @@ struct SidebarStructureTests {
       sidebar.sections[repository.id, default: .init()].color = .purple
     }
 
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: true)
+    let structure = state.computeSidebarStructure()
 
     let tag = structure.repositoryHighlightByID[repository.id]
     #expect(tag?.repoName == "Pretty Name")
@@ -954,7 +857,7 @@ struct SidebarStructureTests {
       sidebar.sections[folderRepo.id] = section
     }
 
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: false)
+    let structure = state.computeSidebarStructure()
 
     // A folder's customization lives on its row, not the section, so the tag
     // has to read there — the same place the sidebar row renders from.
@@ -979,81 +882,32 @@ struct SidebarStructureTests {
       sidebar.sections[repository.id, default: .init()].title = "   "
     }
 
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: true)
+    let structure = state.computeSidebarStructure()
 
     #expect(structure.repositoryHighlightByID[repository.id]?.repoName == "fallback-name")
   }
 
-  // MARK: - Lifecycle filter excludes terminating rows from Active.
+  // MARK: - Worktrees being made or removed.
 
-  @Test func archivingRowIsExcludedFromActive() {
+  @Test(arguments: [
+    SidebarItemFeature.State.Lifecycle.pending, .archiving, .deletingScript, .deleting,
+  ])
+  func rowBeingMadeOrRemovedIsWorking(lifecycle: SidebarItemFeature.State.Lifecycle) {
     let repoRoot = URL(fileURLWithPath: "/tmp/repo")
     let main = makeMainWorktree(repoRoot: repoRoot)
-    let archiving = makeWorktree(id: "/tmp/repo/archiving", name: "archiving", repoRoot: repoRoot)
+    let changing = makeWorktree(id: "/tmp/repo/changing", name: "changing", repoRoot: repoRoot)
     let repository = Repository(
       id: RepositoryID(repoRoot.path(percentEncoded: false)),
       rootURL: repoRoot,
       name: "repo",
-      worktrees: IdentifiedArray(uniqueElements: [main, archiving])
+      worktrees: IdentifiedArray(uniqueElements: [main, changing])
     )
     var state = makeState(repositories: [repository])
-    state.sidebarItems[id: archiving.id]?.runningScripts.append(.init(id: UUID(), tint: .blue))
-    state.sidebarItems[id: archiving.id]?.lifecycle = .archiving
+    state.sidebarItems[id: changing.id]?.lifecycle = lifecycle
 
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: true)
+    let structure = state.computeSidebarStructure()
 
-    let activeIDs = structure.sections.compactMap { section -> [Worktree.ID]? in
-      if case .highlight(.active, let ids) = section { return ids }
-      return nil
-    }.flatMap { $0 }
-    #expect(!activeIDs.contains(archiving.id))
-    #expect(!structure.hoistedRowIDs.contains(archiving.id))
-  }
-
-  @Test func deletingRowIsExcludedFromActive() {
-    let repoRoot = URL(fileURLWithPath: "/tmp/repo")
-    let main = makeMainWorktree(repoRoot: repoRoot)
-    let deleting = makeWorktree(id: "/tmp/repo/deleting", name: "deleting", repoRoot: repoRoot)
-    let repository = Repository(
-      id: RepositoryID(repoRoot.path(percentEncoded: false)),
-      rootURL: repoRoot,
-      name: "repo",
-      worktrees: IdentifiedArray(uniqueElements: [main, deleting])
-    )
-    var state = makeState(repositories: [repository])
-    state.sidebarItems[id: deleting.id]?.runningScripts.append(.init(id: UUID(), tint: .blue))
-    state.sidebarItems[id: deleting.id]?.lifecycle = .deleting
-
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: true)
-
-    let activeIDs = structure.sections.compactMap { section -> [Worktree.ID]? in
-      if case .highlight(.active, let ids) = section { return ids }
-      return nil
-    }.flatMap { $0 }
-    #expect(!activeIDs.contains(deleting.id))
-  }
-
-  @Test func pendingRowWithRunningScriptStaysEligibleForActive() {
-    let repoRoot = URL(fileURLWithPath: "/tmp/repo")
-    let main = makeMainWorktree(repoRoot: repoRoot)
-    let pending = makeWorktree(id: "/tmp/repo/pending", name: "pending", repoRoot: repoRoot)
-    let repository = Repository(
-      id: RepositoryID(repoRoot.path(percentEncoded: false)),
-      rootURL: repoRoot,
-      name: "repo",
-      worktrees: IdentifiedArray(uniqueElements: [main, pending])
-    )
-    var state = makeState(repositories: [repository])
-    state.sidebarItems[id: pending.id]?.runningScripts.append(.init(id: UUID(), tint: .blue))
-    state.sidebarItems[id: pending.id]?.lifecycle = .pending
-
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: true)
-
-    let activeIDs = structure.sections.compactMap { section -> [Worktree.ID]? in
-      if case .highlight(.active, let ids) = section { return ids }
-      return nil
-    }.flatMap { $0 }
-    #expect(activeIDs.contains(pending.id))
+    #expect(structure.sections.first == .highlight(kind: .working, rowIDs: [changing.id]))
   }
 
   // MARK: - Git main detected at any pinned-bucket position.
@@ -1124,7 +978,7 @@ struct SidebarStructureTests {
       sidebar.sections[folderRepo.id] = section
     }
 
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: false)
+    let structure = state.computeSidebarStructure()
 
     let hasFolderSection = structure.sections.contains {
       if case .folder(_, let id) = $0 { return id == folderID }
@@ -1136,240 +990,6 @@ struct SidebarStructureTests {
     }.flatMap { $0 }
     #expect(pinnedIDs == [folderID])
     #expect(!hasFolderSection)
-  }
-
-  // MARK: - Hoist summary.
-
-  @Test func hoistSummaryCountsPinnedAndActiveWithPinnedFirstTarget() {
-    let repoRoot = URL(fileURLWithPath: "/tmp/repo")
-    let main = makeMainWorktree(repoRoot: repoRoot)
-    let pinned = makeWorktree(id: "/tmp/repo/pinned", name: "pinned", repoRoot: repoRoot)
-    let busy = makeWorktree(id: "/tmp/repo/busy", name: "busy", repoRoot: repoRoot)
-    let repository = Repository(
-      id: RepositoryID(repoRoot.path(percentEncoded: false)),
-      rootURL: repoRoot,
-      name: "repo",
-      worktrees: IdentifiedArray(uniqueElements: [main, pinned, busy])
-    )
-    var state = makeState(repositories: [repository])
-    state.$sidebar.withLock { sidebar in
-      var section = sidebar.sections[repository.id] ?? .init()
-      var pinnedBucket = section.buckets[.pinned] ?? .init()
-      pinnedBucket.items[pinned.id] = .init()
-      section.buckets[.pinned] = pinnedBucket
-      sidebar.sections[repository.id] = section
-    }
-    state.sidebarItems[id: busy.id]?.runningScripts.append(.init(id: UUID(), tint: .blue))
-
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: true)
-
-    let summary = structure.hoistSummaryByRepositoryID[repository.id]
-    #expect(summary?.pinnedCount == 1)
-    #expect(summary?.activeCount == 1)
-    // Pinned-first: the click target is the pinned hoist, not the active one.
-    #expect(summary?.revealTarget == pinned.id)
-    #expect(summary?.label == "+1 pinned, +1 active")
-  }
-
-  @Test func hoistSummaryFallsBackToActiveTargetWhenNoPinned() {
-    let repoRoot = URL(fileURLWithPath: "/tmp/repo")
-    let main = makeMainWorktree(repoRoot: repoRoot)
-    let busy = makeWorktree(id: "/tmp/repo/busy", name: "busy", repoRoot: repoRoot)
-    let repository = Repository(
-      id: RepositoryID(repoRoot.path(percentEncoded: false)),
-      rootURL: repoRoot,
-      name: "repo",
-      worktrees: IdentifiedArray(uniqueElements: [main, busy])
-    )
-    var state = makeState(repositories: [repository])
-    state.sidebarItems[id: busy.id]?.runningScripts.append(.init(id: UUID(), tint: .blue))
-
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: true)
-
-    let summary = structure.hoistSummaryByRepositoryID[repository.id]
-    #expect(summary?.pinnedCount == 0)
-    #expect(summary?.activeCount == 1)
-    #expect(summary?.revealTarget == busy.id)
-    #expect(summary?.label == "+1 active")
-  }
-
-  @Test func hoistSummaryOmittedForRepoWithNoHoists() {
-    let repoRoot = URL(fileURLWithPath: "/tmp/repo")
-    let main = makeMainWorktree(repoRoot: repoRoot)
-    let idle = makeWorktree(id: "/tmp/repo/idle", name: "idle", repoRoot: repoRoot)
-    let repository = Repository(
-      id: RepositoryID(repoRoot.path(percentEncoded: false)),
-      rootURL: repoRoot,
-      name: "repo",
-      worktrees: IdentifiedArray(uniqueElements: [main, idle])
-    )
-    let state = makeState(repositories: [repository])
-
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: true)
-
-    #expect(structure.hoistSummaryByRepositoryID[repository.id] == nil)
-  }
-
-  @Test func hoistSummaryExcludesFolders() {
-    let folderURL = URL(fileURLWithPath: "/tmp/folder")
-    let folderID = Repository.folderWorktreeID(for: folderURL)
-    let folderRepo = Repository(
-      id: RepositoryID(folderURL.path(percentEncoded: false)),
-      rootURL: folderURL,
-      name: "folder",
-      worktrees: IdentifiedArray(
-        uniqueElements: [
-          Worktree(
-            id: folderID,
-            name: "folder",
-            detail: "",
-            workingDirectory: folderURL,
-            repositoryRootURL: folderURL
-          )
-        ]
-      ),
-      isGitRepository: false
-    )
-    var state = makeState(repositories: [folderRepo])
-    state.$sidebar.withLock { sidebar in
-      var section = sidebar.sections[folderRepo.id] ?? .init()
-      var pinnedBucket = section.buckets[.pinned] ?? .init()
-      pinnedBucket.items[folderID] = .init()
-      section.buckets[.pinned] = pinnedBucket
-      section.buckets[.unpinned]?.items.removeValue(forKey: folderID)
-      sidebar.sections[folderRepo.id] = section
-    }
-
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: false)
-
-    // The folder row is hoisted (so it carries a highlight tag) but a single-row
-    // folder gets no summary: its row stays fully visible at the top.
-    #expect(structure.hoistedRowIDs.contains(folderID))
-    #expect(structure.hoistSummaryByRepositoryID[folderRepo.id] == nil)
-  }
-
-  @Test func hoistSummaryCountsGitMainHoistedIntoActive() {
-    let repoRoot = URL(fileURLWithPath: "/tmp/repo")
-    let main = makeMainWorktree(repoRoot: repoRoot)
-    let repository = Repository(
-      id: RepositoryID(repoRoot.path(percentEncoded: false)),
-      rootURL: repoRoot,
-      name: "repo",
-      worktrees: IdentifiedArray(uniqueElements: [main])
-    )
-    var state = makeState(repositories: [repository])
-    state.sidebarItems[id: main.id]?.runningScripts.append(.init(id: UUID(), tint: .blue))
-
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: true)
-
-    let summary = structure.hoistSummaryByRepositoryID[repository.id]
-    #expect(summary?.activeCount == 1)
-    #expect(summary?.pinnedCount == 0)
-    #expect(summary?.revealTarget == main.id)
-    // The repository section is still emitted (header + summary line), with no
-    // per-repo rows since main was hoisted.
-    let repoGroups = structure.sections.compactMap { section -> [SidebarItemGroup]? in
-      if case .repository(let id, let groups) = section, id == repository.id { return groups }
-      return nil
-    }.flatMap { $0 }
-    #expect(repoGroups.allSatisfy { $0.rowIDs.isEmpty })
-  }
-
-  @Test func hoistSummaryKeepsEachRepoTallyIndependent() {
-    let rootA = URL(fileURLWithPath: "/tmp/repo-a")
-    let rootB = URL(fileURLWithPath: "/tmp/repo-b")
-    let mainA = makeMainWorktree(repoRoot: rootA)
-    let mainB = makeMainWorktree(repoRoot: rootB)
-    let pinnedA = makeWorktree(id: "/tmp/repo-a/p", name: "pa", repoRoot: rootA)
-    let pinnedB = makeWorktree(id: "/tmp/repo-b/p", name: "pb", repoRoot: rootB)
-    let repoA = Repository(
-      id: RepositoryID(rootA.path(percentEncoded: false)),
-      rootURL: rootA,
-      name: "repo-a",
-      worktrees: IdentifiedArray(uniqueElements: [mainA, pinnedA])
-    )
-    let repoB = Repository(
-      id: RepositoryID(rootB.path(percentEncoded: false)),
-      rootURL: rootB,
-      name: "repo-b",
-      worktrees: IdentifiedArray(uniqueElements: [mainB, pinnedB])
-    )
-    var state = makeState(repositories: [repoA, repoB])
-    state.$sidebar.withLock { sidebar in
-      for (repoID, pinnedID) in [(repoA.id, pinnedA.id), (repoB.id, pinnedB.id)] {
-        var section = sidebar.sections[repoID] ?? .init()
-        var pinnedBucket = section.buckets[.pinned] ?? .init()
-        pinnedBucket.items[pinnedID] = .init()
-        section.buckets[.pinned] = pinnedBucket
-        sidebar.sections[repoID] = section
-      }
-    }
-
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: false)
-
-    #expect(structure.hoistSummaryByRepositoryID[repoA.id]?.revealTarget == pinnedA.id)
-    #expect(structure.hoistSummaryByRepositoryID[repoB.id]?.revealTarget == pinnedB.id)
-    #expect(structure.hoistSummaryByRepositoryID[repoA.id]?.pinnedCount == 1)
-    #expect(structure.hoistSummaryByRepositoryID[repoB.id]?.pinnedCount == 1)
-  }
-
-  @Test func hoistSummaryTalliesMultipleRowsPerBucket() {
-    let repoRoot = URL(fileURLWithPath: "/tmp/repo")
-    let main = makeMainWorktree(repoRoot: repoRoot)
-    let pin1 = makeWorktree(id: "/tmp/repo/pin1", name: "pin1", repoRoot: repoRoot)
-    let pin2 = makeWorktree(id: "/tmp/repo/pin2", name: "pin2", repoRoot: repoRoot)
-    let busy1 = makeWorktree(id: "/tmp/repo/busy1", name: "busy1", repoRoot: repoRoot)
-    let busy2 = makeWorktree(id: "/tmp/repo/busy2", name: "busy2", repoRoot: repoRoot)
-    let repository = Repository(
-      id: RepositoryID(repoRoot.path(percentEncoded: false)),
-      rootURL: repoRoot,
-      name: "repo",
-      worktrees: IdentifiedArray(uniqueElements: [main, pin1, pin2, busy1, busy2])
-    )
-    var state = makeState(repositories: [repository])
-    state.$sidebar.withLock { sidebar in
-      var section = sidebar.sections[repository.id] ?? .init()
-      var pinnedBucket = section.buckets[.pinned] ?? .init()
-      pinnedBucket.items[pin1.id] = .init()
-      pinnedBucket.items[pin2.id] = .init()
-      section.buckets[.pinned] = pinnedBucket
-      sidebar.sections[repository.id] = section
-    }
-    state.sidebarItems[id: busy1.id]?.runningScripts.append(.init(id: UUID(), tint: .blue))
-    state.sidebarItems[id: busy2.id]?.runningScripts.append(.init(id: UUID(), tint: .blue))
-
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: true)
-
-    let summary = structure.hoistSummaryByRepositoryID[repository.id]
-    #expect(summary?.pinnedCount == 2)
-    #expect(summary?.activeCount == 2)
-    #expect(summary?.label == "+2 pinned, +2 active")
-  }
-
-  @Test func hoistSummaryLabelOmitsActiveBucketWhenPinnedOnly() {
-    let repoRoot = URL(fileURLWithPath: "/tmp/repo")
-    let main = makeMainWorktree(repoRoot: repoRoot)
-    let pinned = makeWorktree(id: "/tmp/repo/pinned", name: "pinned", repoRoot: repoRoot)
-    let repository = Repository(
-      id: RepositoryID(repoRoot.path(percentEncoded: false)),
-      rootURL: repoRoot,
-      name: "repo",
-      worktrees: IdentifiedArray(uniqueElements: [main, pinned])
-    )
-    var state = makeState(repositories: [repository])
-    state.$sidebar.withLock { sidebar in
-      var section = sidebar.sections[repository.id] ?? .init()
-      var pinnedBucket = section.buckets[.pinned] ?? .init()
-      pinnedBucket.items[pinned.id] = .init()
-      section.buckets[.pinned] = pinnedBucket
-      sidebar.sections[repository.id] = section
-    }
-
-    let structure = state.computeSidebarStructure(groupPinned: true, groupActive: true)
-
-    let summary = structure.hoistSummaryByRepositoryID[repository.id]
-    #expect(summary?.activeCount == 0)
-    #expect(summary?.label == "+1 pinned")
   }
 
   // MARK: - SidebarItemGroup.translateFilteredMove.
@@ -1515,7 +1135,7 @@ struct SidebarStructureTests {
   private func repositorySectionIDs(in structure: SidebarStructure) -> [Repository.ID] {
     structure.sections.compactMap { section in
       switch section {
-      case .repository(let id, _), .folder(let id, _),
+      case .repository(let id, _), .folder(let id, _), .singleWorktree(let id, _),
         .failedRepository(let id, _, _, _, _),
         .environmentBlockedRepository(let id, _, _, _):
         return id
@@ -1662,11 +1282,12 @@ struct SidebarStructureTests {
     #expect(state.sidebarSelectionSlice.rows.first?.isPinned == true)
   }
 
-  @Test func setMoveNotifiedWorktreeToTopArmsSidebarStructureRecompute() {
-    // The setting drives the highlight sort, so toggling it at runtime must
-    // recompute the cached structure. Guards the mapping from reverting to [].
-    let action = RepositoriesFeature.Action.setMoveNotifiedWorktreeToTop(true)
-    #expect(action.cacheInvalidations.contains(.sidebarStructure))
+  @Test func groupSettingAndFilterArmSidebarStructureRecompute() {
+    #expect(
+      RepositoriesFeature.Action.setShowAgentsThatNeedYouAtTop(false)
+        .cacheInvalidations.contains(.sidebarStructure))
+    #expect(
+      RepositoriesFeature.Action.setStatusFilter(.failed).cacheInvalidations.contains(.sidebarStructure))
   }
 
   @Test func sectionSortChangedArmsSidebarStructureRecompute() {

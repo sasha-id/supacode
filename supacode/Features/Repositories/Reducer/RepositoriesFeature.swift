@@ -187,7 +187,6 @@ struct RepositoriesFeature {
     var autoDeleteArchivedWorktreesAfterDays: AutoDeletePeriod?
     /// Global fallback applied when a repository has no `mergedWorktreeAction` override.
     var mergedWorktreeAction: MergedWorktreeAction = .ignore
-    var moveNotifiedWorktreeToTop = false
     /// Mirror of the setting; off keeps waiting and failed worktrees in their normal place.
     var showAgentsThatNeedYouAtTop = true
     /// Which worktrees the sidebar lists. Forgotten on quit, so none stays hidden by accident.
@@ -370,14 +369,6 @@ struct RepositoriesFeature {
   enum Action {
     case sidebarItems(IdentifiedActionOf<SidebarItemFeature>)
     case task
-    /// Fired by `SidebarListView.onChange` whenever `@Shared(.sidebarGroupPinnedRows)`
-    /// or `@Shared(.sidebarGroupActiveRows)` mutates while the sidebar is mounted.
-    /// The post-reduce hook picks up the new toggle state and rebuilds the cached
-    /// structure; the explicit handler also fires the highlight-onboarding
-    /// auto-dismiss. Toggling from the menu while the sidebar column is collapsed
-    /// bypasses this action; the matching dismiss in `SidebarCommands` setters
-    /// covers that path.
-    case sidebarGroupingTogglesChanged
     /// Fired by `SidebarListView.onChange` whenever `@Shared(.sidebarNestWorktreesByBranch)`
     /// mutates. Triggers a structure recompute so the alphabetical per-bucket
     /// sort that nesting forces shows up in `slotByID` / `hotkeySlots` (which
@@ -433,7 +424,6 @@ struct RepositoriesFeature {
     case worktreeHistoryBack
     case worktreeHistoryForward
     case revealSelectedWorktreeInSidebar
-    case revealHoistedWorktreeInSidebar(Worktree.ID)
     case consumePendingSidebarReveal(Int)
     case createRandomWorktree
     case createRandomWorktreeInRepository(
@@ -591,7 +581,6 @@ struct RepositoriesFeature {
     case setMergedWorktreeAction(MergedWorktreeAction)
     case setAutoDeleteArchivedWorktreesAfterDays(AutoDeletePeriod?)
     case autoDeleteExpiredArchivedWorktrees
-    case setMoveNotifiedWorktreeToTop(Bool)
     case setShowAgentsThatNeedYouAtTop(Bool)
     case setStatusFilter(StatusFilter)
     /// Handled by `AppFeature`, which owns the agents and the terminals.
@@ -638,6 +627,8 @@ struct RepositoriesFeature {
     case show(worktreeID: Worktree.ID, surfaceID: UUID)
     /// Opens the next agent in `agentOverview` order, wrapping round.
     case showNext
+    /// The same order backwards.
+    case showPrevious
   }
 
   struct LoadFailure: Equatable {
@@ -3224,10 +3215,6 @@ struct RepositoriesFeature {
           }
         )
 
-      case .setMoveNotifiedWorktreeToTop(let isEnabled):
-        state.moveNotifiedWorktreeToTop = isEnabled
-        return .none
-
       case .setShowAgentsThatNeedYouAtTop(let isEnabled):
         state.showAgentsThatNeedYouAtTop = isEnabled
         return .none
@@ -3596,11 +3583,6 @@ struct RepositoriesFeature {
         // the focus restore and kicks off the repository load.
         state.shouldRestoreLastFocusedWorktree = state.sidebar.focusedWorktreeID != nil
         return .send(.loadPersistedRepositories)
-
-      case .sidebarGroupingTogglesChanged:
-        // No-op handler: the post-reduce hook reads the grouping toggles and
-        // rebuilds `sidebarStructure`.
-        return .none
 
       case .sidebarNestByBranchChanged:
         // No-op handler: the post-reduce hook reads `sidebarNestWorktreesByBranch`
@@ -4076,13 +4058,6 @@ struct RepositoriesFeature {
           bucket.collapsedBranchPrefixes = next
           sidebar.sections[repositoryID]?.buckets[bucketID] = bucket
         }
-        state.nextPendingSidebarRevealID += 1
-        state.pendingSidebarReveal = .init(id: state.nextPendingSidebarRevealID, worktreeID: worktreeID)
-        return .none
-
-      case .revealHoistedWorktreeInSidebar(let worktreeID):
-        // The target lives in a highlight section, which is never collapsed,
-        // so no section / branch-prefix uncollapse is needed.
         state.nextPendingSidebarRevealID += 1
         state.pendingSidebarReveal = .init(id: state.nextPendingSidebarRevealID, worktreeID: worktreeID)
         return .none
@@ -4643,7 +4618,7 @@ struct RepositoriesFeature {
         .repositoryPullRequestsLoaded, .repositoryForgeResolved, .worktreePullRequestDetailLoaded,
         .forgeIntegrationDisabled, .pullRequestAction, .setGithubIntegrationEnabled, .setMergedWorktreeAction,
         .openSelectedWorktreePullRequest, .pullRequestOpenFetchLoaded, .pullRequestOpenFetchFailed,
-        .setAutoDeleteArchivedWorktreesAfterDays, .autoDeleteExpiredArchivedWorktrees, .setMoveNotifiedWorktreeToTop,
+        .setAutoDeleteArchivedWorktreesAfterDays, .autoDeleteExpiredArchivedWorktrees,
         .setShowAgentsThatNeedYouAtTop, .setStatusFilter, .agentStatus,
         .setInstalledOpenActions, .openActionSettingsChanged, .resolveOpenActions, .openActionsResolved:
         // Real handling lives in `githubIntegrationReducer` (combined below) to keep `body`

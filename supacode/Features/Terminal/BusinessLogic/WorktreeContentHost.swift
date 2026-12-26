@@ -35,6 +35,9 @@ final class WorktreeContentHost {
   @ObservationIgnored var onNotificationIndicatorChanged: (() -> Void)?
   @ObservationIgnored var onFocusChanged: ((UUID) -> Void)?
   @ObservationIgnored var onFocusedSurfaceColorChanged: (() -> Void)?
+  /// The user started looking at this surface: its tab, worktree or window came
+  /// to the front, with or without the keyboard focus.
+  @ObservationIgnored var onSurfaceViewed: ((UUID) -> Void)?
   @ObservationIgnored var onTaskStatusChanged: ((WorktreeTaskStatus) -> Void)?
   @ObservationIgnored var onBlockingScriptCompleted: ((BlockingScriptKind, Int?, TabID?) -> Void)?
   @ObservationIgnored var onRunningScriptsChanged: (() -> Void)?
@@ -60,6 +63,7 @@ final class WorktreeContentHost {
   @ObservationIgnored private var lastCustomNotificationAt: [UUID: any InstantProtocol<Duration>] = [:]
   @ObservationIgnored private var pendingAgentOSCNotifications: [UUID: Task<Void, Never>] = [:]
   @ObservationIgnored private var lastEmittedFocusSurfaceId: UUID?
+  @ObservationIgnored private var viewedSurfaceID: UUID?
   /// A focus request that arrived before its surface was live (launch restore of
   /// a hibernated tab). Resolved by `applySurfaceActivity` once the focused
   /// surface is live and its window is key; it targets whatever pane is focused
@@ -221,7 +225,7 @@ final class WorktreeContentHost {
 
   /// All five must hold for an arriving notification to be born read. A
   /// windowed pane's surface keys off its own window, not the main one.
-  private func isViewedSurface(_ surfaceID: UUID) -> Bool {
+  func isViewedSurface(_ surfaceID: UUID) -> Bool {
     guard isFocusedSurface(surfaceID) else { return false }
     if isInWindowedPane(surfaceID) {
       guard let window = liveSurface(surfaceID)?.window else { return false }
@@ -684,6 +688,16 @@ final class WorktreeContentHost {
     // Land a latched launch/restore focus now that the surface may be live and
     // keyed; a cheap no-op unless a claim is pending.
     resolvePendingFocus()
+    emitSurfaceViewedIfNeeded()
+  }
+
+  private func emitSurfaceViewedIfNeeded() {
+    let viewed = focusedContentID.flatMap { id in
+      (isWorktreeSelected || isInWindowedPane(id)) && isViewedSurface(id) ? id : nil
+    }
+    guard viewed != viewedSurfaceID else { return }
+    viewedSurfaceID = viewed
+    if let viewed { onSurfaceViewed?(viewed) }
   }
 
   func reassertSurfaceActivity() {

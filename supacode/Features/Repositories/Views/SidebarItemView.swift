@@ -41,7 +41,6 @@ struct SidebarHighlightRepoTag: Equatable, Hashable, Sendable {
 struct SidebarItemView: View {
   let store: StoreOf<SidebarItemFeature>
   let hideSubtitle: Bool
-  let hideSubtitleOnMatch: Bool
   let showsPullRequestInfo: Bool
   let shortcutHint: String?
   /// Trailing branch-component label injected by the branch-nesting renderer so
@@ -51,7 +50,7 @@ struct SidebarItemView: View {
   /// Number of group-header ancestors above this row, used by the renderer
   /// to apply a per-level leading indent. `0` keeps the existing baseline.
   var nestDepth: Int = 0
-  /// Non-nil only inside the global Pinned / Active sections.
+  /// Non-nil only inside the groups at the top of the sidebar.
   var highlightSubtitle: SidebarHighlightRepoTag?
   @State private var isHovering = false
   @Environment(\.sidebarRowTopSeparator) private var sidebarRowTopSeparator
@@ -64,7 +63,6 @@ struct SidebarItemView: View {
       isMainWorktree: store.isMainWorktree,
       isPinned: store.isPinned,
       hideSubtitle: hideSubtitle,
-      hideSubtitleOnMatch: hideSubtitleOnMatch,
       highlightSubtitle: highlightSubtitle,
       customTitle: store.customTitle,
       customTint: store.customTint
@@ -192,7 +190,7 @@ struct ResolvedRowDisplay: Equatable {
     isMainWorktree: Bool,
     isPinned: Bool,
     hideSubtitle: Bool,
-    hideSubtitleOnMatch: Bool,
+    hideSubtitleOnMatch: Bool = true,
     highlightSubtitle: SidebarHighlightRepoTag? = nil,
     customTitle: String? = nil,
     customTint: RepositoryColor? = nil

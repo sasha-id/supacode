@@ -94,6 +94,11 @@ struct AppFeature {
     /// background launch that never activates therefore keeps polling.
     var isApplicationActive = true
     var agentPresence = AgentPresenceFeature.State()
+    /// The agent "next / previous agent" opened last. A finished one leaves
+    /// the overview by being looked at, so its place has to be remembered.
+    var lastShownAgent: AgentOverview.Item?
+    /// The number on the Dock icon: agents that wait or failed.
+    var dockAttentionCount = 0
     var repositories: RepositoriesFeature.State
     var settings: SettingsFeature.State
     var commandPalette = CommandPaletteFeature.State()
@@ -801,7 +806,7 @@ struct AppFeature {
           .send(.repositories(.setGithubIntegrationEnabled(anyForgeIntegrationEnabled))),
           .merge(forgeTeardownEffects),
           .send(.repositories(.setMergedWorktreeAction(settings.mergedWorktreeAction))),
-          .send(.repositories(.setMoveNotifiedWorktreeToTop(settings.moveNotifiedWorktreeToTop))),
+          .send(.repositories(.setShowAgentsThatNeedYouAtTop(settings.showAgentsThatNeedYouAtTop))),
           // The global default editor feeds every repo's resolved open action, and the
           // selected worktree's own open action resolves against it too.
           .send(.repositories(.openActionSettingsChanged)),
@@ -1193,6 +1198,9 @@ struct AppFeature {
           .send(.repositories(.selectWorktree(worktreeID, focusTerminal: true))),
           .run { @MainActor _ in _ = appLifecycleClient.surfaceMainWindow() }
         )
+
+      case .repositories(.agentStatus(let action)):
+        return agentStatusEffect(action, state: &state)
 
       case .markAllNotificationsRead:
         analyticsClient.capture("notifications_mark_all_read", nil)
@@ -1865,11 +1873,7 @@ struct AppFeature {
 
       case .terminalEvent(.notificationIndicatorChanged(let count)):
         state.notificationIndicatorCount = count
-        return .run { _ in
-          await MainActor.run {
-            NSApplication.shared.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
-          }
-        }
+        return .none
 
       case .terminalEvent(.terminalHasAnySurfaceChanged(let hasAny)):
         state.hasAnyTerminalSurface = hasAny
@@ -2089,13 +2093,17 @@ struct AppFeature {
         return .merge(presenceEffect, ackEffect)
 
       case .terminalEvent(.agentHookEventReceived(let event)):
-        return .send(.agentPresence(.hookEventReceived(event)))
+        return .send(
+          .agentPresence(
+            .hookEventReceived(
+              event,
+              isViewed: event.eventName == .idle && terminalClient.isSurfaceViewed(event.surfaceID)
+            )
+          )
+        )
 
-      // The user is looking at this surface, so whatever was parked on them there
-      // is acknowledged. Scoped to the focused surface, so a broken session in
-      // another split of the same worktree keeps its warning.
-      case .terminalEvent(.focusChanged(_, let surfaceID)):
-        return .send(.agentPresence(.clearAttention(surfaces: [surfaceID])))
+      case .terminalEvent(.focusChanged(_, let surfaceID)), .terminalEvent(.surfaceViewed(let surfaceID)):
+        return .send(.agentPresence(.viewed(surfaceID: surfaceID)))
 
       case .terminalEvent:
         return .none
@@ -2130,6 +2138,62 @@ struct AppFeature {
       state.recomputeWorktreeMenuSnapshotIfChanged()
       return .none
     }
+    Reduce { state, _ in
+      let count = state.repositories.agentOverview.attentionCount
+      guard state.dockAttentionCount != count else { return .none }
+      state.dockAttentionCount = count
+      return .run { @MainActor _ in
+        NSApplication.shared.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
+      }
+    }
+  }
+
+  // MARK: - Agent status.
+
+  private func agentStatusEffect(
+    _ action: RepositoriesFeature.AgentStatusAction,
+    state: inout State
+  ) -> Effect<Action> {
+    switch action {
+    case .markWorktreesRead(let worktreeIDs):
+      let surfaces = worktreeIDs.flatMap { state.repositories.sidebarItems[id: $0]?.surfaceIDs ?? [] }
+      return .send(.agentPresence(.markRead(surfaces: Set(surfaces))))
+
+    case .markTabRead(let surfaceID):
+      return .send(.agentPresence(.markRead(surfaces: [surfaceID])))
+
+    case .markAllFinishedRead:
+      return .send(.agentPresence(.markAllFinishedRead))
+
+    case .show(let worktreeID, let surfaceID):
+      return showAgentEffect(worktreeID: worktreeID, surfaceID: surfaceID, state: state)
+
+    case .showNext, .showPrevious:
+      let overview = state.repositories.agentOverview
+      let selected = state.repositories.selectedWorktreeID.flatMap { terminalClient.selectedSurfaceID($0) }
+      let current =
+        overview.items.first { $0.agent.surfaceID == selected }
+        ?? state.lastShownAgent.flatMap { $0.agent.surfaceID == selected ? $0 : nil }
+      let target = action == .showNext ? overview.next(after: current) : overview.previous(before: current)
+      guard let target else { return .none }
+      state.lastShownAgent = target
+      return showAgentEffect(worktreeID: target.worktreeID, surfaceID: target.agent.surfaceID, state: state)
+    }
+  }
+
+  private func showAgentEffect(
+    worktreeID: Worktree.ID,
+    surfaceID: UUID,
+    state: State
+  ) -> Effect<Action> {
+    guard let worktree = state.repositories.worktree(for: worktreeID) else { return .none }
+    return .merge(
+      .send(.repositories(.selectWorktree(worktreeID, focusTerminal: true))),
+      .run { _ in
+        guard let tabID = await terminalClient.tabID(worktreeID, surfaceID) else { return }
+        await terminalClient.send(.focusSurface(worktree, tabID: tabID, surfaceID: surfaceID))
+      }
+    )
   }
 
   // MARK: - Agent presence fan-out.
@@ -2305,6 +2369,8 @@ struct AppFeature {
       let snapshot = presence.rowSnapshot(across: [surfaceID], badgesEnabled: badgesEnabled)
       chrome.agents = snapshot.agents
       chrome.isWorking = snapshot.isWorking
+      let activity = ActivityState.mostUrgent(snapshot.statuses.map(\.state))
+      if chrome.agentActivity != activity { chrome.agentActivity = activity }
     }
   }
 

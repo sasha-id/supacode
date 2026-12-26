@@ -53,7 +53,6 @@ public struct SettingsFeature {
     public var notificationSound: NotificationSound
     public var systemNotificationsEnabled: Bool
     public var muteNotificationsForActiveSurface: Bool
-    public var moveNotifiedWorktreeToTop: Bool
     public var notificationRetentionLimit: NotificationRetentionLimit
     public var analyticsEnabled: Bool
     public var crashReportsEnabled: Bool
@@ -146,7 +145,6 @@ public struct SettingsFeature {
       notificationSound = settings.notificationSound
       systemNotificationsEnabled = settings.systemNotificationsEnabled
       muteNotificationsForActiveSurface = settings.muteNotificationsForActiveSurface
-      moveNotifiedWorktreeToTop = settings.moveNotifiedWorktreeToTop
       notificationRetentionLimit = settings.notificationRetentionLimit
       analyticsEnabled = settings.analyticsEnabled
       crashReportsEnabled = settings.crashReportsEnabled
@@ -195,7 +193,6 @@ public struct SettingsFeature {
         notificationSound: notificationSound,
         systemNotificationsEnabled: systemNotificationsEnabled,
         muteNotificationsForActiveSurface: muteNotificationsForActiveSurface,
-        moveNotifiedWorktreeToTop: moveNotifiedWorktreeToTop,
         notificationRetentionLimit: notificationRetentionLimit,
         analyticsEnabled: analyticsEnabled,
         crashReportsEnabled: crashReportsEnabled,
@@ -363,7 +360,6 @@ public struct SettingsFeature {
         state.notificationSound = normalizedSettings.notificationSound
         state.systemNotificationsEnabled = normalizedSettings.systemNotificationsEnabled
         state.muteNotificationsForActiveSurface = normalizedSettings.muteNotificationsForActiveSurface
-        state.moveNotifiedWorktreeToTop = normalizedSettings.moveNotifiedWorktreeToTop
         state.notificationRetentionLimit = normalizedSettings.notificationRetentionLimit
         state.analyticsEnabled = normalizedSettings.analyticsEnabled
         state.crashReportsEnabled = normalizedSettings.crashReportsEnabled

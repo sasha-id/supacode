@@ -2,7 +2,7 @@ import ComposableArchitecture
 import SupacodeSettingsShared
 import SwiftUI
 
-/// Pinned / Active highlight section renderer. Receives an already-ordered
+/// Renderer for one group at the top of the sidebar. Receives an already-ordered
 /// row ID list from `SidebarStructure` and just lays it out; no per-leaf
 /// classification or sort runs here.
 struct SidebarHighlightSection: View {
@@ -43,13 +43,12 @@ extension SidebarStructure.HighlightKind {
     case .pinned: .orange
     case .needsYou: .orange
     case .failed: .red
-    case .active, .working, .finished: .blue
+    case .working, .finished: .blue
     }
   }
 }
 
-/// Colored dot shown after a highlight section title and reused after each
-/// bucket label in the per-repo hoist summary line.
+/// Colored dot shown after a highlight section title.
 struct SidebarHighlightHeaderDot: View {
   let color: Color
   @Environment(\.pixelLength) private var pixelLength

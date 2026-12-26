@@ -148,7 +148,10 @@ final class TerminalTabChrome: TabChrome {
     return AnyView(TerminalAgentBadgeAccessory(agents: agents).equatable())
   }
 
-  var activity: ActivityState { agentActivity }
+  // A running program counts as work, but nothing reports when it began.
+  var activity: ActivityState {
+    progress == nil ? agentActivity : .mostUrgent([agentActivity, ActivityState(.working)])
+  }
   var presentedIsWorking: Bool { presentationActive && isWorking }
   var presentedActivity: ActivityState { presentationActive ? activity : .idle }
   var presentedProgress: TerminalTabProgressDisplay? { presentationActive ? progress : nil }

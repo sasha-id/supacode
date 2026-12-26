@@ -787,6 +787,21 @@ struct SettingsFilePersistenceTests {
     #expect(reloaded.global.mergedWorktreeAction == .delete)
   }
 
+  @Test func filesFromBeforeTheSidebarGroupsStillLoad() throws {
+    // Written by an earlier version: a removed sorting setting, and no setting
+    // for the groups at the top.
+    var object = try #require(
+      JSONSerialization.jsonObject(with: JSONEncoder().encode(GlobalSettings.default)) as? [String: Any])
+    object["moveNotifiedWorktreeToTop"] = true
+    object["showAgentsThatNeedYouAtTop"] = nil
+    let old = try JSONSerialization.data(withJSONObject: object)
+
+    let settings = try JSONDecoder().decode(GlobalSettings.self, from: old)
+
+    #expect(settings == GlobalSettings.default)
+    #expect(settings.showAgentsThatNeedYouAtTop)
+  }
+
   @Test(.dependencies) func decodesMissingInAppNotificationsEnabled() throws {
     let legacy = LegacySettingsFile(
       global: LegacyGlobalSettings(
@@ -811,8 +826,6 @@ struct SettingsFilePersistenceTests {
     // Missing key (pre-feature file) decodes to the default sound.
     #expect(settings.global.notificationSound == .hero)
     #expect(settings.global.systemNotificationsEnabled == false)
-    // Missing key (pre-feature file) decodes to the default, now false.
-    #expect(settings.global.moveNotifiedWorktreeToTop == false)
     #expect(settings.global.analyticsEnabled == true)
     #expect(settings.global.crashReportsEnabled == true)
     #expect(settings.global.githubIntegrationEnabled == true)
