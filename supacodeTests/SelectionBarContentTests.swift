@@ -76,6 +76,13 @@ struct SelectionBarContentTests {
     #expect(content.deleteTargets.map(\.worktreeID) == ["/tmp/repo/a"])
   }
 
+  @Test func onlyTheMainWorktree() {
+    let content = content(["main"])
+    #expect(content.note == "Main worktrees cannot be archived or deleted.")
+    #expect(content.pinTargets.isEmpty)
+    #expect(content.archiveTargets.isEmpty)
+  }
+
   @Test func aFolderAmongWorktreesIsNotDeleted() {
     let content = content(["a", "b", "recipes"])
     #expect(content.note == "The folder recipes can only be removed from the list.")

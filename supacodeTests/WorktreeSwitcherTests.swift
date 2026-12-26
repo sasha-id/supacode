@@ -296,6 +296,7 @@ struct WorktreeSwitcherTests {
     $settingsFile.withLock { $0.global.promptForWorktreeCreation = false }
     let store = makeStore(makeState(["main"]))
     store.dependencies.uuid = .incrementing
+    store.dependencies.date = .constant(Date(timeIntervalSince1970: 1_000))
     store.dependencies.gitClient.localBranchNames = { _ in throw CancellationError() }
 
     await store.send(.commandPalette(.delegate(.newWorktreeNamed("print-margins"))))
