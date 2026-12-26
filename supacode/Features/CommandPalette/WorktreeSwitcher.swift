@@ -122,7 +122,7 @@ struct WorktreeSwitcher: Equatable {
   /// Every word has to occur somewhere; the worktree used last comes first and the current one last.
   mutating func search(_ query: String) {
     let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    words = Self.folded(query).split(whereSeparator: \.isWhitespace).map(String.init)
+    words = Self.words(in: query)
     newWorktreeName = nil
     guard !words.isEmpty else {
       matches = opening
@@ -144,12 +144,16 @@ struct WorktreeSwitcher: Equatable {
     folded(texts.compactMap(\.self).joined(separator: "\n"))
   }
 
-  private static func folded(_ text: String) -> String {
+  static func words(in query: String) -> [String] {
+    folded(query).split(whereSeparator: \.isWhitespace).map(String.init)
+  }
+
+  static func folded(_ text: String) -> String {
     text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
   }
 
   /// All letters in their order with others between them: "rplan" in "route-planner".
-  private static func isScattered(_ word: String, in text: String) -> Bool {
+  static func isScattered(_ word: String, in text: String) -> Bool {
     var rest = word[...]
     for character in text where character == rest.first { rest.removeFirst() }
     return rest.isEmpty

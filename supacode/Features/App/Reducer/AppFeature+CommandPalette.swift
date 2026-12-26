@@ -9,7 +9,13 @@ extension AppFeature {
   var commandPaletteReducer: some Reducer<State, Action> {
     Reduce { state, action in
       switch action {
-      // This reducer runs before the palette's own, so the switcher opens with its rows.
+      // This reducer runs before the palette's own, so the panel opens with its rows.
+      case .commandPalette(.togglePresentInMode(.commands)):
+        if !state.commandPalette.isPresented || state.commandPalette.mode != .commands {
+          state.commandPalette.commands = CommandPalette(state)
+        }
+        return .none
+
       case .commandPalette(.togglePresentInMode(.worktreeSwitcher)):
         if !state.commandPalette.isPresented || state.commandPalette.mode != .worktreeSwitcher {
           state.commandPalette.switcher = WorktreeSwitcher(state.repositories)
@@ -37,10 +43,20 @@ extension AppFeature {
           .repositories(.sidebarItems(.element(id: worktreeID, action: .focusTerminalRequested)))
         )
 
-      case .commandPalette(.delegate(.toggleWindowMode)):
+      // It would act on a worktree the person did not see named.
+      case .commandPalette(.delegate(.run(_, seenIn: let worktreeID?)))
+      where worktreeID != state.repositories.selectedWorktreeID:
+        return .merge(
+          .send(
+            .repositories(
+              .showMessage(.failure("Another worktree is selected now. Nothing was done.", id: UUID())))),
+          .send(.commandPalette(.delegate(.dismissedWithoutSelection)))
+        )
+
+      case .commandPalette(.delegate(.run(.toggleWindowMode, seenIn: _))):
         return .send(.toggleWindowModeForFocusedPane)
 
-      case .commandPalette(.delegate(.layoutCommand(let command))):
+      case .commandPalette(.delegate(.run(.layoutCommand(let command), seenIn: _))):
         switch command {
         case .newTerminalTab:
           return .send(.newTerminal)
@@ -68,10 +84,29 @@ extension AppFeature {
           return .send(.equalizeSplits)
         }
 
-      case .commandPalette(.delegate(.openSettings)):
+      case .commandPalette(.delegate(.run(.goToWorktree, seenIn: _))):
+        return .send(.commandPalette(.togglePresentInMode(.worktreeSwitcher)))
+
+      case .commandPalette(.delegate(.run(.showNotifications, seenIn: _))):
+        state.commandPalette.notificationsRequests += 1
+        return .none
+
+      case .commandPalette(.delegate(.run(.nextAgent, seenIn: _))):
+        return .send(.jumpToLatestUnread)
+
+      case .commandPalette(.delegate(.run(.openWorktree(let editor), seenIn: _))):
+        return .send(.openWorktree(editor))
+
+      case .commandPalette(.delegate(.run(.revealInFinder, seenIn: _))):
+        return .send(.revealInFinder)
+
+      case .commandPalette(.delegate(.run(.toggleFiles, seenIn: _))):
+        return .send(.repositories(.toggleInspectorPane(.files)))
+
+      case .commandPalette(.delegate(.run(.openSettings, seenIn: _))):
         return .send(.settings(.setSelection(.general)))
 
-      case .commandPalette(.delegate(.newWorktree)):
+      case .commandPalette(.delegate(.run(.newWorktree, seenIn: _))):
         return .send(.repositories(.createRandomWorktree))
 
       case .commandPalette(.delegate(.newWorktreeNamed(let name))):
@@ -81,39 +116,31 @@ extension AppFeature {
         }
         return .send(.repositories(.createRandomWorktreeInRepository(repository.id, branchName: name)))
 
-      case .commandPalette(.delegate(.openRepository)):
+      case .commandPalette(.delegate(.run(.openRepository, seenIn: _))):
         return .send(.repositories(.setOpenPanelPresented(true)))
 
-      case .commandPalette(.delegate(.addRemoteRepository)):
+      case .commandPalette(.delegate(.run(.addRemoteRepository, seenIn: _))):
         return .send(.repositories(.requestAddRemoteRepository))
 
-      case .commandPalette(.delegate(.removeWorktree(let worktreeID, let repositoryID))):
-        return .send(
-          .repositories(
-            .requestDeleteSidebarItems([
-              RepositoriesFeature.DeleteWorktreeTarget(
-                worktreeID: worktreeID, repositoryID: repositoryID)
-            ])))
-
-      case .commandPalette(.delegate(.archiveWorktree(let worktreeID, let repositoryID))):
+      case .commandPalette(.delegate(.run(.archiveWorktree(let worktreeID, let repositoryID), seenIn: _))):
         return .send(.repositories(.requestArchiveWorktree(worktreeID, repositoryID)))
 
-      case .commandPalette(.delegate(.renameBranch(let worktreeID, let repositoryID))):
+      case .commandPalette(.delegate(.run(.renameBranch(let worktreeID, let repositoryID), seenIn: _))):
         return .send(.repositories(.requestRenameBranch(worktreeID, repositoryID)))
 
-      case .commandPalette(.delegate(.customizeRepositoryAppearance(let repositoryID))):
+      case .commandPalette(.delegate(.run(.customizeRepositoryAppearance(let repositoryID), seenIn: _))):
         return .send(.repositories(.requestCustomizeRepository(repositoryID)))
 
-      case .commandPalette(.delegate(.customizeWorktreeAppearance(let worktreeID, let repositoryID))):
+      case .commandPalette(.delegate(.run(.customizeWorktreeAppearance(let worktreeID, let repositoryID), seenIn: _))):
         return .send(.repositories(.requestCustomizeWorktree(worktreeID, repositoryID)))
 
-      case .commandPalette(.delegate(.viewArchivedWorktrees)):
+      case .commandPalette(.delegate(.run(.viewArchivedWorktrees, seenIn: _))):
         return .send(.repositories(.selectArchivedWorktrees))
 
-      case .commandPalette(.delegate(.refreshWorktrees)):
+      case .commandPalette(.delegate(.run(.refreshWorktrees, seenIn: _))):
         return .send(.refreshWorktreesRequested)
 
-      case .commandPalette(.delegate(.ghosttyCommand(let action))):
+      case .commandPalette(.delegate(.run(.ghosttyCommand(let action), seenIn: _))):
         guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
           return .none
         }
@@ -133,34 +160,17 @@ extension AppFeature {
           await terminalClient.send(command)
         }
 
-      case .commandPalette(.delegate(.openPullRequest(let worktreeID))):
-        return .send(.repositories(.pullRequestAction(worktreeID, .openOnGithub)))
+      case .commandPalette(.delegate(.run(.openPullRequest, seenIn: _))):
+        return .send(.repositories(.openSelectedWorktreePullRequest))
 
-      case .commandPalette(.delegate(.markPullRequestReady(let worktreeID))):
-        return .send(.repositories(.pullRequestAction(worktreeID, .markReadyForReview)))
+      // Merging and closing open their question here; nothing in the palette does either.
+      case .commandPalette(.delegate(.run(.pullRequest(let worktreeID, let action), seenIn: _))):
+        return .send(.repositories(.pullRequestAction(worktreeID, action)))
 
-      case .commandPalette(.delegate(.mergePullRequest(let worktreeID))):
-        return .send(.repositories(.pullRequestAction(worktreeID, .merge)))
-
-      case .commandPalette(.delegate(.closePullRequest(let worktreeID))):
-        return .send(.repositories(.pullRequestAction(worktreeID, .close)))
-
-      case .commandPalette(.delegate(.copyFailingJobURL(let worktreeID))):
-        return .send(.repositories(.pullRequestAction(worktreeID, .copyFailingJobURL)))
-
-      case .commandPalette(.delegate(.copyCiFailureLogs(let worktreeID))):
-        return .send(.repositories(.pullRequestAction(worktreeID, .copyCiFailureLogs)))
-
-      case .commandPalette(.delegate(.rerunFailedJobs(let worktreeID))):
-        return .send(.repositories(.pullRequestAction(worktreeID, .rerunFailedJobs)))
-
-      case .commandPalette(.delegate(.openFailingCheckDetails(let worktreeID))):
-        return .send(.repositories(.pullRequestAction(worktreeID, .openFailingCheckDetails)))
-
-      case .commandPalette(.delegate(.runScript(let definition))):
+      case .commandPalette(.delegate(.run(.runScript(let definition), seenIn: _))):
         return .send(.runNamedScript(definition))
 
-      case .commandPalette(.delegate(.stopScript(let scriptID, _))):
+      case .commandPalette(.delegate(.run(.stopScript(let scriptID), seenIn: _))):
         // If a script was removed from settings while still running,
         // it won't appear here. That is intentional — the terminal
         // tab stays open and cleans up on natural completion or when
@@ -171,7 +181,7 @@ extension AppFeature {
         return .send(.stopScript(definition))
 
       #if DEBUG
-        case .commandPalette(.delegate(.debugTestMessage(let message))):
+        case .commandPalette(.delegate(.run(.debugTestMessage(let message), seenIn: _))):
           return .send(.repositories(.showMessage(message)))
       #endif
 
