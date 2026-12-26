@@ -1910,7 +1910,8 @@ struct RepositoriesFeature {
     let pinned: Bool
   }
 
-  /// Filter `state.pendingWorktrees` against a freshly-loaded roster. Pending
+  /// Filter `state.pendingWorktrees` against a freshly-loaded roster, which holds
+  /// no worktree of a creation that still runs. Pending
   /// rows whose `worktreeName` matches a newly-discovered worktree are pruned
   /// and (when customized or pinned) hand their title / color / pin to the
   /// caller for transfer onto the bucketed Item. Unnamed rows always survive:
@@ -2019,6 +2020,7 @@ struct RepositoriesFeature {
     state: inout State,
     animated: Bool
   ) -> ApplyRepositoriesResult {
+    let repositories = repositories.map { state.withoutRunningCreations($0) }
     let repositoryIDs = Set(repositories.map(\.id))
     // Pendings are local-only, so the roots-derived set is authoritative for
     // "still configured" across transient load failures.
@@ -2848,6 +2850,18 @@ extension RepositoriesFeature.State {
     guard pendingWorktrees.contains(where: { $0.id == id }) else { return }
     pendingWorktrees.removeAll { $0.id == id }
     RepositoriesFeature.syncSidebar(&self)
+  }
+
+  /// Git lists a worktree before it is done with it, during a long checkout hook for example. Until our own
+  /// creation has ended, its row stands for the worktree.
+  func withoutRunningCreations(_ repository: Repository) -> Repository {
+    let names = Set(
+      pendingWorktrees.filter { $0.repositoryID == repository.id && $0.failure == nil }
+        .compactMap(\.progress.worktreeName))
+    guard !names.isEmpty else { return repository }
+    let known = repositories[id: repository.id]?.worktrees
+    return repository.withWorktrees(
+      repository.worktrees.filter { known?[id: $0.id] != nil || !names.contains($0.name) })
   }
 
   @discardableResult

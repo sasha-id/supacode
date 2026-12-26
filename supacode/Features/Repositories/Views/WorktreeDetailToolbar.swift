@@ -44,11 +44,13 @@ extension WorktreeDetailView {
         ToolbarSpacer(.flexible)
 
         ToolbarItem {
+          let pullRequest = WorktreeDetailView.inspectorPullRequest(
+            selectedWorktree: selectedWorktree, selectedRow: selectedRow)
           ToolbarStatusView(
             repositoriesStore: repositoriesStore,
             worktreeID: selectedRow.id,
-            pullRequestNumber: WorktreeDetailView.inspectorPullRequest(
-              selectedWorktree: selectedWorktree, selectedRow: selectedRow)?.number,
+            pullRequestNumber: pullRequest?.number,
+            numberSigil: pullRequest?.numberSigil ?? "#",
             isPullRequestShown: inspectorPresented && inspectorPane == .git
           )
         }
@@ -103,13 +105,14 @@ extension WorktreeDetailView {
     let repositoriesStore: StoreOf<RepositoriesFeature>
     let worktreeID: Worktree.ID
     let pullRequestNumber: Int?
+    let numberSigil: String
     let isPullRequestShown: Bool
 
     var body: some View {
       HStack(spacing: metrics.scaled(10)) {
         ToolbarChangesButton(
           repositoriesStore: repositoriesStore, worktreeID: worktreeID, pullRequestNumber: pullRequestNumber,
-          isOn: isPullRequestShown)
+          numberSigil: numberSigil, isOn: isPullRequestShown)
         ToolbarAttentionButton(repositoriesStore: repositoriesStore)
       }
     }

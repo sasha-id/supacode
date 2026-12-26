@@ -345,6 +345,7 @@ struct WorktreeCreationPromptParentTests {
         customization: .init(title: "Fresh", color: .red)
       )
     ]
+    initial.pendingWorktrees[0].failure = RowFailure(title: "Hook failed", since: .distantPast)
     let createdWorktreeID = WorktreeID("\(repoID)/feature-x")
     let createdWorktree = Worktree(
       id: createdWorktreeID,
@@ -411,6 +412,7 @@ struct WorktreeCreationPromptParentTests {
         customization: .init(title: "Title B", color: .blue),
       ),
     ]
+    initial.pendingWorktrees[1].failure = RowFailure(title: "Hook failed", since: .distantPast)
     let bWorktreeID = WorktreeID("\(repoID)/feature-b")
     let bWorktree = Worktree(
       id: bWorktreeID,
