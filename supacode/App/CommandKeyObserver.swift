@@ -28,6 +28,13 @@ final class CommandKeyObserver {
     return tabSelectionHints[index]
   }
 
+  /// The hint to draw right now. Reads `isPressed` only when there is a hint, so a view
+  /// without one is left alone by a modifier press.
+  func visibleHint(_ hint: String?) -> String? {
+    guard let hint, isPressed else { return nil }
+    return hint
+  }
+
   private func configureObservers() {
     monitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
       MainActor.assumeIsolated {

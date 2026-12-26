@@ -274,7 +274,7 @@ struct SidebarStructure: Equatable, Sendable {
   /// Pre-projected menu slots for `focusedSceneValue(\.visibleHotkeyWorktreeRows, …)`.
   var hotkeySlots: [HotkeyWorktreeSlot]
   /// Visible top-down position of each hotkey-eligible row, used by the
-  /// view's `commandKeyObserver`-gated shortcut hint render.
+  /// view's shortcut hint render.
   var slotByID: [Worktree.ID: Int]
   /// Per-repo color + name payload used to render the `repo · trail`
   /// subtitle on highlight rows. Built only for repos that contributed at

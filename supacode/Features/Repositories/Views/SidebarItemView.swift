@@ -614,9 +614,12 @@ private struct TrailingView: View {
   let store: StoreOf<SidebarItemFeature>
   let shortcutHint: String?
   let showsPullRequestInfo: Bool
+  @Environment(CommandKeyObserver.self) private var commandKeyObserver: CommandKeyObserver?
 
   var body: some View {
-    let hasHint = shortcutHint != nil
+    // Read here, not higher up: a modifier press re-runs only rows that have a shortcut.
+    let visibleHint = shortcutHint.flatMap { commandKeyObserver?.visibleHint($0) }
+    let hasHint = visibleHint != nil
     let display = WorktreePullRequestDisplay(
       worktreeName: store.branchName,
       pullRequest: showsPullRequestInfo ? store.pullRequest : nil,
@@ -672,7 +675,7 @@ private struct TrailingView: View {
       .opacity(hasHint ? 0 : 1)
       .allowsHitTesting(!hasHint)
 
-      Text(shortcutHint ?? "")
+      Text(visibleHint ?? "")
         .appFont(.caption)
         .foregroundStyle(.secondary)
         .opacity(hasHint ? 1 : 0)
