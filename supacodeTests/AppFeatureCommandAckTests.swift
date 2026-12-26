@@ -1207,7 +1207,7 @@ struct AppFeatureCommandAckTests {
 
   @Test(.dependencies) func deleteSocketDeeplinkResolvesOnWorktreeDeleted() async {
     let worktree = makeWorktree()
-    let store = makeStore(worktree: worktree, tabExists: true)
+    let store = makeStore(worktree: worktree, tabExists: true) { $0.uuid = .incrementing }
     let (readFD, writeFD) = makePipe()
     defer { close(readFD) }
 
@@ -1258,6 +1258,7 @@ struct AppFeatureCommandAckTests {
     ) {
       AppFeature()
     } withDependencies: {
+      $0.uuid = .incrementing
       $0.terminalClient.send = { _ in }
     }
     store.exhaustivity = .off
@@ -1317,6 +1318,7 @@ struct AppFeatureCommandAckTests {
     await store.finish()
     #expect(store.state.repositories.deletionQuestion != nil)
     await store.send(.commandAckTimedOut(responseFD: writeFD, token: token))
+    await store.receive(\.repositories.deletionQuestion.dismiss)
     await store.finish()
     #expect(store.state.repositories.deletionQuestion == nil)
     #expect(readPipeJSON(readFD)?["ok"] as? Bool == false)
@@ -1327,7 +1329,11 @@ struct AppFeatureCommandAckTests {
     let store = makeAskingStore(worktree)
     let (readFD, writeFD) = makePipe()
     defer { close(readFD) }
-    await sendDelete(worktree, to: store, responseFD: writeFD)
+    // `sendDelete` skips the answer this test waits for.
+    await store.send(
+      .deeplink(
+        .worktree(id: worktree.id, action: .delete, background: true), source: .socket, responseFD: writeFD,
+        timeoutSeconds: 0))
     let token = try #require(store.state.pendingCommandAcks[id: writeFD]?.token)
     await store.receive(\.repositories.deletionQuestion.lossesChecked)
     store.dependencies.gitClient.deletionDetails = { _, _ in try await Task<DeletionDetails, Never>.never() }
@@ -1373,6 +1379,7 @@ struct AppFeatureCommandAckTests {
       .repositories(
         .requestDeleteSidebarItems(
           [.init(worktreeID: "/tmp/repo/gone", repositoryID: "/tmp/repo")], origin: .init(ackToken: 3))))
+    await store.receive(\.repositories.deletionRefused)
     await store.finish()
     #expect(store.state.pendingCommandAcks.isEmpty)
     #expect(readPipeJSON(readFD)?["ok"] as? Bool == false)
