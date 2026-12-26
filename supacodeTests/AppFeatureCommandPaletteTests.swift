@@ -398,7 +398,6 @@ struct AppFeatureCommandPaletteTests {
     ) {
       AppFeature()
     } withDependencies: {
-      $0.terminalClient.selectedTabID = { _ in tabID }
       $0.terminalClient.send = { command in
         sent.withValue { $0.append(command) }
       }
@@ -424,7 +423,6 @@ struct AppFeatureCommandPaletteTests {
     var repositoriesState = RepositoriesFeature.State()
     repositoriesState.repositories = [repository]
     repositoriesState.selection = .worktree(worktree.id)
-    let tabID = TabID()
     let sent = LockIsolated<[TerminalClient.Command]>([])
     let store = TestStore(
       initialState: AppFeature.State(
@@ -459,6 +457,7 @@ struct AppFeatureCommandPaletteTests {
     var repositoriesState = RepositoriesFeature.State()
     repositoriesState.repositories = [repository]
     repositoriesState.selection = .worktree(worktree.id)
+    let tabID = TabID()
     let sent = LockIsolated<[TerminalClient.Command]>([])
     let store = TestStore(
       initialState: AppFeature.State(
@@ -468,6 +467,7 @@ struct AppFeatureCommandPaletteTests {
     ) {
       AppFeature()
     } withDependencies: {
+      $0.terminalClient.selectedTabID = { _ in tabID }
       $0.terminalClient.send = { command in
         sent.withValue { $0.append(command) }
       }
