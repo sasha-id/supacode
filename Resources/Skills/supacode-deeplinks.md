@@ -112,7 +112,7 @@ supacode://repo/<repo_id>/worktree/new?branch=<name>&reuse-existing-branch=true 
 
 ```
 supacode://settings                           # Open settings.
-supacode://settings/<section>                 # general|notifications|worktrees|developer|shortcuts|scripts|github.
+supacode://settings/<section>                 # general|notifications|worktrees|developer|shortcuts|scripts|forges.
 supacode://settings/repo/<repo_id>            # Open repository settings.
 supacode://settings/repo/<repo_id>/scripts    # Open repository Scripts settings.
 ```
