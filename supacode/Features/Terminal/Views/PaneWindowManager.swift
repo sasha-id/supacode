@@ -561,6 +561,7 @@ private struct WindowedPaneRootView: View {
   var body: some View {
     // Re-read config-derived colors on every Ghostty config reload.
     let _ = manager.configGeneration
+    let services = manager.renderServices(for: worktreeID)
     Group {
       if let pane = store.layout.panes[id: paneID], store.windowedPaneIDs.contains(paneID) {
         VStack(spacing: 0) {
@@ -570,8 +571,9 @@ private struct WindowedPaneRootView: View {
             windowedPaneIDs: [],
             store: store,
             runtime: runtime,
-            services: manager.renderServices(for: worktreeID),
-            context: .windowed
+            services: services,
+            context: .windowed,
+            dragModel: services.dragModel
           )
         }
         .onAppear {
