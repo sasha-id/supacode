@@ -403,13 +403,17 @@ final class CommandPalettePanelHostView: NSView {
   private func position(panel: CommandPalettePanel, over window: NSWindow) {
     let margin = CommandPaletteOverlayView.margin
     let metrics = KitMetrics(scale: settingsFile.global.chromeTextSize.scale)
-    let width = metrics.scaled(WorktreeSwitcherView.width) + 2 * margin
-    let height = WorktreeSwitcherView.height(metrics) + 2 * margin
-    var top = window.frame.maxY - 112 + margin
-    // Above the lower edge of the screen also when the window lies low.
-    if let screen = window.screen?.visibleFrame { top = max(top, screen.minY + height - margin) }
+    let width = metrics.scaled(WorktreeSwitcherView.width)
+    let height = WorktreeSwitcherView.height(metrics)
+    var left = (window.frame.midX - width / 2).rounded()
+    var top = window.frame.maxY - 112
+    // All of it stays on the screen; on one too small, its left and top do.
+    if let screen = window.screen?.visibleFrame {
+      left = max(min(left, screen.maxX - width), screen.minX)
+      top = min(max(top, screen.minY + height), screen.maxY)
+    }
     panel.setFrame(
-      NSRect(x: (window.frame.midX - width / 2).rounded(), y: top - height, width: width, height: height),
+      NSRect(x: left, y: top - height, width: width, height: height).insetBy(dx: -margin, dy: -margin),
       display: false)
   }
 }

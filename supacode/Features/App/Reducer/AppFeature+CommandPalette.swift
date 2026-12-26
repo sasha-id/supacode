@@ -75,33 +75,11 @@ extension AppFeature {
         return .send(.repositories(.createRandomWorktree))
 
       case .commandPalette(.delegate(.newWorktreeNamed(let name))):
-        @Shared(.settingsFile) var settingsFile
-        let settings = settingsFile.global
-        if state.repositories.canCreateWorktree, let repository = state.repositories.repositoryForWorktreeCreation {
-          guard settings.promptForWorktreeCreation else {
-            return .send(
-              .repositories(
-                .createWorktreeInRepository(
-                  repositoryID: repository.id,
-                  nameSource: .explicit(name),
-                  baseRefSource: .repositorySetting,
-                  fetchOrigin: settings.fetchOriginBeforeWorktreeCreation
-                )))
-          }
-          state.commandPalette.requestedBranchName = name
+        guard let repository = state.repositories.repositoryForWorktreeCreation else {
+          // Says why there is none to create in.
+          return .send(.repositories(.createRandomWorktree))
         }
-        // Without a repository to create in, this says why.
-        return .send(.repositories(.createRandomWorktree))
-
-      case .repositories(.promptedWorktreeCreationDataLoaded):
-        guard let name = state.commandPalette.requestedBranchName else { return .none }
-        state.commandPalette.requestedBranchName = nil
-        // The prompt appears with this very action, so its name follows in the next one.
-        return .send(.commandPalette(.delegate(.fillNewWorktreePrompt(name))))
-
-      case .commandPalette(.delegate(.fillNewWorktreePrompt(let name))):
-        state.repositories.worktreeCreationPrompt?.branchName = name
-        return .none
+        return .send(.repositories(.createRandomWorktreeInRepository(repository.id, branchName: name)))
 
       case .commandPalette(.delegate(.openRepository)):
         return .send(.repositories(.setOpenPanelPresented(true)))

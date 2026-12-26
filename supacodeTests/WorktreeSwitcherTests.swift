@@ -265,21 +265,29 @@ struct WorktreeSwitcherTests {
     #expect(store.state.repositories.selectedWorktreeID == id("current"))
   }
 
-  @Test(.dependencies) func typedNameIsHandedToThePrompt() async {
-    @Shared(.settingsFile) var settingsFile
-    $settingsFile.withLock { $0.global.promptForWorktreeCreation = true }
-    let repositories = makeState(["main"])
-    let store = makeStore(repositories)
-    store.dependencies.gitClient.automaticWorktreeBaseRef = { _ in "origin/main" }
-    store.dependencies.gitClient.remoteNames = { _ in ["origin"] }
-    store.dependencies.continuousClock = ImmediateClock()
-    store.dependencies.gitClient.branchInventory = { _, _ in GitBranchInventory() }
+  @Test(.dependencies) func typedNameIsHandedToThePromptAndChecked() async {
+    let store = makePromptStore()
 
     await store.send(.commandPalette(.delegate(.newWorktreeNamed("print-margins"))))
-    await store.receive(\.repositories.promptedWorktreeCreationDataLoaded)
-    await store.receive(\.commandPalette.delegate.fillNewWorktreePrompt)
+    await store.finish()
+    await store.skipReceivedActions()
     #expect(store.state.repositories.worktreeCreationPrompt?.branchName == "print-margins")
-    #expect(store.state.commandPalette.requestedBranchName == nil)
+    #expect(store.state.repositories.worktreeCreationPrompt?.branchAvailability == .reusable)
+  }
+
+  @Test(.dependencies) func supersededRequestDropsTheTypedName() async {
+    let store = makePromptStore()
+    let repositoryID = store.state.repositories.repositories[0].id
+
+    await store.send(.commandPalette(.delegate(.newWorktreeNamed("print-margins"))))
+    await store.receive(\.repositories.createRandomWorktreeInRepository)
+    #expect(store.state.repositories.parkedWorktreeRequests[repositoryID]?.branchName == "print-margins")
+
+    await store.send(.repositories(.createRandomWorktreeInRepository(repositoryID)))
+    await store.finish()
+    await store.skipReceivedActions()
+    #expect(store.state.repositories.parkedWorktreeRequests.isEmpty)
+    #expect(store.state.repositories.worktreeCreationPrompt?.branchName.isEmpty == true)
   }
 
   @Test(.dependencies) func typedNameIsUsedWithoutThePrompt() async {
@@ -326,6 +334,19 @@ struct WorktreeSwitcherTests {
       mergeable: nil, mergeStateStatus: nil, updatedAt: nil, mergedAt: nil, url: "https://example.com/pull/\(number)",
       headRefName: head, baseRefName: "main", commitsCount: 1, authorLogin: "someone", statusCheckRollup: nil,
       mergeQueueEntry: nil)
+  }
+
+  /// Asks for a new worktree's name in the prompt; every branch exists without a worktree.
+  private func makePromptStore() -> TestStoreOf<AppFeature> {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.promptForWorktreeCreation = true }
+    let store = makeStore(makeState(["main"]))
+    store.dependencies.continuousClock = ImmediateClock()
+    store.dependencies.gitClient.automaticWorktreeBaseRef = { _ in "origin/main" }
+    store.dependencies.gitClient.remoteNames = { _ in ["origin"] }
+    store.dependencies.gitClient.branchInventory = { _, _ in GitBranchInventory() }
+    store.dependencies.gitClient.branchAvailability = { _, _ in .reusable }
+    return store
   }
 
   private func makeStore(_ repositories: RepositoriesFeature.State) -> TestStoreOf<AppFeature> {

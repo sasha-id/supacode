@@ -32,8 +32,6 @@ struct CommandPaletteFeature {
     var recencyByItemID: [CommandPaletteItem.ID: TimeInterval] = [:]
     /// Filled by `AppFeature` when the switcher opens.
     var switcher = WorktreeSwitcher()
-    /// The name typed for a new worktree, until the prompt it goes to is there.
-    var requestedBranchName: String?
   }
 
   enum SelectionMove: Equatable {
@@ -65,7 +63,6 @@ struct CommandPaletteFeature {
     case openSettings
     case newWorktree
     case newWorktreeNamed(String)
-    case fillNewWorktreePrompt(String)
     case openRepository
     case addRemoteRepository
     case removeWorktree(Worktree.ID, Repository.ID)
@@ -136,7 +133,7 @@ struct CommandPaletteFeature {
         // query is dropped because the two modes filter disjoint item sets.
         state.isPresented = true
         state.mode = mode
-        loadRecency(into: &state)
+        if mode == .commands { loadRecency(into: &state) }
         state.query = ""
         state.selectedIndex = mode == .commands || state.switcher.count == 0 ? nil : 0
         return .none
