@@ -1,4 +1,5 @@
 import Foundation
+import SupacodeSettingsFeature
 import SupacodeSettingsShared
 
 /// One command of the palette.
@@ -7,6 +8,7 @@ struct CommandPaletteItem: Identifiable, Equatable {
     case openRepository
     case addRemoteRepository
     case openSettings
+    case openSettingsPage(SettingsSection)
     case newWorktree
     case goToWorktree
     case showNotifications
@@ -79,8 +81,8 @@ struct CommandPaletteItem: Identifiable, Equatable {
   /// The others are for the worktree that is selected.
   var isAboutApp: Bool {
     switch kind {
-    case .openRepository, .addRemoteRepository, .openSettings, .newWorktree, .goToWorktree, .showNotifications,
-      .nextAgent, .viewArchivedWorktrees, .refreshWorktrees:
+    case .openRepository, .addRemoteRepository, .openSettings, .openSettingsPage, .newWorktree, .goToWorktree,
+      .showNotifications, .nextAgent, .viewArchivedWorktrees, .refreshWorktrees:
       true
     #if DEBUG
       case .debugTestMessage: true
@@ -95,6 +97,7 @@ struct CommandPaletteItem: Identifiable, Equatable {
     case .openRepository, .revealInFinder: .folder
     case .addRemoteRepository: .remote
     case .openSettings: .gear
+    case .openSettingsPage(let page): page.icon
     case .newWorktree: .plus
     case .goToWorktree: .branch
     case .renameBranch: .edit

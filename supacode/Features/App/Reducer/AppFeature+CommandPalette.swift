@@ -106,6 +106,9 @@ extension AppFeature {
       case .commandPalette(.delegate(.run(.openSettings, seenIn: _))):
         return .send(.settings(.setSelection(.general)))
 
+      case .commandPalette(.delegate(.run(.openSettingsPage(let page), seenIn: _))):
+        return .send(.settings(.setSelection(page)))
+
       case .commandPalette(.delegate(.run(.newWorktree, seenIn: _))):
         return .send(.repositories(.createRandomWorktree))
 

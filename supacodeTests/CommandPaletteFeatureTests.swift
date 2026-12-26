@@ -40,6 +40,25 @@ struct CommandPaletteFeatureTests {
     #expect(!palette.rows.contains { $0.item.title.contains("Delete") || $0.item.title.contains("Merge") })
   }
 
+  @Test(.dependencies) func settingsPagesAreFoundByTyping() {
+    var state = makeState()
+    state.settings.repositorySummaries = [
+      SettingsRepositorySummary(id: "/tmp/other", name: "Other"),
+      SettingsRepositorySummary(id: "/tmp/repo", name: "Repo"),
+    ]
+    var palette = CommandPalette(state)
+    #expect(palette.rows.filter { $0.item.title.hasPrefix("Settings") }.map(\.item.title) == ["Settings…"])
+
+    palette.search("settings")
+    #expect(
+      palette.rows.map(\.item.title) == [
+        "Settings…", "Settings for Repo", "Settings: Agents", "Settings: Notifications", "Settings: Terminal",
+        "Settings: Worktrees", "Settings: Git Hosting", "Settings: Scripts", "Settings: Shortcuts",
+      ])
+    #expect(palette.rows[1].item.kind == .openSettingsPage(.repository("/tmp/repo")))
+    #expect(palette.firstChoice == 0)
+  }
+
   @Test(.dependencies) func noWorktreeKeepsAppCommands() {
     var palette = CommandPalette(AppFeature.State())
     palette.add([makeGhosttyCommand("Reload Configuration", action: "reload_config")])
@@ -382,6 +401,7 @@ struct CommandPaletteFeatureTests {
       detailsUrl: "https://example.com/check/1", status: "COMPLETED", conclusion: "FAILURE", state: nil)
     var state = makeState(pullRequest: makePullRequest(checks: [failed]))
     state.setRepoScriptsForTesting([script])
+    state.settings.repositorySummaries = [SettingsRepositorySummary(id: "/tmp/repo", name: "Repo")]
     var palette = CommandPalette(state)
     // Every title has a vowel.
     let listed = ["a", "e", "i", "o"].flatMap { letter -> [String] in
