@@ -478,7 +478,11 @@ extension RepositoriesFeature {
             repository: repository,
             state: state
           )
-          return .none
+          // What it brings is compared when the person confirms.
+          return .send(
+            .worktreeInfoEvent(
+              .repositoryPullRequestRefresh(
+                repositoryRootURL: repoRoot, worktreeIDs: [worktreeID], trigger: .manual)))
 
         case .copyCiFailureLogs:
           let forgeRegistry = forgeRegistry

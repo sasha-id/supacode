@@ -488,6 +488,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
           kind: kind, worktreeID: featureID, repositoryID: "/tmp/repo", branch: "feature", pullRequest: pullRequest,
           method: .merge)
       }
+      await store.receive(\.worktreeInfoEvent)
     }
     await store.finish()
     #expect(requests.value.isEmpty)
@@ -600,6 +601,39 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     #expect(await confirm(.merge, asked: running, current: passed) == ["merge 1212 a1"])
     #expect(await confirm(.merge, asked: running, current: running) == ["merge 1212 a1"])
     #expect(await confirm(.merge, asked: openPullRequest(), current: passed) == ["merge 1212 a1"])
+  }
+
+  @Test(.dependencies) func openingTheQuestionRefreshesItsWorktreeAndKeepsTheQuestion() async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.automaticRepositoryRefreshEnabled = false }
+    var (state, featureID) = makePullRequestConfirmationState()
+    state.githubIntegrationAvailability = .available
+    let rebased = makePullRequest(state: .open, headRefName: "feature", number: 1212, baseRefName: "release")
+    let requests = LockIsolated<[String]>([])
+    let branches = LockIsolated<[[String]]>([])
+    let store = makePullRequestConfirmationStore(state, requests: requests)
+    store.dependencies.githubCLI.resolveRemoteInfo = { _ in
+      GithubRemoteInfo(host: "github.com", owner: "upstream", repo: "project")
+    }
+    store.dependencies.githubCLI.batchPullRequests = { _, _, _, asked in
+      branches.withValue { $0.append(asked) }
+      return ["feature": rebased]
+    }
+    store.exhaustivity = .off
+
+    await store.send(.pullRequestAction(featureID, .merge))
+    let question = store.state.pullRequestQuestion
+    #expect(question != nil)
+    await store.receive(\.repositoryPullRequestRefreshCompleted)
+    #expect(store.state.pullRequestQuestion == question)
+    #expect(store.state.sidebarItems[id: featureID]?.pullRequest == rebased)
+    #expect(store.state.messages.isEmpty)
+    await store.send(.pullRequestQuestion(.presented(.confirmTapped)))
+    await store.finish()
+    await store.skipReceivedActions(strict: false)
+    #expect(store.state.messages.last?.title == "#1212 has changed. Nothing was done.")
+    #expect(branches.value == [["feature"]])
+    #expect(requests.value.isEmpty)
   }
 
   @Test func mergeWithoutAKnownCommitIsRefused() async {
@@ -985,7 +1019,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     state.reconcileSidebarForTesting()
     state.setWorktreeInfoForTesting(
       id: featureWorktree.id, addedLines: nil, removedLines: nil, pullRequest: openPullRequest)
-    let batchCalls = LockIsolated<[Int]>([])
+    let batchCalls = LockIsolated<[[String]]>([])
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
@@ -995,9 +1029,9 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
       $0.githubCLI.resolveRemoteInfo = { _ in
         GithubRemoteInfo(host: "github.com", owner: "upstream", repo: "project")
       }
-      $0.githubCLI.batchPullRequests = { _, _, _, _ in
-        batchCalls.withValue { $0.append(1) }
-        return [:]
+      $0.githubCLI.batchPullRequests = { _, _, _, branches in
+        batchCalls.withValue { $0.append(branches) }
+        return ["feature": openPullRequest]
       }
     }
     store.exhaustivity = .off
@@ -1007,7 +1041,8 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     await confirmPullRequestAction(.merge, for: featureWorktree.id, in: store)
     await store.receive(\.repositoryPullRequestRefreshCompleted)
     await store.finish()
-    #expect(!batchCalls.value.isEmpty)
+    // The question looks up its own branch; the merge refreshes the whole repository.
+    #expect(batchCalls.value.contains(["main", "feature"]))
   }
 
   @Test func worktreeInfoEventRepositoryPullRequestRefreshFallsBackToGitRemote() async {
