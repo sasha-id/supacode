@@ -12,7 +12,7 @@ index 42c705b5..70499be7 100644
  
  typedef struct {
 diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
-index d6a39ce8..266ad463 100644
+index d6a39ce8..d546abba 100644
 --- a/src/apprt/embedded.zig
 +++ b/src/apprt/embedded.zig
 @@ -512,6 +512,20 @@ pub const Surface = struct {
@@ -47,4 +47,33 @@ index d6a39ce8..266ad463 100644
 +            } else .{ .width = 800, .height = 600 },
              .cursor_pos = .{ .x = -1, .y = -1 },
          };
+ 
+@@ -644,6 +661,12 @@ pub const Surface = struct {
+             config.@"wait-after-command" = true;
+         }
+ 
++        // The grid the child starts at depends on the font size, so a requested
++        // size has to be in the config before the surface starts the process.
++        const default_font_size = config.@"font-size";
++        const zoomed = opts.font_size != 0 and opts.font_size != default_font_size;
++        if (zoomed) config.@"font-size" = opts.font_size;
++
+         // Initialize our surface right away. We're given a view that is
+         // ready to use.
+         try self.core_surface.init(
+@@ -655,11 +678,10 @@ pub const Surface = struct {
+         );
+         errdefer self.core_surface.deinit();
+ 
+-        // If our options requested a specific font-size, set that.
+-        if (opts.font_size != 0) {
+-            var font_size = self.core_surface.font_size;
+-            font_size.points = opts.font_size;
+-            try self.core_surface.setFontSize(font_size);
++        // It is still a zoom: keep it on config reload, and reset to the default.
++        if (zoomed) {
++            self.core_surface.config.original_font_size = default_font_size;
++            self.core_surface.font_size_adjusted = true;
+         }
+     }
  
