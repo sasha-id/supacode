@@ -202,7 +202,7 @@ extension RepositoriesFeature {
         rootID: repoID,
         message:
           "\(RepositoryProblem.unreadable)\nConnected to \(host.sshDestination) but couldn't list worktrees for "
-          + "\(remotePath)."
+          + "\(remotePath).\n\((listingError ?? "").prefix(200))"
       )
       return (remotePlaceholderRepository(host: host, remotePath: remotePath, repoID: repoID), failure)
     case .git:
@@ -320,8 +320,9 @@ extension RepositoriesFeature {
     }
   }
 
-  /// Whether a remote path is a git work tree, a plain directory, reachable but
-  /// absent, or indeterminate. `.missing` (host answered, path gone) is kept
+  /// Whether a remote path is a plain directory, reachable but absent, or
+  /// indeterminate. `.git` is everything git does not clearly call no repository:
+  /// taking one for a folder drops its worktrees. `.missing` (host answered, path gone) is kept
   /// distinct from `.unknown` (host unreachable / probe ambiguous) so the caller
   /// can report an accurate failure instead of a blanket "can't reach".
   enum RemotePathKind: Equatable, Sendable {
@@ -343,8 +344,10 @@ extension RepositoriesFeature {
     let quoted = "'" + remotePath.replacing("'", with: "'\\''") + "'"
     let script =
       "if [ ! -d \(quoted) ]; then echo supacode-nodir; "
-      + "elif git -C \(quoted) rev-parse --is-inside-work-tree >/dev/null 2>&1; then echo supacode-git; "
-      + "else echo supacode-folder; fi"
+      + "elif said=$(LC_ALL=C git -C \(quoted) rev-parse --is-inside-work-tree 2>&1); then echo supacode-git; "
+      // A broken link to a repository reads "not a git repository: <path>".
+      + "else case \"$said\" in *'not a git repository (or any'*) echo supacode-folder ;; "
+      + "*) echo supacode-git ;; esac; fi"
     guard let output = try? await shell.run(URL(fileURLWithPath: "/bin/sh"), ["-c", script], nil) else {
       return .unknown
     }

@@ -4,6 +4,7 @@ import Foundation
 import IdentifiedCollections
 import OrderedCollections
 import Sharing
+import SupacodeSettingsFeature
 import SupacodeSettingsShared
 import Testing
 
@@ -74,7 +75,7 @@ struct RepositoryRetryTests {
     store.exhaustivity = .off
 
     await store.send(.retryRepository(id))
-    await store.receive(\.localRetryFailed)
+    await store.receive(\.remoteRepositoryResolved)
 
     let problem = store.state.problem(of: id)
     #expect(problem.line(now: Self.now) == "Folder not found, tried just now")
@@ -84,16 +85,105 @@ struct RepositoryRetryTests {
     #expect(store.state.selection == .failedRepository(id))
   }
 
-  @Test func aFullLoadMeanwhileWins() async {
+  @Test func aLateSuccessDoesNotOverwriteANewerFullLoad() async {
     let id = RepositoryID(rootA)
     var state = failedState()
-    state.retryingRepositoryIDs = [id]
-    state.applyLoadFailures([])
+    state.repositoryRoots = [URL(fileURLWithPath: rootA)]
+    state.loadFailuresByID = [id: "Folder not found"]
+    let checks = LockIsolated(0)
+    let (began, beginSignal) = AsyncStream<Void>.makeStream()
+    let (release, releaseSignal) = AsyncStream<Void>.makeStream()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.gitClient.rootDirectoryExists = { _ in
+        let isRetry = checks.withValue { count in
+          count += 1
+          return count == 1
+        }
+        guard isRetry else { return false }
+        beginSignal.yield()
+        for await _ in release { break }
+        return true
+      }
+      $0.gitClient.isGitRepository = { _ in false }
+      $0.gitClient.checkGitEnvironment = { nil }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.retryRepository(id))
+    for await _ in began { break }
+    await store.send(.reloadRepositories(animated: false))
+    await store.receive(\.repositoriesLoaded)
+    releaseSignal.finish()
+    await store.finish()
+
+    #expect(store.state.repositories.isEmpty)
+    #expect(store.state.problem(of: id).reason == "Folder not found")
+    #expect(!store.state.problem(of: id).isRetrying)
+  }
+
+  @Test func anOlderFullLoadDoesNotOverwriteARetry() async {
+    let id = RepositoryID(rootA)
+    let folder = Repository(
+      id: id, rootURL: URL(fileURLWithPath: rootA), name: "retry-a", worktrees: [], isGitRepository: false)
+    var state = failedState()
+    state.repositories = [folder]
+    state.loadFailuresByID = [:]
+    state.localRetriesSinceLoad = [id]
     let store = TestStore(initialState: state) { RepositoriesFeature() }
+    store.exhaustivity = .off
 
-    await store.send(.localRetryFailed(id, message: "Folder not found"))
+    await store.send(
+      .repositoriesLoaded(
+        [], failures: [.init(rootID: id, message: "Folder not found")], roots: state.repositoryRoots,
+        animated: false))
 
+    #expect(store.state.repositories.map(\.id) == [id])
     #expect(store.state.loadFailuresByID.isEmpty)
+    await store.skipInFlightEffects(strict: false)
+  }
+
+  @Test func thePageStaysOpenWhenAReloadFailsAgain() async {
+    let id = RepositoryID(rootA)
+    var state = failedState()
+    state.selection = .failedRepository(id)
+    let store = TestStore(initialState: state) { RepositoriesFeature() }
+    store.exhaustivity = .off
+
+    await store.send(
+      .repositoriesLoaded(
+        [], failures: [.init(rootID: id, message: "Folder not found")], roots: state.repositoryRoots,
+        animated: false))
+
+    #expect(store.state.selection == .failedRepository(id))
+    await store.skipInFlightEffects(strict: false)
+  }
+
+  @Test(.dependencies) func removingAnUnreachableRemoteForgetsItsTerminals() async {
+    let item = WorktreeID("gpu-lab/srv/tile-server-fix")
+    let repositories = unreachableState()
+    repositories.$sidebar.withLock {
+      $0.sections[remote.id, default: .init()].buckets[.archived] = .init(items: [item: .init()])
+    }
+    let commands = LockIsolated<[TerminalClient.Command]>([])
+    let store = TestStore(
+      initialState: AppFeature.State(repositories: repositories, settings: SettingsFeature.State())
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.terminalClient.send = { command in commands.withValue { $0.append(command) } }
+      $0.worktreeInfoWatcher.send = { _ in }
+      $0.repositoryPersistence.loadRoots = { [] }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.repositories(.removeFailedRepository(remote.id)))
+    await store.receive(\.repositories.repositoriesLoaded)
+    await store.skipInFlightEffects(strict: false)
+
+    let main = WorktreeID(remote.id.rawValue)
+    #expect(commands.value.first == .forgetRemoteRepository(remote.id, worktreeIDs: [item, main]))
   }
 
   @Test func theRefreshKeepsTheLastAnswerOfARemote() {
@@ -129,6 +219,11 @@ struct RepositoryRetryTests {
 
       await store.send(.requestRemoveFailedRepository(remote.id))
       #expect(store.state.alert?.title == TextState("Remove Tiles from Supacode?"))
+      #expect(
+        store.state.alert?.message
+          == TextState(
+            "It leaves the sidebar, with its color, name and pins. "
+              + "Nothing on gpu-lab is deleted, and programs there keep running."))
       await store.send(.alert(.presented(.confirmRemoveFailedRepository(remote.id))))
       await store.receive(\.repositoriesLoaded)
       await store.finish()
@@ -178,10 +273,11 @@ struct RepositoryRetryTests {
     sidebar.sections["/tmp/shop"] = section
     sidebar.sections["/tmp/notes"] = .init()
 
-    let groups = sidebar.loadingGroups(sort: .default)
+    let groups = sidebar.loadingGroups(sort: .default, isPinnedClosed: true)
 
     #expect(groups.map(\.title) == ["Pinned", "shop", "notes"])
     #expect(groups.map(\.rows) == [1, 2, 1])
+    #expect(groups.map(\.isClosed) == [true, false, false])
     #expect(groups.map(\.isOneLine) == [false, false, true])
   }
 }

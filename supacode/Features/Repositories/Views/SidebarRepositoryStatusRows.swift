@@ -130,6 +130,7 @@ struct SidebarLoadingGroup: Equatable, Identifiable {
   var color: RepositoryColor?
   /// Without a heading: a folder, or a repository with one worktree.
   var isOneLine = false
+  var isClosed = false
   let rows: Int
 
   var id: String { repositoryID?.rawValue ?? "" }
@@ -137,7 +138,7 @@ struct SidebarLoadingGroup: Equatable, Identifiable {
 
 extension SidebarState {
   /// The groups in the places they have once everything is read and no agent has reported yet.
-  func loadingGroups(sort: SidebarSectionSort) -> [SidebarLoadingGroup] {
+  func loadingGroups(sort: SidebarSectionSort, isPinnedClosed: Bool) -> [SidebarLoadingGroup] {
     var pinnedCount = 0
     let titles = sections.keys.map { id in
       let fallback = Repository.name(for: URL(fileURLWithPath: id.rawValue).standardizedFileURL)
@@ -156,20 +157,22 @@ extension SidebarState {
       return SidebarLoadingGroup(
         repositoryID: id, title: titleByID[id] ?? "",
         color: section.color ?? section.folderWorktreeItem(for: id)?.color, isOneLine: isOneLine,
-        rows: section.collapsed && !isOneLine ? 0 : others.count)
+        isClosed: section.collapsed && !isOneLine, rows: others.count)
     }
     guard pinnedCount > 0 else { return groups }
-    return [SidebarLoadingGroup(repositoryID: nil, title: "Pinned", rows: pinnedCount)] + groups
+    let pinned = SidebarLoadingGroup(repositoryID: nil, title: "Pinned", isClosed: isPinnedClosed, rows: pinnedCount)
+    return [pinned] + groups
   }
 }
 
 /// Still grey bars where the rows will be, so nothing moves when they arrive.
 struct SidebarPlaceholderView: View {
   @Shared(.sidebarSectionSort) private var sort: SidebarSectionSort
+  @Shared(.sidebarPinnedClosed) private var isPinnedClosed: Bool
   let store: StoreOf<RepositoriesFeature>
 
   var body: some View {
-    ForEach(store.sidebar.loadingGroups(sort: sort)) { group in
+    ForEach(store.sidebar.loadingGroups(sort: sort, isPinnedClosed: isPinnedClosed)) { group in
       Group {
         if !group.isOneLine {
           if group.repositoryID == nil {
@@ -178,7 +181,7 @@ struct SidebarPlaceholderView: View {
             KitHeading(repository: group.title, color: group.color, isOpaque: false)
           }
         }
-        ForEach(0..<group.rows, id: \.self) { index in
+        ForEach(0..<(group.isClosed ? 0 : group.rows), id: \.self) { index in
           SidebarGhostRow(index: index, level: group.isOneLine || group.repositoryID == nil ? 0 : 1)
         }
       }

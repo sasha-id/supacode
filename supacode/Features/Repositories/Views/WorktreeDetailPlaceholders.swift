@@ -48,22 +48,22 @@ struct MissingWorktreeDetailView: View {
   }
 }
 
-/// How far the last load of the local repositories is. Only the page below reads it, and no load waits for it.
+/// How far the first load of the local repositories is. Only the page below reads it, and no load waits for it.
 @MainActor
 @Observable
 final class RepositoryLoadProgress {
   static let shared = RepositoryLoadProgress()
 
   private(set) var count = 0
-  private(set) var unread: [URL] = []
+  private(set) var unread: Set<URL> = []
 
   func begin(_ roots: [URL]) {
     count = roots.count
-    unread = roots
+    unread = Set(roots)
   }
 
   func didRead(_ root: URL) {
-    unread.removeAll { $0 == root }
+    if unread.contains(root) { unread.remove(root) }
   }
 
   var title: String {

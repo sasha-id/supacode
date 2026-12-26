@@ -10,13 +10,6 @@ extension RepositoriesFeature {
       case .retryRepository(let repositoryID):
         return retry(repositoryID, state: &state)
 
-      case .localRetryFailed(let repositoryID, let message):
-        // A full load that finished meanwhile knows better.
-        guard state.retryingRepositoryIDs.remove(repositoryID) != nil else { return .none }
-        state.loadFailuresByID[repositoryID] = message
-        state.dropStaleFailedRepositorySelection()
-        return .none
-
       case .retryGitEnvironment:
         state.gitRetriedAt = now
         return .send(.refreshWorktrees)
@@ -33,28 +26,43 @@ extension RepositoriesFeature {
     else { return .none }
     if let (host, remotePath) = Self.parseRemoteRoot(repositoryID.rawValue) {
       state.markRetried(repositoryID, at: now)
-      return .run { send in
-        let loaded = await Self.loadRemoteRepository(host: host, remotePath: remotePath, repoID: repositoryID)
-        await send(
-          .remoteRepositoryResolved(
-            repositoryID: repositoryID, repository: loaded.repository, failureMessage: loaded.failure?.message))
-      }
+      return Self.requestRemoteRepository(repositoryID, host: host, remotePath: remotePath)
     }
     guard let root = state.localRoot(of: repositoryID) else { return .none }
     state.markRetried(repositoryID, at: now)
+    state.localRetriesSinceLoad.insert(repositoryID)
     return .run { send in
       let result = await loadRepositoriesData([root])
       if let environmentError = result.environmentError {
         await send(.gitEnvironmentChanged(environmentError))
       }
-      if let repository = result.repositories.first {
-        await send(
-          .remoteRepositoryResolved(repositoryID: repositoryID, repository: repository, failureMessage: nil))
-      } else {
-        // Without a message git itself is blocked, which the card says.
-        await send(.localRetryFailed(repositoryID, message: result.failures.first?.message))
-      }
+      // With neither of them git itself is blocked, which the card says.
+      await send(
+        .remoteRepositoryResolved(
+          repositoryID: repositoryID, repository: result.repositories.first,
+          failureMessage: result.failures.first?.message))
     }
+    .cancellable(id: CancelID.repositoryRequest(repositoryID), cancelInFlight: true)
+  }
+
+  static func requestRemoteRepository(
+    _ repositoryID: Repository.ID, host: RemoteHost, remotePath: String
+  ) -> Effect<Action> {
+    .run { send in
+      let loaded = await loadRemoteRepository(host: host, remotePath: remotePath, repoID: repositoryID)
+      await send(
+        .remoteRepositoryResolved(
+          repositoryID: repositoryID, repository: loaded.repository, failureMessage: loaded.failure?.message))
+    }
+    .cancellable(id: CancelID.repositoryRequest(repositoryID), cancelInFlight: true)
+  }
+
+  /// A full load that begins now answers for every local repository.
+  func stopLocalRetries(_ state: inout State) -> Effect<Action> {
+    let stopped = state.localRetriesSinceLoad
+    guard !stopped.isEmpty else { return .none }
+    state.localRetriesSinceLoad = []
+    return .merge(stopped.map { .cancel(id: CancelID.repositoryRequest($0)) })
   }
 }
 
@@ -100,6 +108,22 @@ extension RepositoriesFeature.State {
       detail: lines.count > 1 ? lines[1].prefix(600).trimmingCharacters(in: .whitespacesAndNewlines) : nil,
       mark: isMissing ? .status(.missing) : .icon(host == nil ? .warning : .offline),
       retriedAt: retriedAtByID[repositoryID]
+    )
+  }
+
+  /// The answer of a full load, without what a retry begun after it knows better.
+  func keepingNewerRetries(
+    _ loaded: [Repository], failures: [RepositoriesFeature.LoadFailure], roots: [URL]
+  ) -> (repositories: [Repository], failures: [RepositoriesFeature.LoadFailure]) {
+    guard !localRetriesSinceLoad.isEmpty else { return (loaded, failures) }
+    let rootIDs = Set(roots.map { RepositoryID($0.standardizedFileURL.path(percentEncoded: false)) })
+    let newer = localRetriesSinceLoad.intersection(rootIDs)
+    let keptFailures = newer.compactMap { id in
+      loadFailuresByID[id].map { RepositoriesFeature.LoadFailure(rootID: id, message: $0) }
+    }
+    return (
+      loaded.filter { !newer.contains($0.id) } + repositories.filter { newer.contains($0.id) },
+      failures.filter { !newer.contains($0.rootID) } + keptFailures
     )
   }
 

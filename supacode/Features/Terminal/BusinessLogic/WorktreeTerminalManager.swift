@@ -537,6 +537,7 @@ final class WorktreeTerminalManager {
       .runBlockingScript, .closeFocusedTab, .closeFocusedSurface, .performBindingAction,
       .performBindingActionOnSurface, .selectTab, .selectTabAtIndex, .selectRelativeTab, .focusSurface, .splitSurface,
       .destroyTab, .destroySurface, .renameTab, .sendInput, .setImagePasteAgents, .prune, .removeWorktreeLayout,
+      .forgetRemoteRepository,
       .setNotificationsEnabled, .setSelectedWorktreeID, .beginTabRename,
       .setTerminalHibernationEnabled, .toggleWindowModeForFocusedPane,
       .splitFocusedPane, .focusSplit, .toggleSplitZoom, .equalizeSplits,
@@ -583,6 +584,7 @@ final class WorktreeTerminalManager {
       .runBlockingScript, .closeFocusedTab, .closeFocusedSurface, .startSearch, .searchSelection,
       .navigateSearchNext, .navigateSearchPrevious, .selectTab, .selectTabAtIndex, .selectRelativeTab,
       .focusSurface, .splitSurface, .destroyTab, .destroySurface, .renameTab, .sendInput, .prune, .removeWorktreeLayout,
+      .forgetRemoteRepository,
       .setNotificationsEnabled, .setSelectedWorktreeID, .beginTabRename,
       .setTerminalHibernationEnabled, .toggleWindowModeForFocusedPane:
       return false
@@ -602,6 +604,10 @@ final class WorktreeTerminalManager {
       prune(keeping: ids, protectingRepositoryIDs: protectedRepositoryIDs)
     case .removeWorktreeLayout(let worktreeID, let remoteHost):
       removeWorktreeLayout(for: worktreeID, remoteHost: remoteHost)
+    case .forgetRemoteRepository(let repositoryID, let worktreeIDs):
+      let opened = hosts.filter { $0.value.repositoryID == repositoryID }.map(\.key)
+      // Without the host only the local side ends, which detaches.
+      for worktreeID in worktreeIDs.union(opened) { removeWorktreeLayout(for: worktreeID, remoteHost: nil) }
     case .setNotificationsEnabled(let enabled):
       setNotificationsEnabled(enabled)
     case .setTerminalHibernationEnabled:

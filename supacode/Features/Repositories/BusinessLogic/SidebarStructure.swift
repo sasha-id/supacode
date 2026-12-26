@@ -624,8 +624,7 @@ extension RepositoriesFeature.Action {
       .setAllSidebarGroupsExpanded,
       .setShowAgentsThatNeedYouAtTop, .setStatusFilter,
       .worktreeLineChangesLoaded,
-      .consumeTerminalFocus,
-      .localRetryFailed:
+      .consumeTerminalFocus:
       return .sidebarStructure
 
     // Reorders rewrite the bucket order the selection slice's rows are walked

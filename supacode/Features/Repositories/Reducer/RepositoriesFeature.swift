@@ -23,6 +23,10 @@ extension RepositoriesFeature {
     static let worktreePromptLoad = "repositories.worktreePromptLoad"
     static let worktreePromptValidation = "repositories.worktreePromptValidation"
     static let resolveRemoteRepositories = "repositories.resolveRemoteRepositories"
+    /// Loading one repository: a newer request stops the older one, whose answer then never arrives.
+    static func repositoryRequest(_ repositoryID: Repository.ID) -> String {
+      "repositories.repositoryRequest.\(repositoryID.rawValue)"
+    }
     static let resolveOpenActions = "repositories.resolveOpenActions"
     static func delayedPRRefresh(_ worktreeID: Worktree.ID) -> String {
       "repositories.delayedPRRefresh.\(worktreeID)"
@@ -82,6 +86,9 @@ struct RepositoriesFeature {
     var resolvingRemoteRepositoryIDs: Set<Repository.ID> = []
     /// The unavailable repositories the user asked to load again, while that runs.
     var retryingRepositoryIDs: Set<Repository.ID> = []
+    /// The local ones among them, running or done, since the last full load began.
+    /// What is known about them is newer than what that load brings.
+    var localRetriesSinceLoad: Set<Repository.ID> = []
     /// When the user last retried an unavailable repository, and a blocked git.
     var retriedAtByID: [Repository.ID: Date] = [:]
     var gitRetriedAt: Date?
@@ -371,7 +378,7 @@ struct RepositoriesFeature {
     /// Kick off async SSH resolution of every persisted remote config; streams
     /// one `.remoteRepositoryResolved` per repo as each finishes.
     case resolveRemoteRepositories
-    case remoteRepositoryResolved(repositoryID: Repository.ID, repository: Repository, failureMessage: String?)
+    case remoteRepositoryResolved(repositoryID: Repository.ID, repository: Repository?, failureMessage: String?)
     case loadPersistedRepositories
     case refreshWorktrees
     /// `sweepsExpired` is false when the user only looks for something: that must never delete an old archive.
@@ -598,8 +605,6 @@ struct RepositoriesFeature {
     case messageActionTapped(SidebarMessage.ID)
     case toggleNotificationsPane
     case retryRepository(Repository.ID)
-    /// `nil` when git itself is blocked.
-    case localRetryFailed(Repository.ID, message: String?)
     case retryGitEnvironment
     case beginRename(SidebarRenameTarget)
     /// Blank, or the name it has anyway, takes the title away.
@@ -857,27 +862,36 @@ struct RepositoriesFeature {
         // Drop persisted customization so re-adding the same host/path doesn't
         // silently restore the old title/color, matching the other removal paths.
         state.$sidebar.withLock { _ = $0.sections.removeValue(forKey: repositoryID) }
-        return .send(.loadPersistedRepositories)
+        state.retryingRepositoryIDs.remove(repositoryID)
+        return .merge(
+          .cancel(id: CancelID.repositoryRequest(repositoryID)),
+          .send(.loadPersistedRepositories)
+        )
 
       case .loadPersistedRepositories:
         state.alert = nil
         state.isRefreshingWorktrees = false
-        return .run { send in
-          let loadedPaths = await repositoryPersistence.loadRoots()
-          let rootPaths = RepositoryPathNormalizer.normalize(loadedPaths)
-          let roots = rootPaths.map { URL(fileURLWithPath: $0) }
-          let loadResult = await loadRepositoriesData(roots)
-          await send(.gitEnvironmentChanged(loadResult.environmentError))
-          await send(
-            .repositoriesLoaded(
-              loadResult.repositories,
-              failures: loadResult.failures,
-              roots: roots,
-              animated: false
+        let isFirstLoad = !state.isInitialLoadComplete
+        return .merge(
+          stopLocalRetries(&state),
+          .run { send in
+            let loadedPaths = await repositoryPersistence.loadRoots()
+            let rootPaths = RepositoryPathNormalizer.normalize(loadedPaths)
+            let roots = rootPaths.map { URL(fileURLWithPath: $0) }
+            if isFirstLoad { await RepositoryLoadProgress.shared.begin(roots) }
+            let loadResult = await loadRepositoriesData(roots)
+            await send(.gitEnvironmentChanged(loadResult.environmentError))
+            await send(
+              .repositoriesLoaded(
+                loadResult.repositories,
+                failures: loadResult.failures,
+                roots: roots,
+                animated: false
+              )
             )
-          )
-        }
-        .cancellable(id: CancelID.load, cancelInFlight: true)
+          }
+          .cancellable(id: CancelID.load, cancelInFlight: true)
+        )
 
       case .refreshWorktrees:
         state.isRefreshingWorktrees = true
@@ -907,7 +921,10 @@ struct RepositoriesFeature {
           state.isRefreshingWorktrees = false
           return .none
         }
-        return loadRepositories(roots, animated: animated, sweepsExpired: sweepsExpired)
+        return .merge(
+          stopLocalRetries(&state),
+          loadRepositories(roots, animated: animated, sweepsExpired: sweepsExpired)
+        )
 
       case .gitEnvironmentChanged(let environmentError):
         // Guard so the periodic refresh doesn't re-publish an unchanged value.
@@ -915,7 +932,8 @@ struct RepositoriesFeature {
         state.gitEnvironmentError = environmentError
         return .none
 
-      case .repositoriesLoaded(let repositories, let failures, let roots, let animated, let sweepsExpired):
+      case .repositoriesLoaded(let loaded, let loadFailures, let roots, let animated, let sweepsExpired):
+        let (repositories, failures) = state.keepingNewerRetries(loaded, failures: loadFailures, roots: roots)
         state.isRefreshingWorktrees = false
         let previousSelection = state.selectedWorktreeID
         let previousSelectedWorktree = state.worktree(for: previousSelection)
@@ -970,33 +988,20 @@ struct RepositoriesFeature {
       case .resolveRemoteRepositories:
         let roots = Self.persistedRemoteRepositoryRoots()
         guard !roots.isEmpty else { return .none }
-        return .run { send in
-          // Resolve concurrently so one slow host doesn't gate the others; each
-          // streams its own result. The background-probe ssh profile bounds a
-          // dead host, so a stuck connection never spins forever.
-          await withTaskGroup(of: Void.self) { group in
-            var seen: Set<Repository.ID> = []
-            for root in roots {
-              guard let (host, remotePath) = Self.parseRemoteRoot(root) else {
-                repositoriesLogger.warning("Skipping unparseable persisted remote id: \(root).")
-                continue
-              }
-              let repoID = Self.remoteRepositoryID(host: host, remotePath: remotePath)
-              guard seen.insert(repoID).inserted else { continue }
-              group.addTask {
-                let loaded = await Self.loadRemoteRepository(host: host, remotePath: remotePath, repoID: repoID)
-                await send(
-                  .remoteRepositoryResolved(
-                    repositoryID: repoID,
-                    repository: loaded.repository,
-                    failureMessage: loaded.failure?.message
-                  )
-                )
-              }
-            }
+        // One request each, so one slow host doesn't gate the others and the newest answer
+        // counts. The background-probe ssh profile bounds a dead host, so a stuck
+        // connection never spins forever.
+        var requests: [Repository.ID: Effect<Action>] = [:]
+        for root in roots {
+          guard let (host, remotePath) = Self.parseRemoteRoot(root) else {
+            repositoriesLogger.warning("Skipping unparseable persisted remote id: \(root).")
+            continue
           }
+          let repoID = Self.remoteRepositoryID(host: host, remotePath: remotePath)
+          requests[repoID] = Self.requestRemoteRepository(repoID, host: host, remotePath: remotePath)
         }
-        .cancellable(id: CancelID.resolveRemoteRepositories, cancelInFlight: true)
+        return .merge(Array(requests.values))
+          .cancellable(id: CancelID.resolveRemoteRepositories, cancelInFlight: true)
 
       case .remoteRepositoryResolved(let repositoryID, let repository, let failureMessage):
         let wasRetrying = state.retryingRepositoryIDs.remove(repositoryID) != nil
@@ -1006,15 +1011,11 @@ struct RepositoriesFeature {
         // repository has no entry yet.
         guard existing != nil || (wasRetrying && state.localRoot(of: repositoryID) != nil) else { return .none }
         // A superseded probe must not downgrade a resolved remote to a placeholder.
-        if !wasResolving, repository.worktrees.isEmpty, existing?.worktrees.isEmpty == false {
+        if !wasResolving, repository?.worktrees.isEmpty == true, existing?.worktrees.isEmpty == false {
           repositoriesLogger.debug("Ignoring stale remote resolution for \(repositoryID).")
           return .none
         }
-        if let failureMessage {
-          state.loadFailuresByID[repositoryID] = failureMessage
-        } else {
-          state.loadFailuresByID[repositoryID] = nil
-        }
+        state.loadFailuresByID[repositoryID] = failureMessage
         let didChange = existing != repository
         state.repositories[id: repositoryID] = repository
         // `applyRepositories` and `dropStaleFailedRepositorySelection` both move
@@ -1058,7 +1059,8 @@ struct RepositoriesFeature {
 
       case .openRepositories(let urls):
         state.alert = nil
-        return .run { send in
+        let stopRetries = stopLocalRetries(&state)
+        let load = Effect<Action>.run { send in
           let loadedPaths = await repositoryPersistence.loadRoots()
           let existingRootPaths = RepositoryPathNormalizer.normalize(loadedPaths)
           var resolvedRoots: [URL] = []
@@ -1104,8 +1106,10 @@ struct RepositoriesFeature {
           )
         }
         .cancellable(id: CancelID.load, cancelInFlight: true)
+        return .merge(stopRetries, load)
 
-      case .openRepositoriesFinished(let repositories, let failures, let invalidRoots, let roots):
+      case .openRepositoriesFinished(let loaded, let loadFailures, let invalidRoots, let roots):
+        let (repositories, failures) = state.keepingNewerRetries(loaded, failures: loadFailures, roots: roots)
         state.isRefreshingWorktrees = false
         let previousSelection = state.selectedWorktreeID
         let previousSelectedWorktree = state.worktree(for: previousSelection)
@@ -1333,7 +1337,7 @@ struct RepositoriesFeature {
         // Handled by `messagesReducer`.
         return .none
 
-      case .retryRepository, .localRetryFailed, .retryGitEnvironment:
+      case .retryRepository, .retryGitEnvironment:
         // Handled by `retryReducer`.
         return .none
 
@@ -1747,7 +1751,6 @@ struct RepositoriesFeature {
   }
 
   func loadRepositoriesData(_ roots: [URL]) async -> RepositoriesLoadResult {
-    RepositoryLoadProgress.shared.begin(roots)
     let fetchResults = await withTaskGroup(of: WorktreesFetchResult.self) { group in
       for root in roots {
         let gitClient = self.gitClient
@@ -2043,7 +2046,10 @@ struct RepositoriesFeature {
       shouldPruneArchivedWorktreeIDs
       ? state.pruneArchivedWorktreeIDs(availableWorktreeIDs: availableWorktreeIDs)
       : false
-    if !state.isShowingArchivedWorktrees, !state.isSelectionValid(state.selectedWorktreeID) {
+    // `dropStaleFailedRepositorySelection` decides about the page of a failed repository.
+    if !state.isShowingArchivedWorktrees, state.selectedFailedRepositoryID == nil,
+      !state.isSelectionValid(state.selectedWorktreeID)
+    {
       state.selection = nil
     }
     if state.shouldRestoreLastFocusedWorktree {
@@ -3169,8 +3175,8 @@ extension RepositoriesFeature.State {
     var messages = loadFailuresByID.filter { resolvingRemoteRepositoryIDs.contains($0.key) }
     for failure in failures { messages[failure.rootID] = failure.message }
     loadFailuresByID = messages
-    // A local repository tried meanwhile has its answer.
-    retryingRepositoryIDs.formIntersection(resolvingRemoteRepositoryIDs)
+    // The retries this load stopped have their answer.
+    retryingRepositoryIDs.formIntersection(resolvingRemoteRepositoryIDs.union(localRetriesSinceLoad))
   }
 
   /// Clears `.failedRepository(id)` selection once `id` has no failure and is not

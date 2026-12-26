@@ -935,6 +935,22 @@ struct RemotePathClassificationTests {
     #expect(kind == .folder)
   }
 
+  @Test func onlyWhatGitClearlyCallsNoRepositoryIsAFolder() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "classify-\(UUID().uuidString)")
+    let plain = root.appending(path: "plain")
+    let broken = root.appending(path: "it's broken")
+    defer { try? FileManager.default.removeItem(at: root) }
+    for folder in [plain, broken] {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+    // Git finds the link and not what it leads to.
+    try "gitdir: /nowhere/.git/worktrees/x".write(
+      to: broken.appending(path: ".git"), atomically: true, encoding: .utf8)
+
+    #expect(await RepositoriesFeature.classifyRemotePath(plain.path, shell: .live) == .folder)
+    #expect(await RepositoriesFeature.classifyRemotePath(broken.path, shell: .live) == .git)
+  }
+
   @Test func missingDirClassifiesAsMissingAndShellErrorAsUnknown() async {
     // A reachable host with an absent path is `.missing`, not `.unknown`, so the
     // failure can name the path instead of blaming the connection.
