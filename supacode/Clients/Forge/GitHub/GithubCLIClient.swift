@@ -296,18 +296,7 @@ nonisolated private func resolveRemoteInfoFetcher(
   shell: ShellClient,
   resolver: ForgeCLIExecutableResolver
 ) -> @Sendable (URL) async -> GithubRemoteInfo? {
-  let resolved = LockIsolated<[URL: (gitConfig: String, info: GithubRemoteInfo)]>([:])
-  return { repoRoot in
-    // Everything local that picks the repository: remote URLs, `insteadOf`
-    // rewrites and the default set by `gh repo set-default`.
-    let gitConfig = try? await shell.run(
-      URL(fileURLWithPath: "/usr/bin/env"),
-      ["git", "-C", repoRoot.path(percentEncoded: false), "config", "--get-regexp", #"^(remote|url)\."#],
-      nil
-    ).stdout
-    if let known = resolved.value[repoRoot], known.gitConfig == gitConfig {
-      return known.info
-    }
+  { repoRoot in
     let output: String
     do {
       output = try await runGh(
@@ -333,15 +322,11 @@ nonisolated private func resolveRemoteInfoFetcher(
     guard !response.owner.login.isEmpty, !response.name.isEmpty else {
       return nil
     }
-    let info = GithubRemoteInfo(
+    return GithubRemoteInfo(
       host: host,
       owner: response.owner.login,
       repo: response.name
     )
-    if let gitConfig {
-      resolved.withValue { $0[repoRoot] = (gitConfig, info) }
-    }
-    return info
   }
 }
 

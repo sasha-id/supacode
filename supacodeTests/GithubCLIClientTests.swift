@@ -408,67 +408,6 @@ struct GithubCLIClientTests {
     #expect(info == nil)
   }
 
-  @Test func resolveRemoteInfoAsksGhOnceUntilTheGitRemotesChange() async {
-    let gitConfig = LockIsolated("remote.origin.url https://github.com/org/one")
-    let repoViews = LockIsolated(0)
-    let shell = ShellClient(
-      run: { executableURL, arguments, _ in
-        if executableURL.lastPathComponent == "which" {
-          return ShellOutput(stdout: "/usr/bin/gh", stderr: "", exitCode: 0)
-        }
-        #expect(arguments.contains("--get-regexp"))
-        return ShellOutput(stdout: gitConfig.value, stderr: "", exitCode: 0)
-      },
-      runLoginImpl: { _, _, _, _ in
-        repoViews.withValue { $0 += 1 }
-        let name = gitConfig.value.hasSuffix("one") ? "one" : "two"
-        return ShellOutput(
-          stdout: #"{"name":"\#(name)","owner":{"login":"org"},"url":"https://github.com/org/\#(name)"}"#,
-          stderr: "",
-          exitCode: 0
-        )
-      }
-    )
-    let client = GithubCLIClient.live(shell: shell)
-    let root = URL(fileURLWithPath: "/tmp/repo")
-
-    #expect(await client.resolveRemoteInfo(root)?.repo == "one")
-    #expect(await client.resolveRemoteInfo(root)?.repo == "one")
-    #expect(repoViews.value == 1)
-
-    // Another repository never shares the answer.
-    _ = await client.resolveRemoteInfo(URL(fileURLWithPath: "/tmp/other"))
-    #expect(repoViews.value == 2)
-
-    gitConfig.setValue("remote.origin.url https://github.com/org/two")
-    #expect(await client.resolveRemoteInfo(root)?.repo == "two")
-    #expect(repoViews.value == 3)
-  }
-
-  @Test func resolveRemoteInfoRetriesAfterAFailure() async {
-    let repoViews = LockIsolated(0)
-    let shell = ShellClient(
-      run: { executableURL, _, _ in
-        ShellOutput(
-          stdout: executableURL.lastPathComponent == "which"
-            ? "/usr/bin/gh" : "remote.origin.url https://github.com/org/one",
-          stderr: "",
-          exitCode: 0
-        )
-      },
-      runLoginImpl: { _, _, _, _ in
-        repoViews.withValue { $0 += 1 }
-        throw ShellClientError(command: "gh repo view", stdout: "", stderr: "offline", exitCode: 1)
-      }
-    )
-    let client = GithubCLIClient.live(shell: shell)
-    let root = URL(fileURLWithPath: "/tmp/repo")
-
-    #expect(await client.resolveRemoteInfo(root) == nil)
-    #expect(await client.resolveRemoteInfo(root) == nil)
-    #expect(repoViews.value == 2)
-  }
-
   @Test func mergePullRequestForwardsRepoSlugWhenRemoteProvided() async throws {
     let recordedArguments = LockIsolated<[[String]]>([])
     let shell = ShellClient(
