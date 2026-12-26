@@ -1,10 +1,11 @@
 # UI mockups
 
-Open `index.html` in a browser. There is no build step and nothing is loaded from the network.
+Open `review.html` in a browser to choose: every drawn screen with A, B and C on one page. `index.html` lists all screens. There is no build step and nothing is loaded from the network.
 
 | File | Holds |
 | --- | --- |
 | `assets/screens.js` | Every screen with its size, verdict and status |
+| `assets/review.js` | The page for choosing: headings, recommendations and the short notes |
 | `assets/data.js` | The one made-up data set |
 | `assets/macos.css`, `assets/ui.js` | The neutral macOS base: colours, window parts, controls, icons |
 | `assets/samples.js` | The base put together into whole windows, shown in `base.html` |

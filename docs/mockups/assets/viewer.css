@@ -41,3 +41,20 @@ dialog.full .hold { margin: auto; padding: 24px; }
 .icons { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 12px; }
 .icons div { display: grid; justify-items: center; gap: 4px; font-size: 11px; color: var(--text-2); }
 .icons .icon { width: 24px; height: 24px; color: var(--text); }
+
+.jump { padding: 10px 16px; gap: 6px 18px; }
+/* Child selectors only: the drawings inside must not pick up any of this. */
+.review > section { padding: 20px 16px 28px; scroll-margin-top: var(--nav); border-bottom: 1px solid var(--separator); }
+.review > section > h2 { font-size: 20px; line-height: 26px; margin: 0 0 8px; }
+.review .choices { display: grid; gap: 20px 12px; align-items: start; }
+.choices > article > header { display: flex; align-items: center; gap: 8px; height: 30px; }
+.choices > article > header > h3 { font-size: 15px; margin: 0; }
+.choices > article > p, .choices > article > details { margin: 6px 0 0; }
+.choices > article > details { color: var(--text-2); }
+.choices > article > details > summary { cursor: pointer; }
+.choices > article > .backdrop { position: relative; padding: 8px; }
+.backdrop > .enlarge { position: absolute; inset: 0; width: 100%; border: 0; border-radius: 6px; background: none; cursor: zoom-in; }
+.backdrop > .enlarge:hover, .backdrop > .enlarge:focus-visible { outline: 2px solid var(--accent); }
+.pick { padding: 1px 8px; border-radius: 4px; background: var(--green-text); color: var(--window); font-size: 12px; line-height: 18px; font-weight: 600; }
+dialog.full .hold:has([data-drawing]) { padding: 0; }
+dialog.full .hold:focus { outline: 0; }

@@ -6,21 +6,23 @@ window.Viewer = (() => {
   const slots = ['current', 'a', 'b', 'c'];
   const slotName = (k) => (k === 'current' ? 'Current' : k.toUpperCase());
   const definitions = {};
+  const plain = 'plainAddress' in root.dataset; // review.html: always starts dark and leaves the address alone
 
   // The theme travels in the address too: some browsers keep no storage for files on disk.
   const stored = () => { try { return localStorage.getItem('mockup-theme'); } catch { return null; } };
   const setTheme = (theme) => {
     root.dataset.theme = theme;
+    document.querySelectorAll('[data-theme-switch]').forEach((b) => { b.textContent = theme === 'dark' ? 'Light' : 'Dark'; b.title = `Switch to ${theme === 'dark' ? 'light' : 'dark'} (T)`; });
+    if (plain) return;
     try { localStorage.setItem('mockup-theme', theme); } catch { /* storage is optional */ }
     const url = new URL(location.href);
     url.searchParams.set('theme', theme);
     history.replaceState(null, '', url);
     document.querySelectorAll('a[data-page]').forEach((a) => { const u = new URL(a.href); u.searchParams.set('theme', theme); a.href = u; });
-    document.querySelectorAll('[data-theme-switch]').forEach((b) => { b.textContent = theme === 'dark' ? 'Light' : 'Dark'; b.title = `Switch to ${theme === 'dark' ? 'light' : 'dark'} (T)`; });
     document.dispatchEvent(new Event('themechange'));
   };
   const toggleTheme = () => setTheme(root.dataset.theme === 'dark' ? 'light' : 'dark');
-  root.dataset.theme = params.get('theme') || stored() || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  if (!plain) root.dataset.theme = params.get('theme') || stored() || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
   document.addEventListener('DOMContentLoaded', () => setTheme(root.dataset.theme));
   document.addEventListener('click', (e) => { if (e.target.closest('[data-theme-switch]')) toggleTheme(); });
   document.addEventListener('keydown', (e) => {
@@ -42,10 +44,14 @@ window.Viewer = (() => {
   });
 
   const compare = async (host) => {
-    const id = params.get('id') || '_sample';
-    const list = all().filter((s) => !s.with);
-    const screen = id === '_sample' ? { id, name: 'Sample of this page', size: [1440, 900], verdict: null, status: 'ready', drawn: true, shots: {} } : list.find((s) => s.id === id);
-    if (!screen) { host.innerHTML = `<div class="page"><p>There is no screen called “${esc(id)}”.</p></div>`; return; }
+    const id = params.get('id');
+    const list = all().filter((s) => s.drawn);
+    const screen = id === '_sample' ? { id, name: 'Sample of this page', size: [1440, 900], verdict: null, status: 'ready', drawn: true, shots: {} } : all().find((s) => s.id === id && !s.with);
+    if (!screen) {
+      host.innerHTML = `<div class="page"><h1>Drawn screens</h1>${id ? `<p>There is no screen called “${esc(id)}”.</p>` : ''}<p><a href="review.html">All of them on one page</a></p><ul>${SCREENS.map((g) => g.screens.filter((s) => s.drawn).map((s) => `<li><a data-page href="screen.html?id=${s.id}">${esc(`${g.area}: ${s.name}`)}</a></li>`).join('')).join('')}</ul></div>`;
+      setTheme(root.dataset.theme);
+      return;
+    }
     if (screen.drawn) await load(id);
     const variants = definitions[id] || {};
     const [w, h] = screen.size;
@@ -123,5 +129,5 @@ window.Viewer = (() => {
       g.screens.map((s) => `<tr><th scope="row"><a data-page href="screen.html?id=${s.with || s.id}">${esc(s.name)}</a>${s.with ? `<br><span class="muted">Drawn together with “${esc(all().find((o) => o.id === s.with).name)}”</span>` : ''}</th><td class="muted">${s.size.join(' × ')}</td><td>${verdictLabel(s.verdict)}</td><td>${statusLabel(s.status)}</td></tr>`).join('')}</tbody></table>`).join('');
   };
 
-  return { define, compare, index };
+  return { define, load, variants: (id) => definitions[id], setTheme, compare, index };
 })();
