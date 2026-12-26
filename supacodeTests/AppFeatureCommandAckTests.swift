@@ -354,7 +354,8 @@ struct AppFeatureCommandAckTests {
 
     await store.send(.repositories(.cancelPendingWorktree(pendingID)))
     await store.send(
-      .repositories(.createRandomWorktreeSucceeded(created, repositoryID: "/tmp/repo", pendingID: pendingID)))
+      .repositories(
+        .createRandomWorktreeSucceeded(created, repositoryID: "/tmp/repo", pendingID: pendingID)))
     await store.finish()
 
     // The ack drained as cancelled instead of waiting on the watchdog.
@@ -382,8 +383,7 @@ struct AppFeatureCommandAckTests {
       .repositories(
         .createRandomWorktreeFailed(
           title: "Failed", message: "boom", pendingID: pendingID,
-          previousSelection: nil, repositoryID: "/tmp/repo", name: nil,
-          baseDirectory: URL(fileURLWithPath: "/tmp/repo"))))
+          previousSelection: nil, repositoryID: "/tmp/repo")))
     await store.finish()
 
     #expect(store.state.pendingCommandAcks.isEmpty)
@@ -576,12 +576,10 @@ struct AppFeatureCommandAckTests {
   @Test(.dependencies) func surfaceCloseSocketDeeplinkResolvesOnSurfacesClosed() async {
     let worktree = makeWorktree()
     let surfaceID = UUID()
-    // `.surfacesClosed` fans out to the agent-presence persist effect (a
-    // debounced clock sleep), so drive it with an immediate clock and stub the
-    // save so `store.finish()` isn't left with an in-flight effect.
+    // `.surfacesClosed` fans out to the agent-presence persist effect.
     let store = makeStore(worktree: worktree, tabExists: true) {
       $0.continuousClock = ImmediateClock()
-      $0.terminalClient.saveLayoutsWithAgents = { _ in }
+      $0.terminalClient.markLayoutsDirty = { _ in }
     }
     let (readFD, writeFD) = makePipe()
     defer { close(readFD) }
@@ -655,6 +653,112 @@ struct AppFeatureCommandAckTests {
     }
     #expect(store.state.alert == nil)
     #expect(sent.value.isEmpty)
+  }
+
+  @Test(.dependencies) func tabSendInBackgroundTypesWithoutSelectingAndResolvesOnDelivery() async {
+    let worktree = makeWorktree()
+    let tabID = UUID()
+    let sent = LockIsolated<[TerminalClient.Command]>([])
+    let store = makeStore(worktree: worktree, tabExists: true) {
+      $0.terminalClient.send = { command in
+        sent.withValue { $0.append(command) }
+      }
+    }
+    let selection = store.state.repositories.selection
+    let (readFD, writeFD) = makePipe()
+    defer { close(readFD) }
+
+    await store.send(
+      .deeplink(
+        .worktree(id: worktree.id, action: .tabSend(tabID: tabID, input: "run the tests"), background: true),
+        source: .socket,
+        responseFD: writeFD,
+        timeoutSeconds: 0
+      )
+    )
+    let requestID = pendingSendRequestID(store, responseFD: writeFD)
+
+    await store.send(.terminalEvent(.tabInputSent(requestID: requestID, delivery: .delivered)))
+    await store.finish()
+
+    #expect(store.state.repositories.selection == selection)
+    #expect(store.state.pendingCommandAcks.isEmpty)
+    #expect(readPipeJSON(readFD)?["ok"] as? Bool == true)
+    #expect(
+      sent.value == [
+        .sendInput(
+          worktree, tabID: TabID(rawValue: tabID), input: "run the tests", focusing: false,
+          requestID: requestID)
+      ])
+  }
+
+  @Test(.dependencies) func tabSendReportsWhyTheInputWasNotTyped() async {
+    let failures: [(TerminalClient.InputDelivery, String)] = [
+      (.waking, "waking up"), (.readOnly, "read-only"), (.noTerminal, "no terminal"),
+    ]
+    for (delivery, expectedError) in failures {
+      let worktree = makeWorktree()
+      let store = makeStore(worktree: worktree, tabExists: true)
+      let (readFD, writeFD) = makePipe()
+      defer { close(readFD) }
+      let tabID = UUID()
+
+      await store.send(
+        .deeplink(
+          .worktree(id: worktree.id, action: .tabSend(tabID: tabID, input: "ls")),
+          source: .socket,
+          responseFD: writeFD,
+          timeoutSeconds: 0
+        )
+      )
+      let requestID = pendingSendRequestID(store, responseFD: writeFD)
+      await store.send(.terminalEvent(.tabInputSent(requestID: requestID, delivery: delivery)))
+      await store.finish()
+
+      let response = readPipeJSON(readFD)
+      #expect(response?["ok"] as? Bool == false)
+      #expect((response?["error"] as? String)?.localizedCaseInsensitiveContains(expectedError) == true)
+    }
+  }
+
+  @Test(.dependencies) func tabSendToAnUnknownWorktreeOrTabFailsWithoutTyping() async {
+    let worktree = makeWorktree()
+    let cases: [(Worktree.ID, String)] = [
+      (WorktreeID("/tmp/repo/missing"), "No worktree"), (worktree.id, "No tab"),
+    ]
+    for (worktreeID, expectedError) in cases {
+      let sent = LockIsolated<[TerminalClient.Command]>([])
+      let store = makeStore(worktree: worktree, tabExists: false) {
+        $0.terminalClient.send = { command in
+          sent.withValue { $0.append(command) }
+        }
+      }
+      let (readFD, writeFD) = makePipe()
+      defer { close(readFD) }
+
+      await store.send(
+        .deeplink(
+          .worktree(id: worktreeID, action: .tabSend(tabID: UUID(), input: "ls"), background: true),
+          source: .socket,
+          responseFD: writeFD,
+          timeoutSeconds: 0
+        )
+      )
+      await store.finish()
+
+      let response = readPipeJSON(readFD)
+      #expect(response?["ok"] as? Bool == false)
+      #expect((response?["error"] as? String)?.contains(expectedError) == true)
+      #expect(sent.value.isEmpty)
+    }
+  }
+
+  private func pendingSendRequestID(_ store: TestStoreOf<AppFeature>, responseFD: Int32) -> Int {
+    guard case .tabInputSent(let requestID)? = store.state.pendingCommandAcks[id: responseFD]?.match else {
+      Issue.record("No pending tab send ack on fd \(responseFD)")
+      return -1
+    }
+    return requestID
   }
 
   @Test(.dependencies) func tabRenameSocketDeeplinkResolvesOnRenamedEvent() async {

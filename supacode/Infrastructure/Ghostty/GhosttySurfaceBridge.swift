@@ -50,6 +50,7 @@ final class GhosttySurfaceBridge {
   var surface: ghostty_surface_t?
   weak var surfaceView: GhosttySurfaceView?
   var onTitleChange: ((String) -> Void)?
+  var onWorkingDirectoryChange: (() -> Void)?
   var onPromptTitle: (() -> Void)?
   var onSplitAction: ((GhosttySplitAction) -> Bool)?
   var onCloseRequest: ((Bool) -> Void)?
@@ -85,6 +86,12 @@ final class GhosttySurfaceBridge {
   private var appliedProgress: ProgressUpdate?
   private var progressFlushTask: Task<Void, Never>?
 
+  // Same for scrollbar reports, which a printing program sends on every frame.
+  private static let scrollbarThrottleInterval: Duration = .milliseconds(50)
+  private var latestScrollbar: ScrollbarReport?
+  private(set) var appliedScrollbar: ScrollbarReport?
+  private var scrollbarFlushTask: Task<Void, Never>?
+
   /// Test seam: mirrors the leading-edge gate in `scheduleProgressFlush`.
   var isProgressFlushIdleForTesting: Bool { progressFlushTask == nil }
 
@@ -98,6 +105,13 @@ final class GhosttySurfaceBridge {
 
   deinit {
     progressFlushTask?.cancel()
+    scrollbarFlushTask?.cancel()
+  }
+
+  struct ScrollbarReport: Equatable {
+    let total: UInt64
+    let offset: UInt64
+    let length: UInt64
   }
 
   private struct ProgressUpdate: Equatable {
@@ -285,6 +299,7 @@ final class GhosttySurfaceBridge {
       let pwd = string(from: action.action.pwd.pwd)
       guard pwd != state.pwd else { return true }
       state.pwd = pwd
+      onWorkingDirectoryChange?()
       if let surfaceView {
         NSAccessibility.post(element: surfaceView, notification: .valueChanged)
         // VoiceOver does not reliably re-read the label on `.valueChanged` alone.
@@ -421,6 +436,29 @@ final class GhosttySurfaceBridge {
     onProgressReport?(GHOSTTY_PROGRESS_STATE_REMOVE)
   }
 
+  /// Output grows the total; a report that moves only the offset is someone scrolling, and is
+  /// applied at once.
+  func ingestScrollbarReport(_ report: ScrollbarReport) {
+    guard report != latestScrollbar else { return }
+    let isScroll = latestScrollbar?.total == report.total && latestScrollbar?.length == report.length
+    latestScrollbar = report
+    if isScroll || scrollbarFlushTask == nil { applyLatestScrollbar() }
+  }
+
+  /// Leading edge, then at most one trailing update per throttle interval.
+  private func applyLatestScrollbar() {
+    guard let report = latestScrollbar, report != appliedScrollbar else { return }
+    appliedScrollbar = report
+    surfaceView?.updateScrollbar(total: report.total, offset: report.offset, length: report.length)
+    guard scrollbarFlushTask == nil else { return }
+    scrollbarFlushTask = Task { @MainActor [weak self, clock] in
+      try? await clock.sleep(for: Self.scrollbarThrottleInterval)
+      guard !Task.isCancelled, let self else { return }
+      self.scrollbarFlushTask = nil
+      self.applyLatestScrollbar()
+    }
+  }
+
   private func handleMouseAndLink(_ action: ghostty_action_s) -> Bool {
     switch action.tag {
     case GHOSTTY_ACTION_MOUSE_SHAPE:
@@ -474,39 +512,33 @@ final class GhosttySurfaceBridge {
     switch action.tag {
     case GHOSTTY_ACTION_SCROLLBAR:
       let scroll = action.action.scrollbar
-      surfaceView?.updateScrollbar(
-        total: scroll.total,
-        offset: scroll.offset,
-        length: scroll.len
-      )
+      ingestScrollbarReport(ScrollbarReport(total: scroll.total, offset: scroll.offset, length: scroll.len))
       return true
 
     case GHOSTTY_ACTION_START_SEARCH:
-      let needle = string(from: action.action.start_search.needle) ?? ""
-      if !needle.isEmpty {
-        state.searchNeedle = needle
-      } else if state.searchNeedle == nil {
-        state.searchNeedle = ""
+      let search =
+        state.search
+        ?? GhosttySurfaceSearch(clock: clock) { [weak self] in self?.surfaceView?.performBindingAction($0) }
+      if let needle = string(from: action.action.start_search.needle), !needle.isEmpty {
+        search.search(for: needle)
       }
-      state.searchTotal = nil
-      state.searchSelected = nil
-      state.searchFocusCount += 1
+      search.wantsFocus = true
+      state.search = search
       return true
 
     case GHOSTTY_ACTION_END_SEARCH:
-      state.searchNeedle = nil
-      state.searchTotal = nil
-      state.searchSelected = nil
+      state.search?.cancelPending()
+      state.search = nil
       return true
 
     case GHOSTTY_ACTION_SEARCH_TOTAL:
       let total = action.action.search_total.total
-      state.searchTotal = total < 0 ? nil : Int(total)
+      state.search?.report(total: total < 0 ? nil : Int(total))
       return true
 
     case GHOSTTY_ACTION_SEARCH_SELECTED:
       let selected = action.action.search_selected.selected
-      state.searchSelected = selected < 0 ? nil : Int(selected)
+      state.search?.selected = selected < 0 ? nil : Int(selected)
       return true
 
     default:

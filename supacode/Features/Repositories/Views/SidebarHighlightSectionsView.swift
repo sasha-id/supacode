@@ -2,7 +2,7 @@ import ComposableArchitecture
 import SupacodeSettingsShared
 import SwiftUI
 
-/// Pinned / Active highlight section renderer. Receives an already-ordered
+/// Renderer for one group at the top of the sidebar. Receives an already-ordered
 /// row ID list from `SidebarStructure` and just lays it out; no per-leaf
 /// classification or sort runs here.
 struct SidebarHighlightSection: View {
@@ -12,8 +12,8 @@ struct SidebarHighlightSection: View {
   let terminalManager: WorktreeTerminalManager
   let repositoryHighlightByID: [Repository.ID: SidebarHighlightRepoTag]
   /// Hint string to render in the row's trailing slot, keyed by `Worktree.ID`.
-  /// Empty when Cmd isn't pressed; the caller builds it once for the whole
-  /// composed hotkey order.
+  /// The row draws it only while Cmd is held; the caller builds it once for the
+  /// whole composed hotkey order.
   let shortcutHintByID: [Worktree.ID: String]
 
   var body: some View {
@@ -41,13 +41,14 @@ extension SidebarStructure.HighlightKind {
   var indicatorColor: Color {
     switch self {
     case .pinned: .orange
-    case .active: .blue
+    case .needsYou: .orange
+    case .failed: .red
+    case .working, .finished: .blue
     }
   }
 }
 
-/// Colored dot shown after a highlight section title and reused after each
-/// bucket label in the per-repo hoist summary line.
+/// Colored dot shown after a highlight section title.
 struct SidebarHighlightHeaderDot: View {
   let color: Color
   @Environment(\.pixelLength) private var pixelLength

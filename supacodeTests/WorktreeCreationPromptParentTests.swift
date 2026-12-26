@@ -355,9 +355,76 @@ struct WorktreeCreationPromptParentTests {
       )
     ) {
       $0.worktreeCreationPrompt?.isValidating = false
-      $0.worktreeCreationPrompt?.validationMessage = "Branch name already exists."
+      $0.worktreeCreationPrompt?.validationMessage =
+        "Branch is already checked out at '\(existing.workingDirectory.path(percentEncoded: false))'."
       $0.pendingCreationCustomizations.removeValue(forKey: self.repoID)
     }
+  }
+
+  @Test(
+    arguments: [
+      (.reusable, "Branch already exists. Turn on Reuse existing branch to check it out."),
+      (.checkedOut(worktreePath: "/tmp/busy"), "Branch is already checked out at '/tmp/busy'."),
+      (.absent, "No local branch named 'feature/x' exists."),
+    ] as [(GitBranchAvailability, String)])
+  func submitChecksTheBranchAgain(_ availability: GitBranchAvailability, message: String) async {
+    let reuse = availability != .reusable
+    var state = makeStateWithPrompt()
+    state.worktreeCreationPrompt?.branchName = "feature/x"
+    state.worktreeCreationPrompt?.branchAvailability = .reusable
+    state.worktreeCreationPrompt?.reuseExistingBranch = reuse
+    let store = makeStore(initialState: state)
+    store.exhaustivity = .off
+    store.dependencies.gitClient.localBranchNames = { _ in ["feature/x"] }
+    store.dependencies.gitClient.branchAvailability = { _, _ in availability }
+
+    await store.send(
+      .startPromptedWorktreeCreation(
+        repositoryID: repoID, branchName: "feature/x", baseRef: nil, fetchOrigin: false,
+        placement: WorktreePlacementOverride(name: nil, path: nil), reuseExistingBranch: reuse))
+    await store.receive(\.promptedWorktreeCreationChecked)
+
+    #expect(store.state.worktreeCreationPrompt?.validationMessage == message)
+    #expect(store.state.worktreeCreationPrompt?.branchAvailability == availability)
+    #expect(store.state.worktreeCreationPrompt?.reuseExistingBranch == false)
+    #expect(store.state.pendingWorktrees.isEmpty)
+  }
+
+  @Test func failedBranchCheckDoesNotReportAMissingBranch() async {
+    let store = makeStore(initialState: makeStateWithPrompt())
+    store.exhaustivity = .off
+    store.dependencies.gitClient.localBranchNames = { _ in ["feature/x"] }
+    store.dependencies.gitClient.branchAvailability = { _, _ in throw CancellationError() }
+
+    await store.send(
+      .startPromptedWorktreeCreation(
+        repositoryID: repoID, branchName: "feature/x", baseRef: nil, fetchOrigin: false,
+        placement: WorktreePlacementOverride(name: nil, path: nil), reuseExistingBranch: true))
+    await store.receive(\.promptedWorktreeCreationChecked)
+
+    #expect(
+      store.state.worktreeCreationPrompt?.validationMessage
+        == "Couldn't check whether the branch is available. Try again.")
+  }
+
+  @Test func chosenReuseStartsTheCreationWithReuse() async {
+    let store = makeStore(initialState: makeStateWithPrompt())
+    store.exhaustivity = .off
+    store.dependencies.gitClient.localBranchNames = { _ in ["feature/x"] }
+    store.dependencies.gitClient.branchAvailability = { _, _ in .reusable }
+    // Ends the creation right after it starts.
+    store.dependencies.gitClient.isValidBranchName = { _, _ in false }
+
+    await store.send(
+      .startPromptedWorktreeCreation(
+        repositoryID: repoID, branchName: "feature/x", baseRef: nil, fetchOrigin: false,
+        placement: WorktreePlacementOverride(name: nil, path: nil), reuseExistingBranch: true))
+    await store.receive(\.promptedWorktreeCreationChecked)
+    #expect(store.state.worktreeCreationPrompt == nil)
+    await store.receive(\.createWorktreeInRepository)
+    #expect(store.state.pendingWorktrees.first?.reusesExistingBranch == true)
+    await store.receive(\.createRandomWorktreeFailed)
+    await store.finish()
   }
 
   @Test func createWorktreeForRemovingRepositoryClearsPendingCustomization() async {
@@ -567,7 +634,7 @@ struct WorktreeCreationPromptParentTests {
       .createRandomWorktreeSucceeded(
         createdWorktree,
         repositoryID: repoID,
-        pendingID: pendingID,
+        pendingID: pendingID
       )
     ) {
       $0.pendingWorktrees.removeAll()

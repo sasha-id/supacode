@@ -1,7 +1,9 @@
 import AppKit
 import Carbon.HIToolbox
+import ConcurrencyExtras
 import Dependencies
 import DependenciesTestSupport
+import Observation
 import Sharing
 import SupacodeSettingsShared
 import Testing
@@ -21,6 +23,32 @@ struct CommandKeyObserverTests {
     #expect(CommandKeyObserver.shouldShowShortcuts(for: [.shift]) == false)
     #expect(CommandKeyObserver.shouldShowShortcuts(for: [.option]) == false)
     #expect(CommandKeyObserver.shouldShowShortcuts(for: [.shift, .option]) == false)
+  }
+
+  @MainActor
+  @Test func visibleHintShowsOnlyWhilePressed() {
+    let observer = CommandKeyObserver()
+    observer.isPressed = false
+    #expect(observer.visibleHint("⌘1") == nil)
+    observer.isPressed = true
+    #expect(observer.visibleHint("⌘1") == "⌘1")
+    #expect(observer.visibleHint(nil) == nil)
+  }
+
+  /// A row without a shortcut must not be re-evaluated by a modifier press.
+  @MainActor
+  @Test(arguments: [("⌘1", 1), (nil, 0)])
+  func onlyAViewWithAHintObservesTheModifier(hint: String?, expectedChanges: Int) {
+    let observer = CommandKeyObserver()
+    observer.isPressed = false
+    let changes = LockIsolated(0)
+    withObservationTracking {
+      _ = observer.visibleHint(hint)
+    } onChange: {
+      changes.withValue { $0 += 1 }
+    }
+    observer.isPressed = true
+    #expect(changes.value == expectedChanges)
   }
 
   @MainActor

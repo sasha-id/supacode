@@ -82,7 +82,7 @@ struct CommandPaletteFeature {
     /// focus" invariant.
     case dismissedWithoutSelection
     #if DEBUG
-      case debugTestToast(RepositoriesFeature.StatusToast)
+      case debugTestMessage(SidebarMessage)
     #endif
   }
 
@@ -209,7 +209,7 @@ struct CommandPaletteFeature {
       switch mode {
       case .commands:
         // The empty-query commands palette shows only the non-root global
-        // actions; scripts and PR actions surface once you type.
+        // actions; merging and closing a PR surface once you type.
         let visibleItems = items.filter { $0.isGlobal && !$0.isRootAction }
         return prioritizeItems(items: visibleItems, recencyByID: recencyByID, now: now)
       case .worktreeSwitcher:
@@ -725,13 +725,13 @@ private func makeClosePullRequestItem(
         id: "debug.toast.inProgress",
         title: "[Debug] Toast: In Progress",
         subtitle: "Simulates an in-progress toast",
-        kind: .debugTestToast(.inProgress("Merging pull request…"))
+        kind: .debugTestMessage(.progress("Merging pull request…"))
       ),
       CommandPaletteItem(
         id: "debug.toast.success",
         title: "[Debug] Toast: Success",
         subtitle: "Simulates a success toast",
-        kind: .debugTestToast(.success("Pull request merged"))
+        kind: .debugTestMessage(.success("Pull request merged"))
       ),
     ]
   }
@@ -905,8 +905,8 @@ private func delegateAction(for kind: CommandPaletteItem.Kind) -> CommandPalette
   case .runScript, .stopScript:
     return scriptDelegateAction(for: kind)!
   #if DEBUG
-    case .debugTestToast(let toast):
-      return .debugTestToast(toast)
+    case .debugTestMessage(let message):
+      return .debugTestMessage(message)
   #endif
   }
 }
@@ -935,7 +935,7 @@ private func selectedEntryDelegateAction(
     .openFailingCheckDetails, .runScript, .stopScript:
     return nil
   #if DEBUG
-    case .debugTestToast:
+    case .debugTestMessage:
       return nil
   #endif
   }
@@ -993,7 +993,7 @@ private func pullRequestDelegateAction(
     .stopScript:
     return nil
   #if DEBUG
-    case .debugTestToast:
+    case .debugTestMessage:
       return nil
   #endif
   }

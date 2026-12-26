@@ -19,8 +19,6 @@ let package = Package(
     .package(url: "https://github.com/apple/swift-argument-parser", exact: "1.7.1"),
     .package(url: "https://github.com/apple/swift-collections", exact: "1.3.0"),
     .package(url: "https://github.com/onevcat/Kingfisher.git", exact: "8.8.0"),
-    .package(url: "https://github.com/PostHog/posthog-ios.git", exact: "3.64.6"),
-    .package(url: "https://github.com/getsentry/sentry-cocoa/", exact: "9.3.0"),
     .package(url: "https://github.com/pointfreeco/swift-case-paths", exact: "1.7.2"),
     .package(url: "https://github.com/pointfreeco/swift-clocks", exact: "1.0.6"),
     .package(url: "https://github.com/pointfreeco/swift-composable-architecture", exact: "1.23.1"),

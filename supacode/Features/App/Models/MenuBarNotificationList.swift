@@ -3,17 +3,16 @@ import IdentifiedCollections
 import OrderedCollections
 import SupacodeSettingsShared
 
-/// The menu bar's sections: the Pinned and Active rows it hoists (always,
-/// regardless of the user's sidebar grouping toggles), then an Unread section
-/// for anything unread that neither one already shows. Only row IDs are cached;
+/// The menu bar's sections: the Pinned and Active rows it hoists, whatever the
+/// sidebar shows, then an Unread section for anything unread that neither one
+/// already shows. Only row IDs are cached;
 /// each row observes its own leaf, exactly like the sidebar.
 struct MenuBarSections: Equatable {
   var pinned: [Worktree.ID] = []
   var active: [Worktree.ID] = []
   var unread: [Worktree.ID] = []
   /// Repo tags for the `repo · worktree` subtitle, one per repo contributing a
-  /// Pinned, Active, or Unread row. Built by `computeMenuBarSections` rather than
-  /// reused from the sidebar so the tags survive when sidebar grouping is off.
+  /// Pinned, Active, or Unread row.
   var repositoryTagByID: [Repository.ID: SidebarHighlightRepoTag] = [:]
   /// Any unread row at all, hoisted or not. Drives the status item's dot and
   /// the "Mark Unread Notifications as Read" gate, which must not go dark just
@@ -26,7 +25,7 @@ struct MenuBarSections: Equatable {
   var entries: [MenuBarEntry] {
     var entries: [MenuBarEntry] = []
     appendSection(&entries, title: "Pinned", rowIDs: pinned, dotColor: .pinned)
-    appendSection(&entries, title: "Active", rowIDs: active, dotColor: .active)
+    appendSection(&entries, title: "Active", rowIDs: active, dotColor: .working)
     appendSection(&entries, title: "Unread", rowIDs: unread, dotColor: nil)
     return entries
   }
@@ -63,37 +62,22 @@ extension RepositoriesFeature.State {
   /// Cached on `menuBarSectionsCache`; the menu bar scene reads the cache
   /// rather than walking `sidebarItems` from its body.
   func computeMenuBarSections() -> MenuBarSections {
-    // Force the Pinned/Active hoists on so the menu lists them even when the
-    // user turned sidebar grouping off.
-    let hoists = menuBarForcedHoists()
+    // Its own hoists: the sidebar's follow a filter and a setting.
+    let hoists = highlightHoists(of: listedSidebarItems())
     var sections = MenuBarSections()
-    sections.pinned = hoists.pinned
-    sections.active = hoists.active
+    sections.pinned = hoists.filter { $0.kind == .pinned }.flatMap(\.rowIDs)
+    sections.active = hoists.filter { $0.kind != .pinned }.flatMap(\.rowIDs)
 
     let unread = unreadRowIDs()
     sections.hasUnread = !unread.isEmpty
     // The Pinned and Active sections already show their rows; listing them again
-    // under Unread would double them up. Dedupe against the menu's own hoist set,
-    // not the sidebar's, which is empty when grouping is off.
-    sections.unread = unread.filter { !hoists.hoistedSet.contains($0) }
+    // under Unread would double them up.
+    let hoisted = Set(hoists.flatMap(\.rowIDs))
+    sections.unread = unread.filter { !hoisted.contains($0) }
 
-    // Build the subtitle tag for every repo contributing a row. Rebuilt here
-    // rather than reused from `sidebarStructure` so the tags survive when the
-    // sidebar's grouping projections are empty.
-    for rowID in hoists.pinned + hoists.active + sections.unread {
-      guard let repositoryID = sidebarItems[id: rowID]?.repositoryID,
-        sections.repositoryTagByID[repositoryID] == nil,
-        let repository = repositories[id: repositoryID]
-      else { continue }
-      sections.repositoryTagByID[repositoryID] = SidebarHighlightRepoTag(
-        repoName: Repository.sidebarDisplayName(
-          custom: sidebar.customTitle(for: repository),
-          fallback: repository.name
-        ),
-        repoColor: sidebar.customColor(for: repository),
-        hostInfo: repository.host?.displayAuthority
-      )
-    }
+    sections.repositoryTagByID = repositoryHighlights(
+      for: sections.pinned + sections.active + sections.unread
+    )
     return sections
   }
 

@@ -82,22 +82,20 @@ struct SidebarItemFeatureTests {
     }
   }
 
-  @Test func agentErrorFlagTracksSnapshot() async {
+  @Test func agentActivityFollowsTheSnapshot() async {
     let store = TestStore(initialState: makeState(name: "feature")) {
       SidebarItemFeature()
     }
     let errored = AgentPresenceFeature.AgentInstance(agent: .claude, activity: .error)
-    await store.send(.agentSnapshotChanged(.init(agents: [errored], hasError: true))) {
-      $0.agentSnapshot = .init(agents: [errored], hasError: true)
+    await store.send(.agentSnapshotChanged(.init(agents: [errored]))) {
+      $0.agentSnapshot = .init(agents: [errored])
     }
-    #expect(store.state.hasAgentError)
 
     // A restart clears it and puts the row back to work.
     let busy = AgentPresenceFeature.AgentInstance(agent: .claude, activity: .busy)
     await store.send(.agentSnapshotChanged(.init(agents: [busy], isWorking: true))) {
       $0.agentSnapshot = .init(agents: [busy], isWorking: true)
     }
-    #expect(!store.state.hasAgentError)
     #expect(store.state.hasAgentActivity)
   }
 
@@ -106,6 +104,8 @@ struct SidebarItemFeatureTests {
   @Test func terminalProjectionEachFieldGuardedIndependently() async {
     let store = TestStore(initialState: makeState(name: "feature")) {
       SidebarItemFeature()
+    } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 60))
     }
     let surface1 = UUID()
     let surface2 = UUID()
@@ -135,6 +135,7 @@ struct SidebarItemFeatureTests {
       )
     ) {
       $0.isProgressBusy = true
+      $0.programSince = Date(timeIntervalSince1970: 60)
     }
     // hasUnseenNotifications flips alone (independent of `notifications`).
     await store.send(
@@ -247,62 +248,6 @@ struct SidebarItemFeatureTests {
     #expect(store.state.pullRequest == livePR)
   }
 
-  @Test func pullRequestChangedClearsWatermarkOnSuccessAndOnIdenticalReissue() async {
-    var state = makeState(name: "feature")
-    state.branchName = "feature"
-    let store = TestStore(initialState: state) {
-      SidebarItemFeature()
-    }
-    let pullRequest = ForgePullRequest(
-      number: 1,
-      title: "First",
-      state: .open,
-      additions: 1,
-      deletions: 0,
-      isDraft: false,
-      reviewDecision: nil,
-      mergeable: nil,
-      mergeStateStatus: nil,
-      updatedAt: nil,
-      mergedAt: nil,
-      url: "https://example.com/pull/1",
-      headRefName: "feature",
-      baseRefName: "main",
-      commitsCount: 1,
-      authorLogin: "tester",
-      statusCheckRollup: nil,
-      mergeQueueEntry: nil
-    )
-    await store.send(.pullRequestQueryStarted(branch: "feature")) {
-      $0.pullRequestBranchAtQueryTime = "feature"
-    }
-    // Success path: PR is written and watermark cleared.
-    await store.send(.pullRequestChanged(pullRequest, branchAtQueryTime: "feature")) {
-      $0.pullRequest = pullRequest
-      $0.pullRequestBranchAtQueryTime = nil
-    }
-    // Identical-payload reissue with a re-armed watermark: PR unchanged, watermark still cleared.
-    await store.send(.pullRequestQueryStarted(branch: "feature")) {
-      $0.pullRequestBranchAtQueryTime = "feature"
-    }
-    await store.send(.pullRequestChanged(pullRequest, branchAtQueryTime: "feature")) {
-      $0.pullRequestBranchAtQueryTime = nil
-    }
-  }
-
-  @Test func pullRequestQueryStartedEqualityGuardSkipsNoOps() async {
-    var state = makeState(name: "feature")
-    state.pullRequestBranchAtQueryTime = "feature"
-    let store = TestStore(initialState: state) {
-      SidebarItemFeature()
-    }
-    // Same branch: no-op.
-    await store.send(.pullRequestQueryStarted(branch: "feature"))
-    await store.send(.pullRequestQueryStarted(branch: "other")) {
-      $0.pullRequestBranchAtQueryTime = "other"
-    }
-  }
-
   // MARK: - UI-scalar guards.
 
   @Test func dragSessionGuardSkipsNoOps() async {
@@ -361,8 +306,6 @@ struct SidebarItemFeatureTests {
     #expect(store.state.pullRequest?.mergeable == "MERGEABLE")
     // A detail result for a different proposal is dropped.
     await store.send(.pullRequestDetailApplied(pullRequestNumber: 99, detail))
-    // Detail never touches the branch watermark.
-    #expect(store.state.pullRequestBranchAtQueryTime == nil)
   }
 
   @Test func thinSummaryPreservesEnrichmentOnlyWhileTheProposalIsUnchanged() async {

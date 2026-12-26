@@ -83,9 +83,8 @@ struct AppFeatureCommandPaletteTests {
     } withDependencies: {
       $0.continuousClock = ImmediateClock()
       $0.date = DateGenerator { Date(timeIntervalSince1970: 1_000) }
-      $0.analyticsClient.capture = { _, _ in }
       // Deactivation snapshots the terminal layouts on the way out.
-      $0[TerminalClient.self].saveLayoutsWithAgents = { _ in }
+      $0[TerminalClient.self].markLayoutsDirty = { _ in }
       $0.worktreeInfoWatcher.send = { command in
         watcherCommands.withValue { $0.append(command) }
       }
@@ -108,7 +107,6 @@ struct AppFeatureCommandPaletteTests {
     } withDependencies: {
       $0.continuousClock = ImmediateClock()
       $0.date = DateGenerator { Date(timeIntervalSince1970: 1_000) }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -125,14 +123,13 @@ struct AppFeatureCommandPaletteTests {
   /// Resigning snapshots the terminal layouts so a force-quit can't drop
   /// running-agent state.
   @Test(.dependencies) func deactivationPersistsLayouts() async {
-    let saved = LockIsolated(false)
+    let marked = LockIsolated<[Set<UUID>?]>([])
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
     } withDependencies: {
       $0.continuousClock = ImmediateClock()
       $0.date = DateGenerator { Date(timeIntervalSince1970: 1_000) }
-      $0.analyticsClient.capture = { _, _ in }
-      $0[TerminalClient.self].saveLayoutsWithAgents = { _ in saved.setValue(true) }
+      $0[TerminalClient.self].markLayoutsDirty = { surfaces in marked.withValue { $0.append(surfaces) } }
     }
     store.exhaustivity = .off
 
@@ -140,7 +137,7 @@ struct AppFeatureCommandPaletteTests {
       $0.isApplicationActive = false
     }
     await store.finish()
-    #expect(saved.value)
+    #expect(marked.value == [nil])
   }
 
   /// The backstop tick discovers worktrees while the app stays foreground-active,
@@ -151,9 +148,8 @@ struct AppFeatureCommandPaletteTests {
     } withDependencies: {
       $0.continuousClock = ImmediateClock()
       $0.date = DateGenerator { Date(timeIntervalSince1970: 1_000) }
-      $0.analyticsClient.capture = { _, _ in }
       // Deactivation snapshots the terminal layouts on the way out.
-      $0[TerminalClient.self].saveLayoutsWithAgents = { _ in }
+      $0[TerminalClient.self].markLayoutsDirty = { _ in }
     }
     store.exhaustivity = .off
 
@@ -444,7 +440,7 @@ struct AppFeatureCommandPaletteTests {
     #expect(sent.value == [.beginTabRename(worktree, tabID: nil)])
   }
 
-  @Test(.dependencies) func promptTitleGhosttyCommandDoesNothingForMissingWorktree() async {
+  @Test(.dependencies) func promptTitleGhosttyCommandRenamesOpenTabOfMissingWorktree() async {
     let worktree = Worktree(
       id: WorktreeID("/tmp/repo-ghostty/missing"),
       name: "wt-1",
@@ -457,6 +453,7 @@ struct AppFeatureCommandPaletteTests {
     var repositoriesState = RepositoriesFeature.State()
     repositoriesState.repositories = [repository]
     repositoriesState.selection = .worktree(worktree.id)
+    let tabID = TabID()
     let sent = LockIsolated<[TerminalClient.Command]>([])
     let store = TestStore(
       initialState: AppFeature.State(
@@ -466,6 +463,7 @@ struct AppFeatureCommandPaletteTests {
     ) {
       AppFeature()
     } withDependencies: {
+      $0.terminalClient.selectedTabID = { _ in tabID }
       $0.terminalClient.send = { command in
         sent.withValue { $0.append(command) }
       }
@@ -474,7 +472,7 @@ struct AppFeatureCommandPaletteTests {
     await store.send(.commandPalette(.delegate(.ghosttyCommand("prompt_tab_title"))))
     await store.finish()
 
-    #expect(sent.value.isEmpty)
+    #expect(sent.value == [.beginTabRename(worktree, tabID: tabID)])
   }
 
   @Test(.dependencies) func nonPromptTitleGhosttyCommandFallsThroughToBindingAction() async {
@@ -534,12 +532,15 @@ struct AppFeatureCommandPaletteTests {
       )
     ) {
       AppFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.gitClient.deletionLosses = { _, _ in WorktreeDeletionLosses() }
     }
 
     let target = RepositoriesFeature.DeleteWorktreeTarget(
-      worktreeID: worktree.id, repositoryID: repository.id)
+      worktreeID: worktree.id, repositoryID: repository.id, worktree: worktree, deletesBranch: true)
     let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Delete worktree?")
+      TextState("Delete wt-1?")
     } actions: {
       ButtonState(
         role: .destructive,
@@ -551,11 +552,13 @@ struct AppFeatureCommandPaletteTests {
         TextState("Cancel")
       }
     } message: {
-      TextState("This deletes the worktree directory and its local branch.")
+      TextState(
+        "This deletes the worktree directory and its local branch. Ignored files such as .env are deleted too.")
     }
 
     await store.send(.commandPalette(.delegate(.removeWorktree(worktree.id, repository.id))))
-    await store.receive(\.repositories.requestDeleteSidebarItems) {
+    await store.receive(\.repositories.requestDeleteSidebarItems)
+    await store.receive(\.repositories.deletionLossesLoaded) {
       $0.repositories.alert = expectedAlert
     }
   }

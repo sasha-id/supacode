@@ -46,6 +46,8 @@ enum GhosttyUserConfigFile {
 }
 
 public struct TerminalSettingsView: View {
+  public static let searchEntries: [SettingsSearchEntry] = []
+
   @Bindable var store: StoreOf<SettingsFeature>
   let standardConfigPath: String?
   let reloadTerminalConfig: () -> Void

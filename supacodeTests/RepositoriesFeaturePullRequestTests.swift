@@ -1,0 +1,2197 @@
+import Clocks
+import ComposableArchitecture
+import CustomDump
+import DependenciesTestSupport
+import Foundation
+import IdentifiedCollections
+import OrderedCollections
+import Sharing
+import Testing
+
+@testable import SupacodeSettingsShared
+@testable import supacode
+
+@MainActor
+struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
+  @Test func repositoryPullRequestsLoadedAutoArchivesWhenEnabled() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot,
+      createdAt: Date(timeIntervalSince1970: 900_000)
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.mergedWorktreeAction = .archive
+    let fixedDate = Date(timeIntervalSince1970: 1_000_000)
+    state.reconcileSidebarForTesting()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    }
+    store.dependencies.date = .constant(fixedDate)
+    // Exhaustive receive closures on the archive chain are too
+    // noisy to assert line-by-line. Relax exhaustivity and pin
+    // the meaningful end state via `#expect`.
+    store.exhaustivity = .off
+    let mergedPullRequest = makePullRequest(
+      state: .merged,
+      headRefName: featureWorktree.name,
+      mergedAt: Date(timeIntervalSince1970: 950_000)
+    )
+
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [featureWorktree.id: mergedPullRequest]
+      )
+    )
+    await store.receive(\.archiveWorktreeApply)
+    await store.receive(\.archiveWorktreeCommit)
+    #expect(
+      store.state.sidebar.sections[repository.id]?
+        .buckets[.archived]?.items[featureWorktree.id]?.archivedAt == fixedDate
+    )
+    #expect(
+      store.state.sidebarItems[id: featureWorktree.id]?.pullRequest == mergedPullRequest
+    )
+  }
+
+  @Test func repositoryPullRequestsLoadedSkipsAutoArchiveForMainWorktree() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
+    var state = makeState(repositories: [repository])
+    state.mergedWorktreeAction = .archive
+    state.reconcileSidebarForTesting()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    }
+    let mergedPullRequest = makePullRequest(state: .merged, headRefName: mainWorktree.name)
+
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [mainWorktree.id: mergedPullRequest]
+      )
+    )
+    await store.receive(\.sidebarItems) {
+      $0.sidebarItems[id: mainWorktree.id]?.pullRequest = mergedPullRequest
+    }
+    await store.finish()
+  }
+
+  @Test func repositoryPullRequestsLoadedAutoDeletesWhenEnabled() async {
+    let repoRoot = "/tmp/auto-delete-repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot,
+      createdAt: Date(timeIntervalSince1970: 900_000)
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.mergedWorktreeAction = .delete
+    state.reconcileSidebarForTesting()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    }
+    // Exhaustivity is off because `deleteSidebarItemConfirmed` triggers
+    // async git operations that require extensive dependency mocking.
+    store.exhaustivity = .off
+    let mergedPullRequest = makePullRequest(
+      state: .merged,
+      headRefName: featureWorktree.name,
+      mergedAt: Date(timeIntervalSince1970: 950_000)
+    )
+
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [featureWorktree.id: mergedPullRequest]
+      )
+    )
+    await store.receive(\.deleteSidebarItemConfirmed)
+  }
+
+  @Test(.dependencies) func repositoryPullRequestsLoadedRepositoryOverrideWinsOverGlobal() async {
+    let repoRoot = "/tmp/override-repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot,
+      createdAt: Date(timeIntervalSince1970: 900_000)
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.mergedWorktreeAction = .archive
+    state.reconcileSidebarForTesting()
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock {
+      var repoSettings = RepositorySettings.default
+      repoSettings.mergedWorktreeAction = .delete
+      $0.repositories[repository.rootURL.path(percentEncoded: false)] = repoSettings
+    }
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    }
+    store.exhaustivity = .off
+    let mergedPullRequest = makePullRequest(
+      state: .merged,
+      headRefName: featureWorktree.name,
+      mergedAt: Date(timeIntervalSince1970: 950_000)
+    )
+
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [featureWorktree.id: mergedPullRequest]
+      )
+    )
+    // Repository override `.delete` beats the global `.archive`.
+    await store.receive(\.deleteSidebarItemConfirmed)
+  }
+
+  @Test(.dependencies) func repositoryPullRequestsLoadedRepositoryIgnoreOverrideSuppressesGlobalAction() async {
+    let repoRoot = "/tmp/ignore-override-repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot,
+      createdAt: Date(timeIntervalSince1970: 900_000)
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.mergedWorktreeAction = .archive
+    state.reconcileSidebarForTesting()
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock {
+      var repoSettings = RepositorySettings.default
+      repoSettings.mergedWorktreeAction = .ignore
+      $0.repositories[repository.rootURL.path(percentEncoded: false)] = repoSettings
+    }
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    }
+    let mergedPullRequest = makePullRequest(
+      state: .merged,
+      headRefName: featureWorktree.name,
+      mergedAt: Date(timeIntervalSince1970: 950_000)
+    )
+
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [featureWorktree.id: mergedPullRequest]
+      )
+    )
+    // Repository override `.ignore` suppresses the global `.archive`.
+    await store.receive(\.sidebarItems) {
+      $0.sidebarItems[id: featureWorktree.id]?.pullRequest = mergedPullRequest
+    }
+    await store.finish()
+  }
+
+  // #794: a stale merge on a reused branch name must not auto-close a freshly recreated worktree.
+  @Test func repositoryPullRequestsLoadedSkipsAutoActionForStaleMerge() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot,
+      createdAt: Date(timeIntervalSince1970: 1_000_000)
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.mergedWorktreeAction = .archive
+    state.reconcileSidebarForTesting()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    }
+    let mergedPullRequest = makePullRequest(
+      state: .merged,
+      headRefName: featureWorktree.name,
+      mergedAt: Date(timeIntervalSince1970: 900_000)
+    )
+
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [featureWorktree.id: mergedPullRequest]
+      )
+    )
+    await store.receive(\.sidebarItems) {
+      $0.sidebarItems[id: featureWorktree.id]?.pullRequest = mergedPullRequest
+    }
+    await store.finish()
+  }
+
+  @Test func repositoryPullRequestsLoadedSkipsAutoActionWhenMergedAtMissing() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot,
+      createdAt: Date(timeIntervalSince1970: 900_000)
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.mergedWorktreeAction = .archive
+    state.reconcileSidebarForTesting()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    }
+    let mergedPullRequest = makePullRequest(state: .merged, headRefName: featureWorktree.name)
+
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [featureWorktree.id: mergedPullRequest]
+      )
+    )
+    await store.receive(\.sidebarItems) {
+      $0.sidebarItems[id: featureWorktree.id]?.pullRequest = mergedPullRequest
+    }
+    await store.finish()
+  }
+
+  @Test func repositoryPullRequestsLoadedSkipsAutoActionWhenCreatedAtMissing() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.mergedWorktreeAction = .archive
+    state.reconcileSidebarForTesting()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    }
+    let mergedPullRequest = makePullRequest(
+      state: .merged,
+      headRefName: featureWorktree.name,
+      mergedAt: Date(timeIntervalSince1970: 950_000)
+    )
+
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [featureWorktree.id: mergedPullRequest]
+      )
+    )
+    await store.receive(\.sidebarItems) {
+      $0.sidebarItems[id: featureWorktree.id]?.pullRequest = mergedPullRequest
+    }
+    await store.finish()
+  }
+
+  @Test func repositoryPullRequestsLoadedDoesNothingWhenMergedWorktreeActionIgnore() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.mergedWorktreeAction = .ignore
+    state.reconcileSidebarForTesting()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    }
+    let mergedPullRequest = makePullRequest(state: .merged, headRefName: featureWorktree.name)
+
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [featureWorktree.id: mergedPullRequest]
+      )
+    )
+    await store.receive(\.sidebarItems) {
+      $0.sidebarItems[id: featureWorktree.id]?.pullRequest = mergedPullRequest
+    }
+    await store.finish()
+  }
+
+  @Test func repositoryPullRequestsLoadedSkipsAutoActionForArchivedWorktree() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.mergedWorktreeAction = .delete
+    state.$sidebar.withLock { sidebar in
+      sidebar.insert(
+        worktree: featureWorktree.id,
+        in: repository.id,
+        bucket: .archived,
+        item: .init(archivedAt: Date(timeIntervalSince1970: 1_000_000))
+      )
+    }
+    state.reconcileSidebarForTesting()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    }
+    let mergedPullRequest = makePullRequest(state: .merged, headRefName: featureWorktree.name)
+
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [featureWorktree.id: mergedPullRequest]
+      )
+    )
+    await store.receive(\.sidebarItems) {
+      $0.sidebarItems[id: featureWorktree.id]?.pullRequest = mergedPullRequest
+    }
+    await store.finish()
+  }
+
+  @Test func repositoryPullRequestsLoadedSkipsAutoActionForDeletingWorktree() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.mergedWorktreeAction = .archive
+    state.reconcileSidebarForTesting()
+    state.sidebarItems[id: featureWorktree.id]?.lifecycle = .deleting
+    state.applyPostReduceCacheRecomputes()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    }
+    let mergedPullRequest = makePullRequest(state: .merged, headRefName: featureWorktree.name)
+
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [featureWorktree.id: mergedPullRequest]
+      )
+    )
+    await store.receive(\.sidebarItems) {
+      $0.sidebarItems[id: featureWorktree.id]?.pullRequest = mergedPullRequest
+    }
+    await store.finish()
+  }
+
+  @Test func repositoryPullRequestsLoadedSkipsAutoActionForDeleteScriptWorktree() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.mergedWorktreeAction = .delete
+    state.reconcileSidebarForTesting()
+    state.sidebarItems[id: featureWorktree.id]?.lifecycle = .deletingScript
+    state.applyPostReduceCacheRecomputes()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    }
+    let mergedPullRequest = makePullRequest(state: .merged, headRefName: featureWorktree.name)
+
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [featureWorktree.id: mergedPullRequest]
+      )
+    )
+    await store.receive(\.sidebarItems) {
+      $0.sidebarItems[id: featureWorktree.id]?.pullRequest = mergedPullRequest
+    }
+    await store.finish()
+  }
+
+  @Test func repositoryPullRequestsLoadedSkipsAutoActionWhenAlreadyMerged() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    let mergedPullRequest = makePullRequest(state: .merged, headRefName: featureWorktree.name)
+    var state = makeState(repositories: [repository])
+    state.mergedWorktreeAction = .delete
+    state.reconcileSidebarForTesting()
+    state.setWorktreeInfoForTesting(
+      id: featureWorktree.id, addedLines: nil, removedLines: nil, pullRequest: mergedPullRequest)
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    }
+    // Re-receive a MERGED PR that differs in a field (updatedAt) so it passes
+    // the `previousPullRequest != pullRequest` check, but should still be
+    // skipped by the `!previousMerged` guard.
+    let refreshedPullRequest = ForgePullRequest(
+      number: mergedPullRequest.number,
+      title: "PR",
+      state: .merged,
+      additions: 0,
+      deletions: 0,
+      isDraft: false,
+      reviewDecision: nil,
+      mergeable: nil,
+      mergeStateStatus: nil,
+      updatedAt: Date(),
+      mergedAt: nil,
+      url: mergedPullRequest.url,
+      headRefName: featureWorktree.name,
+      baseRefName: "main",
+      commitsCount: 1,
+      authorLogin: "khoi",
+      statusCheckRollup: nil,
+      mergeQueueEntry: nil
+    )
+
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [featureWorktree.id: refreshedPullRequest]
+      )
+    )
+    await store.receive(\.sidebarItems) {
+      $0.sidebarItems[id: featureWorktree.id]?.pullRequest = refreshedPullRequest
+    }
+    await store.finish()
+  }
+
+  @Test func mergeAndCloseAskFirstNamingThePullRequest() async {
+    let (state, featureID) = makePullRequestConfirmationState()
+    let requests = LockIsolated<[String]>([])
+    let store = makePullRequestConfirmationStore(state, requests: requests)
+    let pullRequest = makePullRequest(state: .open, headRefName: "feature", number: 1212)
+
+    await store.send(.pullRequestAction(featureID, .merge)) {
+      $0.alert = AlertState {
+        TextState(verbatim: "Merge #1212 'PR' into main?")
+      } actions: {
+        ButtonState(role: .destructive, action: .confirmPullRequestAction(featureID, .merge, pullRequest)) {
+          TextState("Merge Pull Request")
+        }
+        ButtonState(role: .cancel) {
+          TextState("Cancel")
+        }
+      }
+    }
+    await store.send(.pullRequestAction(featureID, .close)) {
+      $0.alert = AlertState {
+        TextState(verbatim: "Close #1212 'PR'?")
+      } actions: {
+        ButtonState(role: .destructive, action: .confirmPullRequestAction(featureID, .close, pullRequest)) {
+          TextState("Close Pull Request")
+        }
+        ButtonState(role: .cancel) {
+          TextState("Cancel")
+        }
+      }
+    }
+    await store.finish()
+    #expect(requests.value.isEmpty)
+  }
+
+  @Test(arguments: [RepositoriesFeature.PullRequestAction.merge, .close])
+  func cancellingPullRequestConfirmationDoesNothing(action: RepositoriesFeature.PullRequestAction) async {
+    let (state, featureID) = makePullRequestConfirmationState()
+    let requests = LockIsolated<[String]>([])
+    let store = makePullRequestConfirmationStore(state, requests: requests)
+    store.exhaustivity = .off
+
+    await store.send(.pullRequestAction(featureID, action))
+    #expect(store.state.alert != nil)
+    await store.send(.alert(.dismiss))
+    await store.finish()
+    #expect(store.state.alert == nil)
+    #expect(requests.value.isEmpty)
+  }
+
+  @Test(arguments: [RepositoriesFeature.PullRequestAction.merge, .close])
+  func pullRequestConfirmationKeepsItsTargetAfterSwitchingWorktree(
+    action: RepositoriesFeature.PullRequestAction
+  ) async throws {
+    let (state, featureID) = makePullRequestConfirmationState()
+    let otherID: Worktree.ID = "/tmp/repo/other"
+    let requests = LockIsolated<[String]>([])
+    let store = makePullRequestConfirmationStore(state, requests: requests)
+    store.exhaustivity = .off
+
+    await store.send(.pullRequestAction(featureID, action))
+    let confirm = try #require(store.state.alert?.buttons.first?.action.action)
+    await store.send(.selectWorktree(otherID))
+    #expect(store.state.selectedWorktreeID == otherID)
+    await store.send(.alert(.presented(confirm)))
+    await store.receive(\.worktreeInfoEvent)
+    await store.finish()
+    #expect(requests.value == [action == .merge ? "merge 1212" : "close 1212"])
+  }
+
+  @Test func pullRequestConfirmationRefusesAPullRequestThatChanged() async throws {
+    let (state, featureID) = makePullRequestConfirmationState()
+    let requests = LockIsolated<[String]>([])
+    let replacements = [
+      makePullRequest(state: .open, headRefName: "feature", number: 1313),
+      makePullRequest(state: .merged, headRefName: "feature", number: 1212),
+      makePullRequest(state: .open, headRefName: "feature", number: 1212, baseRefName: "release"),
+    ]
+    for replacement in replacements {
+      let store = makePullRequestConfirmationStore(state, requests: requests)
+      store.exhaustivity = .off
+      await store.send(.pullRequestAction(featureID, .merge))
+      let confirm = try #require(store.state.alert?.buttons.first?.action.action)
+      await store.send(
+        .sidebarItems(
+          .element(id: featureID, action: .pullRequestChanged(replacement, branchAtQueryTime: "feature"))))
+      #expect(store.state.sidebarItems[id: featureID]?.pullRequest == replacement)
+      await store.send(.alert(.presented(confirm)))
+      await store.receive(\.showMessage)
+      #expect(store.state.messages == [.failure("#1212 has changed. Nothing was done.")])
+      await store.finish()
+    }
+    #expect(requests.value.isEmpty)
+  }
+
+  @Test func markingPullRequestReadyAsksNothing() async {
+    let (state, featureID) = makePullRequestConfirmationState()
+    let requests = LockIsolated<[String]>([])
+    let store = makePullRequestConfirmationStore(state, requests: requests)
+    store.exhaustivity = .off
+
+    await store.send(.pullRequestAction(featureID, .markReadyForReview))
+    await store.receive(\.delayedPullRequestRefresh)
+    await store.finish()
+    #expect(store.state.alert == nil)
+    #expect(requests.value == ["ready 1212"])
+  }
+
+  @Test func markingPullRequestReadyTargetsItsOwnRepository() async throws {
+    let (state, featureID) = makePullRequestConfirmationState()
+    let project = try #require(state.sidebarItems[id: featureID]?.pullRequest).project
+    let remotes = LockIsolated<[GithubRemoteInfo?]>([])
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.githubIntegration.isAvailable = { true }
+      $0.githubCLI.resolveRemoteInfo = { _ in GithubRemoteInfo(host: "github.com", owner: "other", repo: "other") }
+      $0.githubCLI.markPullRequestReady = { _, remote, _ in remotes.withValue { $0.append(remote) } }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.pullRequestAction(featureID, .markReadyForReview))
+    await store.receive(\.delayedPullRequestRefresh)
+    await store.finish()
+    #expect(remotes.value == [GithubRemoteInfo(project)])
+  }
+
+  @Test func pullRequestActionMergeRefreshesImmediatelyWithoutSyntheticMergedState() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    let openPullRequest = makePullRequest(state: .open, headRefName: featureWorktree.name, number: 12)
+    var state = makeState(repositories: [repository])
+    state.githubIntegrationAvailability = .disabled
+    state.mergedWorktreeAction = .archive
+    state.reconcileSidebarForTesting()
+    state.setWorktreeInfoForTesting(
+      id: featureWorktree.id, addedLines: nil, removedLines: nil, pullRequest: openPullRequest)
+    let mergedNumbers = LockIsolated<[Int]>([])
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.githubIntegration.isAvailable = { true }
+      $0.githubCLI.mergePullRequest = { _, _, number, _ in
+        mergedNumbers.withValue { $0.append(number) }
+      }
+    }
+    store.exhaustivity = .off
+
+    await confirmPullRequestAction(.merge, for: featureWorktree.id, in: store)
+    await store.receive(\.showMessage) {
+      $0.messages = [.progress("Merging pull request…")]
+    }
+    await store.receive(\.showMessage) {
+      $0.messages = [.success("Pull request merged")]
+    }
+    await store.receive(\.worktreeInfoEvent)
+    #expect(store.state.sidebarItems[id: featureWorktree.id]?.pullRequest?.state == .open)
+    #expect(store.state.archivedWorktreeIDs.isEmpty)
+    #expect(mergedNumbers.value == [12])
+    await store.finish()
+  }
+
+  @Test func pullRequestActionCloseRefreshesImmediately() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    let openPullRequest = makePullRequest(state: .open, headRefName: featureWorktree.name, number: 12)
+    var state = makeState(repositories: [repository])
+    state.githubIntegrationAvailability = .disabled
+    state.reconcileSidebarForTesting()
+    state.setWorktreeInfoForTesting(
+      id: featureWorktree.id, addedLines: nil, removedLines: nil, pullRequest: openPullRequest)
+    let closedNumbers = LockIsolated<[Int]>([])
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.githubIntegration.isAvailable = { true }
+      $0.githubCLI.closePullRequest = { _, _, number in
+        closedNumbers.withValue { $0.append(number) }
+      }
+    }
+    store.exhaustivity = .off
+
+    await confirmPullRequestAction(.close, for: featureWorktree.id, in: store)
+    await store.receive(\.showMessage) {
+      $0.messages = [.progress("Closing pull request…")]
+    }
+    await store.receive(\.showMessage) {
+      $0.messages = [.success("Pull request closed")]
+    }
+    await store.receive(\.worktreeInfoEvent)
+    #expect(closedNumbers.value == [12])
+    await store.finish()
+  }
+
+  @Test func worktreeInfoEventRepositoryPullRequestRefreshPrefersGhResolvedRemote() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var initialState = makeState(repositories: [repository])
+    initialState.githubIntegrationAvailability = .available
+    let batchCalls = LockIsolated<[GithubRemoteInfo]>([])
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.githubCLI.resolveRemoteInfo = { _ in
+        GithubRemoteInfo(host: "github.com", owner: "upstream", repo: "project")
+      }
+      $0.gitClient.remoteInfo = { _ in
+        Issue.record("gitClient.remoteInfo should be the fallback, not the first choice")
+        return GithubRemoteInfo(host: "github.com", owner: "fork", repo: "project")
+      }
+      $0.githubCLI.batchPullRequests = { host, owner, repo, _ in
+        batchCalls.withValue { $0.append(GithubRemoteInfo(host: host, owner: owner, repo: repo)) }
+        return [:]
+      }
+    }
+    store.exhaustivity = .off
+
+    await store.send(
+      .worktreeInfoEvent(
+        .repositoryPullRequestRefresh(
+          repositoryRootURL: URL(fileURLWithPath: repoRoot),
+          worktreeIDs: [mainWorktree.id, featureWorktree.id],
+          trigger: .automatic
+        )
+      )
+    )
+    await store.receive(\.repositoryPullRequestRefreshCompleted)
+    await store.finish()
+
+    #expect(batchCalls.value == [GithubRemoteInfo(host: "github.com", owner: "upstream", repo: "project")])
+  }
+
+  @Test(.dependencies) func automaticPullRequestRefreshSuppressedWhenBackgroundRefreshDisabled() async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.automaticRepositoryRefreshEnabled = false }
+
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var initialState = makeState(repositories: [repository])
+    initialState.githubIntegrationAvailability = .available
+    let batchCalls = LockIsolated<[GithubRemoteInfo]>([])
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.githubCLI.resolveRemoteInfo = { _ in
+        GithubRemoteInfo(host: "github.com", owner: "upstream", repo: "project")
+      }
+      $0.githubCLI.batchPullRequests = { host, owner, repo, _ in
+        batchCalls.withValue { $0.append(GithubRemoteInfo(host: host, owner: owner, repo: repo)) }
+        return [:]
+      }
+    }
+    store.exhaustivity = .off
+
+    // An automatic refresh is dropped while background refresh is off, so `gh`
+    // never runs.
+    await store.send(
+      .worktreeInfoEvent(
+        .repositoryPullRequestRefresh(
+          repositoryRootURL: URL(fileURLWithPath: repoRoot),
+          worktreeIDs: [mainWorktree.id, featureWorktree.id],
+          trigger: .automatic
+        )
+      )
+    )
+    await store.finish()
+    #expect(batchCalls.value.isEmpty)
+
+    // A manual refresh bypasses the gate and still runs `gh`.
+    await store.send(
+      .worktreeInfoEvent(
+        .repositoryPullRequestRefresh(
+          repositoryRootURL: URL(fileURLWithPath: repoRoot),
+          worktreeIDs: [mainWorktree.id, featureWorktree.id],
+          trigger: .manual
+        )
+      )
+    )
+    await store.receive(\.repositoryPullRequestRefreshCompleted)
+    await store.finish()
+    #expect(batchCalls.value.count == 1)
+  }
+
+  @Test(.dependencies) func manualRefreshQueuedWhileUnknownStillRunsWhenBackgroundRefreshDisabled() async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.automaticRepositoryRefreshEnabled = false }
+
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var initialState = makeState(repositories: [repository])
+    initialState.reconcileSidebarForTesting()
+    let batchCalls = LockIsolated<[GithubRemoteInfo]>([])
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.githubIntegration.isAvailable = { true }
+      $0.githubCLI.resolveRemoteInfo = { _ in
+        GithubRemoteInfo(host: "github.com", owner: "upstream", repo: "project")
+      }
+      $0.githubCLI.batchPullRequests = { host, owner, repo, _ in
+        batchCalls.withValue { $0.append(GithubRemoteInfo(host: host, owner: owner, repo: repo)) }
+        return [:]
+      }
+    }
+    store.exhaustivity = .off
+
+    // A manual refresh defers while availability is unknown; once it resolves,
+    // the queued replay preserves the manual trigger and bypasses the gate.
+    await store.send(
+      .worktreeInfoEvent(
+        .repositoryPullRequestRefresh(
+          repositoryRootURL: URL(fileURLWithPath: repoRoot),
+          worktreeIDs: [mainWorktree.id, featureWorktree.id],
+          trigger: .manual
+        )
+      )
+    )
+    await store.receive(\.repositoryPullRequestRefreshCompleted)
+    await store.finish()
+    #expect(batchCalls.value.count == 1)
+  }
+
+  @Test(.dependencies) func userPrMergeRefreshesEvenWhenBackgroundRefreshDisabled() async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.automaticRepositoryRefreshEnabled = false }
+
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    let openPullRequest = makePullRequest(state: .open, headRefName: featureWorktree.name, number: 12)
+    var state = makeState(repositories: [repository])
+    state.githubIntegrationAvailability = .available
+    state.reconcileSidebarForTesting()
+    state.setWorktreeInfoForTesting(
+      id: featureWorktree.id, addedLines: nil, removedLines: nil, pullRequest: openPullRequest)
+    let batchCalls = LockIsolated<[Int]>([])
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.githubIntegration.isAvailable = { true }
+      $0.githubCLI.mergePullRequest = { _, _, _, _ in }
+      $0.githubCLI.resolveRemoteInfo = { _ in
+        GithubRemoteInfo(host: "github.com", owner: "upstream", repo: "project")
+      }
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in
+        batchCalls.withValue { $0.append(1) }
+        return [:]
+      }
+    }
+    store.exhaustivity = .off
+
+    // The post-merge refresh is a manual trigger, so it runs gh despite the
+    // background-refresh opt-out.
+    await confirmPullRequestAction(.merge, for: featureWorktree.id, in: store)
+    await store.receive(\.repositoryPullRequestRefreshCompleted)
+    await store.finish()
+    #expect(!batchCalls.value.isEmpty)
+  }
+
+  @Test func worktreeInfoEventRepositoryPullRequestRefreshFallsBackToGitRemote() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var initialState = makeState(repositories: [repository])
+    initialState.githubIntegrationAvailability = .available
+    let batchCalls = LockIsolated<[GithubRemoteInfo]>([])
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.githubCLI.resolveRemoteInfo = { _ in nil }
+      $0.gitClient.remoteInfo = { _ in
+        GithubRemoteInfo(host: "github.com", owner: "fork", repo: "project")
+      }
+      $0.githubCLI.batchPullRequests = { host, owner, repo, _ in
+        batchCalls.withValue { $0.append(GithubRemoteInfo(host: host, owner: owner, repo: repo)) }
+        return [:]
+      }
+    }
+    store.exhaustivity = .off
+
+    await store.send(
+      .worktreeInfoEvent(
+        .repositoryPullRequestRefresh(
+          repositoryRootURL: URL(fileURLWithPath: repoRoot),
+          worktreeIDs: [mainWorktree.id, featureWorktree.id],
+          trigger: .automatic
+        )
+      )
+    )
+    await store.receive(\.repositoryPullRequestRefreshCompleted)
+    await store.finish()
+
+    #expect(batchCalls.value == [GithubRemoteInfo(host: "github.com", owner: "fork", repo: "project")])
+  }
+
+  @Test func worktreeBranchNameLoadedRefreshesPullRequestsWithUpdatedBranchName() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "old-feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var initialState = makeState(repositories: [repository])
+    initialState.githubIntegrationAvailability = .available
+    let queriedBranches = LockIsolated<[String]>([])
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.githubCLI.resolveRemoteInfo = { _ in
+        GithubRemoteInfo(host: "github.com", owner: "upstream", repo: "project")
+      }
+      $0.githubCLI.batchPullRequests = { _, _, _, branches in
+        queriedBranches.withValue { $0 = branches }
+        return [:]
+      }
+    }
+    store.exhaustivity = .off
+
+    await store.send(
+      .worktreeBranchNameLoaded(worktreeID: featureWorktree.id, name: "new-feature")
+    )
+    await store.receive(\.worktreeInfoEvent)
+    await store.receive(\.repositoryPullRequestsLoaded)
+    await store.receive(\.repositoryPullRequestRefreshCompleted)
+    await store.finish()
+
+    #expect(queriedBranches.value == ["main", "new-feature"])
+  }
+
+  @Test func mergeTargetsTheConfirmedRepositoryWhenTheDefaultRepositoryChanged() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    let openPullRequest = makePullRequest(state: .open, headRefName: featureWorktree.name, number: 88)
+    var state = makeState(repositories: [repository])
+    state.githubIntegrationAvailability = .disabled
+    state.reconcileSidebarForTesting()
+    state.setWorktreeInfoForTesting(
+      id: featureWorktree.id, addedLines: nil, removedLines: nil, pullRequest: openPullRequest)
+    let recordedRemote = LockIsolated<GithubRemoteInfo?>(nil)
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.githubIntegration.isAvailable = { true }
+      $0.githubCLI.resolveRemoteInfo = { _ in
+        GithubRemoteInfo(host: "github.com", owner: "fork", repo: "project")
+      }
+      $0.githubCLI.mergePullRequest = { _, remote, _, _ in
+        recordedRemote.withValue { $0 = remote }
+      }
+    }
+    store.exhaustivity = .off
+
+    await confirmPullRequestAction(.merge, for: featureWorktree.id, in: store)
+    await store.receive(\.showMessage)
+    await store.receive(\.showMessage)
+    await store.receive(\.worktreeInfoEvent)
+    await store.finish()
+
+    #expect(recordedRemote.value == GithubRemoteInfo(host: "github.com", owner: "upstream", repo: "project"))
+  }
+
+  @Test func closeTargetsTheConfirmedRepositoryWhenTheLookupFallsBackToTheFork() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    let openPullRequest = makePullRequest(state: .open, headRefName: featureWorktree.name, number: 88)
+    var state = makeState(repositories: [repository])
+    state.githubIntegrationAvailability = .disabled
+    state.reconcileSidebarForTesting()
+    state.setWorktreeInfoForTesting(
+      id: featureWorktree.id, addedLines: nil, removedLines: nil, pullRequest: openPullRequest)
+    let recordedRemote = LockIsolated<GithubRemoteInfo?>(nil)
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.githubIntegration.isAvailable = { true }
+      $0.githubCLI.resolveRemoteInfo = { _ in nil }
+      $0.gitClient.remoteInfo = { _ in
+        GithubRemoteInfo(host: "github.com", owner: "fork", repo: "project")
+      }
+      $0.githubCLI.closePullRequest = { _, remote, _ in
+        recordedRemote.withValue { $0 = remote }
+      }
+    }
+    store.exhaustivity = .off
+
+    await confirmPullRequestAction(.close, for: featureWorktree.id, in: store)
+    await store.receive(\.showMessage)
+    await store.receive(\.showMessage)
+    await store.receive(\.worktreeInfoEvent)
+    await store.finish()
+
+    #expect(recordedRemote.value == GithubRemoteInfo(host: "github.com", owner: "upstream", repo: "project"))
+  }
+
+  @Test func worktreeInfoEventRepositoryPullRequestRefreshMarksInFlightThenCompletes() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var initialState = makeState(repositories: [repository])
+    initialState.githubIntegrationAvailability = .available
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    } withDependencies: {
+      // This test intentionally skips sidebar reconciliation; the PR refresh
+      // bookkeeping under test (`inFlightPullRequestRefreshRepositoryIDs`,
+      // `inFlightPullRequestBranchSnapshotsByRepositoryID`) doesn't read from
+      // `sidebarItems`. Opt out of the structure-cache recompute so the hook
+      // doesn't surface a placeholder → real mutation against the empty
+      // sidebar.
+      $0.sidebarStructureAutoRecompute = false
+      $0.gitClient.remoteInfo = { _ in nil }
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in
+        Issue.record("batchPullRequests should not run when remoteInfo is unavailable")
+        return [:]
+      }
+    }
+
+    await store.send(
+      .worktreeInfoEvent(
+        .repositoryPullRequestRefresh(
+          repositoryRootURL: URL(fileURLWithPath: repoRoot),
+          worktreeIDs: [mainWorktree.id, featureWorktree.id],
+          trigger: .automatic
+        )
+      )
+    ) {
+      $0.inFlightPullRequestRefreshRepositoryIDs = [repository.id]
+      $0.inFlightPullRequestBranchSnapshotsByRepositoryID[repository.id] = [:]
+    }
+    await store.receive(\.repositoryForgeResolved)
+    await store.receive(\.repositoryPullRequestRefreshCompleted) {
+      $0.inFlightPullRequestRefreshRepositoryIDs = []
+      $0.inFlightPullRequestBranchSnapshotsByRepositoryID = [:]
+    }
+    await store.finish()
+  }
+
+  @Test func delayedPullRequestRefreshFiresAfterTheDelay() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.githubIntegrationAvailability = .disabled
+    state.reconcileSidebarForTesting()
+    let clock = TestClock()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = clock
+    }
+
+    // Two rapid requests must collapse to a single fire (cancelInFlight), not stack two refreshes.
+    await store.send(.delayedPullRequestRefresh(featureWorktree.id))
+    await store.send(.delayedPullRequestRefresh(featureWorktree.id))
+    await clock.advance(by: .seconds(2))
+    // GitHub integration is disabled, so the refresh lands as a no-op. A second event would trip `finish()`, so
+    // matching exactly one here proves the two requests coalesced into a single refresh.
+    await store.receive(\.worktreeInfoEvent)
+    await store.finish()
+  }
+
+  @Test func repositoryPullRequestsLoadedFetchesDetailForSelectedOpenWorktree() async {
+    let repoRoot = "/tmp/detail-repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var initialState = makeState(repositories: [repository])
+    initialState.reconcileSidebarForTesting()
+    initialState.selection = .worktree(featureWorktree.id)
+    var stub = ForgeClient.gitlab
+    stub.resolveProject = { _ in
+      ForgeProjectRef(forgeID: .gitlab, host: "gitlab.com", pathSegments: ["group", "proj"])
+    }
+    stub.fetchDetail = { _, number in
+      #expect(number == 12)
+      return ForgePullRequestDetail(
+        mergeable: "MERGEABLE",
+        mergeStateStatus: nil,
+        reviewDecision: nil,
+        statusCheckRollup: nil,
+        forgeBlockedReason: nil
+      )
+    }
+    let gitlabStub = stub
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.sidebarStructureAutoRecompute = false
+      $0[ForgeRegistry.self] = ForgeRegistry(
+        resolveForgeID: { _, _ in .gitlab },
+        client: { _ in gitlabStub },
+        capabilities: { _ in .gitlab }
+      )
+    }
+    let summary = makePullRequest(state: .open, headRefName: featureWorktree.name, number: 12)
+
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [featureWorktree.id: summary]
+      )
+    )
+    await store.receive(\.sidebarItems) {
+      $0.sidebarItems[id: featureWorktree.id]?.pullRequest = summary
+    }
+    await store.receive(\.worktreePullRequestDetailLoaded)
+    await store.receive(\.sidebarItems) {
+      $0.sidebarItems[id: featureWorktree.id]?.pullRequest = summary.applying(
+        ForgePullRequestDetail(
+          mergeable: "MERGEABLE",
+          mergeStateStatus: nil,
+          reviewDecision: nil,
+          statusCheckRollup: nil,
+          forgeBlockedReason: nil
+        )
+      )
+    }
+    await store.finish()
+  }
+
+  @Test func repositoryPullRequestsLoadedSkipsDetailWithoutDetailTier() async {
+    let repoRoot = "/tmp/no-detail-repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var initialState = makeState(repositories: [repository])
+    initialState.reconcileSidebarForTesting()
+    initialState.selection = .worktree(featureWorktree.id)
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.sidebarStructureAutoRecompute = false
+      // GitHub capabilities: summaries are already rich, no detail fetch.
+      $0[ForgeRegistry.self] = ForgeRegistry(
+        resolveForgeID: { _, _ in .github },
+        client: { _ in
+          var stub = ForgeClient.github
+          stub.resolveProject = { _ in
+            Issue.record("resolveProject must not run without a detail tier")
+            return nil
+          }
+          return stub
+        },
+        capabilities: { _ in .github }
+      )
+    }
+    let summary = makePullRequest(state: .open, headRefName: featureWorktree.name, number: 12)
+
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [featureWorktree.id: summary]
+      )
+    )
+    await store.receive(\.sidebarItems) {
+      $0.sidebarItems[id: featureWorktree.id]?.pullRequest = summary
+    }
+    await store.finish()
+  }
+
+  @Test func forgeIntegrationDisabledClearsOnlyThatForgesRepositories() async {
+    let githubRoot = "/tmp/gh-teardown-repo"
+    let gitlabRoot = "/tmp/gl-teardown-repo"
+    let githubWorktree = makeWorktree(id: githubRoot, name: "main", repoRoot: githubRoot)
+    let gitlabWorktree = makeWorktree(id: gitlabRoot, name: "main", repoRoot: gitlabRoot)
+    let githubRepository = makeRepository(id: githubRoot, worktrees: [githubWorktree])
+    let gitlabRepository = makeRepository(id: gitlabRoot, worktrees: [gitlabWorktree])
+    var initialState = makeState(repositories: [githubRepository, gitlabRepository])
+    initialState.reconcileSidebarForTesting()
+    initialState.resolvedForgeByRepositoryID = [
+      githubRepository.id: .github,
+      gitlabRepository.id: .gitlab,
+    ]
+    let githubPullRequest = makePullRequest(state: .open, headRefName: githubWorktree.name, number: 1)
+    let gitlabPullRequest = makePullRequest(state: .open, headRefName: gitlabWorktree.name, number: 2)
+    initialState.sidebarItems[id: githubWorktree.id]?.pullRequest = githubPullRequest
+    initialState.sidebarItems[id: gitlabWorktree.id]?.pullRequest = gitlabPullRequest
+    initialState.inFlightPullRequestRefreshRepositoryIDs = [githubRepository.id]
+    initialState.inFlightPullRequestBranchSnapshotsByRepositoryID = [githubRepository.id: [:]]
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    }
+
+    await store.send(.forgeIntegrationDisabled(.github)) {
+      $0.resolvedForgeByRepositoryID = [gitlabRepository.id: .gitlab]
+      $0.inFlightPullRequestRefreshRepositoryIDs = []
+      $0.inFlightPullRequestBranchSnapshotsByRepositoryID = [:]
+    }
+    await store.receive(\.sidebarItems) {
+      $0.sidebarItems[id: githubWorktree.id]?.pullRequest = nil
+    }
+    await store.finish()
+    #expect(store.state.sidebarItems[id: gitlabWorktree.id]?.pullRequest == gitlabPullRequest)
+  }
+
+  @Test func staleSweepPayloadAfterTeardownIsRejected() async {
+    let repoRoot = "/tmp/stale-sweep-repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var initialState = makeState(repositories: [repository])
+    initialState.reconcileSidebarForTesting()
+    // Teardown already pruned the recorded forge; the archive policy is armed
+    // so a leak through the gate would be a destructive action.
+    initialState.resolvedForgeByRepositoryID = [:]
+    initialState.mergedWorktreeAction = .archive
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    }
+    let staleMerged = makePullRequest(
+      state: .merged,
+      headRefName: featureWorktree.name,
+      mergedAt: Date(timeIntervalSince1970: 2_000_000)
+    )
+
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [featureWorktree.id: staleMerged]
+      )
+    )
+    await store.finish()
+    #expect(store.state.sidebarItems[id: featureWorktree.id]?.pullRequest == nil)
+  }
+
+  @Test func pullRequestMergeAlertsWhenNoForgeResolves() async {
+    let repoRoot = "/tmp/unresolved-repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var initialState = makeState(repositories: [repository])
+    initialState.reconcileSidebarForTesting()
+    initialState.sidebarItems[id: featureWorktree.id]?.pullRequest = makePullRequest(
+      state: .open, headRefName: featureWorktree.name, number: 7
+    )
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0[ForgeRegistry.self] = ForgeRegistry(
+        resolveForgeID: { _, _ in nil },
+        client: { _ in nil },
+        capabilities: { _ in nil }
+      )
+    }
+
+    store.exhaustivity = .off
+    await confirmPullRequestAction(.merge, for: featureWorktree.id, in: store)
+    await store.receive(\.presentAlert)
+    await store.finish()
+    #expect(store.state.alert?.title == TextState("No git forge configured"))
+  }
+
+  @Test func worktreeInfoEventRepositoryPullRequestRefreshClearsRowsWhenForgeOverrideIsNone() async {
+    let repoRoot = "/tmp/forge-none-repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var initialState = makeState(repositories: [repository])
+    initialState.githubIntegrationAvailability = .available
+    initialState.reconcileSidebarForTesting()
+    let lingeringPullRequest = makePullRequest(state: .open, headRefName: featureWorktree.name)
+    initialState.sidebarItems[id: featureWorktree.id]?.pullRequest = lingeringPullRequest
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock {
+      var settings = RepositorySettings.default
+      settings.forgeID = "none"
+      $0.repositories[repoRoot] = settings
+    }
+    defer {
+      $settingsFile.withLock { $0.repositories[repoRoot] = nil }
+    }
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in
+        Issue.record("batchPullRequests must not run for a forge-disabled repository")
+        return [:]
+      }
+      $0.githubCLI.resolveRemoteInfo = { _ in
+        Issue.record("resolveRemoteInfo must not run for a forge-disabled repository")
+        return nil
+      }
+    }
+
+    await store.send(
+      .worktreeInfoEvent(
+        .repositoryPullRequestRefresh(
+          repositoryRootURL: URL(fileURLWithPath: repoRoot),
+          worktreeIDs: [mainWorktree.id, featureWorktree.id],
+          trigger: .automatic
+        )
+      )
+    ) {
+      $0.resolvedForgeByRepositoryID = [:]
+    }
+    await store.receive(\.repositoryPullRequestsLoaded)
+    await store.receive(\.sidebarItems) {
+      $0.sidebarItems[id: featureWorktree.id]?.pullRequest = nil
+    }
+    await store.finish()
+  }
+
+  @Test func worktreeInfoEventRepositoryPullRequestRefreshQueuesWhileAvailabilityUnknown() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var initialState = makeState(repositories: [repository])
+    initialState.reconcileSidebarForTesting()
+    let clock = TestClock()
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = clock
+      $0.githubIntegration.isAvailable = { false }
+      $0.gitClient.remoteInfo = { _ in
+        Issue.record("remoteInfo should not be requested when GitHub integration is unavailable")
+        return nil
+      }
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in
+        Issue.record("batchPullRequests should not run when GitHub integration is unavailable")
+        return [:]
+      }
+    }
+
+    await store.send(
+      .worktreeInfoEvent(
+        .repositoryPullRequestRefresh(
+          repositoryRootURL: URL(fileURLWithPath: repoRoot),
+          worktreeIDs: [mainWorktree.id, featureWorktree.id],
+          trigger: .automatic
+        )
+      )
+    ) {
+      $0.pendingPullRequestRefreshByRepositoryID[repository.id] = RepositoriesFeature.PendingPullRequestRefresh(
+        repositoryRootURL: URL(fileURLWithPath: repoRoot),
+        worktreeIDs: [mainWorktree.id, featureWorktree.id],
+        trigger: .automatic
+      )
+    }
+    await store.receive(\.refreshGithubIntegrationAvailability) {
+      $0.githubIntegrationAvailability = .checking
+    }
+    await store.receive(\.githubIntegrationAvailabilityUpdated) {
+      $0.githubIntegrationAvailability = .unavailable
+      $0.queuedPullRequestRefreshByRepositoryID = [:]
+      $0.inFlightPullRequestRefreshRepositoryIDs = []
+    }
+
+    // The recovery loop re-checks availability on every interval, and the pending refresh survives each failed check.
+    await clock.advance(by: .seconds(15))
+    await store.receive(\.refreshGithubIntegrationAvailability) {
+      $0.githubIntegrationAvailability = .checking
+    }
+    await store.receive(\.githubIntegrationAvailabilityUpdated) {
+      $0.githubIntegrationAvailability = .unavailable
+    }
+
+    await store.send(.setGithubIntegrationEnabled(false)) {
+      $0.githubIntegrationAvailability = .disabled
+      $0.pendingPullRequestRefreshByRepositoryID = [:]
+      $0.queuedPullRequestRefreshByRepositoryID = [:]
+      $0.inFlightPullRequestRefreshRepositoryIDs = []
+    }
+    await store.finish()
+  }
+
+  @Test func githubIntegrationRecoveryStopsRecheckingOnceAvailable() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
+    var initialState = makeState(repositories: [repository])
+    initialState.githubIntegrationAvailability = .checking
+    initialState.reconcileSidebarForTesting()
+    let clock = TestClock()
+    let isAvailable = LockIsolated(false)
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.sidebarStructureAutoRecompute = false
+      $0.continuousClock = clock
+      $0.githubIntegration.isAvailable = { isAvailable.value }
+    }
+
+    await store.send(.githubIntegrationAvailabilityUpdated(false)) {
+      $0.githubIntegrationAvailability = .unavailable
+    }
+
+    // Still unavailable after the first interval: the loop re-arms and checks again on the next one.
+    await clock.advance(by: .seconds(15))
+    await store.receive(\.refreshGithubIntegrationAvailability) {
+      $0.githubIntegrationAvailability = .checking
+    }
+    await store.receive(\.githubIntegrationAvailabilityUpdated) {
+      $0.githubIntegrationAvailability = .unavailable
+    }
+
+    isAvailable.setValue(true)
+    await clock.advance(by: .seconds(15))
+    await store.receive(\.refreshGithubIntegrationAvailability) {
+      $0.githubIntegrationAvailability = .checking
+    }
+    await store.receive(\.githubIntegrationAvailabilityUpdated) {
+      $0.githubIntegrationAvailability = .available
+    }
+
+    // Recovering cancels the loop: further intervals must not re-check.
+    await clock.advance(by: .seconds(60))
+    await store.finish()
+  }
+
+  @Test func worktreeInfoEventRepositoryPullRequestRefreshQueuesWhileAvailabilityUnavailable() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var initialState = makeState(repositories: [repository])
+    initialState.githubIntegrationAvailability = .unavailable
+    initialState.reconcileSidebarForTesting()
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    }
+
+    await store.send(
+      .worktreeInfoEvent(
+        .repositoryPullRequestRefresh(
+          repositoryRootURL: URL(fileURLWithPath: repoRoot),
+          worktreeIDs: [mainWorktree.id, featureWorktree.id],
+          trigger: .automatic
+        )
+      )
+    ) {
+      $0.pendingPullRequestRefreshByRepositoryID[repository.id] = RepositoriesFeature.PendingPullRequestRefresh(
+        repositoryRootURL: URL(fileURLWithPath: repoRoot),
+        worktreeIDs: [mainWorktree.id, featureWorktree.id],
+        trigger: .automatic
+      )
+    }
+    await store.finish()
+  }
+
+  @Test func githubIntegrationAvailabilityRecoveryReplaysPendingRefreshes() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var initialState = makeState(repositories: [repository])
+    initialState.githubIntegrationAvailability = .unavailable
+    initialState.pendingPullRequestRefreshByRepositoryID[repository.id] = RepositoriesFeature.PendingPullRequestRefresh(
+      repositoryRootURL: URL(fileURLWithPath: repoRoot),
+      worktreeIDs: [mainWorktree.id, featureWorktree.id],
+      trigger: .automatic
+    )
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    } withDependencies: {
+      // Mirror the sibling worktreeInfoEvent tests: opt out of the structure
+      // cache recompute so the empty-sidebar starting state doesn't surface a
+      // placeholder → real mutation on the replayed refresh.
+      $0.sidebarStructureAutoRecompute = false
+      $0.gitClient.remoteInfo = { _ in nil }
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in
+        Issue.record("batchPullRequests should not run when remoteInfo is unavailable")
+        return [:]
+      }
+    }
+
+    await store.send(.githubIntegrationAvailabilityUpdated(true)) {
+      $0.githubIntegrationAvailability = .available
+      $0.pendingPullRequestRefreshByRepositoryID = [:]
+    }
+    await store.receive(\.worktreeInfoEvent) {
+      $0.inFlightPullRequestRefreshRepositoryIDs = [repository.id]
+      $0.inFlightPullRequestBranchSnapshotsByRepositoryID[repository.id] = [:]
+    }
+    await store.receive(\.repositoryForgeResolved)
+    await store.receive(\.repositoryPullRequestRefreshCompleted) {
+      $0.inFlightPullRequestRefreshRepositoryIDs = []
+      $0.inFlightPullRequestBranchSnapshotsByRepositoryID = [:]
+    }
+    await store.finish()
+  }
+
+  @Test func githubIntegrationAvailabilityUnavailablePromotesQueuedRefreshesToPending() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var initialState = makeState(repositories: [repository])
+    initialState.githubIntegrationAvailability = .available
+    initialState.inFlightPullRequestRefreshRepositoryIDs = [repository.id]
+    initialState.queuedPullRequestRefreshByRepositoryID[repository.id] = RepositoriesFeature.PendingPullRequestRefresh(
+      repositoryRootURL: URL(fileURLWithPath: repoRoot),
+      worktreeIDs: [mainWorktree.id, featureWorktree.id],
+      trigger: .automatic
+    )
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+    }
+
+    await store.send(.githubIntegrationAvailabilityUpdated(false)) {
+      $0.githubIntegrationAvailability = .unavailable
+      $0.pendingPullRequestRefreshByRepositoryID[repository.id] = RepositoriesFeature.PendingPullRequestRefresh(
+        repositoryRootURL: URL(fileURLWithPath: repoRoot),
+        worktreeIDs: [mainWorktree.id, featureWorktree.id],
+        trigger: .automatic
+      )
+      $0.queuedPullRequestRefreshByRepositoryID = [:]
+      $0.inFlightPullRequestRefreshRepositoryIDs = []
+    }
+    await store.send(.setGithubIntegrationEnabled(false)) {
+      $0.githubIntegrationAvailability = .disabled
+      $0.pendingPullRequestRefreshByRepositoryID = [:]
+      $0.queuedPullRequestRefreshByRepositoryID = [:]
+      $0.inFlightPullRequestRefreshRepositoryIDs = []
+    }
+    await store.finish()
+  }
+
+  @Test func githubIntegrationAvailabilityUpdatedWhileDisabledIsIgnored() async {
+    var state = makeState(repositories: [])
+    state.githubIntegrationAvailability = .disabled
+    state.pendingPullRequestRefreshByRepositoryID["repo"] = RepositoriesFeature.PendingPullRequestRefresh(
+      repositoryRootURL: URL(fileURLWithPath: "/tmp/repo"),
+      worktreeIDs: [],
+      trigger: .automatic
+    )
+    let expectedState = state
+    state.reconcileSidebarForTesting()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    }
+
+    await store.send(.githubIntegrationAvailabilityUpdated(false))
+    await store.send(.githubIntegrationAvailabilityUpdated(true))
+    #expect(store.state == expectedState)
+    await store.finish()
+  }
+
+  @Test func repositoryPullRequestRefreshCompletedReplaysQueuedRefresh() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.githubIntegrationAvailability = .available
+    state.inFlightPullRequestRefreshRepositoryIDs = [repository.id]
+    state.queuedPullRequestRefreshByRepositoryID[repository.id] =
+      RepositoriesFeature
+      .PendingPullRequestRefresh(
+        repositoryRootURL: URL(fileURLWithPath: repoRoot),
+        worktreeIDs: [mainWorktree.id, featureWorktree.id],
+        trigger: .automatic
+      )
+    state.reconcileSidebarForTesting()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.gitClient.remoteInfo = { _ in nil }
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in
+        Issue.record("batchPullRequests should not run when remoteInfo is unavailable")
+        return [:]
+      }
+    }
+
+    await store.send(
+      .repositoryPullRequestRefreshCompleted(repository.id)
+    ) {
+      $0.inFlightPullRequestRefreshRepositoryIDs = []
+      $0.queuedPullRequestRefreshByRepositoryID = [:]
+    }
+    await store.receive(\.worktreeInfoEvent) {
+      $0.inFlightPullRequestRefreshRepositoryIDs = [repository.id]
+      $0.inFlightPullRequestBranchSnapshotsByRepositoryID[repository.id] = [
+        mainWorktree.id: mainWorktree.name,
+        featureWorktree.id: featureWorktree.name,
+      ]
+    }
+    await store.receive(\.repositoryForgeResolved)
+    await store.receive(\.repositoryPullRequestRefreshCompleted) {
+      $0.inFlightPullRequestRefreshRepositoryIDs = []
+      $0.inFlightPullRequestBranchSnapshotsByRepositoryID = [:]
+    }
+    await store.finish()
+  }
+
+  @Test func repositoryPullRequestsLoadedSendsNothingForUnchangedPullRequest() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    let pullRequest = makePullRequest(state: .open, headRefName: featureWorktree.name)
+    var state = makeState(repositories: [repository])
+    state.reconcileSidebarForTesting()
+    state.setWorktreeInfoForTesting(
+      id: featureWorktree.id, addedLines: nil, removedLines: nil, pullRequest: pullRequest)
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    }
+
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [featureWorktree.id: pullRequest]
+      )
+    )
+    // Exhaustive: an unexpected row action would fail here.
+    await store.finish()
+  }
+
+  @Test func repositoryPullRequestsLoadedClearsStalePullRequestWhenNil() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.reconcileSidebarForTesting()
+    state.setWorktreeInfoForTesting(
+      id: featureWorktree.id, addedLines: nil, removedLines: nil, pullRequest: makePullRequest(state: .open)
+    )
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    }
+    let pullRequestsByWorktreeID: [Worktree.ID: ForgePullRequest?] = [featureWorktree.id: nil]
+
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: pullRequestsByWorktreeID
+      )
+    )
+    await store.receive(\.sidebarItems) {
+      $0.sidebarItems[id: featureWorktree.id]?.pullRequest = nil
+    }
+  }
+
+  @Test func worktreeInfoEventRepositoryPullRequestRefreshUpdatesOnlyChangedRows() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature",
+      name: "feature",
+      repoRoot: repoRoot
+    )
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.githubIntegrationAvailability = .available
+    state.reconcileSidebarForTesting()
+    let pullRequest = makePullRequest(state: .open, headRefName: featureWorktree.name)
+    let featureName = featureWorktree.name
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.gitClient.remoteInfo = { _ in GithubRemoteInfo(host: "github.com", owner: "o", repo: "r") }
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in [featureName: pullRequest] }
+    }
+
+    await store.send(
+      .worktreeInfoEvent(
+        .repositoryPullRequestRefresh(
+          repositoryRootURL: URL(fileURLWithPath: repoRoot),
+          worktreeIDs: [mainWorktree.id, featureWorktree.id],
+          trigger: .automatic
+        )
+      )
+    ) {
+      $0.inFlightPullRequestRefreshRepositoryIDs = [repository.id]
+      $0.inFlightPullRequestBranchSnapshotsByRepositoryID[repository.id] = [
+        mainWorktree.id: mainWorktree.name,
+        featureWorktree.id: featureWorktree.name,
+      ]
+    }
+    await store.receive(\.repositoryForgeResolved)
+    await store.receive(\.repositoryPullRequestsLoaded)
+    // Main had no pull request and still has none, so only the feature row is sent an action.
+    await store.receive(\.sidebarItems[id: featureWorktree.id].pullRequestChanged) {
+      $0.sidebarItems[id: featureWorktree.id]?.pullRequest = pullRequest
+    }
+    await store.receive(\.repositoryPullRequestRefreshCompleted) {
+      $0.inFlightPullRequestRefreshRepositoryIDs = []
+      $0.inFlightPullRequestBranchSnapshotsByRepositoryID = [:]
+    }
+    await store.finish()
+  }
+
+  // MARK: - Open pull request (re-fetching when none is known)
+
+  @Test func openSelectedWorktreePullRequestOpensKnownPullRequestWithoutRefetching() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.reconcileSidebarForTesting()
+    state.selection = .worktree(featureWorktree.id)
+    state.githubIntegrationAvailability = .available
+    let pullRequest = makePullRequest(state: .open, headRefName: featureWorktree.name)
+    state.sidebarItems[id: featureWorktree.id]?.pullRequest = pullRequest
+
+    let opened = LockIsolated<[URL]>([])
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.urlOpener.open = { url in opened.withValue { $0.append(url) } }
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in
+        Issue.record("A known pull request must open without re-fetching.")
+        return [:]
+      }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.openSelectedWorktreePullRequest)
+    await store.finish()
+
+    #expect(opened.value == [URL(string: pullRequest.url)!])
+    #expect(store.state.messages.isEmpty)
+  }
+
+  @Test func openSelectedWorktreePullRequestFetchesAndOpensWhenAgentOpenedOne() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.reconcileSidebarForTesting()
+    state.selection = .worktree(featureWorktree.id)
+    state.githubIntegrationAvailability = .available
+    let pullRequest = makePullRequest(state: .open, headRefName: featureWorktree.name)
+
+    let opened = LockIsolated<[URL]>([])
+    let clock = TestClock()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = clock
+      $0.urlOpener.open = { url in opened.withValue { $0.append(url) } }
+      $0.githubCLI.resolveRemoteInfo = { _ in
+        GithubRemoteInfo(host: "github.com", owner: "owner", repo: "project")
+      }
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in
+        [featureWorktree.name: pullRequest]
+      }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.openSelectedWorktreePullRequest)
+    await store.receive(\.pullRequestOpenFetchLoaded)
+    await store.skipReceivedActions()
+
+    #expect(store.state.sidebarItems[id: featureWorktree.id]?.pullRequest == pullRequest)
+    #expect(opened.value == [URL(string: pullRequest.url)!])
+    #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
+    #expect(store.state.messages.isEmpty)
+
+    await store.finish()
+  }
+
+  @Test func openSelectedWorktreePullRequestReportsNoPullRequestWhenNoneFound() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.reconcileSidebarForTesting()
+    state.selection = .worktree(featureWorktree.id)
+    state.githubIntegrationAvailability = .available
+
+    let opened = LockIsolated<[URL]>([])
+    let clock = TestClock()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = clock
+      $0.urlOpener.open = { url in opened.withValue { $0.append(url) } }
+      $0.githubCLI.resolveRemoteInfo = { _ in
+        GithubRemoteInfo(host: "github.com", owner: "owner", repo: "project")
+      }
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in [:] }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.openSelectedWorktreePullRequest)
+    await store.receive(\.pullRequestOpenFetchLoaded)
+    await store.receive(\.showMessage)
+
+    #expect(store.state.messages == [.failure("No pull request found for this worktree.")])
+    #expect(store.state.sidebarItems[id: featureWorktree.id]?.pullRequest == nil)
+    #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
+    #expect(opened.value.isEmpty)
+
+    await clock.advance(by: .seconds(60))
+    #expect(store.state.messages.count == 1)
+    await store.finish()
+  }
+
+  @Test func openSelectedWorktreePullRequestReportsFailureWhenFetchFails() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.reconcileSidebarForTesting()
+    state.selection = .worktree(featureWorktree.id)
+    state.githubIntegrationAvailability = .available
+
+    let clock = TestClock()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = clock
+      // No remote info resolvable: the fetch can't run, so this is a failure, not "no PR".
+      $0.githubCLI.resolveRemoteInfo = { _ in nil }
+      $0.gitClient.remoteInfo = { _ in nil }
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in
+        Issue.record("batchPullRequests must not run when the remote can't be resolved.")
+        return [:]
+      }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.openSelectedWorktreePullRequest)
+    await store.receive(\.pullRequestOpenFetchFailed)
+    await store.receive(\.showMessage)
+
+    #expect(store.state.messages == [.failure("No supported git forge found for this repository.")])
+    #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
+
+    await clock.advance(by: .seconds(60))
+    #expect(store.state.messages.count == 1)
+    await store.finish()
+  }
+
+  @Test func openSelectedWorktreePullRequestReportsFailureWhenTheQueryThrows() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.reconcileSidebarForTesting()
+    state.selection = .worktree(featureWorktree.id)
+    state.githubIntegrationAvailability = .available
+
+    struct QueryError: Error {}
+    let clock = TestClock()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = clock
+      $0.githubCLI.resolveRemoteInfo = { _ in
+        GithubRemoteInfo(host: "github.com", owner: "owner", repo: "project")
+      }
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in throw QueryError() }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.openSelectedWorktreePullRequest)
+    await store.receive(\.pullRequestOpenFetchFailed)
+    await store.receive(\.showMessage)
+
+    // A resolvable remote plus a thrown query is a transient failure, distinct from "no remote".
+    #expect(store.state.messages == [.failure("Couldn't check for pull requests.")])
+    #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
+
+    await clock.advance(by: .seconds(60))
+    #expect(store.state.messages.count == 1)
+    await store.finish()
+  }
+
+  @Test func openSelectedWorktreePullRequestReportsUnavailableIntegration() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.reconcileSidebarForTesting()
+    state.selection = .worktree(featureWorktree.id)
+    state.githubIntegrationAvailability = .unavailable
+
+    let clock = TestClock()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = clock
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in
+        Issue.record("No query should run while GitHub integration is unavailable.")
+        return [:]
+      }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.openSelectedWorktreePullRequest)
+    await store.receive(\.showMessage)
+
+    #expect(store.state.messages == [.failure("Git forge integration is unavailable.")])
+    #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
+
+    await clock.advance(by: .seconds(60))
+    #expect(store.state.messages.count == 1)
+    await store.finish()
+  }
+
+  @Test func openSelectedWorktreePullRequestIsANoOpWithoutASelectedWorktree() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
+    var state = makeState(repositories: [repository])
+    state.reconcileSidebarForTesting()
+    state.selection = .archivedWorktrees
+    state.githubIntegrationAvailability = .available
+
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in
+        Issue.record("No query should run when no worktree is selected.")
+        return [:]
+      }
+    }
+
+    await store.send(.openSelectedWorktreePullRequest)
+    await store.finish()
+
+    #expect(store.state.messages.isEmpty)
+    #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
+  }
+
+  @Test func openSelectedWorktreePullRequestDedupsConcurrentPresses() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.reconcileSidebarForTesting()
+    state.selection = .worktree(featureWorktree.id)
+    state.githubIntegrationAvailability = .available
+    // A fetch is already in flight for this worktree.
+    state.inFlightPullRequestOpenFetchWorktreeIDs = [featureWorktree.id]
+
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in
+        Issue.record("A second press while a fetch is in flight must not re-query.")
+        return [:]
+      }
+    }
+
+    await store.send(.openSelectedWorktreePullRequest)
+    await store.finish()
+
+    #expect(store.state.messages.isEmpty)
+  }
+
+  @Test func openSelectedWorktreePullRequestSkipsRemoteWorktree() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
+    let repository = Repository(
+      id: RepositoryID(repoRoot),
+      rootURL: URL(fileURLWithPath: repoRoot),
+      name: "repo",
+      worktrees: IdentifiedArray(uniqueElements: [mainWorktree, featureWorktree]),
+      host: RemoteHost(alias: "devbox")
+    )
+    var state = makeState(repositories: [repository])
+    state.reconcileSidebarForTesting()
+    state.selection = .worktree(featureWorktree.id)
+    state.githubIntegrationAvailability = .available
+
+    let clock = TestClock()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = clock
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in
+        Issue.record("A remote repository has no local checkout for `gh` to query.")
+        return [:]
+      }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.openSelectedWorktreePullRequest)
+    await store.receive(\.showMessage)
+
+    #expect(store.state.messages == [.failure("Pull requests aren't available for remote repositories.")])
+    #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
+
+    await clock.advance(by: .seconds(60))
+    #expect(store.state.messages.count == 1)
+    await store.finish()
+  }
+
+  @Test func openSelectedWorktreePullRequestDiscardsAResultForARenamedWorktree() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    var state = makeState(repositories: [repository])
+    state.reconcileSidebarForTesting()
+    state.selection = .worktree(featureWorktree.id)
+    state.githubIntegrationAvailability = .available
+    state.inFlightPullRequestOpenFetchWorktreeIDs = [featureWorktree.id]
+    let pullRequest = makePullRequest(state: .open, headRefName: "old-name")
+
+    let opened = LockIsolated<[URL]>([])
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.urlOpener.open = { url in opened.withValue { $0.append(url) } }
+    }
+    store.exhaustivity = .off
+
+    // The lookup was for a branch the worktree no longer carries (it is now "feature"),
+    // so the result must not open or cache an obsolete pull request.
+    await store.send(
+      .pullRequestOpenFetchLoaded(
+        worktreeID: featureWorktree.id,
+        branch: "old-name",
+        pullRequest: pullRequest
+      )
+    )
+    await store.skipReceivedActions()
+
+    #expect(opened.value.isEmpty)
+    #expect(store.state.sidebarItems[id: featureWorktree.id]?.pullRequest == nil)
+    #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
+    #expect(store.state.messages.isEmpty)
+    await store.finish()
+  }
+
+  @Test func openSelectedWorktreePullRequestIsANoOpForAFolder() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
+    var state = makeState(repositories: [repository])
+    state.reconcileSidebarForTesting()
+    let folderID = WorktreeID("\(repoRoot)/notes")
+    state.sidebarItems[id: folderID] = makeSidebarItem(id: "\(repoRoot)/notes", name: "notes", kind: .folder)
+    state.selection = .worktree(folderID)
+    state.githubIntegrationAvailability = .available
+
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in
+        Issue.record("A folder has no branch or pull request to look up.")
+        return [:]
+      }
+    }
+
+    await store.send(.openSelectedWorktreePullRequest)
+    await store.finish()
+
+    #expect(store.state.messages.isEmpty)
+    #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
+  }
+
+  /// Two worktrees with their own open pull request (1212 on the selected one, 34 on the other).
+  private func makePullRequestConfirmationState() -> (
+    state: RepositoriesFeature.State, featureID: Worktree.ID
+  ) {
+    let repoRoot = "/tmp/repo"
+    let feature = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
+    let other = makeWorktree(id: "\(repoRoot)/other", name: "other", repoRoot: repoRoot)
+    var state = makeState(repositories: [makeRepository(id: repoRoot, worktrees: [feature, other])])
+    state.githubIntegrationAvailability = .disabled
+    state.reconcileSidebarForTesting()
+    state.selection = .worktree(feature.id)
+    state.setWorktreeInfoForTesting(
+      id: feature.id, addedLines: nil, removedLines: nil,
+      pullRequest: makePullRequest(state: .open, headRefName: feature.name, number: 1212))
+    state.setWorktreeInfoForTesting(
+      id: other.id, addedLines: nil, removedLines: nil,
+      pullRequest: makePullRequest(state: .open, headRefName: other.name, number: 34))
+    return (state, feature.id)
+  }
+
+  private func makePullRequestConfirmationStore(
+    _ state: RepositoriesFeature.State,
+    requests: LockIsolated<[String]>
+  ) -> TestStoreOf<RepositoriesFeature> {
+    TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.githubIntegration.isAvailable = { true }
+      $0.githubCLI.mergePullRequest = { _, _, number, _ in
+        requests.withValue { $0.append("merge \(number)") }
+      }
+      $0.githubCLI.closePullRequest = { _, _, number in
+        requests.withValue { $0.append("close \(number)") }
+      }
+      $0.githubCLI.markPullRequestReady = { _, _, number in
+        requests.withValue { $0.append("ready \(number)") }
+      }
+    }
+  }
+
+  private func confirmPullRequestAction(
+    _ action: RepositoriesFeature.PullRequestAction,
+    for worktreeID: Worktree.ID,
+    in store: TestStoreOf<RepositoriesFeature>
+  ) async {
+    await store.send(.pullRequestAction(worktreeID, action))
+    guard let confirm = store.state.alert?.buttons.first?.action.action else {
+      Issue.record("Expected a confirmation")
+      return
+    }
+    await store.send(.alert(.presented(confirm)))
+  }
+}

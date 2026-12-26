@@ -97,7 +97,7 @@ struct CommandPaletteItem: Identifiable, Equatable {
     case runScript(ScriptDefinition)
     case stopScript(UUID, name: String)
     #if DEBUG
-      case debugTestToast(RepositoriesFeature.StatusToast)
+      case debugTestMessage(SidebarMessage)
     #endif
   }
 
@@ -106,12 +106,10 @@ struct CommandPaletteItem: Identifiable, Equatable {
     case .openRepository, .addRemoteRepository, .openSettings, .newWorktree,
       .viewArchivedWorktrees, .refreshWorktrees:
       true
-    case .ghosttyCommand, .toggleWindowMode, .layoutCommand:
+    case .ghosttyCommand, .toggleWindowMode, .layoutCommand, .mergePullRequest, .closePullRequest:
       false
     case .openPullRequest,
       .markPullRequestReady,
-      .mergePullRequest,
-      .closePullRequest,
       .copyFailingJobURL,
       .copyCiFailureLogs,
       .rerunFailedJobs,
@@ -124,7 +122,7 @@ struct CommandPaletteItem: Identifiable, Equatable {
     case .runScript, .stopScript:
       true
     #if DEBUG
-      case .debugTestToast:
+      case .debugTestMessage:
         true
     #endif
     }
@@ -155,7 +153,7 @@ struct CommandPaletteItem: Identifiable, Equatable {
     case .runScript, .stopScript:
       false
     #if DEBUG
-      case .debugTestToast:
+      case .debugTestMessage:
         false
     #endif
     }
@@ -191,7 +189,7 @@ struct CommandPaletteItem: Identifiable, Equatable {
     case .runScript(let definition):
       definition.kind == .run ? AppShortcuts.runScript : nil
     #if DEBUG
-      case .debugTestToast:
+      case .debugTestMessage:
         nil
     #endif
     }

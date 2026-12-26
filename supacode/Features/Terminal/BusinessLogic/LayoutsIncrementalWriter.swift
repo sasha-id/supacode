@@ -24,11 +24,10 @@ nonisolated struct LayoutsUserDefaultsStore: @unchecked Sendable {
 
 /// Serialized off-main writer for incremental layout persistence. Every flush
 /// re-reads the layouts blob from UserDefaults, splices in only the per-worktree
-/// keys it carries, then writes the whole value back. Being an actor makes the
-/// read-modify-write a FIFO critical section: a positive record and a delete
-/// tombstone for the same key can't interleave, and concurrent keys from
-/// separate flushes both survive (last-writer-wins per key, not whole-file).
-actor LayoutsIncrementalWriter {
+/// keys it carries, then writes the whole value back. One serial queue runs every
+/// flush in call order, so the last change to a key wins and keys carried by
+/// separate flushes all survive.
+nonisolated final class LayoutsIncrementalWriter: Sendable {
   /// One per-worktree change to splice into the value. `.delete` is an explicit
   /// tombstone: absence from a flush means "leave the key alone", so a pruned
   /// worktree must be carried as `.delete`, never as omission.
@@ -38,39 +37,31 @@ actor LayoutsIncrementalWriter {
   }
 
   private static let logger = SupaLogger("Layouts")
-  /// Dedicated executor so the encode never runs on the cooperative pool, and
-  /// never on main when the test main serial executor is active.
-  private nonisolated let executorQueue = DispatchSerialQueue(label: "app.supabit.supacode.layouts-writer")
-  nonisolated var unownedExecutor: UnownedSerialExecutor { executorQueue.asUnownedSerialExecutor() }
+  private let queue = DispatchSerialQueue(label: "app.supabit.supacode.layouts-writer")
   private let store: LayoutsUserDefaultsStore
-  /// Redundant now that `flushSync` also runs on `executorQueue`, so the queue
-  /// serializes every write and owns their ordering; kept as belt-and-suspenders
-  /// mutual exclusion around the read-modify-write.
-  private let writeLock = NSLock()
 
   init(store: LayoutsUserDefaultsStore) {
     self.store = store
   }
 
-  /// Re-reads the persisted value, applies `changes`, and writes the result.
-  /// Keys not present in `changes` are preserved untouched.
+  /// Queues `changes` behind every earlier flush and returns at once. Keys not
+  /// present in `changes` are preserved untouched.
   func flush(records changes: [String: RecordChange]) {
-    applyAndWriteRecords(changes, synchronize: false)
+    queue.async { self.applyAndWriteRecords(changes) }
   }
 
   /// Synchronous variant for the on-quit terminal write, where the run loop is
-  /// tearing down and there's no chance to await the actor. Runs on the writer's
-  /// serial executor so this terminal write is FIFO-ordered strictly after any
-  /// flush already enqueued at quit, never overtaken and regressed by a late one.
-  /// Forces a UserDefaults flush so the last write survives termination.
-  nonisolated func flushSync(records changes: [String: RecordChange]) {
-    executorQueue.sync { applyAndWriteRecords(changes, synchronize: true) }
+  /// tearing down. Waits for every flush already queued, then forces a
+  /// UserDefaults flush so all of them survive termination.
+  func flushSync(records changes: [String: RecordChange]) {
+    queue.sync {
+      applyAndWriteRecords(changes)
+      store.synchronize()
+    }
   }
 
-  private nonisolated func applyAndWriteRecords(_ changes: [String: RecordChange], synchronize: Bool) {
+  private func applyAndWriteRecords(_ changes: [String: RecordChange]) {
     guard !changes.isEmpty else { return }
-    writeLock.lock()
-    defer { writeLock.unlock() }
     guard var file = readPersisted() else { return }
     // A newer schema is read-only for this build; never write into it.
     guard file.schemaVersion <= LayoutsFile.currentSchemaVersion else {
@@ -92,7 +83,7 @@ actor LayoutsIncrementalWriter {
       }
     }
     guard file != original else { return }
-    write(file, synchronize: synchronize)
+    write(file)
   }
 
   /// The persisted layouts; an empty stamped value when absent or after a
@@ -101,7 +92,7 @@ actor LayoutsIncrementalWriter {
   /// A wholly-undecodable blob (genuine corruption, or a newer schema after a
   /// downgrade) is stashed under a sibling key before starting fresh, so it is
   /// preserved for recovery without wedging persistence forever.
-  private nonisolated func readPersisted() -> LayoutsFile? {
+  private func readPersisted() -> LayoutsFile? {
     guard let data = store.read() else { return LayoutsFile(worktrees: [:]) }
     let decoder = JSONDecoder()
     decoder.userInfo[.layoutDecodeLoss] = LayoutDecodeLoss()
@@ -117,12 +108,11 @@ actor LayoutsIncrementalWriter {
     return file
   }
 
-  private nonisolated func write(_ file: LayoutsFile, synchronize: Bool) {
+  private func write(_ file: LayoutsFile) {
     do {
       let encoder = JSONEncoder()
       encoder.outputFormatting = [.sortedKeys]
       store.write(try encoder.encode(file))
-      if synchronize { store.synchronize() }
     } catch {
       Self.logger.warning("Failed to write incremental layouts: \(error)")
     }

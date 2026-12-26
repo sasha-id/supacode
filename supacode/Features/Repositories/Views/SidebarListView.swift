@@ -9,13 +9,10 @@ struct SidebarListView: View {
   @Bindable var store: StoreOf<RepositoriesFeature>
   let terminalManager: WorktreeTerminalManager
   @FocusState private var isSidebarFocused: Bool
-  @Environment(CommandKeyObserver.self) private var commandKeyObserver
   @Shared(.settingsFile) private var settingsFile
   /// Read here purely so SwiftUI re-runs the body (and fires the `.onChange`
   /// below) when the menu writes a new value. The structure compute itself
   /// reads the toggles via local `@Shared` inside the reducer.
-  @Shared(.sidebarGroupPinnedRows) private var groupPinnedRows: Bool
-  @Shared(.sidebarGroupActiveRows) private var groupActiveRows: Bool
   @Shared(.sidebarNestWorktreesByBranch) private var nestWorktreesByBranch: Bool
   @Shared(.sidebarSectionSort) private var sectionSort: SidebarSectionSort
 
@@ -33,16 +30,11 @@ struct SidebarListView: View {
     let pendingSidebarReveal = state.pendingSidebarReveal
 
     // The only legal view-side computation: a trivial join from the
-    // reducer-derived `slotByID` against the Cmd state + shortcut overrides.
-    // Gated on `isPressed` so the dict is empty when no hints are visible.
-    let shortcutHintByID: [Worktree.ID: String]
-    if commandKeyObserver.isPressed {
-      let overrides = settingsFile.global.shortcutOverrides
-      shortcutHintByID = structure.slotByID.compactMapValues { index in
-        AppShortcuts.worktreeSelectionShortcutDisplay(atSlot: index, overrides: overrides)
-      }
-    } else {
-      shortcutHintByID = [:]
+    // reducer-derived `slotByID` against the shortcut overrides. The Cmd state
+    // is read by the row's trailing view, so a press doesn't re-run this body.
+    let overrides = settingsFile.global.shortcutOverrides
+    let shortcutHintByID: [Worktree.ID: String] = structure.slotByID.compactMapValues { index in
+      AppShortcuts.worktreeSelectionShortcutDisplay(atSlot: index, overrides: overrides)
     }
 
     return ScrollViewReader { scrollProxy in
@@ -64,7 +56,8 @@ struct SidebarListView: View {
                 destination: destination,
                 structure: structure
               )
-            } : nil)
+            } : nil
+        )
         // The only rule in the sidebar separates two repositories, and
         // `SidebarRowChrome` draws it on the row that starts one. Left to
         // itself, `.plain` would also rule between every pair of worktrees.
@@ -80,12 +73,6 @@ struct SidebarListView: View {
       .scrollContentBackground(.hidden)
       .focused($isSidebarFocused)
       .frame(minWidth: 220)
-      .onChange(of: groupPinnedRows, initial: false) { _, _ in
-        store.send(.sidebarGroupingTogglesChanged)
-      }
-      .onChange(of: groupActiveRows, initial: false) { _, _ in
-        store.send(.sidebarGroupingTogglesChanged)
-      }
       .onChange(of: nestWorktreesByBranch, initial: false) { _, _ in
         store.send(.sidebarNestByBranchChanged)
       }
@@ -159,6 +146,7 @@ struct SidebarListView: View {
       switch section {
       case .repository(let repositoryID, _),
         .folder(let repositoryID, _),
+        .singleWorktree(let repositoryID, _),
         .failedRepository(let repositoryID, _, _, _, _),
         .environmentBlockedRepository(let repositoryID, _, _, _):
         if let repoIndex = repoIDs.firstIndex(of: repositoryID) {
@@ -178,6 +166,7 @@ struct SidebarListView: View {
       switch section {
       case .repository(let repositoryID, _),
         .folder(let repositoryID, _),
+        .singleWorktree(let repositoryID, _),
         .failedRepository(let repositoryID, _, _, _, _),
         .environmentBlockedRepository(let repositoryID, _, _, _):
         repoDestination = repoIDs.firstIndex(of: repositoryID) ?? repoIDs.count
@@ -246,7 +235,7 @@ private struct SidebarSectionDispatcher: View {
         customTitle: customTitle,
         store: store
       )
-    case .folder(let repositoryID, let rowID):
+    case .folder(let repositoryID, let rowID), .singleWorktree(let repositoryID, let rowID):
       if let repository = store.state.repositories[id: repositoryID] {
         // A folder repo is a single row and has no header of its own, so it
         // carries the inter-repo rule itself.
@@ -268,7 +257,6 @@ private struct SidebarSectionDispatcher: View {
         SidebarGitRepositorySection(
           repository: repository,
           groups: groups,
-          hoistSummary: structure.hoistSummaryByRepositoryID[repositoryID],
           showsTopSeparator: structure.sections.first?.id != section.id,
           shortcutHintByID: shortcutHintByID,
           store: store,
@@ -282,9 +270,6 @@ private struct SidebarSectionDispatcher: View {
 private struct SidebarGitRepositorySection: View {
   let repository: Repository
   let groups: [SidebarItemGroup]
-  /// Non-nil when one or more of this repo's rows were hoisted into the
-  /// highlight sections; rendered as a muted summary line under the rows.
-  let hoistSummary: SidebarHoistSummary?
   /// False only for the very first section in the list, where a rule would
   /// hang off the top edge with nothing above it.
   let showsTopSeparator: Bool
@@ -326,13 +311,6 @@ private struct SidebarGitRepositorySection: View {
           store: store,
           terminalManager: terminalManager
         )
-        if let hoistSummary {
-          SidebarHoistSummaryRow(
-            repositoryName: Repository.sidebarDisplayName(custom: section?.title, fallback: repository.name),
-            summary: hoistSummary,
-            store: store
-          )
-        }
       }
     } header: {
       EmptyView()
@@ -426,58 +404,6 @@ private struct SidebarRepositoryHeaderRow: View {
   }
 }
 
-/// Muted, unselectable line under a repo's rows summarizing how many were
-/// hoisted into the Pinned / Active sections, with a click that scrolls up to
-/// them. Carries no `.tag`, so it stays out of selection and arrow-key
-/// navigation; lives inside the `Section` body so it folds away when the repo
-/// section is collapsed.
-private struct SidebarHoistSummaryRow: View {
-  let repositoryName: String
-  let summary: SidebarHoistSummary
-  let store: StoreOf<RepositoriesFeature>
-
-  var body: some View {
-    Button {
-      store.send(.revealHoistedWorktreeInSidebar(summary.revealTarget))
-    } label: {
-      HStack(spacing: 8) {
-        if summary.pinnedCount > 0 {
-          SidebarHoistSummarySegment(kind: .pinned, count: summary.pinnedCount)
-        }
-        if summary.activeCount > 0 {
-          SidebarHoistSummarySegment(kind: .active, count: summary.activeCount)
-        }
-        Spacer(minLength: 0)
-      }
-      .appFont(.caption)
-      .foregroundStyle(.secondary)
-      .lineLimit(1)
-      .contentShape(.interaction, .rect)
-    }
-    .buttonStyle(.plain)
-    .listRowInsets(.leading, 0)
-    .listRowInsets(.trailing, 4)
-    .listRowInsets(.vertical, 4)
-    .moveDisabled(true)
-    .help("Show \(repositoryName)'s pinned and active worktrees")
-    .accessibilityLabel("\(summary.label) above. Scroll to them.")
-  }
-}
-
-/// One bucket of the hoist summary: its count followed by the same colored dot
-/// the matching highlight section header shows.
-private struct SidebarHoistSummarySegment: View {
-  let kind: SidebarStructure.HighlightKind
-  let count: Int
-
-  var body: some View {
-    HStack(spacing: 4) {
-      Text("+\(count) \(kind.summaryNoun)")
-      SidebarHighlightHeaderDot(color: kind.indicatorColor)
-    }
-  }
-}
-
 private struct SidebarSectionActionsView: View {
   let repositoryID: Repository.ID
   let isRemovingRepository: Bool
@@ -540,144 +466,6 @@ private struct SidebarSectionActionsView: View {
   }
 }
 
-private struct SidebarFailedRepositorySection: View {
-  let repositoryID: Repository.ID
-  let rootURL: URL
-  let customTitle: String?
-  /// A disconnected SSH repo: route Remove to the remote config store and offer
-  /// "Edit Connection…" to fix a bad host/path, rather than the local-roots flow.
-  let isRemote: Bool
-  let store: StoreOf<RepositoriesFeature>
-
-  private func removeFailedRepository() {
-    store.send(isRemote ? .requestDeleteRepository(repositoryID) : .requestRemoveFailedRepository(repositoryID))
-  }
-
-  var body: some View {
-    let standardizedRootURL = rootURL.standardizedFileURL
-    let fallbackName = Repository.name(for: standardizedRootURL)
-    let displayName = Repository.sidebarDisplayName(custom: customTitle, fallback: fallbackName)
-    let path = standardizedRootURL.path(percentEncoded: false)
-    Section {
-      FailedRepositoryRow(
-        name: displayName,
-        path: path,
-        removeRepository: removeFailedRepository
-      )
-      .tag(SidebarSelection.failedRepository(repositoryID))
-      .moveDisabled(true)
-    } header: {
-      RepoSectionHeaderView(
-        name: fallbackName,
-        customTitle: customTitle,
-        isRemoving: false,
-        hostInfo: store.state.repositories[id: repositoryID]?.host?.displayAuthority
-      )
-    }
-    .sectionActions {
-      // No `+`: the repo isn't loadable, so worktree create is meaningless.
-      Menu {
-        if isRemote {
-          Button("Edit Connection…", systemImage: "wifi") {
-            store.send(.requestEditRemoteRepository(repositoryID))
-          }
-          .help("Edit the SSH server, port, user, or path")
-        }
-        Button(
-          isRemote ? "Remove Remote Repository…" : "Remove Repository…",
-          systemImage: "folder.badge.minus",
-          role: .destructive
-        ) {
-          removeFailedRepository()
-        }
-        .help(
-          isRemote
-            ? "Remove this remote repository (remote files are untouched)"
-            : "Remove this repository from Supacode. Files on disk are untouched."
-        )
-      } label: {
-        Image(systemName: "ellipsis")
-          .accessibilityLabel("Options")
-          .frame(maxHeight: .infinity)
-          .contentShape(Rectangle())
-      }
-      .menuStyle(.secondaryToolbar)
-    }
-  }
-}
-
-/// A git repo hidden behind an environment block (unaccepted license / missing
-/// tools). Renders a non-selectable warning row so the repo stays visible; the
-/// bottom banner owns the remedy, so there's no per-row action here.
-private struct SidebarBlockedRepositorySection: View {
-  let repositoryID: Repository.ID
-  let rootURL: URL
-  let customTitle: String?
-  let store: StoreOf<RepositoriesFeature>
-
-  var body: some View {
-    let standardizedRootURL = rootURL.standardizedFileURL
-    let fallbackName = Repository.name(for: standardizedRootURL)
-    let displayName = Repository.sidebarDisplayName(custom: customTitle, fallback: fallbackName)
-    let path = standardizedRootURL.path(percentEncoded: false)
-    Section {
-      EnvironmentBlockedRepositoryRow(
-        name: displayName,
-        path: path,
-        // Path-based removal, so it works even though the blocked root has no
-        // `loadFailuresByID` entry to key on.
-        removeRepository: { store.send(.requestRemoveFailedRepository(repositoryID)) }
-      )
-      .moveDisabled(true)
-    } header: {
-      RepoSectionHeaderView(
-        name: fallbackName,
-        customTitle: customTitle,
-        isRemoving: false,
-        hostInfo: nil
-      )
-    }
-  }
-}
-
-// MARK: - Sidebar placeholder.
-
-private struct SidebarPlaceholderView: View {
-  var body: some View {
-    ForEach(0..<2, id: \.self) { section in
-      Section {
-        ForEach(0..<3, id: \.self) { _ in
-          Label {
-            VStack(alignment: .leading, spacing: 2) {
-              Text("placeholder-branch")
-                .appFont(.body)
-                .lineLimit(1)
-                .redacted(reason: .placeholder)
-                .shimmer(isActive: true)
-              Text("placeholder")
-                .appFont(.footnote)
-                .lineLimit(1)
-                .redacted(reason: .placeholder)
-                .shimmer(isActive: true)
-            }
-          } icon: {
-            Image(systemName: "arrow.triangle.branch")
-              .accessibilityHidden(true)
-              .foregroundStyle(.secondary)
-              .redacted(reason: .placeholder)
-              .shimmer(isActive: true)
-          }
-        }
-      } header: {
-        Text(section == 0 ? "repository" : "second-repo")
-          .foregroundStyle(.secondary)
-          .redacted(reason: .placeholder)
-          .shimmer(isActive: true)
-      }
-    }
-  }
-}
-
 private struct SidebarRightArrowMonitor: NSViewRepresentable {
   let isSidebarFocused: Bool
   let handle: () -> Bool
@@ -731,12 +519,4 @@ private struct SidebarRightArrowMonitor: NSViewRepresentable {
       monitor = nil
     }
   }
-}
-
-extension ShapeStyle where Self == Color {
-  /// The sidebar column's ground in dark appearance: a flat ink instead of the
-  /// translucent system sidebar material, so the column reads as one surface
-  /// rather than picking up whatever is behind the window. Light appearance
-  /// keeps the material — see `ContentView`.
-  static var sidebarInk: Color { Color(red: 0x29 / 255, green: 0x29 / 255, blue: 0x38 / 255) }
 }

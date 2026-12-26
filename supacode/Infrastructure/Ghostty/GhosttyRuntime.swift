@@ -362,15 +362,20 @@ final class GhosttyRuntime {
     }
   }
 
+  /// Ghostty asks before an unsafe paste and before a program uses the clipboard itself (OSC 52, OSC 5522).
+  /// Supacode has no prompt, so only the paste goes through.
+  nonisolated static func isDenied(_ request: ghostty_clipboard_request_e) -> Bool {
+    request == GHOSTTY_CLIPBOARD_REQUEST_OSC_52_READ
+      || request == GHOSTTY_CLIPBOARD_REQUEST_KITTY_READ || request == GHOSTTY_CLIPBOARD_REQUEST_KITTY_WRITE
+  }
+
   private nonisolated static func confirmReadClipboardCallback(
     _ userdata: UnsafeMutableRawPointer?,
     _ confirm: UnsafePointer<ghostty_clipboard_confirm_s>?,
     _ state: UnsafeMutableRawPointer?,
     _ request: ghostty_clipboard_request_e
   ) {
-    // Supacode has no prompt, so a program's own clipboard access (OSC 5522) is denied.
-    let isDenied = request == GHOSTTY_CLIPBOARD_REQUEST_KITTY_READ || request == GHOSTTY_CLIPBOARD_REQUEST_KITTY_WRITE
-    let content = isDenied || confirm?.pointee.contents_len == 0 ? nil : confirm?.pointee.contents?.pointee
+    let content = isDenied(request) || confirm?.pointee.contents_len == 0 ? nil : confirm?.pointee.contents?.pointee
     let value = content.flatMap { String(data: clipboardData($0), encoding: .utf8) }
     let userdataBits = userdata.map { UInt(bitPattern: $0) }
     let stateBits = state.map { UInt(bitPattern: $0) }
@@ -973,10 +978,20 @@ final class GhosttyRuntime {
     backgroundColor().isLightColor ? .aqua : .darkAqua
   }
 
+  /// The kit's colours for the terminal theme; nil when Ghostty names none.
+  func kitTheme() -> KitTheme? {
+    guard let background = backgroundColorFromConfig(), let foreground = colorFromConfig("foreground")
+    else { return nil }
+    return KitTheme(background: background, foreground: foreground)
+  }
+
   private func backgroundColorFromConfig() -> NSColor? {
+    colorFromConfig("background")
+  }
+
+  private func colorFromConfig(_ key: String) -> NSColor? {
     guard let config else { return nil }
     var color: ghostty_config_color_s = .init()
-    let key = "background"
     if !ghostty_config_get(config, &color, key, UInt(key.lengthOfBytes(using: .utf8))) {
       return nil
     }

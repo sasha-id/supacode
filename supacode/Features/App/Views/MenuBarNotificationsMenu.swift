@@ -230,7 +230,6 @@ private struct MenuBarWorktreeRowView: View {
   let sections: MenuBarSections
   let onOpen: (Worktree.ID) -> Void
   @State private var isHovering = false
-  @Shared(.appStorage("worktreeRowHideSubtitleOnMatch")) private var hideSubtitleOnMatch = true
 
   var body: some View {
     if let itemStore = repositories.scope(
@@ -243,7 +242,6 @@ private struct MenuBarWorktreeRowView: View {
         SidebarItemView(
           store: itemStore,
           hideSubtitle: false,
-          hideSubtitleOnMatch: hideSubtitleOnMatch,
           showsPullRequestInfo: true,
           shortcutHint: nil,
           highlightSubtitle: sections.repositoryTagByID[itemStore.repositoryID]

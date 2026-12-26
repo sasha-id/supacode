@@ -50,8 +50,7 @@ struct MenuBarNotificationListTests {
     var state = RepositoriesFeature.State(
       reconciledRepositories: [makeRepository(worktrees: [working])]
     )
-    let instance = AgentPresenceFeature.AgentInstance(agent: .claude, activity: .busy)
-    state.sidebarItems[id: working.id]?.agentSnapshot = .init(agents: [instance], isWorking: true)
+    state.sidebarItems[id: working.id]?.agentSnapshot = workingSnapshot
     state.reconcileSidebarForTesting()
 
     let sections = state.computeMenuBarSections()
@@ -68,8 +67,7 @@ struct MenuBarNotificationListTests {
       reconciledRepositories: [makeRepository(worktrees: [hoisted])]
     )
     // Unread plus a tracked agent classifies as Active, so the row is hoisted.
-    let instance = AgentPresenceFeature.AgentInstance(agent: .claude, activity: .busy)
-    state.sidebarItems[id: hoisted.id]?.agentSnapshot = .init(agents: [instance], isWorking: true)
+    state.sidebarItems[id: hoisted.id]?.agentSnapshot = workingSnapshot
     setRowNotifications(&state, id: hoisted.id, notifications: [makeNotification(isRead: false)])
     state.reconcileSidebarForTesting()
 
@@ -96,17 +94,10 @@ struct MenuBarNotificationListTests {
     #expect(sections.isEmpty)
   }
 
-  @Test func hoistsPinnedAndActiveEvenWhenSidebarGroupingIsOff() {
-    // Scope `defaultAppStorage = .inMemory` so the grouping-toggle writes don't
-    // leak into the parallel suite via the process-global UserDefaults.
+  @Test func listsPinnedAndActiveWhateverTheSidebarIsFilteredTo() {
     withDependencies {
       $0.defaultAppStorage = .inMemory
     } operation: {
-      @Shared(.sidebarGroupPinnedRows) var groupPinned
-      @Shared(.sidebarGroupActiveRows) var groupActive
-      $groupPinned.withLock { $0 = false }
-      $groupActive.withLock { $0 = false }
-
       let pinned = makeWorktree(id: "/tmp/repo/pinned", name: "pinned")
       let working = makeWorktree(id: "/tmp/repo/working", name: "working")
       var state = RepositoriesFeature.State(
@@ -117,12 +108,10 @@ struct MenuBarNotificationListTests {
         sidebar.sections[Repository.ID("/tmp/repo/"), default: .init()].title = "Pretty"
         sidebar.sections[Repository.ID("/tmp/repo/"), default: .init()].color = .teal
       }
-      let instance = AgentPresenceFeature.AgentInstance(agent: .claude, activity: .busy)
-      state.sidebarItems[id: working.id]?.agentSnapshot = .init(agents: [instance], isWorking: true)
+      state.sidebarItems[id: working.id]?.agentSnapshot = workingSnapshot
+      state.statusFilter = .finished
       state.reconcileSidebarForTesting()
 
-      // With the toggles honored, the sidebar itself hoists nothing, so the
-      // menu populating proves it no longer follows the grouping preference.
       #expect(state.sidebarStructure.hoistedRowIDs.isEmpty)
 
       // The menu lists Pinned and Active regardless, and each hoisted row keeps
@@ -136,15 +125,10 @@ struct MenuBarNotificationListTests {
     }
   }
 
-  @Test func doesNotDuplicateAnActiveOrPinnedRowIntoUnreadWhenGroupingOff() {
+  @Test func doesNotDuplicateAnActiveOrPinnedRowIntoUnreadWhenFiltered() {
     withDependencies {
       $0.defaultAppStorage = .inMemory
     } operation: {
-      @Shared(.sidebarGroupPinnedRows) var groupPinned
-      @Shared(.sidebarGroupActiveRows) var groupActive
-      $groupPinned.withLock { $0 = false }
-      $groupActive.withLock { $0 = false }
-
       let hot = makeWorktree(id: "/tmp/repo/hot", name: "hot")
       let pinned = makeWorktree(id: "/tmp/repo/pinned", name: "pinned")
       var state = RepositoriesFeature.State(
@@ -153,15 +137,15 @@ struct MenuBarNotificationListTests {
       state.$sidebar.withLock { sidebar in
         sidebar.insert(worktree: pinned.id, in: Repository.ID("/tmp/repo/"), bucket: .pinned)
       }
-      let instance = AgentPresenceFeature.AgentInstance(agent: .claude, activity: .busy)
-      state.sidebarItems[id: hot.id]?.agentSnapshot = .init(agents: [instance], isWorking: true)
+      state.sidebarItems[id: hot.id]?.agentSnapshot = workingSnapshot
       // Both the Active row and the Pinned row are also unread.
       setRowNotifications(&state, id: hot.id, notifications: [makeNotification(isRead: false)])
       setRowNotifications(&state, id: pinned.id, notifications: [makeNotification(isRead: false)])
+      state.statusFilter = .finished
       state.reconcileSidebarForTesting()
 
-      // Grouping off drops both rows from every sidebar highlight, so the menu's
-      // Unread must dedupe against its own forced hoists, not the sidebar's.
+      // The filtered sidebar shows neither row, so the menu's Unread must
+      // dedupe against its own hoists, not the sidebar's.
       #expect(state.sidebarStructure.hoistedRowIDs.isEmpty)
 
       let sections = state.computeMenuBarSections()
@@ -219,8 +203,7 @@ struct MenuBarNotificationListTests {
     state.$sidebar.withLock { sidebar in
       sidebar.insert(worktree: pinned.id, in: Repository.ID("/tmp/repo/"), bucket: .pinned)
     }
-    let instance = AgentPresenceFeature.AgentInstance(agent: .claude, activity: .busy)
-    state.sidebarItems[id: working.id]?.agentSnapshot = .init(agents: [instance], isWorking: true)
+    state.sidebarItems[id: working.id]?.agentSnapshot = workingSnapshot
     setRowNotifications(&state, id: noisy.id, notifications: [makeNotification(isRead: false)])
     state.reconcileSidebarForTesting()
 
@@ -335,18 +318,21 @@ struct MenuBarNotificationListTests {
 
     #expect(state.menuBarSectionsCache.unread == [worktree.id])
 
-    // Agent activity raises only `.sidebarStructure`, so the cache must key off
+    // Agent activity does not raise `.toolbarNotificationGroups`, so the cache must key off
     // that flag too, or a row the agent hoists to Active would never reach the
     // menu. The row moves from Unread to Active once the agent lands.
-    let instance = AgentPresenceFeature.AgentInstance(agent: .claude, activity: .busy)
-    state.sidebarItems[id: worktree.id]?.agentSnapshot = .init(agents: [instance], isWorking: true)
-    state.applyPostReduceCacheRecomputes(.sidebarStructure)
+    state.sidebarItems[id: worktree.id]?.agentSnapshot = workingSnapshot
+    state.applyPostReduceCacheRecomputes([.sidebarStructure, .agentOverview])
 
     #expect(state.menuBarSectionsCache.unread.isEmpty)
     #expect(state.menuBarSectionsCache.active == [worktree.id])
   }
 
   // MARK: - Helpers.
+
+  private var workingSnapshot: AgentPresenceFeature.RowSnapshot {
+    .init(statuses: [.init(agent: .claude, surfaceID: UUID(), state: .init(.working))], isWorking: true)
+  }
 
   private func makeNotification(isRead: Bool) -> WorktreeTerminalNotification {
     WorktreeTerminalNotification(

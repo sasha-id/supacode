@@ -122,6 +122,8 @@ struct WorktreeCreationPromptFeatureTests {
     state.selectedUpstream = .branch("origin/feature")
     let store = TestStore(initialState: state) {
       WorktreeCreationPromptFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
     }
 
     await store.send(.set(\.branchName, "feature/new")) {
@@ -147,6 +149,8 @@ struct WorktreeCreationPromptFeatureTests {
   @Test func createButtonTappedThreadsSelectedBaseRef() async {
     let store = TestStore(initialState: makeState(selectedBaseRef: "origin/dev")) {
       WorktreeCreationPromptFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
     }
 
     await store.send(.set(\.branchName, "feature/new")) {
@@ -174,6 +178,8 @@ struct WorktreeCreationPromptFeatureTests {
     // off to match the disabled toggle (there is nothing to fetch).
     let store = TestStore(initialState: makeState(selectedBaseRef: "main")) {
       WorktreeCreationPromptFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
     }
 
     await store.send(.set(\.branchName, "feature/new")) {
@@ -199,6 +205,8 @@ struct WorktreeCreationPromptFeatureTests {
   @Test func createButtonTappedThreadsTrimmedPlacementOverrides() async {
     let store = TestStore(initialState: makeState(selectedBaseRef: "origin/dev")) {
       WorktreeCreationPromptFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
     }
 
     await store.send(.set(\.branchName, "feature/new")) {
@@ -389,6 +397,100 @@ struct WorktreeCreationPromptFeatureTests {
 
     await store.send(.createButtonTapped) {
       $0.validationMessage = "Branch name required."
+    }
+  }
+
+  @Test func typingAnUnusedBranchOffersReuse() async {
+    let clock = TestClock()
+    let checked = LockIsolated<[String]>([])
+    let store = TestStore(initialState: makeState()) {
+      WorktreeCreationPromptFeature()
+    } withDependencies: {
+      $0.continuousClock = clock
+      $0.gitClient.branchAvailability = { branch, _ in
+        checked.withValue { $0.append(branch) }
+        return .reusable
+      }
+    }
+
+    await store.send(.set(\.branchName, "feature")) {
+      $0.branchName = "feature"
+    }
+    #expect(!store.state.canReuseExistingBranch)
+    await store.send(.set(\.branchName, "feature/x")) {
+      $0.branchName = "feature/x"
+    }
+    await clock.advance(by: .milliseconds(250))
+    await store.receive(\.branchAvailabilityLoaded) {
+      $0.branchAvailability = .reusable
+    }
+    #expect(checked.value == ["feature/x"])
+    #expect(store.state.canReuseExistingBranch)
+
+    await store.send(.set(\.reuseExistingBranch, true)) {
+      $0.reuseExistingBranch = true
+    }
+    #expect(store.state.isFetchOriginDisabled)
+    // Return in the field writes the same name again, which must not drop the choice.
+    await store.send(.set(\.branchName, "feature/x"))
+    await store.send(.createButtonTapped)
+    await store.receive(
+      .delegate(
+        .submit(
+          repositoryID: "/tmp/repo/",
+          branchName: "feature/x",
+          baseRef: nil,
+          upstream: .automatic,
+          fetchOrigin: false,
+          placement: WorktreePlacementOverride(name: nil, path: nil),
+          title: nil,
+          color: nil,
+          reuseExistingBranch: true
+        )
+      )
+    )
+  }
+
+  @Test(arguments: [GitBranchAvailability.absent, .checkedOut(worktreePath: "/tmp/busy")])
+  func reuseIsNotOfferedForAnyOtherName(_ availability: GitBranchAvailability) async {
+    var state = makeState()
+    state.branchName = "feature/x"
+    let store = TestStore(initialState: state) {
+      WorktreeCreationPromptFeature()
+    }
+
+    await store.send(.branchAvailabilityLoaded(branch: "feature/x", availability)) {
+      $0.branchAvailability = availability
+    }
+    #expect(!store.state.canReuseExistingBranch)
+  }
+
+  @Test func anotherNameDropsTheReuseChoiceAndIgnoresTheOldResult() async {
+    var state = makeState()
+    state.branchName = "feature/x"
+    state.branchAvailability = .reusable
+    state.reuseExistingBranch = true
+    let store = TestStore(initialState: state) {
+      WorktreeCreationPromptFeature()
+    }
+
+    await store.send(.set(\.branchName, "")) {
+      $0.branchName = ""
+      $0.branchAvailability = nil
+      $0.reuseExistingBranch = false
+    }
+    await store.send(.branchAvailabilityLoaded(branch: "feature/x", .reusable))
+  }
+
+  @Test func remoteRepositoriesNeverCheckForReuse() async {
+    var state = makeState()
+    state.isRemote = true
+    let store = TestStore(initialState: state) {
+      WorktreeCreationPromptFeature()
+    }
+
+    await store.send(.set(\.branchName, "feature/x")) {
+      $0.branchName = "feature/x"
     }
   }
 }

@@ -8,11 +8,9 @@ struct SidebarCommands: Commands {
   @FocusedValue(\.expandAllSidebarGroupsAction) private var expandAllSidebarGroupsAction
   @FocusedValue(\.collapseAllSidebarGroupsAction) private var collapseAllSidebarGroupsAction
   @FocusedValue(\.toggleInspectorPaneAction) private var toggleInspectorPaneAction
+  @FocusedValue(\.toggleNotificationsPaneAction) private var toggleNotificationsPaneAction
   @Shared(.settingsFile) private var settingsFile
-  @Shared(.appStorage("worktreeRowHideSubtitleOnMatch")) private var hideSubtitleOnMatch = true
   @Shared(.sidebarNestWorktreesByBranch) private var nestWorktreesByBranch: Bool
-  @Shared(.sidebarGroupPinnedRows) private var groupPinnedRows: Bool
-  @Shared(.sidebarGroupActiveRows) private var groupActiveRows: Bool
   @Shared(.sidebarSectionSort) private var sectionSort: SidebarSectionSort
 
   var body: some Commands {
@@ -64,18 +62,14 @@ struct SidebarCommands: Commands {
         .appKeyboardShortcut(toggleFilesInspector)
         .help("Toggle Files Inspector (\(toggleFilesInspector?.display ?? "none"))")
         .disabled(toggleInspectorPaneAction?.isEnabled != true)
-        Button("Toggle Notifications Inspector", systemImage: "bell") {
-          toggleInspectorPaneAction?(.notifications)
+        Button("Show Notifications", systemImage: "bell") {
+          toggleNotificationsPaneAction?()
         }
         .appKeyboardShortcut(toggleNotificationsInspector)
-        .help("Toggle Notifications Inspector (\(toggleNotificationsInspector?.display ?? "none"))")
-        .disabled(toggleInspectorPaneAction?.isEnabled != true)
+        .help("Show or hide the notifications in the sidebar (\(toggleNotificationsInspector?.display ?? "none"))")
+        .disabled(toggleNotificationsPaneAction?.isEnabled != true)
       }
       Section {
-        Menu("Group Relevant Sidebar Rows") {
-          Toggle("Group Pinned Rows", isOn: Binding($groupPinnedRows))
-          Toggle("Group Active Rows", isOn: Binding($groupActiveRows))
-        }
         Picker("Sort Sidebar Sections", selection: Binding($sectionSort)) {
           ForEach(SidebarSectionSort.allCases) { mode in
             Text(mode.menuTitle).tag(mode)
@@ -83,7 +77,6 @@ struct SidebarCommands: Commands {
         }
         .help("Order sidebar folders and repositories")
         Toggle("Nest Worktrees by Branch", isOn: Binding($nestWorktreesByBranch))
-        Toggle("Hide Worktree Name on Match", isOn: Binding($hideSubtitleOnMatch))
       }
     }
   }
@@ -109,7 +102,16 @@ private struct ToggleInspectorPaneActionKey: FocusedValueKey {
   typealias Value = FocusedAction<WorktreeInspectorPane>
 }
 
+private struct ToggleNotificationsPaneActionKey: FocusedValueKey {
+  typealias Value = FocusedAction<Void>
+}
+
 extension FocusedValues {
+  var toggleNotificationsPaneAction: FocusedAction<Void>? {
+    get { self[ToggleNotificationsPaneActionKey.self] }
+    set { self[ToggleNotificationsPaneActionKey.self] = newValue }
+  }
+
   var toggleLeftSidebarAction: FocusedAction<Void>? {
     get { self[ToggleLeftSidebarActionKey.self] }
     set { self[ToggleLeftSidebarActionKey.self] = newValue }

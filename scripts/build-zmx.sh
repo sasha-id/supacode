@@ -54,6 +54,12 @@ print_fingerprint() {
 
 ensure_zmx_checkout() {
   if [ -f "${zmx_dir}/build.zig" ]; then
+    # Switching branches moves the recorded commit but not the checkout.
+    if ! git -C "${repo_root}" diff --quiet --ignore-submodules=dirty -- "${zmx_submodule_path}"; then
+      echo "error: ${zmx_submodule_path} is not at the commit this branch records." >&2
+      echo "       Run: git submodule update --init ${zmx_submodule_path}" >&2
+      exit 1
+    fi
     return
   fi
 
@@ -166,6 +172,8 @@ if [ -f "${zmx_fingerprint_path}" ] &&
   [ "$(cat "${zmx_fingerprint_path}")" = "${fingerprint}" ]; then
   exit 0
 fi
+# A failed build must not leave a fingerprint that vouches for its outputs.
+rm -f "${zmx_fingerprint_path}"
 
 cd "${zmx_dir}"
 

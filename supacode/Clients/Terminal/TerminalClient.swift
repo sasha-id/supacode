@@ -25,6 +25,8 @@ struct TerminalClient {
   /// synchronously before an async dispatch races against AppKit focus reshuffle
   /// (e.g. when a palette dismisses and the leftmost pane reclaims first responder).
   var selectedSurfaceID: @MainActor @Sendable (Worktree.ID) -> UUID?
+  /// Whether the user is looking at this surface right now.
+  var isSurfaceViewed: @MainActor @Sendable (UUID) -> Bool
   var latestUnreadNotification: @MainActor @Sendable () -> NotificationLocation?
   var markNotificationRead: @MainActor @Sendable (Worktree.ID, UUID) -> Void
   /// Marks every notification in every worktree read (menu bar "Mark All as Read").
@@ -36,14 +38,12 @@ struct TerminalClient {
   /// Awaited from the quit path so teardown completes before process exit.
   var terminateAllSessions: @MainActor @Sendable () async -> Void
   /// Kill `supa-*` sessions hosted by the daemon that no persisted layout
-  /// references. Called at launch to clean up crash / force-quit orphans.
+  /// references. Called at launch to clean up crash / force-quit orphans, and
+  /// after the menu closed every tab.
   var reapOrphanSessions: @MainActor @Sendable (_ knownSurfaceIDs: Set<UUID>) async -> Void
-  /// Persist layouts with embedded per-surface agent records. Called on
-  /// background and on quit so a force-quit between them caps staleness.
-  var saveLayoutsWithAgents:
-    @MainActor @Sendable (
-      _ agentsBySurface: [UUID: [TerminalLayoutSnapshot.SurfaceAgentRecord]]
-    ) -> Void
+  /// Queue an off-main layout save for the opened worktrees holding these
+  /// surfaces, or for every opened worktree when nil.
+  var markLayoutsDirty: @MainActor @Sendable (_ surfaceIDs: Set<UUID>?) -> Void
 
   enum Command: Equatable {
     case createTab(
@@ -102,6 +102,7 @@ struct TerminalClient {
     /// Cycles to the next or previous tab in the focused pane, wrapping at the ends.
     case selectRelativeTab(Worktree, forward: Bool)
     case focusSurface(Worktree, tabID: TabID, surfaceID: UUID, input: String? = nil)
+    case sendInput(Worktree, tabID: TabID, input: String, focusing: Bool = true, requestID: Int)
     case splitSurface(
       Worktree, tabID: TabID, surfaceID: UUID, direction: SplitDirection,
       input: String?, id: UUID? = nil, focusing: Bool = true)
@@ -116,11 +117,29 @@ struct TerminalClient {
     /// go with it, host or no host.
     case removeWorktreeLayout(worktreeID: Worktree.ID, remoteHost: RemoteHost?)
     case setNotificationsEnabled(Bool)
-    case enforceNotificationRetentionLimit
     case setSelectedWorktreeID(Worktree.ID?)
     /// Fans a hibernation Beta-flag flip into every worktree state: enabling
     /// re-arms grace timers for hidden tabs, disabling cancels pending ones.
     case setTerminalHibernationEnabled(Bool)
+  }
+
+  enum InputDelivery: Equatable {
+    case delivered
+    /// The terminal was hibernated. It is waking and nothing was typed.
+    case waking
+    case readOnly
+    case noTerminal
+    case programEnded
+
+    var failureMessage: String? {
+      switch self {
+      case .delivered: nil
+      case .waking: "The tab was hibernated and is waking up. Send again in a moment."
+      case .readOnly: "The tab's terminal is read-only."
+      case .noTerminal: "The tab has no terminal to type into."
+      case .programEnded: "The program in this tab has ended."
+      }
+    }
   }
 
   enum Event: Equatable {
@@ -130,6 +149,8 @@ struct TerminalClient {
     case tabCreated(worktreeID: Worktree.ID)
     case tabClosed(worktreeID: Worktree.ID)
     case focusChanged(worktreeID: Worktree.ID, surfaceID: UUID)
+    /// The surface came to the front of the key window, focused or not.
+    case surfaceViewed(surfaceID: UUID)
     case taskStatusChanged(worktreeID: Worktree.ID, status: WorktreeTaskStatus)
     case blockingScriptCompleted(
       worktreeID: Worktree.ID, kind: BlockingScriptKind, exitCode: Int?, tabId: TabID?)
@@ -148,6 +169,7 @@ struct TerminalClient {
     /// A rename command settled. `applied` is false when the tab vanished or its
     /// title was locked, so the CLI ack reports the failure instead of ok.
     case tabRenamed(worktreeID: Worktree.ID, tabID: TabID, applied: Bool)
+    case tabInputSent(requestID: Int, delivery: InputDelivery)
     /// The worktree's terminal state was torn down (prune path).
     case worktreeStateTornDown(worktreeID: Worktree.ID)
     /// Forwarded from the terminal manager when surfaces close (single or bulk).
@@ -186,13 +208,14 @@ extension TerminalClient: DependencyKey {
     tabID: { _, _ in fatalError("TerminalClient.tabID not configured") },
     selectedTabID: { _ in fatalError("TerminalClient.selectedTabID not configured") },
     selectedSurfaceID: { _ in fatalError("TerminalClient.selectedSurfaceID not configured") },
+    isSurfaceViewed: { _ in fatalError("TerminalClient.isSurfaceViewed not configured") },
     latestUnreadNotification: { fatalError("TerminalClient.latestUnreadNotification not configured") },
     markNotificationRead: { _, _ in fatalError("TerminalClient.markNotificationRead not configured") },
     markAllNotificationsRead: { fatalError("TerminalClient.markAllNotificationsRead not configured") },
     hasInflightBlockingScripts: { fatalError("TerminalClient.hasInflightBlockingScripts not configured") },
     terminateAllSessions: { fatalError("TerminalClient.terminateAllSessions not configured") },
     reapOrphanSessions: { _ in fatalError("TerminalClient.reapOrphanSessions not configured") },
-    saveLayoutsWithAgents: { _ in fatalError("TerminalClient.saveLayoutsWithAgents not configured") }
+    markLayoutsDirty: { _ in fatalError("TerminalClient.markLayoutsDirty not configured") }
   )
 
   static let testValue = TerminalClient(
@@ -210,13 +233,14 @@ extension TerminalClient: DependencyKey {
     tabID: unimplemented("TerminalClient.tabID", placeholder: nil),
     selectedTabID: unimplemented("TerminalClient.selectedTabID", placeholder: nil),
     selectedSurfaceID: unimplemented("TerminalClient.selectedSurfaceID", placeholder: nil),
+    isSurfaceViewed: { _ in false },
     latestUnreadNotification: unimplemented("TerminalClient.latestUnreadNotification", placeholder: nil),
     markNotificationRead: unimplemented("TerminalClient.markNotificationRead"),
     markAllNotificationsRead: unimplemented("TerminalClient.markAllNotificationsRead"),
     hasInflightBlockingScripts: unimplemented("TerminalClient.hasInflightBlockingScripts", placeholder: false),
     terminateAllSessions: unimplemented("TerminalClient.terminateAllSessions"),
     reapOrphanSessions: unimplemented("TerminalClient.reapOrphanSessions"),
-    saveLayoutsWithAgents: unimplemented("TerminalClient.saveLayoutsWithAgents")
+    markLayoutsDirty: unimplemented("TerminalClient.markLayoutsDirty")
   )
 }
 

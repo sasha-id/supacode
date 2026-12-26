@@ -66,6 +66,7 @@ supacode://worktree/<worktree_id>/appearance?title=<title>&color=<value>
 supacode://worktree/<worktree_id>/tab/<tab_id>                     # Focus a tab.
 supacode://worktree/<worktree_id>/tab/new?input=<cmd>&id=<uuid>&title=<title>&pane=<pane_token>   # Create a tab; pane= anchors it in a pane (a pane, tab, or content id).
 supacode://worktree/<worktree_id>/tab/<tab_id>/rename?title=<title>             # Set the title override; empty clears.
+supacode://worktree/<worktree_id>/tab/<tab_id>/send?input=<text>                # Type text into the tab's terminal and press Return.
 supacode://worktree/<worktree_id>/tab/<tab_id>/move?direction=left|right|up|down   # Move a tab into a new split.
 supacode://worktree/<worktree_id>/tab/<tab_id>/destroy                          # Close a tab.
 ```
@@ -104,6 +105,7 @@ a disambiguation hint, so a surface that moved to another tab still resolves.
 ```
 supacode://repo/open?path=<absolute-path>     # Open a repository.
 supacode://repo/<repo_id>/worktree/new?branch=<name>&base=<ref>&upstream=<ref>&fetch=true&name=<folder>&location=<dir>&pin=true   # Create a worktree (upstream=<ref> sets the new branch's tracking branch, an empty upstream= clears it; pin=true pins it as soon as creation starts, local repositories only).
+supacode://repo/<repo_id>/worktree/new?branch=<name>&reuse-existing-branch=true   # Check out an existing local branch that no worktree has checked out (local repositories only). Keeps its commit and upstream. Deleting the worktree also deletes the branch by default.
 ```
 
 ## Settings

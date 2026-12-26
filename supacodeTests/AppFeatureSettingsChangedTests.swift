@@ -16,7 +16,7 @@ struct AppFeatureSettingsChangedTests {
     // The availability gate follows the union of enabled forges.
     settings.setForgeIntegrationEnabled(false, forID: "gitlab")
     settings.mergedWorktreeAction = .archive
-    settings.moveNotifiedWorktreeToTop = true
+    settings.showAgentsThatNeedYouAtTop = false
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
     }
@@ -30,71 +30,12 @@ struct AppFeatureSettingsChangedTests {
     await store.receive(\.repositories.setMergedWorktreeAction) {
       $0.repositories.mergedWorktreeAction = .archive
     }
-    await store.receive(\.repositories.setMoveNotifiedWorktreeToTop) {
-      $0.repositories.moveNotifiedWorktreeToTop = true
+    await store.receive(\.repositories.setShowAgentsThatNeedYouAtTop) {
+      $0.repositories.showAgentsThatNeedYouAtTop = false
     }
     await store.receive(\.repositories.openActionSettingsChanged)
     await store.receive(\.repositories.setAutoDeleteArchivedWorktreesAfterDays)
     await store.finish()
-  }
-
-  @Test(.dependencies) func togglingAgentPresenceBadgesFansOutClearedSnapshots() async {
-    let rootURL = URL(fileURLWithPath: "/tmp/repo")
-    let worktree = Worktree(
-      id: "/tmp/repo/wt-feature",
-      name: "feature",
-      detail: "",
-      workingDirectory: URL(fileURLWithPath: "/tmp/repo/wt-feature"),
-      repositoryRootURL: rootURL
-    )
-    let repository = Repository(
-      id: RepositoryID(rootURL.path(percentEncoded: false)),
-      rootURL: rootURL,
-      name: "repo",
-      worktrees: IdentifiedArray(uniqueElements: [worktree])
-    )
-    var repositoriesState = RepositoriesFeature.State(reconciledRepositories: [repository])
-    let surfaceID = UUID()
-    let idleSurfaceID = UUID()
-    let agent = AgentPresenceFeature.AgentInstance(agent: .claude, activity: .busy)
-    repositoriesState.sidebarItems[id: worktree.id]?.surfaceIDs = [surfaceID, idleSurfaceID]
-    repositoriesState.sidebarItems[id: worktree.id]?.agentSnapshot.agents = [agent]
-    repositoriesState.sidebarItems[id: worktree.id]?.agentSnapshot.isWorking = true
-    var appState = AppFeature.State(
-      repositories: repositoriesState,
-      settings: SettingsFeature.State()
-    )
-    appState.agentPresence.bySurface[surfaceID] = [.claude]
-    appState.agentPresence.records[
-      AgentPresenceFeature.PresenceKey(agent: .claude, surfaceID: surfaceID)
-    ] = AgentPresenceFeature.PresenceRecord(activity: .busy, pids: [42])
-    let store = TestStore(initialState: appState) {
-      AppFeature()
-    }
-    store.exhaustivity = .off
-
-    var settings = GlobalSettings.default
-    settings.agentPresenceBadgesEnabled = false
-
-    await store.send(.settings(.delegate(.settingsChanged(settings))))
-    await store.receive(
-      \.repositories.sidebarItems[id: worktree.id].agentSnapshotChanged
-    ) {
-      $0.repositories.sidebarItems[id: worktree.id]?.agentSnapshot.agents = []
-      $0.repositories.sidebarItems[id: worktree.id]?.agentSnapshot.isWorking = true
-    }
-    await store.finish()
-    #expect(store.state.lastKnownAgentPresenceBadgesEnabled == false)
-
-    settings.agentPresenceBadgesEnabled = true
-    await store.send(.settings(.delegate(.settingsChanged(settings))))
-    await store.receive(
-      \.repositories.sidebarItems[id: worktree.id].agentSnapshotChanged
-    ) {
-      $0.repositories.sidebarItems[id: worktree.id]?.agentSnapshot.agents = [agent]
-    }
-    await store.finish()
-    #expect(store.state.lastKnownAgentPresenceBadgesEnabled == true)
   }
 
   @Test(.dependencies) func agentPresenceDeltaFansOutOnlyToTabsContainingChangedSurfaces() async {
@@ -133,7 +74,7 @@ struct AppFeatureSettingsChangedTests {
     } withDependencies: {
       $0.continuousClock = clock
       $0.sidebarStructureAutoRecompute = false
-      $0.terminalClient.saveLayoutsWithAgents = { _ in }
+      $0.terminalClient.markLayoutsDirty = { _ in }
       $0.terminalClient.send = { _ in }
     }
     let agent = AgentPresenceFeature.AgentInstance(agent: .claude, activity: .busy)
@@ -144,6 +85,7 @@ struct AppFeatureSettingsChangedTests {
     ) {
       $0.repositories.sidebarItems[id: worktree.id]?.agentSnapshot = .init(
         agents: [agent],
+        statuses: [AgentStatus(agent: .claude, surfaceID: changedSurfaceID, state: ActivityState(.working))],
         isWorking: true
       )
     }
@@ -170,7 +112,7 @@ struct AppFeatureSettingsChangedTests {
     } withDependencies: {
       $0.continuousClock = clock
       $0.contentRuntime = runtime
-      $0.terminalClient.saveLayoutsWithAgents = { _ in }
+      $0.terminalClient.markLayoutsDirty = { _ in }
       $0.terminalClient.send = { _ in }
     }
 
@@ -200,7 +142,7 @@ struct AppFeatureSettingsChangedTests {
     } withDependencies: {
       $0.continuousClock = clock
       $0.contentRuntime = runtime
-      $0.terminalClient.saveLayoutsWithAgents = { _ in }
+      $0.terminalClient.markLayoutsDirty = { _ in }
       $0.terminalClient.send = { _ in }
     }
 
@@ -269,7 +211,7 @@ struct AppFeatureSettingsChangedTests {
     #expect(commands.value.contains(.setAutomaticRefreshEnabled(false)))
   }
 
-  @Test(.dependencies) func focusingASurfaceClearsTheStatesParkedOnIt() async {
+  @Test(.dependencies) func lookingAtATabLeavesItsErrorAlone() async {
     let rootURL = URL(fileURLWithPath: "/tmp/repo")
     let worktree = Worktree(
       id: "/tmp/repo/wt-feature",
@@ -304,7 +246,7 @@ struct AppFeatureSettingsChangedTests {
       AppFeature()
     } withDependencies: {
       $0.continuousClock = ImmediateClock()
-      $0.terminalClient.saveLayoutsWithAgents = { _ in }
+      $0.terminalClient.markLayoutsDirty = { _ in }
     }
     store.exhaustivity = .off
 
@@ -312,9 +254,9 @@ struct AppFeatureSettingsChangedTests {
     await store.skipReceivedActions()
     await store.finish()
 
-    // Only the surface the user is actually looking at clears; a broken session in
-    // another split of the same worktree keeps its warning.
-    #expect(!store.state.agentPresence.hasError(in: [focused]))
+    // Looking at a tab answers nothing: an error stays until it is marked as read
+    // or the agent continues.
+    #expect(store.state.agentPresence.hasError(in: [focused]))
     #expect(store.state.agentPresence.hasError(in: [background]))
   }
 

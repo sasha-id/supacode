@@ -211,7 +211,7 @@ private struct SettingsDetailView: View {
     case .worktree:
       WorktreeSettingsView(store: settingsStore)
     case .developer:
-      DeveloperSettingsView(store: settingsStore)
+      AgentsSettingsView(store: settingsStore)
     case .shortcuts:
       KeyboardShortcutsSettingsView(store: settingsStore)
     case .forges:

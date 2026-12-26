@@ -47,6 +47,25 @@ final class SupacodeAppDelegate: NSObject, NSApplicationDelegate {
   var globalHotkeyMonitor: GlobalHotkeyMonitor?
   private var bufferedDeeplinkURLs: [URL] = []
 
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    terminateReply(to: NSAppleEventManager.shared().currentAppleEvent)
+  }
+
+  /// A quit from the Dock or the app switcher arrives as a bare quit event and
+  /// takes the same path as Cmd-Q. Logout, restart and shutdown stamp a reason
+  /// on theirs and must never wait for an answer; no event at all is our own
+  /// `terminate`, already confirmed.
+  func terminateReply(to event: NSAppleEventDescriptor?) -> NSApplication.TerminateReply {
+    // AERegistry.h calls the reason a parameter; loginwindow sends an attribute.
+    let reason = AEKeyword(kAEQuitReason)
+    guard let appStore, let event,
+      event.eventClass == AEEventClass(kCoreEventClass), event.eventID == AEEventID(kAEQuitApplication),
+      event.attributeDescriptor(forKeyword: reason) == nil, event.paramDescriptor(forKeyword: reason) == nil
+    else { return .terminateNow }
+    appStore.send(.requestQuit)
+    return .terminateCancel
+  }
+
   func applicationWillTerminate(_ notification: Notification) {
     PersistenceQueue.shared.flush()
     // Release the global Carbon registration explicitly rather than leaning on
@@ -62,6 +81,8 @@ final class SupacodeAppDelegate: NSObject, NSApplicationDelegate {
     let agentsBySurface = appStore?.state.agentPresence.agentsBySurface() ?? [:]
     terminalManager?.saveAllLayoutSnapshots(agentsBySurface: agentsBySurface)
     terminalManager?.rememberSelectedWorktreeZoomOnQuit()
+    // A socket file left behind makes the next launch probe it for 225 ms on the main thread.
+    terminalManager?.socketServer?.shutdown()
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -152,9 +173,6 @@ struct SupacodeApp: App {
     let relocationOutcome = SettingsRelocationMigrator.run()
     @Shared(.settingsFile) var settingsFile
     let initialSettings = settingsFile.global
-    let infoDictionary = Bundle.main.infoDictionary ?? [:]
-    AppCrashReporting.setup(settings: initialSettings, infoDictionary: infoDictionary)
-    AppTelemetry.setup(settings: initialSettings, infoDictionary: infoDictionary)
     if let resourceURL = Bundle.main.resourceURL?.appendingPathComponent("ghostty") {
       setenv("GHOSTTY_RESOURCES_DIR", resourceURL.path, 1)
     }
@@ -307,6 +325,9 @@ struct SupacodeApp: App {
         selectedSurfaceID: { worktreeID in
           terminalManager.hostIfExists(for: worktreeID)?.focusedContentID
         },
+        isSurfaceViewed: { surfaceID in
+          terminalManager.isViewedSurface(surfaceID)
+        },
         latestUnreadNotification: {
           terminalManager.latestUnreadNotificationLocation()
         },
@@ -325,8 +346,8 @@ struct SupacodeApp: App {
         reapOrphanSessions: { knownSurfaceIDs in
           await terminalManager.reapOrphanSessions(knownSurfaceIDs: knownSurfaceIDs)
         },
-        saveLayoutsWithAgents: { agentsBySurface in
-          terminalManager.saveAllLayoutSnapshots(agentsBySurface: agentsBySurface)
+        markLayoutsDirty: { surfaceIDs in
+          terminalManager.markLayoutsDirty(surfaceIDs: surfaceIDs)
         }
       )
       values.worktreeInfoWatcher = WorktreeInfoWatcherClient(
@@ -653,6 +674,7 @@ struct SupacodeApp: App {
           .environment(commandKeyObserver)
           .environment(openActionIcons)
           .appChromeTextSize(store.settings.chromeTextSize)
+          .kitTheme(ghosttyShortcuts.kitTheme)
           .background { GlobalHotkeyInstaller(monitor: globalHotkeyMonitor) }
       }
       .openSettingsOnSelection(store: store)
@@ -724,6 +746,7 @@ struct SupacodeApp: App {
         .environment(commandKeyObserver)
         .appChromeTextSize(store.settings.chromeTextSize)
         .appChromeBaseFont(store.settings.chromeTextSize)
+        .kitTheme(ghosttyShortcuts.kitTheme)
         .toolbarBackground(.hidden, for: .windowToolbar)
         .toolbarColorScheme(store.settings.appearanceMode.colorScheme, for: .windowToolbar)
         .movesSettingsWindowToActiveSpace()
@@ -736,6 +759,7 @@ struct SupacodeApp: App {
       DeeplinkReferenceView()
         .appChromeTextSize(store.settings.chromeTextSize)
         .appChromeBaseFont(store.settings.chromeTextSize)
+        .kitTheme(ghosttyShortcuts.kitTheme)
     }
     .handlesExternalEvents(matching: [])
     .windowToolbarStyle(.unified)
@@ -745,6 +769,7 @@ struct SupacodeApp: App {
       CLIReferenceView()
         .appChromeTextSize(store.settings.chromeTextSize)
         .appChromeBaseFont(store.settings.chromeTextSize)
+        .kitTheme(ghosttyShortcuts.kitTheme)
     }
     .handlesExternalEvents(matching: [])
     .windowToolbarStyle(.unified)
@@ -753,6 +778,7 @@ struct SupacodeApp: App {
     MenuBarExtra(isInserted: menuBarInserted) {
       MenuBarNotificationsMenu(store: store)
         .appChromeTextSize(store.settings.chromeTextSize)
+        .kitTheme(ghosttyShortcuts.kitTheme)
     } label: {
       MenuBarNotificationsLabel(unreadCount: store.notificationIndicatorCount)
     }

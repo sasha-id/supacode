@@ -20,6 +20,7 @@ struct GitClientDependency: Sendable {
   var worktrees: @Sendable (URL) async throws -> [Worktree]
   var reconcileSupacodeLocks: @Sendable (URL) async -> Void
   var localBranchNames: @Sendable (URL) async throws -> Set<String>
+  var branchAvailability: @Sendable (_ branch: String, _ repoRoot: URL) async throws -> GitBranchAvailability
   var renameBranch: @Sendable (_ oldName: String, _ newName: String, _ repoRoot: URL) async throws -> Void
   var isValidBranchName: @Sendable (String, URL) async -> Bool
   var branchInventory: @Sendable (URL, [String]) async throws -> GitBranchInventory
@@ -81,12 +82,15 @@ struct GitClientDependency: Sendable {
       _ depth: Int?
     ) -> AsyncThrowingStream<GitCloneEvent, Error>
   var removeWorktree: @Sendable (_ worktree: Worktree, _ deleteBranch: Bool) async throws -> URL
+  var branchHasOwnCommits: @Sendable (_ worktree: Worktree) async throws -> Bool
   var isBareRepository: @Sendable (_ repoRoot: URL) async throws -> Bool
   var branchName: @Sendable (URL) async -> String?
   var lineChanges: @Sendable (URL) async -> (added: Int, removed: Int)?
   /// Uncommitted status of a worktree for the files inspector. `nil` on a probe
   /// failure (caller keeps its last-good snapshot); an empty snapshot is clean.
   var fileStatus: @Sendable (URL) async -> GitStatusSnapshot?
+  /// What deleting worktrees of one repository loses; throws when unknown.
+  var deletionLosses: @Sendable (_ worktrees: [Worktree], _ branches: [String]) async throws -> WorktreeDeletionLosses
   var stageFile: @Sendable (_ path: String, _ root: URL) async throws -> Void
   var unstageFile: @Sendable (_ path: String, _ root: URL) async throws -> Void
   /// Discards a path's uncommitted changes: `git restore` for a tracked file,
@@ -213,6 +217,7 @@ extension GitClientDependency: DependencyKey {
       worktrees: { try await GitClient(shell: shell).worktrees(for: $0) },
       reconcileSupacodeLocks: { await GitClient(shell: shell).reconcileSupacodeLocks(for: $0) },
       localBranchNames: { try await GitClient(shell: shell).localBranchNames(for: $0) },
+      branchAvailability: { try await GitClient(shell: shell).branchAvailability($0, for: $1) },
       renameBranch: { oldName, newName, repoRoot in
         try await GitClient(shell: shell).renameBranch(from: oldName, to: newName, for: repoRoot)
       },
@@ -274,12 +279,14 @@ extension GitClientDependency: DependencyKey {
       removeWorktree: { worktree, deleteBranch in
         try await GitClient(shell: shell).removeWorktree(worktree, deleteBranch: deleteBranch)
       },
+      branchHasOwnCommits: { try await GitClient(shell: shell).branchHasOwnCommits($0) },
       isBareRepository: { repoRoot in
         try await GitClient(shell: shell).isBareRepository(for: repoRoot)
       },
       branchName: { await GitClient(shell: shell).symbolicHeadBranch(at: $0) },
       lineChanges: { await GitClient(shell: shell).lineChanges(at: $0) },
       fileStatus: { await GitClient(shell: shell).fileStatus(at: $0) },
+      deletionLosses: { try await GitClient(shell: shell).deletionLosses(of: $0, branches: $1) },
       stageFile: { path, root in try await GitClient(shell: shell).stageFile(path, in: root) },
       unstageFile: { path, root in try await GitClient(shell: shell).unstageFile(path, in: root) },
       discardFile: { path, root, tracked in
@@ -287,9 +294,7 @@ extension GitClientDependency: DependencyKey {
       },
       remoteNames: { try await GitClient(shell: shell).remoteNames(for: $0) },
       fetchRemote: { remote, repoRoot in try await GitClient(shell: shell).fetchRemote(remote, for: repoRoot) },
-      remoteInfo: { repositoryRoot in
-        await GitClient(shell: shell).remoteInfo(for: repositoryRoot)
-      },
+      remoteInfo: { await GitClient(shell: shell).remoteInfo(for: $0) },
       gitRemote: { repositoryRoot in
         await GitClient(shell: shell).remote(for: repositoryRoot)
       },
@@ -312,6 +317,8 @@ extension GitClientDependency: DependencyKey {
     var value = liveValue
     value.isGitRepository = { _ in true }
     value.rootDirectoryExists = { _ in true }
+    value.branchHasOwnCommits = { _ in false }
+    value.branchAvailability = { _, _ in .absent }
     // Default to a healthy git environment so tests don't shell out to real
     // `git --version`; the license-gate tests override this explicitly.
     value.checkGitEnvironment = { nil }
@@ -322,6 +329,7 @@ extension GitClientDependency: DependencyKey {
     // No git status probe by default: fixtures with fake `/tmp/...` paths get a
     // no-op (nil) so the reducer never decorates. Status tests override this.
     value.fileStatus = { _ in nil }
+    value.deletionLosses = { _, _ in WorktreeDeletionLosses() }
     // `liveValue` shells out to real `git clone`; a no-op default keeps an
     // unstubbed test from cloning over the network. Clone tests override this.
     value.cloneStream = { _, _, _, _ in

@@ -76,7 +76,7 @@ struct RepositoriesFeatureFileExplorerTests {
     }
 
     // An unrelated action while the pane is open must not re-forward context.
-    await store.send(.dismissToast)
+    await store.send(.dismissMessage(SidebarMessage.operationID))
 
     // Closing the pane forwards hidden exactly once.
     await store.send(.toggleInspectorPane(.files)) {
@@ -127,7 +127,7 @@ struct RepositoriesFeatureFileExplorerTests {
 
     // With the pane closed the hook must stay silent for pane-unrelated
     // actions; the exhaustive store fails on any stray forward.
-    await store.send(.dismissToast)
+    await store.send(.dismissMessage(SidebarMessage.operationID))
     await store.send(.toggleInspectorPane(.git)) {
       $0.inspectorPresented = true
       $0.inspectorPane = .git

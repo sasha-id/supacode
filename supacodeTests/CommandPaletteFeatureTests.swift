@@ -808,7 +808,7 @@ struct CommandPaletteFeatureTests {
     #expect(ordered.first?.title == "Copy CI Failure Logs")
   }
 
-  @Test func commandPaletteMergeActionRanksFirstWhenMergeable() {
+  @Test func commandPaletteListsMergeAndCloseOnlyOnceTyped() {
     let rootPath = "/tmp/repo"
     let worktree = makeWorktree(id: "\(rootPath)/wt-merge", name: "merge", repoRoot: rootPath)
     let repository = makeRepository(rootPath: rootPath, name: "Repo", worktrees: [worktree])
@@ -821,7 +821,10 @@ struct CommandPaletteFeatureTests {
 
     let items = CommandPaletteFeature.commandPaletteItems(from: state)
     let ordered = CommandPaletteFeature.filterItems(items: items, query: "")
-    #expect(ordered.first?.title == "Merge PR")
+    #expect(ordered.first?.title == "Open PR on GitHub")
+    #expect(!ordered.contains { ["Merge PR", "Close PR"].contains($0.title) })
+    #expect(CommandPaletteFeature.filterItems(items: items, query: "merge").first?.title == "Merge PR")
+    #expect(CommandPaletteFeature.filterItems(items: items, query: "close").contains { $0.title == "Close PR" })
   }
 
   @Test func commandPaletteShowsCloseActionForOpenPullRequest() {

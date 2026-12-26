@@ -3,6 +3,8 @@ import SupacodeSettingsShared
 import SwiftUI
 
 public struct NotificationsSettingsView: View {
+  public static let searchEntries: [SettingsSearchEntry] = []
+
   @Bindable var store: StoreOf<SettingsFeature>
 
   public init(store: StoreOf<SettingsFeature>) {
@@ -41,28 +43,12 @@ public struct NotificationsSettingsView: View {
         }
         .disabled(!store.hasActiveNotificationChannel)
       }
-      Section {
-        Picker(selection: $store.notificationRetentionLimit) {
-          ForEach(NotificationRetentionLimit.allCases, id: \.self) { limit in
-            RetentionLimitLabel(limit: limit).tag(limit)
-          }
-        } label: {
-          Text("Keep notifications")
-          Text("Older notifications beyond this count are discarded per worktree.")
-        }
-      }
       Section("Worktrees") {
         Toggle(
           isOn: $store.inAppNotificationsEnabled
         ) {
           Text("Notification badge")
           Text("Display an orange dot next to worktrees with unread notifications.")
-        }
-        Toggle(
-          isOn: $store.moveNotifiedWorktreeToTop
-        ) {
-          Text("Prioritize unread in Active and Pinned sections")
-          Text("Worktrees with unread notifications will be shown first.")
         }
       }
     }
@@ -83,13 +69,5 @@ private struct NotificationSoundLabel: View {
       label: sound.displayName,
       isDefault: sound == GlobalSettings.default.notificationSound
     )
-  }
-}
-
-private struct RetentionLimitLabel: View {
-  let limit: NotificationRetentionLimit
-
-  var body: some View {
-    DefaultTaggedLabel(label: limit.label, isDefault: limit == .defaultValue)
   }
 }

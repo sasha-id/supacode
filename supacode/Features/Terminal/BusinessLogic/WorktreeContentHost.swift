@@ -28,13 +28,17 @@ final class WorktreeContentHost {
   /// Routes a topology mutation into the worktree's `LayoutFeature`.
   @ObservationIgnored var sendLayoutAction: (LayoutFeature.Action) -> Void = { _ in }
   @ObservationIgnored var onNotificationReceived: ((UUID, String, String, Bool) -> Void)?
-  /// A content reported a new title. Nothing in TCA moved — the title lives on
-  /// the content's chrome — so this exists only to re-arm the persistence
-  /// debounce, which pulls the title back at snapshot time.
+  /// A content reported a new title, which lives on its chrome; queues a save.
   @ObservationIgnored var onReportedTitleChanged: (() -> Void)?
+  /// A live terminal changed directory. The path lives on the surface, so this
+  /// exists only to queue a save, which reads it back at snapshot time.
+  @ObservationIgnored var onWorkingDirectoryChanged: (() -> Void)?
   @ObservationIgnored var onNotificationIndicatorChanged: (() -> Void)?
   @ObservationIgnored var onFocusChanged: ((UUID) -> Void)?
   @ObservationIgnored var onFocusedSurfaceColorChanged: (() -> Void)?
+  /// The user started looking at this surface: its tab, worktree or window came
+  /// to the front, with or without the keyboard focus.
+  @ObservationIgnored var onSurfaceViewed: ((UUID) -> Void)?
   @ObservationIgnored var onTaskStatusChanged: ((WorktreeTaskStatus) -> Void)?
   @ObservationIgnored var onBlockingScriptCompleted: ((BlockingScriptKind, Int?, TabID?) -> Void)?
   @ObservationIgnored var onRunningScriptsChanged: (() -> Void)?
@@ -60,16 +64,17 @@ final class WorktreeContentHost {
   @ObservationIgnored private var lastCustomNotificationAt: [UUID: any InstantProtocol<Duration>] = [:]
   @ObservationIgnored private var pendingAgentOSCNotifications: [UUID: Task<Void, Never>] = [:]
   @ObservationIgnored private var lastEmittedFocusSurfaceId: UUID?
+  @ObservationIgnored private var viewedSurfaceID: UUID?
   /// A focus request that arrived before its surface was live (launch restore of
   /// a hibernated tab). Resolved by `applySurfaceActivity` once the focused
   /// surface is live and its window is key; it targets whatever pane is focused
   /// then, so it follows the user, and is cleared on worktree deselection.
-  @ObservationIgnored private var pendingFocusClaim = false
+  @ObservationIgnored private(set) var pendingFocusClaim = false
   /// Text a focus request carried while its surface was still being
   /// provisioned, bound to the content it was aimed at, so a deferred wake
   /// never eats input. The claim that resolves delivers it only when it lands
   /// on that same content and drops it otherwise.
-  @ObservationIgnored private var pendingFocusText: (surfaceID: UUID, text: String)?
+  @ObservationIgnored private var pendingFocusText: (surfaceID: UUID, inputs: [(text: String, submit: Bool)])?
   @ObservationIgnored private(set) var isWorktreeSelected = false
   private var lastWindowIsKey: Bool?
   private var lastWindowIsVisible: Bool?
@@ -166,10 +171,6 @@ final class WorktreeContentHost {
     layout()?.allContentIDs.map(\.rawValue) ?? []
   }
 
-  var hasAnySurface: Bool {
-    !(layout()?.panes.isEmpty ?? true)
-  }
-
   /// A content is known while its tab exists, live or hibernated.
   func isKnownSurface(_ surfaceID: UUID) -> Bool {
     layout()?.tab(containingContent: ContentID(rawValue: surfaceID)) != nil
@@ -221,7 +222,7 @@ final class WorktreeContentHost {
 
   /// All five must hold for an arriving notification to be born read. A
   /// windowed pane's surface keys off its own window, not the main one.
-  private func isViewedSurface(_ surfaceID: UUID) -> Bool {
+  func isViewedSurface(_ surfaceID: UUID) -> Bool {
     guard isFocusedSurface(surfaceID) else { return false }
     if isInWindowedPane(surfaceID) {
       guard let window = liveSurface(surfaceID)?.window else { return false }
@@ -291,7 +292,7 @@ final class WorktreeContentHost {
       if !isViewed {
         incrementUnseenCount(surfaceID)
       }
-      _ = trimNotificationsToRetentionLimit()
+      trimNotificationsToLimit()
       emitNotificationStateChanged()
     }
     onNotificationReceived?(surfaceID, trimmedTitle, trimmedBody, isViewed)
@@ -391,17 +392,14 @@ final class WorktreeContentHost {
     emitNotificationStateChanged()
   }
 
-  func enforceNotificationRetentionLimit() {
-    guard trimNotificationsToRetentionLimit() else { return }
-    emitNotificationStateChanged()
-  }
+  /// Bounds memory and the list's cost in a long-lived worktree.
+  static let notificationLimit = 200
 
   /// Evicts read entries before unread regardless of age, oldest first within
   /// each class. Never touches unseen counters.
-  private func trimNotificationsToRetentionLimit() -> Bool {
-    @Shared(.settingsFile) var settingsFile: SettingsFile
-    let limit = settingsFile.global.notificationRetentionLimit.limit
-    guard notifications.count > limit else { return false }
+  private func trimNotificationsToLimit() {
+    let limit = Self.notificationLimit
+    guard notifications.count > limit else { return }
     var excess = notifications.count - limit
     var kept: [WorktreeTerminalNotification] = []
     // The log is newest-first; walk oldest-first so age order decides ties.
@@ -417,7 +415,6 @@ final class WorktreeContentHost {
       kept.removeFirst(min(excess, kept.count))
     }
     notifications = kept.reversed()
-    return true
   }
 
   private func incrementUnseenCount(_ surfaceID: UUID) {
@@ -684,6 +681,16 @@ final class WorktreeContentHost {
     // Land a latched launch/restore focus now that the surface may be live and
     // keyed; a cheap no-op unless a claim is pending.
     resolvePendingFocus()
+    emitSurfaceViewedIfNeeded()
+  }
+
+  private func emitSurfaceViewedIfNeeded() {
+    let viewed = focusedContentID.flatMap { id in
+      (isWorktreeSelected || isInWindowedPane(id)) && isViewedSurface(id) ? id : nil
+    }
+    guard viewed != viewedSurfaceID else { return }
+    viewedSurfaceID = viewed
+    if let viewed { onSurfaceViewed?(viewed) }
   }
 
   func reassertSurfaceActivity() {
@@ -757,19 +764,21 @@ final class WorktreeContentHost {
   /// focus flag, so only the focused pane shows a cursor.
   private func claimFocus(_ surface: GhosttySurfaceView, contentID: UUID) {
     pendingFocusClaim = false
-    if surface.window?.firstResponder !== surface {
+    // A click into this surface's own find bar focuses its pane too; the field
+    // keeps the keyboard then.
+    if surface.window?.firstResponder !== surface, !FindTextField.isEditing(for: surface) {
       surface.requestFocus()
     }
     if let pending = pendingFocusText {
-      pendingFocusText = nil
       if pending.surfaceID == contentID {
-        surface.sendText(pending.text)
+        deliverPendingInput(to: surface)
       } else {
+        pendingFocusText = nil
         // The claim landed on a terminal the text was not aimed at — the user
         // moved on while the wake provisioned. Typing it here would run it in
         // the wrong shell, so it dies with the claim.
         Self.logger.warning(
-          "focusAndInsertText: dropped \(pending.text.count) latched characters; focus resolved on another surface"
+          "focusAndInsertText: dropped \(pending.inputs.count) latched inputs; focus resolved on another surface"
         )
       }
     }
@@ -799,7 +808,7 @@ final class WorktreeContentHost {
     return true
   }
 
-  func focusAndInsertText(_ text: String) {
+  func focusAndInsertText(_ text: String, submit: Bool = false) {
     guard let contentID = focusedContentID else {
       Self.logger.warning("focusAndInsertText: no focused content")
       return
@@ -807,19 +816,72 @@ final class WorktreeContentHost {
     guard let surface = liveSurface(contentID) else {
       // A wake provisions off the reducer turn, so the target surface may not
       // exist yet; latch the text against that content instead of dropping it.
-      // Same target appends, so type-ahead during a wake arrives whole.
+      // Same target appends up to the next Return, so type-ahead during a wake
+      // arrives whole.
       Self.logger.info("focusAndInsertText: no live surface yet; latching \(text.count) characters")
-      if pendingFocusText?.surfaceID == contentID {
-        pendingFocusText?.text.append(text)
+      var inputs = pendingFocusText?.surfaceID == contentID ? pendingFocusText?.inputs ?? [] : []
+      if let last = inputs.last, !last.submit {
+        inputs[inputs.count - 1] = (last.text + text, submit)
       } else {
-        pendingFocusText = (surfaceID: contentID, text: text)
+        inputs.append((text, submit))
       }
+      pendingFocusText = (surfaceID: contentID, inputs: inputs)
       focusSelectedTab()
       return
     }
     Self.logger.info("focusAndInsertText: inserting \(text.count) characters")
     surface.requestFocus()
-    surface.sendText(text)
+    // The surface can be live before the claim that delivers latched input
+    // resolves; send that input first, so this one never overtakes it.
+    if pendingFocusText?.surfaceID == contentID {
+      deliverPendingInput(to: surface)
+    }
+    deliver(text, submit: submit, to: surface)
+  }
+
+  /// `tab send`: types into the tab's terminal and presses Return. Only
+  /// `focusing` selects the tab. A hibernated tab is woken but not typed into:
+  /// nothing tells when its session is restored, and text sent before that
+  /// loses bracketed paste, so each line of it would be submitted on its own.
+  func sendInput(_ input: String, toTab tabID: TabID, focusing: Bool) -> TerminalClient.InputDelivery {
+    guard let surfaceID = tab(withID: tabID)?.content.id.rawValue else { return .noTerminal }
+    let wasDormant = isDormantSurface(surfaceID)
+    sendLayoutAction(.wakeTab(id: tabID))
+    let surface = liveSurface(surfaceID)
+    if focusing {
+      sendLayoutAction(.selectTab(id: tabID))
+      if let surface {
+        surface.requestFocus()
+      } else {
+        focusSelectedTab()
+      }
+    }
+    guard !wasDormant else { return .waking }
+    guard let surface else { return .noTerminal }
+    guard surface.bridge.state.readOnly != GHOSTTY_READONLY_ON else { return .readOnly }
+    guard surface.hasRunningProgram else { return .programEnded }
+    // Input still held from this tab's wake goes first.
+    if pendingFocusText?.surfaceID == surfaceID {
+      deliverPendingInput(to: surface)
+    }
+    surface.submitText(input)
+    return .delivered
+  }
+
+  private func deliverPendingInput(to surface: GhosttySurfaceView) {
+    let inputs = pendingFocusText?.inputs ?? []
+    pendingFocusText = nil
+    for input in inputs {
+      deliver(input.text, submit: input.submit, to: surface)
+    }
+  }
+
+  private func deliver(_ text: String, submit: Bool, to surface: GhosttySurfaceView) {
+    if submit {
+      surface.submitText(text)
+    } else {
+      surface.sendText(text)
+    }
   }
 
   /// Whether a content may claim AppKit first responder when its view is
@@ -894,7 +956,7 @@ final class WorktreeContentHost {
   @discardableResult
   func navigateSearchOnFocusedSurface(_ direction: GhosttySearchDirection) -> Bool {
     guard let contentID = focusedContentID, let surface = liveSurface(contentID) else { return false }
-    surface.navigateSearch(direction)
+    surface.bridge.state.search?.navigate(direction)
     return true
   }
 

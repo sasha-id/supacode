@@ -1,5 +1,5 @@
 {
-  "originHash" : "a25ec94746a84e8a1d965a04f6059b0a121fbe7ac8f88a47170de5681aed878f",
+  "originHash" : "88a5e5ac04cfdd1b2217fc4331eec88d299c6dbb6d2ca89fb395b4945812f9a4",
   "pins" : [
     {
       "identity" : "combine-schedulers",
@@ -17,24 +17,6 @@
       "state" : {
         "revision" : "c92b84898e34ab46ff0dad86c02a0acbe2d87008",
         "version" : "8.8.0"
-      }
-    },
-    {
-      "identity" : "posthog-ios",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/PostHog/posthog-ios",
-      "state" : {
-        "revision" : "76a3e1db35f3153f3388bdf077a717c7350e5f9e",
-        "version" : "3.64.6"
-      }
-    },
-    {
-      "identity" : "sentry-cocoa",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/getsentry/sentry-cocoa",
-      "state" : {
-        "revision" : "a24b98028b0b6e81bfd0526967468ba4ba60303c",
-        "version" : "9.3.0"
       }
     },
     {
