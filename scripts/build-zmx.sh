@@ -5,12 +5,6 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script_path="${script_dir}/$(basename "${BASH_SOURCE[0]}")"
 srcroot="${SRCROOT:-$(cd "${script_dir}/.." && pwd)}"
 
-# zmx builds with its own Zig, ahead of the repo-wide pin: zmx v0.8.x declares
-# `minimum_zig_version = "0.16.0"` while ghostty still requires 0.15.2, so the two
-# vendored builds cannot share one toolchain. They never need to: each runs its own
-# `zig build`, and `mise exec zig@…` selects per invocation.
-zmx_zig_version="0.16.0"
-
 # Pin an Xcode for `zig build`'s SDK lookups (see select-developer-dir.sh). That
 # selector exists only because Zig 0.15.2 cannot link the macOS 26.4+ SDK
 # (ziglang/zig#31658); 0.16 carries the fix, so this build needs no SDK gate and
@@ -183,12 +177,18 @@ rm -f "${zmx_fingerprint_path}"
 
 cd "${zmx_dir}"
 
+# zmx and ghostty need different Zig versions, so ask for the one zmx declares.
+# Resolve the binary instead of `mise exec`, which can run another Zig on PATH.
+zmx_zig_version="$(awk -F'"' '/\.minimum_zig_version[[:space:]]*=/ { print $2; exit }' build.zig.zon)"
+: "${zmx_zig_version:?missing minimum_zig_version in ${zmx_dir}/build.zig.zon}"
+zig_bin="$(mise which --tool "zig@${zmx_zig_version}" zig)"
+
 slice_paths=()
 for target in "${zmx_targets[@]}"; do
   slice_prefix="${zmx_build_root}/slices/${target}"
   slice_cache="${slice_prefix}/.zig-cache"
   slice_binary="${slice_prefix}/bin/zmx"
-  mise exec "zig@${zmx_zig_version}" -- zig build \
+  "${zig_bin}" build \
     -Doptimize=ReleaseSafe \
     -Dtarget="${target}" \
     --prefix "${slice_prefix}" \
