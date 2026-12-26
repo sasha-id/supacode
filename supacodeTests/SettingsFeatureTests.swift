@@ -900,9 +900,9 @@ struct SettingsFeatureTests {
     #expect(settingsFile.global.globalScripts == [kept])
   }
 
-  // MARK: - Sorted repositories.
+  // MARK: - Order of the repositories.
 
-  @Test(.dependencies) func repositoriesChangedSortsByNameCaseInsensitive() async {
+  @Test(.dependencies) func repositoriesChangedKeepsTheOrderOfTheSidebar() async {
     let repoC = SettingsRepositorySummary(id: "/tmp/charlie", name: "Charlie")
     let repoA = SettingsRepositorySummary(id: "/tmp/alpha", name: "alpha")
     let repoB = SettingsRepositorySummary(id: "/tmp/bravo", name: "Bravo")
@@ -912,7 +912,7 @@ struct SettingsFeatureTests {
     }
 
     await store.send(.repositoriesChanged([repoC, repoA, repoB])) {
-      $0.repositorySummaries = [repoA, repoB, repoC]
+      $0.repositorySummaries = [repoC, repoA, repoB]
     }
   }
 

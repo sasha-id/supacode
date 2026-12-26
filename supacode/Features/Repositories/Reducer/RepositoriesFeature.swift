@@ -162,6 +162,8 @@ struct RepositoriesFeature {
     var mergedWorktreeAction: MergedWorktreeAction = .ignore
     /// Mirror of the setting; off keeps waiting and failed worktrees in their normal place.
     var showAgentsThatNeedYouAtTop = true
+    /// Mirror of the setting for the order inside Pinned and Working.
+    var moveNotifiedWorktreeToTop = false
     /// Which worktrees the sidebar lists. Forgotten on quit, so none stays hidden by accident.
     var statusFilter: StatusFilter = .all
     /// Installed editors in menu order, mirrored down from `AppFeature` so the
@@ -584,6 +586,7 @@ struct RepositoriesFeature {
     /// `hasChanged` when more would go than the question said.
     case shorterArchivePeriodRequested(AutoDeletePeriod, hasChanged: Bool = false)
     case setShowAgentsThatNeedYouAtTop(Bool)
+    case setMoveNotifiedWorktreeToTop(Bool)
     case setStatusFilter(StatusFilter)
     /// Handled by `AppFeature`, which owns the agents and the terminals.
     case agentStatus(AgentStatusAction)
@@ -1363,7 +1366,7 @@ struct RepositoriesFeature {
         .forgeIntegrationDisabled, .pullRequestAction, .setGithubIntegrationEnabled, .setMergedWorktreeAction,
         .openSelectedWorktreePullRequest, .pullRequestOpenFetchLoaded, .pullRequestOpenFetchFailed,
         .setAutoDeleteArchivedWorktreesAfterDays, .autoDeleteExpiredArchivedWorktrees,
-        .setShowAgentsThatNeedYouAtTop, .setStatusFilter, .agentStatus,
+        .setShowAgentsThatNeedYouAtTop, .setMoveNotifiedWorktreeToTop, .setStatusFilter, .agentStatus,
         .setInstalledOpenActions, .openActionSettingsChanged, .resolveOpenActions, .openActionsResolved:
         // Real handling lives in `githubIntegrationReducer` (combined below) to keep `body`
         // under the type-checker's complexity limit.

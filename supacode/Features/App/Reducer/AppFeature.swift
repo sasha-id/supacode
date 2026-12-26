@@ -342,6 +342,7 @@ struct AppFeature {
     case deeplinkReferenceOpened
     case settingsRelocationDidNotFinish(problems: [String])
     case settingsStoreUnreadable
+    case sidebarRepositoriesReordered
     case quitQuestion(PresentationAction<QuitQuestion.Answer>)
     case quitAlertAnswered(QuitQuestion.Answer?)
     case quitNow
@@ -595,10 +596,7 @@ struct AppFeature {
           .send(
             .settings(
               .repositoriesChanged(
-                Self.settingsRepositorySummaries(
-                  repositories: repositories,
-                  sidebar: state.repositories.sidebar
-                )
+                Self.settingsRepositorySummaries(in: state.repositories)
               )
             )
           ),
@@ -663,9 +661,7 @@ struct AppFeature {
           .settings(
             .repositoriesChanged(
               Self.settingsRepositorySummaries(
-                repositories: state.repositories.repositories,
-                sidebar: state.repositories.sidebar,
-                overriding: [repositoryID], title: { _ in title }, color: color
+                in: state.repositories, overriding: [repositoryID], title: { _ in title }, color: color
               )
             )
           )
@@ -682,9 +678,7 @@ struct AppFeature {
           .settings(
             .repositoriesChanged(
               Self.settingsRepositorySummaries(
-                repositories: state.repositories.repositories,
-                sidebar: state.repositories.sidebar,
-                overriding: [repositoryID], title: { _ in title }, color: color
+                in: state.repositories, overriding: [repositoryID], title: { _ in title }, color: color
               )
             )
           )
@@ -701,13 +695,18 @@ struct AppFeature {
           .settings(
             .repositoriesChanged(
               Self.settingsRepositorySummaries(
-                repositories: repositories,
-                sidebar: sidebar,
-                overriding: changedIDs, title: { sidebar.customTitle(for: $0) }, color: color
+                in: state.repositories, overriding: changedIDs, title: { sidebar.customTitle(for: $0) }, color: color
               )
             )
           )
         )
+
+      // Settings list the repositories as the sidebar does; its new order is only known after this action.
+      case .repositories(.repositoriesMoved), .repositories(.sidebarSectionSortChanged):
+        return .send(.sidebarRepositoriesReordered)
+
+      case .sidebarRepositoriesReordered:
+        return .send(.settings(.repositoriesChanged(Self.settingsRepositorySummaries(in: state.repositories))))
 
       case .repositories(.delegate(.openWorktreeInApp(let worktreeID, let action))):
         guard let worktree = state.repositories.worktree(for: worktreeID) else {
@@ -799,6 +798,7 @@ struct AppFeature {
           .merge(forgeTeardownEffects),
           .send(.repositories(.setMergedWorktreeAction(settings.mergedWorktreeAction))),
           .send(.repositories(.setShowAgentsThatNeedYouAtTop(settings.showAgentsThatNeedYouAtTop))),
+          .send(.repositories(.setMoveNotifiedWorktreeToTop(settings.moveNotifiedWorktreeToTop))),
           // The global default editor feeds every repo's resolved open action, and the
           // selected worktree's own open action resolves against it too.
           .send(.repositories(.openActionSettingsChanged)),
@@ -1756,15 +1756,17 @@ struct AppFeature {
 
   /// Settings sidebar names resolve like the main sidebar's: a title given
   /// there overrides the repository's directory name, otherwise
-  /// identically-named directories are indistinguishable in settings.
+  /// identically-named directories are indistinguishable in settings. The order is the main sidebar's too.
   private static func settingsRepositorySummaries(
-    repositories: IdentifiedArrayOf<Repository>,
-    sidebar: SidebarState,
+    in state: RepositoriesFeature.State,
     overriding savedRepositoryIDs: Set<Repository.ID> = [],
     title: (Repository) -> String? = { _ in nil },
     color: RepositoryColor? = nil
   ) -> [SettingsRepositorySummary] {
-    repositories.map { repository in
+    @Shared(.sidebarSectionSort) var sectionSort
+    let sidebar = state.sidebar
+    let repositories = state.orderedRepositoryIDs().compactMap { state.repositories[id: $0] }
+    let summaries = repositories.map { repository in
       let isSaved = savedRepositoryIDs.contains(repository.id)
       let customTitle = isSaved ? title(repository) : sidebar.customTitle(for: repository)
       return SettingsRepositorySummary(
@@ -1776,6 +1778,8 @@ struct AppFeature {
         color: isSaved ? color : sidebar.customColor(for: repository)
       )
     }
+    let summaryByID = Dictionary(uniqueKeysWithValues: summaries.map { (RepositoryID($0.id), $0) })
+    return sectionSort.ordered(repositories.map(\.id)) { summaryByID[$0]?.name ?? "" }.compactMap { summaryByID[$0] }
   }
 
   /// Re-sweeps LaunchServices off the main thread, debounced so a launch that is

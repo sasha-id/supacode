@@ -712,6 +712,10 @@ extension RepositoriesFeature {
         state.showAgentsThatNeedYouAtTop = isEnabled
         return .none
 
+      case .setMoveNotifiedWorktreeToTop(let isEnabled):
+        state.moveNotifiedWorktreeToTop = isEnabled
+        return .none
+
       case .setStatusFilter(let filter):
         state.statusFilter = filter
         state.sidebarPane = .worktrees

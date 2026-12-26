@@ -372,6 +372,41 @@ struct AppFeatureSettingsSelectionTests {
     // at scope completion if an action went un-received.
   }
 
+  /// Settings list the repositories as the sidebar does, also after dragging one or sorting by name.
+  @Test(.dependencies) func repositoriesStandInTheOrderOfTheSidebar() async {
+    let repositories = ["zebra", "apple", "mango"].map { name in
+      Repository(id: "/tmp/\(name)", rootURL: URL(fileURLWithPath: "/tmp/\(name)"), name: name, worktrees: [])
+    }
+    @Shared(.sidebarSectionSort) var sort
+    $sort.withLock { $0 = .manual }
+    let store = TestStore(
+      initialState: AppFeature.State(
+        repositories: RepositoriesFeature.State(reconciledRepositories: repositories), settings: SettingsFeature.State()
+      )
+    ) {
+      AppFeature()
+    }
+    store.exhaustivity = .off
+    func names() -> [String] { store.state.settings.repositorySummaries.map(\.name) }
+
+    await store.send(.repositories(.delegate(.repositoriesChanged(.init(uniqueElements: repositories)))))
+    await store.receive(\.settings.repositoriesChanged)
+    #expect(names() == ["zebra", "apple", "mango"])
+
+    await store.send(.repositories(.repositoriesMoved([2], 0)))
+    await store.receive(\.settings.repositoriesChanged)
+    #expect(names() == ["mango", "zebra", "apple"])
+
+    $sort.withLock { $0 = .alphabetical }
+    await store.send(.repositories(.sidebarSectionSortChanged))
+    await store.receive(\.settings.repositoriesChanged)
+    #expect(names() == ["apple", "mango", "zebra"])
+
+    await store.send(.repositories(.commitRename("Aaa", for: .repository("/tmp/zebra"))))
+    await store.receive(\.settings.repositoriesChanged)
+    #expect(names() == ["Aaa", "apple", "mango"])
+  }
+
   /// Sections were renamed; links and commands written before still open them.
   @Test(.dependencies) func oldLinksStillOpen() async throws {
     let sections: [(String, SettingsSection)] = [
