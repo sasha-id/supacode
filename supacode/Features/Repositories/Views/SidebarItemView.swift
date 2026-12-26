@@ -220,7 +220,7 @@ private struct SidebarRowAge: View {
         StateAge(since: since)
       } else {
         // Keeps the repositories of all rows below each other.
-        Color.clear.frame(height: 0).accessibilityHidden(true)
+        Color.clear.frame(width: metrics.scaled(26), height: 0).accessibilityHidden(true)
       }
     }
     .frame(minWidth: metrics.scaled(26), alignment: .trailing)

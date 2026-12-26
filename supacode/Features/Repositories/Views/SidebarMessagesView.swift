@@ -4,6 +4,7 @@ import SwiftUI
 
 /// The messages at the foot of the sidebar. The toolbar reads `messages` too while the sidebar is hidden.
 struct SidebarMessagesView: View {
+  @Environment(\.kitTheme) private var theme
   @Environment(\.kitMetrics) private var metrics
   let store: StoreOf<RepositoriesFeature>
   @State private var contentHeight: CGFloat = 0
@@ -16,6 +17,7 @@ struct SidebarMessagesView: View {
     .frame(height: min(contentHeight, metrics.scaled(240)))
     .scrollBounceBehavior(.basedOnSize)
     .defaultScrollAnchor(.bottom)
+    .background(theme.frame)
     .animation(.easeInOut(duration: 0.2), value: messages)
   }
 

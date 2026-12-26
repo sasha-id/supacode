@@ -47,11 +47,7 @@ extension RepositoriesFeature {
     Reduce { state, action in
       switch action {
       case .createRandomWorktree:
-        @Shared(.settingsFile) var settingsFile
-        // The sheet lets the person pick the repository, so any will do to open it.
-        let anyRepositoryID =
-          settingsFile.global.promptForWorktreeCreation ? state.worktreeCreationChoices.first?.id : nil
-        guard let repositoryID = state.repositoryForWorktreeCreation?.id ?? anyRepositoryID else {
+        guard let repositoryID = state.newWorktreeRepositoryID else {
           let message: String
           if state.repositories.isEmpty {
             message = "Open a repository to create a worktree."
@@ -1328,13 +1324,22 @@ extension RepositoriesFeature {
 }
 
 extension RepositoriesFeature.State {
+  /// Where New Worktree starts; `nil` when it cannot say which repository is meant.
+  var newWorktreeRepositoryID: Repository.ID? {
+    if let repository = repositoryForWorktreeCreation { return repository.id }
+    @Shared(.settingsFile) var settingsFile
+    // The sheet lets the person pick the repository, so any will do to open it.
+    return settingsFile.global.promptForWorktreeCreation ? worktreeCreationRepositories.first?.id : nil
+  }
+
+  private var worktreeCreationRepositories: [Repository] {
+    orderedRepositoryIDs().compactMap { repositories[id: $0] }
+      .filter { $0.isGitRepository && removingRepositoryIDs[$0.id] == nil }
+  }
+
   /// What the New Worktree sheet offers, in sidebar order.
   fileprivate var worktreeCreationChoices: [WorktreeCreationPromptFeature.RepositoryChoice] {
-    orderedRepositoryIDs().compactMap { id in
-      guard let repository = repositories[id: id], repository.isGitRepository, removingRepositoryIDs[id] == nil
-      else { return nil }
-      return .init(id: id, title: worktreeCreationTitle(of: repository))
-    }
+    worktreeCreationRepositories.map { .init(id: $0.id, title: worktreeCreationTitle(of: $0)) }
   }
 
   fileprivate func worktreeCreationTitle(of repository: Repository) -> String {

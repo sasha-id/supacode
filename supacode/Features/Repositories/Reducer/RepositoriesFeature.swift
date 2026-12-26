@@ -2347,14 +2347,11 @@ extension RepositoriesFeature.State {
     return groups
   }
 
+  /// Everything was read and nothing was ever added, not even a repository that cannot be read now.
+  var hasNoRepositories: Bool { isInitialLoadComplete && repositories.isEmpty && repositoryRoots.isEmpty }
+
   var canCreateWorktree: Bool {
-    if repositories.isEmpty {
-      return false
-    }
-    if let repository = repositoryForWorktreeCreation {
-      return removingRepositoryIDs[repository.id] == nil
-    }
-    return false
+    newWorktreeRepositoryID.map { removingRepositoryIDs[$0] == nil } ?? false
   }
 
   func worktree(for id: Worktree.ID?) -> Worktree? {

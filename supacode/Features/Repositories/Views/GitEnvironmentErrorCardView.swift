@@ -11,7 +11,7 @@ struct GitEnvironmentErrorCardView: View {
 
   var body: some View {
     if let retriedAt = store.gitRetriedAt, !store.isRefreshingWorktrees {
-      TimelineView(.explicit([retriedAt.addingTimeInterval(60)])) { context in
+      TimelineView(.minute(after: retriedAt)) { context in
         card(isJustChecked: context.date.timeIntervalSince(retriedAt) < 60)
       }
     } else {
@@ -29,6 +29,12 @@ struct GitEnvironmentErrorCardView: View {
       KitButton("Retry", kind: .primary, help: "Check git again") { store.send(.retryGitEnvironment) }
     }
   }
+}
+
+extension TimelineSchedule where Self == ExplicitTimelineSchedule<[Date]> {
+  /// Draws now and once more when the minute after `date` is over. `date` itself has to be in it: a `TimelineView`
+  /// starts with the first date it is given, also when that is still to come.
+  static func minute(after date: Date) -> Self { .explicit([date, date.addingTimeInterval(60)]) }
 }
 
 /// The look of a card at the foot of the sidebar.
@@ -50,7 +56,8 @@ struct SidebarCard<Actions: View>: View {
         Spacer(minLength: 0)
         if let onClose { KitToolButton(.close, label: "Do not show again", action: onClose) }
       }
-      Text(text).foregroundStyle(theme.text2).fixedSize(horizontal: false, vertical: true)
+      // Not `fixedSize`: the smallest window would be as high as the text in one column of letters.
+      Text(text).foregroundStyle(theme.text2)
       if let command {
         HStack(spacing: metrics.scaled(7)) {
           Text(command)

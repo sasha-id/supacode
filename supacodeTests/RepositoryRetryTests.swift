@@ -6,6 +6,7 @@ import OrderedCollections
 import Sharing
 import SupacodeSettingsFeature
 import SupacodeSettingsShared
+import SwiftUI
 import Testing
 
 @testable import supacode
@@ -365,5 +366,26 @@ struct RepositoryRetryTests {
     #expect(groups.map(\.rows) == [1, 2, 1])
     #expect(groups.map(\.isClosed) == [true, false, false])
     #expect(groups.map(\.isOneLine) == [false, false, true])
+    #expect(groups.map(\.bars.count) == [0, 2, 1])
+    #expect(Set(groups.flatMap(\.bars).map(\.id)).count == 3)
+  }
+
+  @Test func aProblemSaysRightAwayAndForAMinuteThatItWasTried() {
+    let retriedAt = Date(timeIntervalSince1970: 1_000)
+    let schedule = ExplicitTimelineSchedule<[Date]>.minute(after: retriedAt)
+    let dates = Array(schedule.entries(from: retriedAt.addingTimeInterval(2), mode: .normal))
+    let problem = RepositoryProblem(reason: "Folder not found", mark: .status(.missing), retriedAt: retriedAt)
+
+    #expect(dates.map { problem.line(now: $0) } == ["Folder not found, tried just now", "Folder not found"])
+  }
+
+  @Test func onlyAnEmptyAppHidesSearchAndFilter() {
+    var state = RepositoriesFeature.State()
+    #expect(!state.hasNoRepositories)
+    state.isInitialLoadComplete = true
+    #expect(state.hasNoRepositories)
+    // Added, but not readable while git is blocked.
+    state.repositoryRoots = [URL(fileURLWithPath: "/tmp/shop")]
+    #expect(!state.hasNoRepositories)
   }
 }

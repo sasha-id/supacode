@@ -205,33 +205,40 @@ struct WorktreeDetailView: View {
       }
 
       if terminalWorktree == nil {
-        if repositories.isShowingArchivedWorktrees {
-          ArchivedWorktreesDetailView(store: repositoriesStore) {
-            store.send(.settings(.setSelection(.worktree)))
+        Group {
+          if repositories.isShowingArchivedWorktrees {
+            ArchivedWorktreesDetailView(store: repositoriesStore) {
+              store.send(.settings(.setSelection(.worktree)))
+            }
+          } else if let loadingInfo {
+            WorktreeLoadingView(info: loadingInfo, store: repositoriesStore)
+          } else if let failedRepositoryID = repositories.selectedFailedRepositoryID {
+            FailedRepositoryDetailView(repositoryID: failedRepositoryID, store: repositoriesStore)
+          } else if let selectedWorktree, selectedWorktree.isMissing {
+            MissingWorktreeDetailView(worktree: selectedWorktree) {
+              repositoriesStore.send(.reloadRepositories(animated: false, sweepsExpired: false))
+            } requestDelete: {
+              guard let repositoryID = repositories.sidebarItems[id: selectedWorktree.id]?.repositoryID
+              else { return }
+              let target = RepositoriesFeature.DeleteWorktreeTarget(
+                worktreeID: selectedWorktree.id,
+                repositoryID: repositoryID
+              )
+              store.send(.repositories(.requestDeleteSidebarItems([target])))
+            }
+          } else if !repositories.isInitialLoadComplete {
+            DetailPlaceholderView()
+          } else if repositories.repositories.isEmpty, repositories.repositoryRoots.isEmpty {
+            EmptyStateView(store: repositoriesStore)
+          } else {
+            NothingSelectedView(store: store, repositoriesStore: repositoriesStore)
           }
-        } else if let loadingInfo {
-          WorktreeLoadingView(info: loadingInfo, store: repositoriesStore)
-        } else if let failedRepositoryID = repositories.selectedFailedRepositoryID {
-          FailedRepositoryDetailView(repositoryID: failedRepositoryID, store: repositoriesStore)
-        } else if let selectedWorktree, selectedWorktree.isMissing {
-          MissingWorktreeDetailView(worktree: selectedWorktree) {
-            repositoriesStore.send(.reloadRepositories(animated: false, sweepsExpired: false))
-          } requestDelete: {
-            guard let repositoryID = repositories.sidebarItems[id: selectedWorktree.id]?.repositoryID
-            else { return }
-            let target = RepositoriesFeature.DeleteWorktreeTarget(
-              worktreeID: selectedWorktree.id,
-              repositoryID: repositoryID
-            )
-            store.send(.repositories(.requestDeleteSidebarItems([target])))
-          }
-        } else if !repositories.isInitialLoadComplete {
-          DetailPlaceholderView()
-        } else if repositories.repositories.isEmpty, repositories.repositoryRoots.isEmpty {
-          EmptyStateView(store: repositoriesStore)
-        } else {
-          NothingSelectedView(store: store, repositoriesStore: repositoriesStore)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .kitPanel()
+        .padding([.trailing, .bottom], 6)
+        .background(theme.frame)
+        .ignoresSafeArea(.container, edges: .bottom)
       }
     }
   }

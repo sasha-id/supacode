@@ -20,8 +20,8 @@ struct SidebarView: View {
     .safeAreaInset(edge: .bottom, spacing: 0) {
       VStack(spacing: 0) {
         SidebarBottomCardView(store: appStore)
-        SidebarFoot(store: store)
         SidebarMessagesView(store: store)
+        SidebarFoot(store: store)
       }
     }
     // Changes only when the width crosses the limit, not on every step of a drag.

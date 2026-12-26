@@ -23,8 +23,7 @@ struct SidebarUnavailableRepositorySection: View {
     Section {
       Group {
         if let retriedAt = problem.retriedAt {
-          // Drawn once more, when the minute is over.
-          TimelineView(.explicit([retriedAt.addingTimeInterval(60)])) { context in
+          TimelineView(.minute(after: retriedAt)) { context in
             row(problem, reason: problem.line(now: context.date))
           }
         } else {
@@ -134,6 +133,14 @@ struct SidebarLoadingGroup: Equatable, Identifiable {
   let rows: Int
 
   var id: String { repositoryID?.rawValue ?? "" }
+
+  struct Bar: Equatable, Identifiable {
+    /// Different in every group: the list draws rows with the same id alike, also below another heading.
+    let id: String
+    let index: Int
+  }
+
+  var bars: [Bar] { isClosed ? [] : (0..<rows).map { Bar(id: "\(id)#\($0)", index: $0) } }
 }
 
 extension SidebarState {
@@ -178,11 +185,17 @@ struct SidebarPlaceholderView: View {
           if group.repositoryID == nil {
             KitHeading(group.title, count: group.rows, isOpaque: false)
           } else {
-            KitHeading(repository: group.title, color: group.color, isOpaque: false)
+            // The arrow is there already, but nothing to press, and not dimmed like the buttons of the loading window.
+            KitHeading(
+              repository: group.title, color: group.color, isExpanded: .constant(!group.isClosed), isOpaque: false
+            )
+            .environment(\.isEnabled, true)
+            .allowsHitTesting(false)
+            .accessibilityRemoveTraits(.isButton)
           }
         }
-        ForEach(0..<(group.isClosed ? 0 : group.rows), id: \.self) { index in
-          SidebarGhostRow(index: index, level: group.isOneLine || group.repositoryID == nil ? 0 : 1)
+        ForEach(group.bars) { bar in
+          SidebarGhostRow(index: bar.index, level: group.isOneLine || group.repositoryID == nil ? 0 : 1)
         }
       }
       .sidebarListRow()
