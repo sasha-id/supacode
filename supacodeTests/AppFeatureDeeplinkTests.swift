@@ -804,6 +804,8 @@ struct AppFeatureDeeplinkTests {
   @Test(.dependencies) func waitingLinksAskInTheOrderTheyCame() async {
     let worktree = makeWorktree()
     let store = makeStore(worktree: worktree)
+    // The question about deleting limits how long Git may take.
+    store.dependencies.continuousClock = TestClock()
     let last = Deeplink.worktree(id: worktree.id, action: .tabNew(input: "last", id: nil), background: true)
     await store.send(.deeplink(.worktree(id: worktree.id, action: .tabNew(input: "first", id: nil))))
     await store.send(.deeplink(.worktree(id: worktree.id, action: .delete)))

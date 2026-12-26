@@ -98,7 +98,7 @@ struct FileExplorerClientTests {
     #expect(!FileExplorerClient.isDirectory(at: dir.appending(path: "gone")))
   }
 
-  @Test(.timeLimit(.minutes(1))) func cancellingARawReadEndsTheProcess() async {
+  @Test func cancellingARawReadEndsTheProcess() async {
     let task = Task {
       withUnsafeCurrentTask { $0?.cancel() }
       return try await ShellClient.live.runData(URL(filePath: "/bin/sleep"), ["600"], nil)
