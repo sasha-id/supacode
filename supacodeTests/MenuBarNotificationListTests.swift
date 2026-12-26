@@ -318,11 +318,11 @@ struct MenuBarNotificationListTests {
 
     #expect(state.menuBarSectionsCache.unread == [worktree.id])
 
-    // Agent activity raises only `.sidebarStructure`, so the cache must key off
+    // Agent activity does not raise `.toolbarNotificationGroups`, so the cache must key off
     // that flag too, or a row the agent hoists to Active would never reach the
     // menu. The row moves from Unread to Active once the agent lands.
     state.sidebarItems[id: worktree.id]?.agentSnapshot = workingSnapshot
-    state.applyPostReduceCacheRecomputes(.sidebarStructure)
+    state.applyPostReduceCacheRecomputes([.sidebarStructure, .agentOverview])
 
     #expect(state.menuBarSectionsCache.unread.isEmpty)
     #expect(state.menuBarSectionsCache.active == [worktree.id])
