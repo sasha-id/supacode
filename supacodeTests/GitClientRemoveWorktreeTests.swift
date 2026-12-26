@@ -163,6 +163,35 @@ struct GitClientRemoveWorktreeTests {
     #expect(try Self.git(["-C", repoPath, "for-each-ref", "--format=%(objectname)", "refs/heads/wt"]) == branchTip)
   }
 
+  /// Another worktree can be missing for a while, such as on a disk that is not mounted.
+  @Test func removeWorktreeLeavesOtherEntriesAlone() async throws {
+    let scratch = FileManager.default.temporaryDirectory
+      .appending(path: "wt-entries-\(UUID().uuidString)", directoryHint: .isDirectory)
+    let repoURL = scratch.appending(path: "repo", directoryHint: .isDirectory)
+    let worktreeURL = scratch.appending(path: "wt", directoryHint: .isDirectory)
+    let awayURL = scratch.appending(path: "away", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: repoURL, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let repoPath = repoURL.path(percentEncoded: false)
+    try Self.git(["init", "-q", "-b", "main", repoPath])
+    try Self.git([
+      "-C", repoPath, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i",
+    ])
+    for url in [worktreeURL, awayURL] {
+      try Self.git(["-C", repoPath, "worktree", "add", "-q", url.path(percentEncoded: false)])
+    }
+    try FileManager.default.removeItem(at: awayURL)
+
+    let worktree = Worktree(
+      id: WorktreeID(worktreeURL.path(percentEncoded: false)), name: "wt", detail: "",
+      workingDirectory: worktreeURL, repositoryRootURL: repoURL)
+    _ = try await GitClient(shell: .liveValue).removeWorktree(worktree, deleteBranch: true)
+
+    let entries = try Self.git(["-C", repoPath, "worktree", "list", "--porcelain"])
+    #expect(entries.contains("branch refs/heads/away\n"))
+    #expect(!entries.contains("branch refs/heads/wt\n"))
+  }
+
   /// With the directory neither relocated nor removed by git, the delete failed
   /// and must say so instead of dropping the sidebar row.
   @Test func removeWorktreeThrowsWhenTheDirectoryStaysInPlace() async throws {

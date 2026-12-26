@@ -1,4 +1,5 @@
 import Foundation
+import SupacodeSettingsShared
 import Testing
 
 @testable import supacode
@@ -22,6 +23,12 @@ struct FileExplorerClientTests {
       at: dir.appending(path: name, directoryHint: .isDirectory),
       withIntermediateDirectories: true
     )
+  }
+
+  private func git(_ arguments: [String]) throws {
+    let process = try Process.run(URL(filePath: "/usr/bin/git"), arguments: arguments)
+    process.waitUntilExit()
+    try #require(process.terminationStatus == 0)
   }
 
   @Test func sortsDirectoriesFirstThenFinderLike() throws {
@@ -55,6 +62,48 @@ struct FileExplorerClientTests {
     let listing = try FileExplorerClient.listDirectory(at: dir, limit: .max)
 
     #expect(listing.entries.map(\.name) == [".github", ".env", "a.txt"])
+  }
+
+  @Test func allFilesAreTrackedAndNewOnesWithoutIgnored() async throws {
+    let dir = try makeTempDir()
+    defer { try? fileManager.removeItem(at: dir) }
+    let path = dir.path(percentEncoded: false)
+    try git(["init", path])
+    try makeDir("src", in: dir)
+    try touch("src/tracked ä.ts", in: dir)
+    try git(["-C", path, "add", "."])
+    try Data("*.log".utf8).write(to: dir.appending(path: ".gitignore"))
+    try touch("src/new.ts", in: dir)
+    try touch(" lead", in: dir)
+    try touch("zz trail\r\n", in: dir)
+    try touch("debug.log", in: dir)
+
+    let files = await FileExplorerClient.liveValue.allFiles(dir)
+
+    #expect(Set(files) == [" lead", ".gitignore", "src/new.ts", "src/tracked ä.ts", "zz trail\r\n"])
+    #expect(files.count == 5)
+  }
+
+  /// A submodule is one entry in a flat list but a folder on disk; a link to a folder is not.
+  @Test func onlyRealFoldersCountAsDirectories() throws {
+    let dir = try makeTempDir()
+    defer { try? fileManager.removeItem(at: dir) }
+    try makeDir("module", in: dir)
+    try touch("file", in: dir)
+    let link = dir.appending(path: "link", directoryHint: .notDirectory)
+    try fileManager.createSymbolicLink(at: link, withDestinationURL: dir.appending(path: "module"))
+    #expect(FileExplorerClient.isDirectory(at: dir.appending(path: "module")))
+    #expect(!FileExplorerClient.isDirectory(at: dir.appending(path: "file")))
+    #expect(!FileExplorerClient.isDirectory(at: link))
+    #expect(!FileExplorerClient.isDirectory(at: dir.appending(path: "gone")))
+  }
+
+  @Test(.timeLimit(.minutes(1))) func cancellingARawReadEndsTheProcess() async {
+    let task = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return try await ShellClient.live.runData(URL(filePath: "/bin/sleep"), ["600"], nil)
+    }
+    await #expect(throws: ShellClientError.self) { try await task.value }
   }
 
   @Test func capsEntriesAndReportsTotalCount() throws {

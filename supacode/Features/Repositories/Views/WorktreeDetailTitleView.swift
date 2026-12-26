@@ -24,6 +24,7 @@ struct WorktreeToolbarTitle: Equatable {
   let canCustomize: Bool
   let canOpen: Bool
   let canRenameBranch: Bool
+  let isFailedCreation: Bool
 
   var isFolder: Bool { branchName == nil }
 
@@ -52,6 +53,7 @@ struct WorktreeToolbarTitle: Equatable {
     isMainWorktree = row.isMainWorktree
     canCustomize = isIdle
     self.canOpen = canOpen
+    isFailedCreation = row.isFailedCreation
     canRenameBranch = canOpen && !row.isFolder && worktree?.isAttached == true
   }
 
@@ -183,6 +185,7 @@ struct WorktreeToolbarTitleView: View {
     let canOpen: Bool
     let canRenameBranch: Bool
     let canCustomize: Bool
+    let failedCreationID: Worktree.ID?
   }
 
   var body: some View {
@@ -221,7 +224,8 @@ struct WorktreeToolbarTitleView: View {
     .id(
       MenuIdentity(
         open: openState.menuIdentity, hasPath: title.path != nil, canOpen: title.canOpen,
-        canRenameBranch: title.canRenameBranch, canCustomize: title.canCustomize)
+        canRenameBranch: title.canRenameBranch, canCustomize: title.canCustomize,
+        failedCreationID: title.isFailedCreation ? title.worktreeID : nil)
     )
     .transaction { $0.animation = nil }
   }
@@ -242,6 +246,15 @@ private struct WorktreeToolbarTitleMenu: View {
   @FocusedValue(\.revealInSidebarAction) private var revealInSidebarAction
 
   var body: some View {
+    if title.isFailedCreation {
+      FailedCreationActions(
+        worktreeID: title.worktreeID, store: store.scope(state: \.repositories, action: \.repositories))
+    } else {
+      worktreeItems
+    }
+  }
+
+  @ViewBuilder private var worktreeItems: some View {
     if title.branchName != nil {
       Button {
         copy(selected?.branchName)

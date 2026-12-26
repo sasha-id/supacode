@@ -109,7 +109,9 @@ struct SidebarItemFeature {
     /// disagree with its own agents, programs or lifecycle.
     var activity: ActivityState {
       switch lifecycle {
-      case .pending: return ActivityState(.creating)
+      case .pending:
+        guard isFailedCreation, let failure else { return ActivityState(.creating) }
+        return ActivityState(.failed, since: failure.since)
       case .archiving: return ActivityState(.archiving)
       case .deletingScript, .deleting: return ActivityState(.deleting)
       case .idle: break
@@ -128,6 +130,8 @@ struct SidebarItemFeature {
 
     /// What went wrong outside an agent, such as a script. Wins over the agents while set.
     var failure: RowFailure?
+    /// There is no worktree behind this row, only what was typed for it.
+    var isFailedCreation: Bool { id.isPending && failure != nil }
 
     var surfaceIDs: [UUID] = []
     /// Sticky once `terminalProjectionChanged` arrives, so a subsequent
@@ -366,6 +370,7 @@ struct SelectedWorktreeSlice: Equatable, Sendable {
   let customTitle: String?
   let customTint: RepositoryColor?
   let lifecycle: SidebarItemFeature.State.Lifecycle
+  let isFailedCreation: Bool
   let pullRequest: ForgePullRequest?
   let runningScripts: IdentifiedArrayOf<SidebarItemFeature.State.RunningScript>
 
@@ -381,6 +386,7 @@ struct SelectedWorktreeSlice: Equatable, Sendable {
     self.customTitle = row.customTitle
     self.customTint = row.customTint
     self.lifecycle = row.lifecycle
+    self.isFailedCreation = row.isFailedCreation
     self.pullRequest = row.pullRequest
     self.runningScripts = row.runningScripts
   }
@@ -410,6 +416,7 @@ struct SidebarContextRow: Equatable, Sendable, Identifiable {
   let repositoryID: Repository.ID
   let kind: SidebarItemFeature.State.Kind
   let lifecycle: SidebarItemFeature.State.Lifecycle
+  let isFailedCreation: Bool
   let isPinned: Bool
   let isMainWorktree: Bool
   let name: String
@@ -423,6 +430,7 @@ struct SidebarContextRow: Equatable, Sendable, Identifiable {
     self.repositoryID = row.repositoryID
     self.kind = row.kind
     self.lifecycle = row.lifecycle
+    self.isFailedCreation = row.isFailedCreation
     self.isPinned = row.isPinned
     self.isMainWorktree = row.isMainWorktree
     self.name = row.name

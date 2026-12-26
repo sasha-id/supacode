@@ -211,7 +211,7 @@ extension RepositoriesFeature {
         }
         let branchSnapshot = state.inFlightPullRequestBranchSnapshotsByRepositoryID[repositoryID] ?? [:]
         var archiveWorktreeIDs: [Worktree.ID] = []
-        var deleteWorktreeIDs: [Worktree.ID] = []
+        var deletions: [DeletionOrder] = []
         var rowEffects: [Effect<Action>] = []
         // Queried-but-missing worktrees must still clear their row's pull request.
         let dispatchIDs = Set(branchSnapshot.keys).union(pullRequestsByWorktreeID.keys)
@@ -247,7 +247,8 @@ extension RepositoriesFeature {
             case .archive:
               archiveWorktreeIDs.append(worktreeID)
             case .delete:
-              deleteWorktreeIDs.append(worktreeID)
+              deletions.append(
+                DeletionOrder(worktree: worktree, mergedBranch: branchSnapshot[worktreeID] ?? worktree.name))
             case .ignore:
               break
             }
@@ -259,11 +260,23 @@ extension RepositoriesFeature {
           dispatchIDs: dispatchIDs,
           pullRequestsByWorktreeID: pullRequestsByWorktreeID
         )
+        let deleteEffects = deletions.map { order -> Effect<Action> in
+          let client = gitClient(for: order.worktree)
+          return .run { send in
+            do {
+              // Looked at here too: the delete script must not run on another branch than the merged one.
+              guard try await client.deletionVerdict(order) != .otherBranch else { return }
+              await send(.deleteSidebarItemConfirmed(order.worktree.id, repositoryID, order: order))
+            } catch {
+              await send(.deleteWorktreeFailed(error.localizedDescription, worktreeID: order.worktree.id))
+            }
+          }
+        }
         let effects: [Effect<Action>] =
           rowEffects
           + [detailEffect]
           + archiveWorktreeIDs.map { .send(.archiveWorktreeConfirmed($0, repositoryID)) }
-          + deleteWorktreeIDs.map { .send(.deleteSidebarItemConfirmed($0, repositoryID)) }
+          + deleteEffects
         guard !effects.isEmpty else {
           return .none
         }

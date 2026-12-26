@@ -24,7 +24,6 @@ extension RepositoriesFeature {
     static let worktreePromptValidation = "repositories.worktreePromptValidation"
     static let resolveRemoteRepositories = "repositories.resolveRemoteRepositories"
     static let resolveOpenActions = "repositories.resolveOpenActions"
-    static let deletionLosses = "repositories.deletionLosses"
     static func delayedPRRefresh(_ worktreeID: Worktree.ID) -> String {
       "repositories.delayedPRRefresh.\(worktreeID)"
     }
@@ -104,12 +103,6 @@ struct RepositoriesFeature {
     /// repository, or when the repository itself is removed; a transiently
     /// failed root keeps its entries.
     var resolvedPendingWorktrees: [Worktree.ID: ResolvedPendingWorktree] = [:]
-    /// In-flight customization payloads, keyed by `(repositoryID, branchName)`
-    /// so the New Worktree prompt's `submit` delegate can hand title / color
-    /// off without bloating four action signatures in the creation chain.
-    /// Drained when the `PendingWorktree` materialises in `createWorktreeInRepository`,
-    /// or on a prompt cancel / dismiss.
-    var pendingCreationCustomizations: [Repository.ID: [String: PendingWorktree.Customization]] = [:]
     /// A worktree-new request parked while a creation prompt is open. `pendingID`
     /// is nil for URL-scheme callers, which have no ack to resolve.
     struct ParkedWorktreeRequest: Equatable {
@@ -282,6 +275,8 @@ struct RepositoriesFeature {
     @Presents var remoteConnectionForm: RemoteConnectionFormFeature.State?
     @Presents var cloneRepositoryForm: CloneRepositoryFormFeature.State?
     @Presents var deletionQuestion: DeletionQuestionFeature.State?
+    /// Deletions whose script is running.
+    var deletionOrders: [Worktree.ID: DeletionOrder] = [:]
     @Presents var archiveQuestion: ArchiveQuestionFeature.State?
     @Presents var pullRequestQuestion: PullRequestQuestionFeature.State?
     @Presents var alert: AlertState<Alert>?
@@ -414,7 +409,7 @@ struct RepositoriesFeature {
       pin: Bool = false
     )
     /// A CLI-initiated creation prompt was abandoned; drains the parked ack.
-    case cliWorktreeAckCancelled(pendingID: Worktree.ID)
+    case cliWorktreeAckCancelled(pendingID: Worktree.ID, message: String = "Worktree creation cancelled.")
     /// User cancelled an in-flight creation; the row drops now, the git-side
     /// cleanup happens when the creation's terminal action lands.
     case cancelPendingWorktree(Worktree.ID)
@@ -433,9 +428,7 @@ struct RepositoriesFeature {
     case promptedWorktreeCreationDataLoaded(
       repositoryID: Repository.ID,
       automaticBaseRef: String,
-      defaultBranch: String?,
-      remoteNames: [String],
-      selectedBaseRef: String?
+      remoteNames: [String]
     )
     case promptedWorktreeBranchesLoaded(
       repositoryID: Repository.ID,
@@ -491,12 +484,14 @@ struct RepositoriesFeature {
     case archiveWorktreeApplied(Worktree.ID)
     case archiveWorktreeApplyFailed(Worktree.ID)
     case unarchiveWorktree(Worktree.ID)
-    case requestDeleteSidebarItems([DeleteWorktreeTarget])
-    /// `nil` losses mean the check failed or timed out.
-    case deletionLossesLoaded([DeleteWorktreeTarget], WorktreeDeletionLosses?)
-    case deleteSidebarItemConfirmed(Worktree.ID, Repository.ID, background: Bool = false)
+    /// `hasChanged` asks again after more turned out to be lost than was confirmed.
+    case requestDeleteSidebarItems([DeleteWorktreeTarget], origin: DeletionOrigin? = nil, hasChanged: Bool = false)
+    /// The question of a waiting command cannot be asked; `AppFeature` answers it.
+    case deletionRefused(DeletionOrigin)
+    case deleteSidebarItemConfirmed(
+      Worktree.ID, Repository.ID, background: Bool = false, order: DeletionOrder? = nil)
     case deleteScriptCompleted(worktreeID: Worktree.ID, exitCode: Int?, tabId: TabID?)
-    case deleteWorktreeApply(Worktree.ID, Repository.ID)
+    case deleteWorktreeApply(Worktree.ID, Repository.ID, DeletionOrder? = nil)
     case worktreeDeleted(
       Worktree.ID,
       repositoryID: Repository.ID,
@@ -1302,7 +1297,7 @@ struct RepositoriesFeature {
 
       case .requestArchiveWorktree, .requestArchiveWorktrees, .scriptCompleted, .archiveWorktreeConfirmed,
         .archiveScriptCompleted, .archiveWorktreeApply, .archiveWorktreeCommit, .archiveWorktreeApplied,
-        .archiveWorktreeApplyFailed, .unarchiveWorktree, .requestDeleteSidebarItems, .deletionLossesLoaded:
+        .archiveWorktreeApplyFailed, .unarchiveWorktree, .requestDeleteSidebarItems, .deletionRefused:
         // Real handling lives in `worktreeRemovalReducer` (combined below) so `body` stays under the
         // type-checker's complexity limit; the `.alert(.presented(.confirm…))` arms there are matched
         // here by the trailing `.alert` catch-all returning `.none`.
@@ -1489,6 +1484,9 @@ struct RepositoriesFeature {
 
       case .sidebarItems:
         return .none
+
+      case .fileExplorer(.delegate(.openDiff(let worktree, let title, let input))):
+        return .send(.delegate(.openDiff(worktree, title: title, input: input)))
 
       case .fileExplorer:
         return .none
@@ -1998,6 +1996,8 @@ struct RepositoriesFeature {
     }
     for resolved in resolvedIDs {
       state.resolvedPendingWorktrees[resolved.pendingID] = resolved.resolved
+      // It says that the worktree was not created.
+      state.messages.remove(id: Self.creationMessageID(resolved.pendingID))
     }
   }
 
@@ -2833,21 +2833,6 @@ extension RepositoriesFeature.State {
     guard pendingWorktrees.contains(where: { $0.id == id }) else { return }
     pendingWorktrees.removeAll { $0.id == id }
     RepositoriesFeature.syncSidebar(&self)
-  }
-
-  /// Single source of truth for draining the in-flight customization parked by the New Worktree
-  /// prompt's `submit` delegate. `branchName == nil` drains every entry for the repo (used by the
-  /// removing-repo guard and prompt cancel); a non-nil `branchName` drains just that (repo, branch)
-  /// pair so concurrent creations don't lose unrelated customizations.
-  mutating func dropPendingCustomization(repositoryID: Repository.ID, branchName: String? = nil) {
-    if let branchName {
-      pendingCreationCustomizations[repositoryID]?.removeValue(forKey: branchName)
-    } else {
-      pendingCreationCustomizations.removeValue(forKey: repositoryID)
-    }
-    if pendingCreationCustomizations[repositoryID]?.isEmpty == true {
-      pendingCreationCustomizations.removeValue(forKey: repositoryID)
-    }
   }
 
   @discardableResult

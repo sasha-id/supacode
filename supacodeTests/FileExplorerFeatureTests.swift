@@ -1,6 +1,7 @@
 import AppKit
 import Clocks
 import ComposableArchitecture
+import DependenciesTestSupport
 import Foundation
 import SwiftUI
 import Testing
@@ -9,7 +10,10 @@ import Testing
 @testable import supacode
 
 @MainActor
+@Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 1_000))))
 struct FileExplorerFeatureTests {
+  private nonisolated static let now = Date(timeIntervalSince1970: 1_000)
+
   private nonisolated static func worktree(path: String) -> Worktree {
     Worktree(
       location: .local(
@@ -73,7 +77,7 @@ struct FileExplorerFeatureTests {
   private nonisolated static func untracked(_ path: String) -> String { "? \(path)" }
 
   private nonisolated static func gitSnapshot(_ records: [String]) -> GitStatusSnapshot {
-    GitStatusSnapshot.parse(porcelainV2: records.map { $0 + "\0" }.joined())
+    GitStatusSnapshot.parse(porcelainV2: Data(records.map { $0 + "\0" }.joined().utf8))
   }
 
   private nonisolated static func listing(
@@ -115,6 +119,7 @@ struct FileExplorerFeatureTests {
         ]
       )
       $0.recentWorktreeIDs = [worktree.id]
+      $0.listWantsFocus = true
     }
     await store.receive(\.listingLoaded) {
       $0.trees[worktree.id]?.directories[""]?.status = .loaded(rootListing)
@@ -774,12 +779,15 @@ struct FileExplorerFeatureTests {
         ]
       )
       $0.recentWorktreeIDs = [worktree.id]
+      $0.listWantsFocus = true
     }
     await store.receive(\.listingLoaded) {
       $0.trees[worktree.id]?.directories[""]?.status = .loaded(rootListing)
     }
     await store.receive(\.gitStatusLoaded) {
       $0.trees[worktree.id]?.gitStatus = snapshot
+      $0.trees[worktree.id]?.hasGitStatus = true
+      $0.statusCheckedAt[worktree.id] = Self.now
     }
 
     await store.send(.contextChanged(nil, isVisible: false)) {
@@ -815,12 +823,15 @@ struct FileExplorerFeatureTests {
         ]
       )
       $0.recentWorktreeIDs = [worktree.id]
+      $0.listWantsFocus = true
     }
     await store.receive(\.listingLoaded) {
       $0.trees[worktree.id]?.directories[""]?.status = .loaded(rootListing)
     }
     await store.receive(\.gitStatusLoaded) {
       $0.trees[worktree.id]?.gitStatus = snapshot
+      $0.trees[worktree.id]?.hasGitStatus = true
+      $0.statusCheckedAt[worktree.id] = Self.now
     }
 
     // Re-delivering the identical snapshot mutates nothing (diff-and-skip): the
@@ -937,6 +948,7 @@ struct FileExplorerFeatureTests {
         ]
       )
       $0.recentWorktreeIDs = [worktree.id]
+      $0.listWantsFocus = true
     }
     await store.receive(\.listingLoaded) {
       $0.trees[worktree.id]?.directories[""]?.status = .loaded(rootListing)
@@ -2183,21 +2195,12 @@ struct FileExplorerFeatureTests {
 /// The file explorer draws with AppKit, so it reimplements the chrome scale for
 /// `NSFont`. These pin it to the SwiftUI `AppFontMetrics` math it must match.
 struct FileExplorerCellFontTests {
-  @Test(arguments: [ChromeTextSize.large, .extraLarge])
-  func labelSizeMatchesTheSwiftUIChromeScale(_ size: ChromeTextSize) {
-    #expect(
-      FileExplorerCellFont.label(size).pointSize
-        == AppFontMetrics.scaledPointSize(for: .body, size: size)
-    )
-  }
-
-  @Test func standardKeepsTheExactPreferredFonts() {
-    #expect(FileExplorerCellFont.label(.standard) == NSFont.preferredFont(forTextStyle: .body))
-    #expect(FileExplorerCellFont.scaled(.callout, .standard) == NSFont.preferredFont(forTextStyle: .callout))
-    #expect(
-      FileExplorerCellFont.badge(.standard, weight: .regular)
-        == .monospacedSystemFont(
-          ofSize: NSFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .regular)
-    )
+  @Test(arguments: ChromeTextSize.allCases)
+  func fontsMatchTheKit(_ size: ChromeTextSize) {
+    let body = AppFontMetrics.scaledPointSize(for: .callout, size: size)
+    let small = AppFontMetrics.scaledPointSize(for: .subheadline, size: size)
+    #expect(FileExplorerCellFont.label(size).pointSize == body)
+    #expect(FileExplorerCellFont.small(size).pointSize == small)
+    #expect(FileExplorerCellFont.badge(size) == .monospacedSystemFont(ofSize: small, weight: .regular))
   }
 }

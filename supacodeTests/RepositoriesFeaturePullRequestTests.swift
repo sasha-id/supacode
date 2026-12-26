@@ -94,9 +94,17 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
     var state = makeState(repositories: [repository])
     state.mergedWorktreeAction = .delete
+    state.inFlightPullRequestBranchSnapshotsByRepositoryID = [repository.id: [featureWorktree.id: "merged"]]
+    let orders = LockIsolated<[DeletionOrder]>([])
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
+    } withDependencies: {
+      $0.gitClient.deletionVerdict = { order in
+        orders.withValue { $0.append(order) }
+        return orders.value.count == 1
+          ? .proceed(order.worktree, deletesBranch: true, keptBranch: nil) : .otherBranch
+      }
     }
     // Exhaustivity is off because `deleteSidebarItemConfirmed` triggers
     // async git operations that require extensive dependency mocking.
@@ -114,6 +122,46 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
       )
     )
     await store.receive(\.deleteSidebarItemConfirmed)
+    await store.finish()
+    // The branch the pull request was asked for, looked at before the delete starts and right before it deletes.
+    #expect(orders.value.map(\.mergedBranch) == ["merged", "merged"])
+  }
+
+  @Test(.dependencies) func mergedDeleteNeverStartsTheScriptOnAnotherBranch() async {
+    let repoRoot = "/tmp/switched-branch-repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let featureWorktree = makeWorktree(
+      id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot,
+      createdAt: Date(timeIntervalSince1970: 900_000))
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
+    @Shared(.repositorySettings(repository.rootURL)) var repositorySettings
+    $repositorySettings.withLock { $0.deleteScript = "echo cleaning" }
+    var state = makeState(repositories: [repository])
+    state.mergedWorktreeAction = .delete
+    state.inFlightPullRequestBranchSnapshotsByRepositoryID = [repository.id: [featureWorktree.id: "feature"]]
+    state.reconcileSidebarForTesting()
+    let checks = LockIsolated(0)
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.gitClient.deletionVerdict = { _ in
+        checks.withValue { $0 += 1 }
+        return .otherBranch
+      }
+    }
+    store.exhaustivity = .off
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [
+          featureWorktree.id: makePullRequest(
+            state: .merged, headRefName: "feature", mergedAt: Date(timeIntervalSince1970: 950_000))
+        ]))
+    await store.finish()
+    await store.skipReceivedActions(strict: false)
+    #expect(checks.value == 1)
+    #expect(store.state.deletionOrders.isEmpty)
+    #expect(store.state.sidebarItems[id: featureWorktree.id]?.lifecycle == .idle)
   }
 
   @Test(.dependencies) func repositoryPullRequestsLoadedRepositoryOverrideWinsOverGlobal() async {

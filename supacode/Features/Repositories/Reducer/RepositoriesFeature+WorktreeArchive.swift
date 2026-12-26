@@ -330,7 +330,8 @@ extension RepositoriesFeature {
       case .archiveQuestion:
         return .none
 
-      case .requestDeleteSidebarItems(let targets):
+      case .requestDeleteSidebarItems(let targets, let origin, let hasChanged):
+        let refusal: Effect<Action> = origin.map { .send(.deletionRefused($0)) } ?? .none
         // Kind discriminator: folders skip the main-worktree guard
         // (their synthetic worktree IS main). Mixed kind selections
         // get rejected, the context menu already blocks mixed
@@ -339,7 +340,7 @@ extension RepositoriesFeature {
         var validTargets: [DeleteWorktreeTarget] = []
         var validKinds: Set<SidebarItemFeature.State.Kind> = []
         var seenWorktreeIDs: Set<Worktree.ID> = []
-        var rejectedMainWorktreeCount = 0
+        var rejectedMainWorktrees: [DeletionQuestionFeature.MainWorktree] = []
         for target in targets {
           guard seenWorktreeIDs.insert(target.worktreeID).inserted,
             let repository = state.repositories[id: target.repositoryID],
@@ -348,7 +349,8 @@ extension RepositoriesFeature {
           else { continue }
           if repository.isGitRepository {
             if state.isMainWorktree(worktree) {
-              rejectedMainWorktreeCount += 1
+              rejectedMainWorktrees.append(
+                .init(name: worktree.name, repositoryName: state.repositoryName(for: repository.id) ?? repository.name))
               continue
             }
             validKinds.insert(.gitWorktree)
@@ -359,17 +361,11 @@ extension RepositoriesFeature {
           }
         }
         guard !validTargets.isEmpty, validKinds.count == 1 else {
-          // Single-target main-worktree rejection: surface the same
-          // "Delete not allowed" feedback the deeplink path already
-          // shows, so palette / hotkey / context-menu entries behave
-          // consistently instead of silently no-opping.
-          if targets.count == 1, validTargets.isEmpty, rejectedMainWorktreeCount == 1 {
-            state.alert = messageAlert(
-              title: "Delete not allowed",
-              message: "Deleting the main worktree is not allowed."
-            )
+          // Several at once drop the main worktree silently; alone it gets an answer.
+          if targets.count == 1, let mainWorktree = rejectedMainWorktrees.first, state.deletionQuestion == nil {
+            state.deletionQuestion = DeletionQuestionFeature.State(mainWorktree: mainWorktree)
           }
-          return .none
+          return refusal
         }
         let count = validTargets.count
         if validKinds == [.folder] {
@@ -427,67 +423,41 @@ extension RepositoriesFeature {
           }
           return .none
         }
-        // The open alert may already be this one: don't ask a second time.
-        guard state.alert == nil else { return .none }
-        return loadDeletionLosses(of: validTargets)
-
-      case .deletionLossesLoaded(let targets, let losses):
-        guard targets.compactMap(state.checkedForDeletion) == targets else {
-          return .concatenate(
-            .cancel(id: CancelID.deletionLosses),
-            .send(.requestDeleteSidebarItems(targets))
-          )
+        // The open question may already be this one: don't ask a second time.
+        guard !state.isShowingDialog else {
+          guard hasChanged else { return refusal }
+          let message = "Nothing was deleted: it holds more than when you confirmed. Delete it again to see what."
+          return .merge(validTargets.map { .send(.deleteWorktreeFailed(message, worktreeID: $0.worktreeID)) })
         }
-        // Never swap out an alert that opened during the check.
-        if state.alert == nil {
-          state.alert = confirmationAlertForWorktreeDeletion(targets, losses: losses, state: state)
-        }
-        return .cancel(id: CancelID.deletionLosses)
+        var question = DeletionQuestionFeature.State(targets: validTargets, in: state, origin: origin)
+        question.hasChanged = hasChanged
+        state.deletionQuestion = question
+        return .send(.deletionQuestion(.presented(.checkLosses)))
 
       case .alert(.presented(.confirmDeleteSidebarItems(let targets, let disposition))):
-        // Kind-and-disposition mapping: folders carry the
+        // Only folders are confirmed by an alert. They carry the
         // disposition into `removingRepositoryIDs` so
         // `.deleteScriptCompleted` can route by stored choice later.
-        // Git worktrees run the standard per-worktree pipeline and
-        // don't record a repo-level disposition. Kind / disposition
-        // mismatches are impossible under the current alert surface
-        // and a caller bypassing those guards is a bug, so flag it via
+        // Anything else is a bug in the caller, so flag it via
         // `reportIssue` instead of dropping silently.
         state.alert = nil
-        // The branch or the setting changed under the open dialog: ask about what is there now.
-        if disposition == .gitWorktreeDelete, targets.compactMap(state.checkedForDeletion) != targets {
-          return .send(.requestDeleteSidebarItems(targets))
-        }
         var validTargets: [DeleteWorktreeTarget] = []
         var folderBatchIDs: Set<Repository.ID> = []
         for target in targets {
           guard let repository = state.repositories[id: target.repositoryID],
             state.removingRepositoryIDs[target.repositoryID] == nil
           else { continue }
-          if repository.isGitRepository {
-            guard disposition == .gitWorktreeDelete else {
-              reportIssue(
-                """
-                confirmDeleteSidebarItems: received \(disposition) for git worktree \
-                \(target.worktreeID): git targets only support .gitWorktreeDelete. \
-                Dropping target.
-                """
-              )
-              continue
-            }
-          } else {
-            guard disposition.isFolder else {
-              reportIssue(
-                """
-                confirmDeleteSidebarItems: received \(disposition) for folder \
-                \(target.repositoryID): folder targets only support .folderUnlink / \
-                .folderTrash. Dropping target.
-                """
-              )
-              continue
-            }
-            folderBatchIDs.insert(target.repositoryID)
+          guard !repository.isGitRepository, disposition.isFolder else {
+            reportIssue(
+              """
+              confirmDeleteSidebarItems: received \(disposition) for \(target.worktreeID). \
+              Folders only support .folderUnlink / .folderTrash, and git worktrees are \
+              confirmed by the deletion question. Dropping target.
+              """
+            )
+            continue
           }
+          folderBatchIDs.insert(target.repositoryID)
           validTargets.append(target)
         }
         guard !validTargets.isEmpty else { return .none }
