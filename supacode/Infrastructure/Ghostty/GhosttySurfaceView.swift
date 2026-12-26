@@ -291,12 +291,12 @@ final class GhosttySurfaceView: NSView, Identifiable {
     } else {
       initialInputCString = nil
     }
-    // Placeholder geometry only: the pty's grid comes from
-    // `config.initial_width/height` in `createSurface()` — Ghostty never reads the
-    // nsview's bounds when it builds the surface — and no size is ever measured
-    // off-window. The wrapper sets the real point frame before this view joins a
-    // window, so nothing downstream sees these numbers.
-    super.init(frame: NSRect(origin: .zero, size: initialGeometry.pixelSize))
+    // In points, unlike the pty's grid, which comes from `config.initial_width/height`
+    // in pixels: the renderer sizes its buffers by the layer's bounds times its scale,
+    // and it draws before the wrapper lays this view out.
+    let scale = initialGeometry.scale
+    let pixels = initialGeometry.pixelSize
+    super.init(frame: NSRect(x: 0, y: 0, width: pixels.width / scale, height: pixels.height / scale))
     wantsLayer = true
     bridge.surfaceView = self
     createSurface()

@@ -86,8 +86,7 @@ extension ContentGeometry {
   static func of(mounted view: NSView?) -> ContentGeometry? {
     guard let view, let window = view.window else { return nil }
     // A view inserted but not yet laid out still reports its creation frame,
-    // which is already in pixels; clamp to the window so scale is never
-    // applied twice.
+    // which can come from a larger window; clamp it to this one.
     let content = window.contentLayoutRect.size
     let size = CGSize(
       width: min(view.bounds.width, content.width),

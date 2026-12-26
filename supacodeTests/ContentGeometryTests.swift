@@ -87,8 +87,8 @@ struct ContentGeometryTests {
   }
 
   @Test @MainActor func mountedGeometryClampsToTheWindowContentArea() {
-    // A not-yet-laid-out view reports its creation frame, which is already in
-    // pixels; the clamp keeps scale from being applied twice.
+    // A not-yet-laid-out view reports its creation frame, which can come from a
+    // larger window.
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
       styleMask: .borderless,
