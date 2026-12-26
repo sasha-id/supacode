@@ -12,6 +12,7 @@ enum GitOperation: String {
   case gitCommonDir = "git_common_dir"
   case repoIsBare = "repo_is_bare"
   case branchNames = "branch_names"
+  case branchAvailability = "branch_availability"
   case branchNameValidation = "branch_name_validation"
   case branchRefs = "branch_refs"
   case defaultRemoteBranchRef = "default_remote_branch_ref"
@@ -525,6 +526,20 @@ struct GitClient {
     return Set(names)
   }
 
+  /// Matches the exact, case-sensitive ref. The checkout comes from the worktree listing because
+  /// `%(worktreepath)` also names a bare repository, whose HEAD is no checkout.
+  nonisolated func branchAvailability(_ branch: String, for repoRoot: URL) async throws -> GitBranchAvailability {
+    let ref = "refs/heads/\(branch)"
+    let output = try await runGit(
+      operation: .branchAvailability,
+      arguments: ["-C", repoRoot.path(percentEncoded: false), "for-each-ref", "--format=%(refname)", ref]
+    )
+    guard output.split(whereSeparator: \.isNewline).contains(where: { $0 == ref }) else { return .absent }
+    guard let checkout = try await gitWorktrees(for: repoRoot).first(where: { $0.isAttached && $0.name == branch })
+    else { return .reusable }
+    return .checkedOut(worktreePath: checkout.workingDirectory.path(percentEncoded: false))
+  }
+
   // Failures (collision, invalid ref, missing source) surface as
   // `GitClientError.commandFailed` so the caller can map stderr.
   nonisolated func renameBranch(
@@ -838,6 +853,9 @@ struct GitClient {
           // smudge filter; augment PATH so `git` can find `git-lfs` (#663).
           let invocation = Self.pathAugmentedInvocation(command: baseCommand)
           var pathLine: String?
+          // Without git's announcement, `wt` returned a worktree somebody else made.
+          var didAddWorktree = false
+          var reuseDestination: URL?
           do {
             for try await streamEvent in shell.runLoginStream(
               invocation.executable,
@@ -847,6 +865,10 @@ struct GitClient {
               switch streamEvent {
               case .line(let line):
                 continuation.yield(.outputLine(line))
+                didAddWorktree = didAddWorktree || line.text.hasPrefix("Preparing worktree (")
+                if ExistingBranchReuse.isCheckoutAnnouncement(line.text, branch: name) {
+                  reuseDestination = directoryOverride
+                }
                 if line.source == .stdout {
                   let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
                   if !trimmed.isEmpty {
@@ -860,7 +882,7 @@ struct GitClient {
                 guard let pathLine else {
                   throw GitClientError.commandFailed(command: command, message: "Empty output")
                 }
-                let worktreeURL = URL(fileURLWithPath: pathLine).standardizedFileURL
+                let worktreeURL = (reuseDestination ?? URL(fileURLWithPath: pathLine)).standardizedFileURL
                 let detail = Self.relativePath(from: repositoryRootURL, to: worktreeURL)
                 let resourceValues = try? worktreeURL.resourceValues(forKeys: [
                   .creationDateKey, .contentModificationDateKey,
@@ -873,7 +895,7 @@ struct GitClient {
                   detail: detail,
                   createdAt: createdAt
                 )
-                if let adminDir = Self.adminDirectory(forWorktreeAt: worktreeURL) {
+                if didAddWorktree, let adminDir = Self.adminDirectory(forWorktreeAt: worktreeURL) {
                   Self.writeSupacodeLock(at: adminDir)
                 }
                 continuation.yield(.finished(worktree))

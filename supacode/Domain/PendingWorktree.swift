@@ -25,6 +25,8 @@ struct PendingWorktree: Identifiable, Hashable {
   /// Carried across the pending → real swap so a backgrounded creation skips both
   /// the selection and the terminal focus once the worktree materializes.
   var background: Bool
+  /// The branch existed before this creation, so cancelling must leave it alone.
+  let reusesExistingBranch: Bool
 
   init(
     id: Worktree.ID,
@@ -32,7 +34,8 @@ struct PendingWorktree: Identifiable, Hashable {
     progress: WorktreeCreationProgress,
     customization: Customization? = nil,
     background: Bool = false,
-    pinned: Bool = false
+    pinned: Bool = false,
+    reusesExistingBranch: Bool = false
   ) {
     self.id = id
     self.repositoryID = repositoryID
@@ -40,5 +43,6 @@ struct PendingWorktree: Identifiable, Hashable {
     self.customization = customization
     self.background = background
     self.pinned = pinned
+    self.reusesExistingBranch = reusesExistingBranch
   }
 }

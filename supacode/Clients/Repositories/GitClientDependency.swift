@@ -20,6 +20,7 @@ struct GitClientDependency: Sendable {
   var worktrees: @Sendable (URL) async throws -> [Worktree]
   var reconcileSupacodeLocks: @Sendable (URL) async -> Void
   var localBranchNames: @Sendable (URL) async throws -> Set<String>
+  var branchAvailability: @Sendable (_ branch: String, _ repoRoot: URL) async throws -> GitBranchAvailability
   var renameBranch: @Sendable (_ oldName: String, _ newName: String, _ repoRoot: URL) async throws -> Void
   var isValidBranchName: @Sendable (String, URL) async -> Bool
   var branchInventory: @Sendable (URL, [String]) async throws -> GitBranchInventory
@@ -216,6 +217,7 @@ extension GitClientDependency: DependencyKey {
       worktrees: { try await GitClient(shell: shell).worktrees(for: $0) },
       reconcileSupacodeLocks: { await GitClient(shell: shell).reconcileSupacodeLocks(for: $0) },
       localBranchNames: { try await GitClient(shell: shell).localBranchNames(for: $0) },
+      branchAvailability: { try await GitClient(shell: shell).branchAvailability($0, for: $1) },
       renameBranch: { oldName, newName, repoRoot in
         try await GitClient(shell: shell).renameBranch(from: oldName, to: newName, for: repoRoot)
       },
@@ -292,9 +294,7 @@ extension GitClientDependency: DependencyKey {
       },
       remoteNames: { try await GitClient(shell: shell).remoteNames(for: $0) },
       fetchRemote: { remote, repoRoot in try await GitClient(shell: shell).fetchRemote(remote, for: repoRoot) },
-      remoteInfo: { repositoryRoot in
-        await GitClient(shell: shell).remoteInfo(for: repositoryRoot)
-      },
+      remoteInfo: { await GitClient(shell: shell).remoteInfo(for: $0) },
       gitRemote: { repositoryRoot in
         await GitClient(shell: shell).remote(for: repositoryRoot)
       },
@@ -318,6 +318,7 @@ extension GitClientDependency: DependencyKey {
     value.isGitRepository = { _ in true }
     value.rootDirectoryExists = { _ in true }
     value.branchHasOwnCommits = { _ in false }
+    value.branchAvailability = { _, _ in .absent }
     // Default to a healthy git environment so tests don't shell out to real
     // `git --version`; the license-gate tests override this explicitly.
     value.checkGitEnvironment = { nil }

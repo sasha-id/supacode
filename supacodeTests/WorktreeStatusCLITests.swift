@@ -225,6 +225,24 @@ struct WorktreeStatusCLITests {
     }
   }
 
+  @Test(.timeLimit(.minutes(3)))
+  func worktreeNewSendsReuseOnlyWithABranch() async throws {
+    let commands = LockIsolated<[String]>([])
+    try await withFixture(rows: [], commands: commands) { cli, _, _ in
+      let base = ["repo", "worktree-new", "-r", "%2Ftmp%2Frepo", "--reuse-existing-branch"]
+      for arguments in [base, base + ["--branch", " "]] {
+        let refused = try await cli(arguments)
+        #expect(refused.exitCode != 0)
+        #expect(refused.standardError.contains("--reuse-existing-branch requires --branch"))
+      }
+      #expect(commands.value.isEmpty)
+
+      _ = try await cli(base + ["--branch", "feature-x"]).succeeding()
+      #expect(commands.value.count == 1)
+      #expect(commands.value.first?.contains("branch=feature-x&reuse-existing-branch=true") == true)
+    }
+  }
+
   // MARK: - Fixture.
 
   private func withFixture(

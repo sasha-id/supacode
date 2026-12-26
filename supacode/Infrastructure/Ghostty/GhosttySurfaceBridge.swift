@@ -516,31 +516,29 @@ final class GhosttySurfaceBridge {
       return true
 
     case GHOSTTY_ACTION_START_SEARCH:
-      let needle = string(from: action.action.start_search.needle) ?? ""
-      if !needle.isEmpty {
-        state.searchNeedle = needle
-      } else if state.searchNeedle == nil {
-        state.searchNeedle = ""
+      let search =
+        state.search
+        ?? GhosttySurfaceSearch(clock: clock) { [weak self] in self?.surfaceView?.performBindingAction($0) }
+      if let needle = string(from: action.action.start_search.needle), !needle.isEmpty {
+        search.search(for: needle)
       }
-      state.searchTotal = nil
-      state.searchSelected = nil
-      state.searchFocusCount += 1
+      search.wantsFocus = true
+      state.search = search
       return true
 
     case GHOSTTY_ACTION_END_SEARCH:
-      state.searchNeedle = nil
-      state.searchTotal = nil
-      state.searchSelected = nil
+      state.search?.cancelPending()
+      state.search = nil
       return true
 
     case GHOSTTY_ACTION_SEARCH_TOTAL:
       let total = action.action.search_total.total
-      state.searchTotal = total < 0 ? nil : Int(total)
+      state.search?.report(total: total < 0 ? nil : Int(total))
       return true
 
     case GHOSTTY_ACTION_SEARCH_SELECTED:
       let selected = action.action.search_selected.selected
-      state.searchSelected = selected < 0 ? nil : Int(selected)
+      state.search?.selected = selected < 0 ? nil : Int(selected)
       return true
 
     default:
