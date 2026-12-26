@@ -99,7 +99,7 @@ private struct SettingsSidebarView: View {
 
   private var shownQuery: String { query.count <= 30 ? query : "\(query.prefix(30))…" }
 
-  private func list(@ViewBuilder content: () -> some View) -> some View {
+  private func list(@ViewBuilder content: @escaping () -> some View) -> some View {
     ScrollViewReader { proxy in
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 1) { content() }
