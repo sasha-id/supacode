@@ -724,6 +724,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     }
     store.dependencies.date = .constant(fixedDate)
+    store.dependencies.uuid = .incrementing
     store.exhaustivity = .off
 
     await store.send(.autoDeleteExpiredArchivedWorktrees)
@@ -870,6 +871,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     }
     store.dependencies.date = .constant(fixedDate)
+    store.dependencies.uuid = .incrementing
     store.exhaustivity = .off
 
     await store.send(.setAutoDeleteArchivedWorktreesAfterDays(.sevenDays)) {
@@ -970,6 +972,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     }
     store.dependencies.date = .constant(fixedDate)
+    store.dependencies.uuid = .incrementing
     store.exhaustivity = .off
 
     await store.send(.autoDeleteExpiredArchivedWorktrees)
@@ -1002,6 +1005,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     }
     store.dependencies.date = .constant(fixedDate)
+    store.dependencies.uuid = .incrementing
     store.exhaustivity = .off
 
     await store.send(
@@ -1050,6 +1054,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     }
     store.dependencies.date = .constant(fixedDate)
+    store.dependencies.uuid = .incrementing
     store.exhaustivity = .off
 
     await store.send(

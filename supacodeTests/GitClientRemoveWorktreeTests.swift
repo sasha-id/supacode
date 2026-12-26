@@ -178,7 +178,9 @@ struct GitClientRemoveWorktreeTests {
       "-C", repoPath, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i",
     ])
     for url in [worktreeURL, awayURL] {
-      try Self.git(["-C", repoPath, "worktree", "add", "-q", url.path(percentEncoded: false)])
+      try Self.git([
+        "-C", repoPath, "worktree", "add", "-q", "-b", url.lastPathComponent, url.path(percentEncoded: false),
+      ])
     }
     try FileManager.default.removeItem(at: awayURL)
 
