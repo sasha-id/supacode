@@ -91,6 +91,9 @@ final class WorktreeTerminalStackView: NSView {
   /// re-selecting can hand it back instead of leaving focus wherever the
   /// transient overlay dropped it.
   private var parkedHeldKeyboard = false
+  /// Where the pointer was at the last cursor update passed on, until the window is key again.
+  private var cursorUpdateLocation: NSPoint?
+  var pointerLocation: () -> NSPoint = { NSEvent.mouseLocation }
 
   var mountedWorktreeIDs: [Worktree.ID] { mountOrder }
 
@@ -107,6 +110,24 @@ final class WorktreeTerminalStackView: NSView {
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
     applyVisibility()
+    // Another app may have changed the cursor meanwhile, with the pointer at rest.
+    NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(forgetCursorUpdate), name: NSWindow.didBecomeKeyNotification, object: window)
+  }
+
+  @objc private func forgetCursorUpdate() {
+    cursorUpdateLocation = nil
+  }
+
+  /// An update that gets here was claimed by no view below, so it ends with AppKit setting the
+  /// arrow. Swapping the view under a resting pointer sends one each time, and with a customised
+  /// pointer every set renders the image again, even for the arrow already on screen.
+  override func cursorUpdate(with event: NSEvent) {
+    let location = pointerLocation()
+    guard location != cursorUpdateLocation || NSCursor.current != .arrow else { return }
+    cursorUpdateLocation = location
+    super.cursorUpdate(with: event)
   }
 
   /// The hosting view a worktree's tree lives in, for asserting that a switch

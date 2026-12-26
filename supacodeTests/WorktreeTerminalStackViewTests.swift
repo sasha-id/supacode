@@ -189,6 +189,49 @@ struct WorktreeTerminalStackViewTests {
     #expect(fixture.stack.hostedView(for: second.worktree.id)?.isHidden == false)
   }
 
+  /// Stands in for the views above the stack, where AppKit ends up setting the arrow.
+  private final class CursorUpdateRecorder: NSView {
+    var updates = 0
+    override func cursorUpdate(with event: NSEvent) { updates += 1 }
+  }
+
+  @Test func cursorUpdatesUnderARestingPointerPassOnlyOnce() throws {
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+      styleMask: [.titled], backing: .buffered, defer: true)
+    let above = CursorUpdateRecorder()
+    let stack = WorktreeTerminalStackView()
+    var pointer = NSPoint(x: 10, y: 10)
+    stack.pointerLocation = { pointer }
+    above.addSubview(stack)
+    window.contentView = above
+    let event = try #require(
+      NSEvent.enterExitEvent(
+        with: .cursorUpdate, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+        context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+    NSCursor.arrow.set()
+    defer { NSCursor.arrow.set() }
+
+    stack.cursorUpdate(with: event)
+    stack.cursorUpdate(with: event)
+    #expect(above.updates == 1)
+
+    pointer.x += 1
+    stack.cursorUpdate(with: event)
+    #expect(above.updates == 2)
+
+    // A divider or a text field had set its own cursor; the arrow has to come back.
+    NSCursor.iBeam.set()
+    stack.cursorUpdate(with: event)
+    #expect(above.updates == 3)
+
+    // Another app was in front, so its cursor may still be on screen.
+    NSCursor.arrow.set()
+    NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+    stack.cursorUpdate(with: event)
+    #expect(above.updates == 4)
+  }
+
   @Test func mountingPastTheLimitEvictsTheLeastRecentlySelected() {
     let fixture = Fixture()
     let visited = (0...8).map { fixture.inputs("/tmp/repo/wt-\($0)") }
