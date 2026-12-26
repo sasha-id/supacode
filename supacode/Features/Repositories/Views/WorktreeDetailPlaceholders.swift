@@ -5,34 +5,27 @@ import SwiftUI
 
 struct FailedRepositoryDetailView: View {
   let repositoryID: Repository.ID
-  let failureMessage: String?
-  let requestRemove: () -> Void
+  let store: StoreOf<RepositoriesFeature>
 
   var body: some View {
-    let path = URL(fileURLWithPath: repositoryID.rawValue).standardizedFileURL.path(percentEncoded: false)
-    ContentUnavailableView {
-      Label("Repository unavailable", systemImage: "exclamationmark.triangle.fill")
-        .foregroundStyle(.pink)
-    } description: {
-      VStack(spacing: 6) {
-        Text("Restore the repository to keep working here, or remove it from Supacode.")
-        // Diagnostic surface for the underlying load failure (permission denied,
-        // missing dir, etc) without disrupting the uniform layout.
-        Text(path)
-          .monospaced()
-          .textSelection(.enabled)
-          .help(failureMessage ?? "")
+    let problem = store.state.problem(of: repositoryID)
+    let isRemote = RepositoriesFeature.parseRemoteRoot(repositoryID.rawValue) != nil
+    KitEmptyState(problem.reason, text: problem.detail, icon: isRemote ? .offline : .folder) {
+      if !problem.isRetrying {
+        KitButton("Retry", kind: .primary, icon: .refresh, help: "Try to open this repository again") {
+          store.send(.retryRepository(repositoryID))
+        }
       }
-    } actions: {
-      Button(
-        "Remove Repository…",
-        systemImage: "folder.badge.minus",
-        role: .destructive,
-        action: requestRemove
-      )
-      .help("Remove this repository from Supacode. Files on disk are untouched.")
+      if isRemote {
+        KitButton("Edit Connection…", help: "Edit the SSH server, port, user, or path") {
+          store.send(.requestEditRemoteRepository(repositoryID))
+        }
+      }
+      KitButton("Remove Repository…", kind: .destructive, help: "Remove this repository from Supacode") {
+        store.send(.requestRemoveFailedRepository(repositoryID))
+      }
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .textSelection(.enabled)
   }
 }
 
@@ -55,6 +48,39 @@ struct MissingWorktreeDetailView: View {
   }
 }
 
+/// How far the first load of the local repositories is. Only the page below reads it, and no load waits for it.
+@MainActor
+@Observable
+final class RepositoryLoadProgress {
+  static let shared = RepositoryLoadProgress()
+
+  private(set) var count = 0
+  private(set) var unread: Set<URL> = []
+
+  func begin(_ roots: [URL]) {
+    count = roots.count
+    unread = Set(roots)
+  }
+
+  func didRead(_ root: URL) {
+    if unread.contains(root) { unread.remove(root) }
+  }
+
+  var title: String {
+    count == 0 ? "Loading repositories" : "Loading \(count) \(count == 1 ? "repository" : "repositories")"
+  }
+
+  /// First how many are ready, and after three seconds what takes so long.
+  func text(after seconds: Int) -> String? {
+    if seconds >= 3 {
+      let name = unread.first.map { ($0.path(percentEncoded: false) as NSString).abbreviatingWithTildeInPath }
+      return "Still reading\(name.map { " \($0)" } ?? ""), \(seconds) seconds."
+    }
+    let ready = count - unread.count
+    return ready == 0 ? nil : "\(ready) \(ready == 1 ? "is" : "are") ready."
+  }
+}
+
 /// While the repositories are read after a start. Says nothing for the first half second, as that is mostly enough.
 struct DetailPlaceholderView: View {
   private static let clock = ContinuousClock()
@@ -66,7 +92,8 @@ struct DetailPlaceholderView: View {
       if isShown {
         TimelineView(.periodic(from: start, by: 1)) { context in
           let seconds = Int(context.date.timeIntervalSince(start))
-          KitEmptyState("Loading repositories", text: seconds < 3 ? nil : "Still reading, \(seconds) seconds.")
+          let progress = RepositoryLoadProgress.shared
+          KitEmptyState(progress.title, text: progress.text(after: seconds))
         }
       } else {
         Color.clear

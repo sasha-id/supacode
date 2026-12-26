@@ -576,7 +576,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     }
     let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Remove missing-repo?")
+      TextState("Remove missing-repo from Supacode?")
     } actions: {
       ButtonState(role: .destructive, action: .confirmRemoveFailedRepository(RepositoryID(repoID))) {
         TextState("Remove Repository")
@@ -585,7 +585,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
         TextState("Cancel")
       }
     } message: {
-      TextState("Removes the repository from Supacode. Nothing on disk is changed.")
+      TextState("It leaves the sidebar, with its color, name and pins. Nothing on this Mac is deleted.")
     }
     await store.send(.requestRemoveFailedRepository(RepositoryID(repoID))) {
       $0.alert = expectedAlert

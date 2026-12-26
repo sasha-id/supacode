@@ -292,8 +292,12 @@ extension RepositoriesFeature {
       custom: state.sidebar.customTitleForUnloadedRepository(repositoryID),
       fallback: fallback
     )
+    let host = Self.parseRemoteRoot(repositoryID.rawValue)?.host.alias
+    let consequence =
+      host.map { "Nothing on \($0) is deleted, and programs there keep running." }
+      ?? "Nothing on this Mac is deleted."
     return AlertState {
-      TextState("Remove \(name)?")
+      TextState("Remove \(name) from Supacode?")
     } actions: {
       ButtonState(role: .destructive, action: .confirmRemoveFailedRepository(repositoryID)) {
         TextState("Remove Repository")
@@ -302,7 +306,7 @@ extension RepositoriesFeature {
         TextState("Cancel")
       }
     } message: {
-      TextState("Removes the repository from Supacode. Nothing on disk is changed.")
+      TextState("It leaves the sidebar, with its color, name and pins. \(consequence)")
     }
   }
 

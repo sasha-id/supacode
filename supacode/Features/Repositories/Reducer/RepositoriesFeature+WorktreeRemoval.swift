@@ -365,6 +365,13 @@ extension RepositoriesFeature {
         return .none
 
       case .removeFailedRepository(let repositoryID):
+        // Its root is saved elsewhere: left there it would come back, without its name, colour and pins.
+        if Self.parseRemoteRoot(repositoryID.rawValue) != nil {
+          return .merge(
+            state.forgetRemoteTerminals(of: repositoryID),
+            .send(.removeRemoteRepository(repositoryID))
+          )
+        }
         state.loadFailuresByID.removeValue(forKey: repositoryID)
         state.resolvedForgeByRepositoryID.removeValue(forKey: repositoryID)
         state.repositoryRoots.removeAll {
@@ -376,7 +383,8 @@ extension RepositoriesFeature {
           _ = sidebar.sections.removeValue(forKey: repositoryID)
         }
         state.dropStaleFailedRepositorySelection()
-        return .run { send in
+        let stopRetries = stopLocalRetries(&state)
+        let load = Effect<Action>.run { send in
           let loadedPaths = await repositoryPersistence.loadRoots()
           var seen: Set<String> = []
           let rootPaths = loadedPaths.filter { seen.insert($0).inserted }
@@ -396,6 +404,7 @@ extension RepositoriesFeature {
           )
         }
         .cancellable(id: CancelID.load, cancelInFlight: true)
+        return .merge(stopRetries, load)
 
       case .alert(.presented(.confirmRemoveFailedRepository(let repositoryID))):
         state.alert = nil

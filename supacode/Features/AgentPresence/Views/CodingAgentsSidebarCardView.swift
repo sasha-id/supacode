@@ -4,12 +4,8 @@ import SupacodeSettingsFeature
 import SupacodeSettingsShared
 import SwiftUI
 
-/// Pinned bottom-of-sidebar card. Shows the install prompt (avatars of every
-/// supported agent, a Review-in-Settings link, and a dismiss button) when no
-/// agent is installed and the user hasn't dismissed it; otherwise nothing.
-///
-/// Rendering goes through `SidebarCard` so the visual chrome stays in sync
-/// with every other pinned sidebar card.
+/// Offers to set up the agents while none is installed and the user hasn't
+/// closed the card; otherwise nothing.
 struct CodingAgentsSidebarCardView: View {
   let store: StoreOf<AppFeature>
   let mode: Mode
@@ -19,7 +15,7 @@ struct CodingAgentsSidebarCardView: View {
   static let cardRelevantSinceDate = Date(timeIntervalSince1970: 1_784_937_600)  // 2026-07-25.
 
   static func isDismissed(at dismissedAt: Date, relevantSince: Date = Self.cardRelevantSinceDate) -> Bool {
-    SidebarCardRelevance.isDismissed(at: dismissedAt, relevantSince: relevantSince)
+    dismissedAt >= relevantSince
   }
 
   /// Resolve the active mode from the current store + the dismissal stamp.
@@ -36,13 +32,7 @@ struct CodingAgentsSidebarCardView: View {
   var body: some View {
     switch mode {
     case .promptInstall:
-      CodingAgentsCardBody(
-        store: store,
-        agents: SkillAgent.allCases,
-        title: "Advanced agent integration",
-        description: "Install hooks and skills to enable rich notifications and presence badges.",
-        showsDismiss: true
-      )
+      CodingAgentsCardBody(store: store)
     case .hidden:
       EmptyView()
     }
@@ -82,31 +72,27 @@ struct CodingAgentsSidebarCardView: View {
 
 private struct CodingAgentsCardBody: View {
   let store: StoreOf<AppFeature>
-  let agents: [SkillAgent]
-  let title: LocalizedStringKey
-  let description: LocalizedStringKey
-  let showsDismiss: Bool
   @Environment(\.openWindow) private var openWindow
   @Shared(.appStorage("codingAgentsSetupCardDismissedAt")) private var dismissedAt: Date = .distantPast
 
   var body: some View {
-    SidebarCard(onDismiss: showsDismiss ? { $dismissedAt.withLock { $0 = .now } } : nil) {
-      VStack(alignment: .leading, spacing: 2) {
-        SidebarCardLabel(title: title, description: description)
-        Button("Review in Settings") {
-          // Both calls are needed: `setSelection` routes the Settings
-          // view, `openWindow` brings it forward when it's already open
-          // on Developer (selection no-op wouldn't trigger the bridge).
-          store.send(.settings(.setSelection(.developer)))
-          openWindow(id: WindowID.settings)
-        }
-        .buttonStyle(.link)
-        .appFont(.caption)
-        .padding(.top, 2)
+    SidebarCard(
+      title: "See which agents need you",
+      text: "Supacode adds a small hook to your agents. Then each row shows whether its agent waits, works or is done.",
+      onClose: close
+    ) {
+      KitButton("Set Up Agents…", kind: .primary, help: "Open the Agents settings") {
+        // Both calls are needed: `setSelection` routes the Settings
+        // view, `openWindow` brings it forward when it's already open
+        // on Developer (selection no-op wouldn't trigger the bridge).
+        store.send(.settings(.setSelection(.developer)))
+        openWindow(id: WindowID.settings)
       }
-    } header: {
-      AgentAvatarGroupView(agents: agents, size: 22, maxVisible: .max)
     }
+  }
+
+  private func close() {
+    $dismissedAt.withLock { $0 = .now }
   }
 }
 
