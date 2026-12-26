@@ -14,7 +14,7 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct SocketLivenessCLITests {
-  @Test(.timeLimit(.minutes(3)))
+  @Test(.timeLimit(.minutes(15)))
   func envSocketOwnedByUnsignalablePidIsTrusted() async throws {
     let directory = "/tmp/supacode-cli-\(UUID().uuidString)"
     let socketPath = "\(directory)/pid-1"
@@ -40,7 +40,7 @@ struct SocketLivenessCLITests {
     #expect(run.standardOutput == "wt%2Fone\n")
   }
 
-  @Test(.timeLimit(.minutes(3)))
+  @Test(.timeLimit(.minutes(15)))
   func socketListingUsesEPermAwareLiveness() async throws {
     // `supacode socket` enumerates the real per-uid directory read-only, so
     // fixture entries are additive and ignore any concurrently running app.

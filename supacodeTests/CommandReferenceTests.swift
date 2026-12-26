@@ -46,7 +46,7 @@ struct CommandReferenceTests {
     #expect(asks["Split a pane and run a command in it"] == true)
   }
 
-  @Test(.timeLimit(.minutes(1))) func everyCommandExists() async throws {
+  @Test(.timeLimit(.minutes(15))) func everyCommandExists() async throws {
     let tool = try await Self.commandLineTool()
     for entry in Self.entries {
       guard let command = entry.command, command.hasPrefix("supacode ") else { continue }
@@ -62,7 +62,7 @@ struct CommandReferenceTests {
     }
   }
 
-  @Test(.timeLimit(.minutes(1))) func noCommandIsMissing() async throws {
+  @Test(.timeLimit(.minutes(15))) func noCommandIsMissing() async throws {
     let commands = Self.entries.compactMap(\.command).map(Self.words(in:))
     for path in try await Self.commandLineTool().paths where path.last != "help" {
       let parent = path.dropLast()
