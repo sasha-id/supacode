@@ -456,7 +456,11 @@ struct GhosttySurfaceViewTests {
     #expect(restored.captureFrozenGrid() == saved)
     let (titles, continuation) = AsyncStream<String>.makeStream()
     restored.bridge.onTitleChange = { continuation.yield($0) }
-    let firstGrid = await titles.first { $0.hasPrefix("grid:") }
+    var firstGrid: String?
+    for await title in titles where title.hasPrefix("grid:") {
+      firstGrid = title
+      break
+    }
     #expect(firstGrid == "grid:\(saved.rows) \(saved.columns)")
 
     restored.performBindingAction("reset_font_size")

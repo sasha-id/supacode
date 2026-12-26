@@ -1,4 +1,5 @@
 import AppKit
+import DependenciesTestSupport
 import Foundation
 import GhosttyKit
 import Testing

@@ -1106,7 +1106,7 @@ extension NSPasteboard {
     return result
   }
 
-  static var ghosttySelection: NSPasteboard = {
+  @MainActor static var ghosttySelection: NSPasteboard = {
     NSPasteboard(name: .init("com.mitchellh.ghostty.selection"))
   }()
 
