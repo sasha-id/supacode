@@ -14,13 +14,12 @@ extension RepositoriesFeature {
       case .requestArchiveWorktree(let worktreeID, let repositoryID):
         // Folder repos have a synthesized main-worktree; archive
         // targets it via `isMainWorktree` geometry. Surface the
-        // `folderIncompatibleAlert` feedback the deeplink layer
-        // already shows so hotkeys don't silently no-op.
+        // feedback the deeplink layer already shows so hotkeys don't silently no-op.
         if state.removingRepositoryIDs[repositoryID] == nil,
           let repository = state.repositories[id: repositoryID], !repository.isGitRepository,
           repository.worktrees[id: worktreeID] != nil
         {
-          state.alert = folderIncompatibleAlert(action: .archive)
+          state.show(FolderIncompatibleAction.archive.failure)
           return .none
         }
         return askOrArchive([.init(worktreeID: worktreeID, repositoryID: repositoryID)], state: &state)
@@ -45,11 +44,17 @@ extension RepositoriesFeature {
         // `runningScripts` reconciles from the terminal's row projection
         // (sole populator), so completion here only surfaces failures.
         guard case .script(let script) = kind, let exitCode, exitCode != 0 else { return .none }
-        // One message per script: a second failure replaces the first.
+        // One message per script and worktree: a second failure replaces the first.
         let name = script.displayName.split(whereSeparator: \.isNewline).joined(separator: " ").prefix(60)
-        var message = SidebarMessage.failure("\(name) failed", id: script.id)
+        let messageID = SidebarMessage.id(for: [worktreeID.rawValue, script.id.uuidString])
+        var message = SidebarMessage.failure("\(name) failed", id: messageID)
         message.subject = state.worktree(for: worktreeID).map { "in \($0.name)" }
         message.action = .showTab(worktreeID, tabId)
+        // The open worktree shows it in its tab.
+        if worktreeID != state.selectedWorktreeID {
+          state.sidebarItems[id: worktreeID]?.failure = RowFailure(
+            title: message.title, tabID: tabId, since: now, scriptID: script.id)
+        }
         return .send(.showMessage(message))
 
       case .archiveWorktreeConfirmed(let worktreeID, let repositoryID, let background, let isByHand):
@@ -122,11 +127,12 @@ extension RepositoriesFeature {
             repositoriesLogger.warning(
               "Archive script succeeded but repository not found for worktree \(worktreeID)"
             )
-            state.alert = messageAlert(
-              title: "Archive failed",
-              message: "The archive script completed successfully, but the worktree could not be found."
-                + " It may have been removed."
-            )
+            state.show(
+              .failure(
+                "Archive failed",
+                detail: "The archive script completed successfully, but the worktree could not be found."
+                  + " It may have been removed."
+              ))
             // Resolve a deferred CLI ack instead of stranding it until timeout.
             return .merge(resetLifecycle, .send(.archiveWorktreeApplyFailed(worktreeID)))
           }
@@ -135,9 +141,8 @@ extension RepositoriesFeature {
           repositoriesLogger.debug("Archive script cancelled or tab closed for worktree \(worktreeID)")
           return resetLifecycle
         case let code?:
-          state.alert = blockingScriptFailureAlert(
-            kind: .archive, exitCode: code, worktreeID: worktreeID, tabId: tabId, state: state
-          )
+          state.show(
+            blockingScriptFailure(kind: .archive, exitCode: code, worktreeID: worktreeID, tabId: tabId, state: state))
           return resetLifecycle
         }
 
@@ -164,10 +169,11 @@ extension RepositoriesFeature {
           repositoriesLogger.warning(
             "archiveWorktreeCommit: worktree \(worktreeID) not found in repository \(repositoryID)"
           )
-          state.alert = messageAlert(
-            title: "Archive failed",
-            message: "The worktree could not be found. It may have already been removed."
-          )
+          state.show(
+            .failure(
+              "Archive failed",
+              detail: "The worktree could not be found. It may have already been removed."
+            ))
           return .send(.archiveWorktreeApplyFailed(worktreeID))
         }
         if state.isWorktreeArchived(worktreeID) {

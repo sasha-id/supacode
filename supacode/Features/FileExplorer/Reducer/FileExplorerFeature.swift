@@ -306,6 +306,7 @@ struct FileExplorerFeature {
       case openDiff(Worktree, title: String, input: String)
       /// The worktree's folder may be back.
       case reloadWorktrees
+      case failed(SidebarMessage)
     }
 
     enum Alert: Equatable {
@@ -753,9 +754,8 @@ struct FileExplorerFeature {
     let input = DiffCommand.input(
       path: path, isUntracked: status.isOnlyUntracked, root: tree.root.path(percentEncoded: false))
     guard let input else {
-      state.alert = Self.mutationFailureAlert(
+      return Self.failureEffect(
         FileMutationError(message: "The path contains characters that are not safe to type into a terminal."))
-      return .none
     }
     let name = (path as NSString).lastPathComponent
     return .send(.delegate(.openDiff(worktree, title: "Diff: \(name)", input: input)))
@@ -862,11 +862,15 @@ struct FileExplorerFeature {
       guard worktreeID == state.activeWorktreeID else { return .none }
       return checkEffect(state)
     case .failure(let error):
-      // Drop a stale failure from a worktree the user already left; it must not
-      // alert over the now-active inspector.
-      guard worktreeID == state.activeWorktreeID else { return .none }
-      state.alert = Self.operationFailureAlert(error)
-      return .none
+      let name = DeeplinkQuestion.oneLine((error.path as NSString).lastPathComponent)
+      return .send(
+        .delegate(
+          .failed(
+            .failure(
+              "Couldn't update \"\(name)\"",
+              detail: error.kind == .locked
+                ? "Another git process is running. Try again in a moment."
+                : "The operation couldn't be completed."))))
     }
   }
 
@@ -1008,9 +1012,9 @@ struct FileExplorerFeature {
     directory: String,
     result: Result<String, FileMutationError>
   ) -> Effect<Action> {
-    guard worktreeID == state.activeWorktreeID, var tree = state.trees[worktreeID] else { return .none }
     switch result {
     case .success(let name):
+      guard worktreeID == state.activeWorktreeID, var tree = state.trees[worktreeID] else { return .none }
       let path = Self.childPath(of: directory, name: name)
       tree.selectedPath = path
       // Picked up by the view once the fresh listing brings the new row in.
@@ -1029,8 +1033,7 @@ struct FileExplorerFeature {
         checkEffect(state)
       )
     case .failure(let error):
-      state.alert = Self.mutationFailureAlert(error)
-      return .none
+      return Self.failureEffect(error)
     }
   }
 
@@ -1040,15 +1043,12 @@ struct FileExplorerFeature {
     refresh: [String],
     result: Result<Void, FileMutationError>
   ) -> Effect<Action> {
-    // Ignore a completion for a worktree the user already left: it must not
-    // raise an alert or relist over the now-active one.
-    guard worktreeID == state.activeWorktreeID else { return .none }
-    // A failure alert still refreshes: a partial batch may have moved some files
+    let failure = if case .failure(let error) = result { Self.failureEffect(error) } else { Effect<Action>.none }
+    // A completion for a worktree the user already left must not relist over the now-active one.
+    guard worktreeID == state.activeWorktreeID else { return failure }
+    // A failure still refreshes: a partial batch may have moved some files
     // before it threw, so the touched directories must re-list either way.
-    if case .failure(let error) = result {
-      state.alert = Self.mutationFailureAlert(error)
-    }
-    return .merge(relist(&state, worktreeID: worktreeID, directories: refresh), checkEffect(state))
+    return .merge(failure, relist(&state, worktreeID: worktreeID, directories: refresh), checkEffect(state))
   }
 
   private nonisolated static func mutationError(_ error: Error, action: String) -> FileMutationError {
@@ -1071,19 +1071,13 @@ struct FileExplorerFeature {
     }
   }
 
-  private static func mutationFailureAlert(_ error: FileMutationError) -> AlertState<Action.Alert> {
-    AlertState {
-      TextState("The operation couldn't be completed")
-    } actions: {
-      ButtonState(role: .cancel) { TextState("OK") }
-    } message: {
-      TextState(error.message)
-    }
+  private static func failureEffect(_ error: FileMutationError) -> Effect<Action> {
+    .send(.delegate(.failed(.failure("The operation couldn't be completed", detail: error.message))))
   }
 
   private nonisolated static func operationError(_ error: Error, path: String) -> GitOperationError {
     // Log the full reason (git stderr survives on `GitClientError`) since the
-    // user-facing alert only conveys the category.
+    // user-facing message only conveys the category.
     let text = (error as? GitClientError)?.errorDescription ?? error.localizedDescription
     logger.error("Git file operation failed for \(path): \(text)")
     let lowered = text.lowercased()
@@ -1122,21 +1116,6 @@ struct FileExplorerFeature {
       ButtonState(role: .cancel) { TextState("Cancel") }
     } message: {
       TextState("You can restore it from the Trash later.")
-    }
-  }
-
-  private static func operationFailureAlert(_ error: GitOperationError) -> AlertState<Action.Alert> {
-    let name = (error.path as NSString).lastPathComponent
-    return AlertState {
-      TextState("Couldn't update \"\(name)\"")
-    } actions: {
-      ButtonState(role: .cancel) { TextState("OK") }
-    } message: {
-      TextState(
-        error.kind == .locked
-          ? "Another git process is running. Try again in a moment."
-          : "The operation couldn't be completed."
-      )
     }
   }
 

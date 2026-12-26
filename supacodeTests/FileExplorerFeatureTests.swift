@@ -1168,7 +1168,7 @@ struct FileExplorerFeatureTests {
     await store.send(.contextChanged(nil, isVisible: false))
   }
 
-  @Test func aLockedMutationSurfacesAnAlert() async {
+  @Test func aLockedMutationIsTold() async {
     let worktree = Self.worktree(path: "/tmp/wt-a")
     let listing = Self.listing([("a.txt", isDirectory: false)])
     let store = TestStore(initialState: FileExplorerFeature.State()) {
@@ -1190,13 +1190,14 @@ struct FileExplorerFeatureTests {
     await store.skipReceivedActions()
 
     await store.send(.stageRequested(path: "a.txt", stages: true))
-    await store.skipReceivedActions()
-    #expect(store.state.alert?.title == TextState("Couldn't update \"a.txt\""))
+    await store.receive(
+      \.delegate.failed,
+      .failure("Couldn't update \"a.txt\"", detail: "Another git process is running. Try again in a moment."))
 
     await store.send(.contextChanged(nil, isVisible: false))
   }
 
-  @Test func nonLockFailureSurfacesTheGenericAlert() async {
+  @Test func nonLockFailureIsToldInGeneralWords() async {
     let worktree = Self.worktree(path: "/tmp/wt-a")
     let listing = Self.listing([("a.txt", isDirectory: false)])
     let store = TestStore(initialState: FileExplorerFeature.State()) {
@@ -1215,9 +1216,9 @@ struct FileExplorerFeatureTests {
     await store.skipReceivedActions()
 
     await store.send(.stageRequested(path: "a.txt", stages: true))
-    await store.skipReceivedActions()
-    #expect(store.state.alert?.title == TextState("Couldn't update \"a.txt\""))
-    #expect(store.state.alert?.message == TextState("The operation couldn't be completed."))
+    await store.receive(
+      \.delegate.failed,
+      .failure("Couldn't update \"a.txt\"", detail: "The operation couldn't be completed."))
 
     await store.send(.contextChanged(nil, isVisible: false))
   }
@@ -1309,7 +1310,7 @@ struct FileExplorerFeatureTests {
     await store.send(.contextChanged(nil, isVisible: false))
   }
 
-  @Test func staleGitFailureFromAnotherWorktreeDoesNotAlert() async {
+  @Test func gitFailureOfAnotherWorktreeIsToldToo() async {
     let worktreeA = Self.worktree(path: "/tmp/wt-a")
     let store = TestStore(initialState: FileExplorerFeature.State()) {
       FileExplorerFeature()
@@ -1323,14 +1324,11 @@ struct FileExplorerFeatureTests {
     await store.skipReceivedActions()
 
     let error = GitOperationError(path: "a.txt", kind: .failed)
-    // A failure from a worktree the user already left must not alert over the
-    // now-active inspector.
-    await store.send(.gitOperationCompleted(worktreeID: Worktree.ID("/tmp/wt-b"), .failure(error)))
-    #expect(store.state.alert == nil)
-
-    // The active worktree's failure still alerts.
-    await store.send(.gitOperationCompleted(worktreeID: worktreeA.id, .failure(error)))
-    #expect(store.state.alert != nil)
+    // A failure is told, also when another worktree is open by now.
+    for worktreeID in [Worktree.ID("/tmp/wt-b"), worktreeA.id] {
+      await store.send(.gitOperationCompleted(worktreeID: worktreeID, .failure(error)))
+      await store.receive(\.delegate.failed)
+    }
 
     await store.send(.contextChanged(nil, isVisible: false))
   }
@@ -1664,7 +1662,7 @@ struct FileExplorerFeatureTests {
     await store.send(.contextChanged(nil, isVisible: false))
   }
 
-  @Test func aFailedFileTransferSurfacesTheFailureAlert() async {
+  @Test func aFailedFileTransferIsTold() async {
     struct TransferError: Error {}
     let worktree = Self.worktree(path: "/tmp/wt-a")
     let listing = Self.listing([("a.txt", isDirectory: false)])
@@ -1685,13 +1683,13 @@ struct FileExplorerFeatureTests {
     await store.send(
       .filesTransferRequested(
         sources: [URL(filePath: "/tmp/drop/new.txt")], destinationDirectory: "", operation: .move))
-    await store.skipReceivedActions()
-    #expect(store.state.alert?.title == TextState("The operation couldn't be completed"))
+    await store.receive(\.delegate.failed)
+    #expect(store.state.alert == nil)
 
     await store.send(.contextChanged(nil, isVisible: false))
   }
 
-  @Test func aFailedRenameSurfacesTheFailureAlert() async {
+  @Test func aFailedRenameIsTold() async {
     struct RenameError: Error {}
     let worktree = Self.worktree(path: "/tmp/wt-a")
     let listing = Self.listing([("a.txt", isDirectory: false)])
@@ -1709,8 +1707,8 @@ struct FileExplorerFeatureTests {
     await store.skipReceivedActions()
 
     await store.send(.renameRequested(path: "a.txt", newName: "b.txt"))
-    await store.skipReceivedActions()
-    #expect(store.state.alert?.title == TextState("The operation couldn't be completed"))
+    await store.receive(\.delegate.failed)
+    #expect(store.state.alert == nil)
 
     await store.send(.contextChanged(nil, isVisible: false))
   }
@@ -1930,7 +1928,7 @@ struct FileExplorerFeatureTests {
     await store.send(.contextChanged(nil, isVisible: false))
   }
 
-  @Test func creatingAnItemFailureAlertsAndLeavesNoPendingRename() async {
+  @Test func creatingAnItemFailureIsToldAndLeavesNoPendingRename() async {
     struct CreateError: Error {}
     let worktree = Self.worktree(path: "/tmp/wt-a")
     let listing = Self.listing([])
@@ -1948,8 +1946,8 @@ struct FileExplorerFeatureTests {
     await store.skipReceivedActions()
 
     await store.send(.createItemRequested(directory: "", isDirectory: true))
-    await store.skipReceivedActions()
-    #expect(store.state.alert?.title == TextState("The operation couldn't be completed"))
+    await store.receive(\.delegate.failed)
+    #expect(store.state.alert == nil)
     #expect(store.state.trees[worktree.id]?.pendingRename == nil)
     #expect(store.state.trees[worktree.id]?.selectedPath == nil)
 

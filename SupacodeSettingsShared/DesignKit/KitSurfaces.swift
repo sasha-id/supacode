@@ -181,7 +181,7 @@ public struct KitMessage<Actions: View>: View {
   private let onDismiss: (() -> Void)?
   private let actions: Actions
 
-  /// `detail` is a dimmed second line. Without `onDismiss` there is no close button.
+  /// `detail` is dimmed below it, three lines at most. Without `onDismiss` there is no close button.
   public init(
     _ text: String, detail: String? = nil, mark: KitMark? = nil, isInline: Bool = false,
     @ViewBuilder actions: () -> Actions = { EmptyView() }, onDismiss: (() -> Void)? = nil
@@ -199,7 +199,7 @@ public struct KitMessage<Actions: View>: View {
       if let mark { KitMarkView(mark) }
       VStack(alignment: .leading, spacing: 0) {
         Text(text)
-        if let detail { Text(detail).foregroundStyle(theme.text2).lineLimit(1).help(detail) }
+        if let detail { Text(detail).foregroundStyle(theme.text2).lineLimit(3).help(detail) }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .accessibilityElement(children: .combine)

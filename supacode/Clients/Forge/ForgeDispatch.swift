@@ -3,7 +3,7 @@ import Foundation
 import SupacodeSettingsShared
 
 /// Shared preamble for forge-backed user actions: resolve the repository's
-/// forge, check its CLI, and surface one vocabulary-correct alert on failure.
+/// forge, check its CLI, and surface one vocabulary-correct message on failure.
 nonisolated enum ForgeDispatch {
   @MainActor
   static func resolve(
@@ -19,21 +19,23 @@ nonisolated enum ForgeDispatch {
       let capabilities = registry.capabilities(forgeID)
     else {
       await send(
-        .presentAlert(
-          title: "No git forge configured",
-          message: "Supacode could not resolve a git forge for this repository. "
-            + "Check the repository's forge setting and that the forge is enabled in Git Forges settings."
-        )
+        .showMessage(
+          .failure(
+            "No git forge configured",
+            detail: "Supacode could not resolve a git forge for this repository. "
+              + "Check the repository's forge setting and that the forge is enabled in Git Forges settings."
+          ))
       )
       return nil
     }
     let vocabulary = capabilities.vocabulary
     guard await forge.isAvailable() else {
       await send(
-        .presentAlert(
-          title: "\(vocabulary.destinationName) CLI not found",
-          message: "Install `\(vocabulary.cliName)` to \(unavailableAction)."
-        )
+        .showMessage(
+          .failure(
+            "\(vocabulary.destinationName) CLI not found",
+            detail: "Install `\(vocabulary.cliName)` to \(unavailableAction)."
+          ))
       )
       return nil
     }
@@ -53,8 +55,8 @@ nonisolated enum ForgeDispatch {
   }
 
   /// Shared preamble for the CI actions: `knownRunID`, else the latest failing run, nil after
-  /// presenting the relevant alert, or a thrown fetch error for the caller's
-  /// own failure alert.
+  /// the relevant message, or a thrown fetch error for the caller's
+  /// own failure message.
   @MainActor
   static func resolveFailingRun(
     forge: ForgeClient,
@@ -69,10 +71,11 @@ nonisolated enum ForgeDispatch {
     }
     guard !target.branchName.isEmpty else {
       await send(
-        .presentAlert(
-          title: "Branch name unavailable",
-          message: "Supacode could not determine the pull request branch."
-        )
+        .showMessage(
+          .failure(
+            "Branch name unavailable",
+            detail: "Supacode could not determine the pull request branch."
+          ))
       )
       return nil
     }
@@ -80,20 +83,22 @@ nonisolated enum ForgeDispatch {
     guard let run = try await forge.latestRun(worktreeRoot, target.branchName) else {
       await send(.dismissMessage(SidebarMessage.operationID))
       await send(
-        .presentAlert(
-          title: "No workflow runs found",
-          message: "Supacode could not find any workflow runs for this branch."
-        )
+        .showMessage(
+          .failure(
+            "No workflow runs found",
+            detail: "Supacode could not find any workflow runs for this branch."
+          ))
       )
       return nil
     }
     guard run.conclusion?.lowercased() == "failure" else {
       await send(.dismissMessage(SidebarMessage.operationID))
       await send(
-        .presentAlert(
-          title: "No failing workflow run",
-          message: copy.noFailingRunMessage
-        )
+        .showMessage(
+          .failure(
+            "No failing workflow run",
+            detail: copy.noFailingRunMessage
+          ))
       )
       return nil
     }

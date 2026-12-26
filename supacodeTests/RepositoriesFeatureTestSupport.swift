@@ -86,28 +86,16 @@ extension RepositoriesFeatureTestSupport {
     )
   }
 
-  func expectedScriptFailureAlert(
+  func expectedScriptFailure(
     kind: BlockingScriptKind,
     exitMessage: String,
     worktreeID: Worktree.ID,
     tabId: TabID? = nil,
-    repoName: String,
     worktreeName: String
-  ) -> AlertState<RepositoriesFeature.Alert> {
-    AlertState {
-      TextState("\(kind.tabTitle) failed")
-    } actions: {
-      if let tabId {
-        ButtonState(action: .viewTerminalTab(worktreeID, tabId: tabId)) {
-          TextState("View Terminal")
-        }
-      }
-      ButtonState(role: .cancel) {
-        TextState("Dismiss")
-      }
-    } message: {
-      TextState("\(repoName) — \(worktreeName)\n\n\(exitMessage)")
-    }
+  ) -> SidebarMessage {
+    .failure(
+      "\(kind.tabTitle) failed", subject: "in \(worktreeName)", detail: exitMessage,
+      action: .showTab(worktreeID, tabId))
   }
 
   func makeState(repositories: [Repository]) -> RepositoriesFeature.State {

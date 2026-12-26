@@ -23,15 +23,10 @@ extension AppFeature {
               clientFD: responseFD, ok: false, error: "Invalid deeplink: \(url.absoluteString)")
           }
           if url.scheme == "supacode" {
-            state.alert = AlertState {
-              TextState("Invalid deeplink")
-            } actions: {
-              ButtonState(role: .cancel, action: .dismiss) {
-                TextState("OK")
-              }
-            } message: {
-              TextState("The deeplink URL could not be recognized: \(url.absoluteString)")
-            }
+            state.repositories.show(
+              .failure(
+                "Invalid deeplink",
+                detail: "The deeplink URL could not be recognized: \(DeeplinkQuestion.oneLine(url.absoluteString))"))
           }
           return .none
         }
@@ -51,7 +46,7 @@ extension AppFeature {
           .deeplink(parsed, source: source, responseFD: responseFD, timeoutSeconds: timeoutSeconds))
 
       case .deeplink(let deeplink, let source, let responseFD, let timeoutSeconds):
-        let command = isolateSocketCommandAlert(responseFD: responseFD, state: &state) { state in
+        let command = isolateCommandFailure(responseFD: responseFD, state: &state) { state in
           handleDeeplink(
             deeplink, source: source, responseFD: responseFD,
             timeoutSeconds: timeoutSeconds, state: &state)
@@ -109,7 +104,7 @@ extension AppFeature {
         }
         let pendingFD = shown.responseFD
         state.deeplinkInputConfirmation = nil
-        let command = isolateSocketCommandAlert(responseFD: pendingFD, state: &state) { state in
+        let command = isolateCommandFailure(responseFD: pendingFD, state: &state) { state in
           guard case .worktree(let worktreeID, let action, let background) = shown.link else {
             return handleDeeplink(shown.link, state: &state, isConfirmed: true)
           }
@@ -220,7 +215,7 @@ extension AppFeature {
     case .settingsRepo(let repositoryID):
       guard let repository = state.repositories.repositories[id: repositoryID] else {
         deeplinkLogger.warning("Repository not found for settings deeplink: \(repositoryID)")
-        state.alert = repositoryNotFoundAlert()
+        state.repositories.show(repositoryNotFoundFailure())
         return .none
       }
       // Folders have no general settings pane — send them to the
@@ -231,7 +226,7 @@ extension AppFeature {
     case .settingsRepoScripts(let repositoryID):
       guard state.repositories.repositories[id: repositoryID] != nil else {
         deeplinkLogger.warning("Repository not found for settings repo scripts deeplink: \(repositoryID)")
-        state.alert = repositoryNotFoundAlert()
+        state.repositories.show(repositoryNotFoundFailure())
         return .none
       }
       return .send(.settings(.setSelection(.repositoryScripts(repositoryID.rawValue))))
@@ -258,44 +253,34 @@ extension AppFeature {
   ) -> Effect<Action> {
     guard let repository = state.repositories.repositories[id: repositoryID] else {
       deeplinkLogger.warning("Repository not found: \(repositoryID)")
-      state.alert = repositoryNotFoundAlert()
+      state.repositories.show(repositoryNotFoundFailure())
       return .none
     }
-    // Worktree creation is git-only. Reject a folder target with a clear alert
+    // Worktree creation is git-only. Reject a folder target with a clear message
     // rather than letting the request fall into `createWorktreeStream`.
     guard repository.isGitRepository else {
       deeplinkLogger.warning(
         "Ignoring repoWorktreeNew deeplink for folder repository: \(repositoryID)"
       )
-      state.alert = AlertState {
-        TextState("Worktrees not available")
-      } actions: {
-        ButtonState(role: .cancel, action: .dismiss) { TextState("OK") }
-      } message: {
-        TextState("Worktrees are only supported for git repositories.")
-      }
+      state.repositories.show(
+        .failure("Worktrees not available", detail: "Worktrees are only supported for git repositories."))
       return .none
     }
     if state.repositories.removingRepositoryIDs[repositoryID] != nil {
-      state.alert = AlertState {
-        TextState("Worktree unavailable")
-      } actions: {
-        ButtonState(role: .cancel, action: .dismiss) { TextState("OK") }
-      } message: {
-        TextState("This repository is being removed.")
-      }
+      state.repositories.show(.failure("Worktree unavailable", detail: "This repository is being removed."))
       return .none
     }
     if reuseExistingBranch {
       guard repository.host == nil else {
-        state.alert = scriptAlert(
-          title: "Unable to reuse branch",
-          message: "An existing branch can be reused only in a local repository."
-        )
+        state.repositories.show(
+          .failure(
+            "Unable to reuse branch",
+            detail: "An existing branch can be reused only in a local repository."
+          ))
         return .none
       }
       guard let branch, !branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-        state.alert = scriptAlert(title: "Branch name required", message: "Enter the name of an existing local branch.")
+        state.repositories.show(.failure("Branch name required", detail: "Enter the name of an existing local branch."))
         return .none
       }
     }
@@ -388,7 +373,7 @@ extension AppFeature {
       && state.repositories.pendingWorktree(for: worktreeID) != nil
     guard state.repositories.worktree(for: worktreeID) != nil || isPendingPinToggle else {
       deeplinkLogger.warning("Worktree not found: \(rawWorktreeID)")
-      state.alert = worktreeNotFoundAlert()
+      state.repositories.show(worktreeNotFoundFailure())
       return .none
     }
     // Folders expose the worktree deeplink surface only for the
@@ -406,22 +391,8 @@ extension AppFeature {
       default: incompatibleAction = nil
       }
       if let incompatibleAction {
-        // Copy shared with the in-reducer folder hotkey handlers
-        // via `FolderIncompatibleAction.alertCopy`. The
-        // `AlertState<_>` type diverges (this feature's `Alert`
-        // has its own action surface) so the struct itself can't
-        // be shared, but the title / message strings live in one
-        // place and can't drift between entry points.
-        let copy = incompatibleAction.alertCopy
-        state.alert = AlertState {
-          TextState(copy.title)
-        } actions: {
-          ButtonState(role: .cancel, action: .dismiss) {
-            TextState("OK")
-          }
-        } message: {
-          TextState(copy.message)
-        }
+        // The same words as in the folder hotkey handlers.
+        state.repositories.show(incompatibleAction.failure)
         return .none
       }
     }
@@ -482,18 +453,11 @@ extension AppFeature {
       deeplinkLogger.info(
         "Ignoring shell-spawning deeplink action on missing worktree \(worktreeID)"
       )
-      // Set alert so the CLI socket response surfaces a real error instead of silent ok=true.
-      state.alert = AlertState {
-        TextState("Working directory missing")
-      } actions: {
-        ButtonState(role: .cancel, action: .dismiss) {
-          TextState("OK")
-        }
-      } message: {
-        TextState(
-          "\(worktree.name) has no working directory on disk. Restore it or delete the worktree."
-        )
-      }
+      // Tell it so the CLI socket response surfaces a real error instead of silent ok=true.
+      state.repositories.show(
+        .failure(
+          "Working directory missing",
+          detail: "\(worktree.name) has no working directory on disk. Restore it or delete the worktree."))
       return .none
     }
     switch action {
@@ -503,7 +467,7 @@ extension AppFeature {
       // Resolve against the target worktree rather than the selection: a background
       // dispatch never selects, and `.runScript` reads the selected worktree.
       guard let worktree = state.repositories.worktree(for: worktreeID) else {
-        state.alert = worktreeNotFoundAlert()
+        state.repositories.show(worktreeNotFoundFailure())
         return .none
       }
       guard let definition = mergedScripts(in: worktree).primaryScript else {
@@ -516,10 +480,11 @@ extension AppFeature {
         {
           return .send(.settings(.setSelection(.repositoryScripts(repositoryID.rawValue))))
         }
-        state.alert = scriptAlert(
-          title: "No run script",
-          message: "\(worktree.name) has no run script configured. Add one in Settings first."
-        )
+        state.repositories.show(
+          .failure(
+            "No run script",
+            detail: "\(worktree.name) has no run script configured. Add one in Settings first."
+          ))
         return .none
       }
       return runScriptDeeplinkEffect(
@@ -604,19 +569,12 @@ extension AppFeature {
       }
       if let rejectedColor {
         deeplinkLogger.warning("Unrecognized worktree appearance color value: \(rejectedColor)")
-        // Alert doubles as the socket-ack failure signal, so the CLI gets ok=false.
-        state.alert = AlertState {
-          TextState("Invalid color value")
-        } actions: {
-          ButtonState(role: .cancel, action: .dismiss) {
-            TextState("OK")
-          }
-        } message: {
-          TextState(
-            "\(rejectedColor) is not a recognized color. Use red, orange, yellow, green, teal, blue, purple, "
-              + "#RRGGBB[AA] hex, or none. The tint was left unchanged."
-          )
-        }
+        // The message doubles as the socket-ack failure signal, so the CLI gets ok=false.
+        state.repositories.show(
+          .failure(
+            "Invalid color value",
+            detail: "\(rejectedColor) is not a recognized color. Use red, orange, yellow, green, teal, blue, purple, "
+              + "#RRGGBB[AA] hex, or none. The tint was left unchanged."))
         // Nothing valid to apply when only an invalid color was supplied; a valid title still lands.
         guard title != nil else { return .none }
       }
@@ -639,8 +597,9 @@ extension AppFeature {
       // A new tab has no override to clear, so a blank title would be dropped silently.
       if let title, TabItem.normalizedCustomTitle(title) == nil {
         deeplinkLogger.warning("Rejecting blank tab title in worktree \(worktreeID)")
-        state.alert = blankTabTitleAlert(
-          message: "The tab title is blank. Omit the title to keep the terminal title.")
+        state.repositories.show(
+          blankTabTitleFailure(
+            message: "The tab title is blank. Omit the title to keep the terminal title."))
         return .none
       }
       // A pane anchor that resolves nothing must fail loudly, not fall back
@@ -648,13 +607,10 @@ extension AppFeature {
       // resolves a pane, tab, or content id (matching `createTabAsync`).
       if let pane, !terminalClient.paneExists(worktreeID, pane) {
         deeplinkLogger.warning("Rejecting unknown pane anchor \(pane) in worktree \(worktreeID)")
-        state.alert = AlertState {
-          TextState("Pane not found")
-        } actions: {
-          ButtonState(role: .cancel, action: .dismiss) { TextState("OK") }
-        } message: {
-          TextState("No pane, tab, or content \(pane.uuidString) exists in this worktree to anchor the new tab.")
-        }
+        state.repositories.show(
+          .failure(
+            "Pane not found",
+            detail: "No pane, tab, or content \(pane.uuidString) exists in this worktree to anchor the new tab."))
         return .none
       }
       // Reject explicit IDs colliding with a tab or content id in any worktree
@@ -665,13 +621,8 @@ extension AppFeature {
           || terminalClient.idExistsAnywhere(id)
           || Self.hasPendingCreationAck(id: id, state: state)
       {
-        state.alert = AlertState {
-          TextState("Tab ID already exists")
-        } actions: {
-          ButtonState(role: .cancel, action: .dismiss) { TextState("OK") }
-        } message: {
-          TextState("A tab with ID \(id.uuidString) already exists.")
-        }
+        state.repositories.show(
+          .failure("Tab ID already exists", detail: "A tab with ID \(id.uuidString) already exists."))
         return .none
       }
       guard let input, !input.isEmpty else {
@@ -712,21 +663,15 @@ extension AppFeature {
       let clearsTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       if !clearsTitle, TabItem.normalizedCustomTitle(title) == nil {
         deeplinkLogger.warning("Rejecting unrenderable tab title in worktree \(worktreeID)")
-        state.alert = blankTabTitleAlert(
-          message: "The tab title has no visible characters. Pass an empty title to clear it.")
+        state.repositories.show(
+          blankTabTitleFailure(
+            message: "The tab title has no visible characters. Pass an empty title to clear it."))
         return .none
       }
       guard terminalClient.tabCanRename(worktreeID, TabID(rawValue: tabID)) else {
         deeplinkLogger.warning("Tab \(tabID) has a locked title in worktree \(worktreeID)")
-        state.alert = AlertState {
-          TextState("Tab cannot be renamed")
-        } actions: {
-          ButtonState(role: .cancel, action: .dismiss) {
-            TextState("OK")
-          }
-        } message: {
-          TextState("This tab's title is locked and cannot be changed.")
-        }
+        state.repositories.show(
+          .failure("Tab cannot be renamed", detail: "This tab's title is locked and cannot be changed."))
         return .none
       }
       let effect = sendTerminalCommand(worktreeID: worktreeID, state: &state) { worktree in
@@ -797,13 +742,8 @@ extension AppFeature {
           || terminalClient.idExistsAnywhere(id)
           || Self.hasPendingCreationAck(id: id, state: state)
       {
-        state.alert = AlertState {
-          TextState("Surface ID already exists")
-        } actions: {
-          ButtonState(role: .cancel, action: .dismiss) { TextState("OK") }
-        } message: {
-          TextState("A surface with ID \(id.uuidString) already exists.")
-        }
+        state.repositories.show(
+          .failure("Surface ID already exists", detail: "A surface with ID \(id.uuidString) already exists."))
         return .none
       }
       if let input, !input.isEmpty,
@@ -847,13 +787,10 @@ extension AppFeature {
       // a phantom success.
       guard terminalClient.canMoveTabToNewSplit(worktreeID, tabID) else {
         deeplinkLogger.warning("Tab \(tabID) cannot move to a new split in worktree \(worktreeID)")
-        state.alert = AlertState {
-          TextState("Tab cannot be moved")
-        } actions: {
-          ButtonState(role: .cancel, action: .dismiss) { TextState("OK") }
-        } message: {
-          TextState("Its pane has only this tab, or is in window mode, so there is nothing to split off.")
-        }
+        state.repositories.show(
+          .failure(
+            "Tab cannot be moved",
+            detail: "Its pane has only this tab, or is in window mode, so there is nothing to split off."))
         return .none
       }
       // Layout topology has no distinct completion signal, so this acks immediately.
@@ -879,13 +816,8 @@ extension AppFeature {
           || terminalClient.idExistsAnywhere(id)
           || Self.hasPendingCreationAck(id: id, state: state)
       {
-        state.alert = AlertState {
-          TextState("Surface ID already exists")
-        } actions: {
-          ButtonState(role: .cancel, action: .dismiss) { TextState("OK") }
-        } message: {
-          TextState("A surface with ID \(id.uuidString) already exists.")
-        }
+        state.repositories.show(
+          .failure("Surface ID already exists", detail: "A surface with ID \(id.uuidString) already exists."))
         return .none
       }
       if let input, !input.isEmpty,
@@ -944,29 +876,32 @@ extension AppFeature {
   ) -> Effect<Action> {
     // Read scripts from storage so cross-worktree deeplinks are selection-agnostic.
     guard let worktree = state.repositories.worktree(for: worktreeID) else {
-      state.alert = worktreeNotFoundAlert()
+      state.repositories.show(worktreeNotFoundFailure())
       return .none
     }
     guard let definition = resolveScript(scriptID: scriptID, in: worktree) else {
-      state.alert = scriptAlert(
-        title: "Script not found",
-        message: "No script matching the deeplink could be found. It may have been removed."
-      )
+      state.repositories.show(
+        .failure(
+          "Script not found",
+          detail: "No script matching the deeplink could be found. It may have been removed."
+        ))
       return .none
     }
     let trimmed = definition.command.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else {
-      state.alert = scriptAlert(
-        title: "Script has no command",
-        message: "\"\(definition.displayName)\" has an empty command. Configure it in Settings first."
-      )
+      state.repositories.show(
+        .failure(
+          "Script has no command",
+          detail: "\"\(definition.displayName)\" has an empty command. Configure it in Settings first."
+        ))
       return .none
     }
     guard state.repositories.sidebarItems[id: worktreeID]?.runningScripts[id: scriptID] == nil else {
-      state.alert = scriptAlert(
-        title: "Script already running",
-        message: "\"\(definition.displayName)\" is already running in this worktree."
-      )
+      state.repositories.show(
+        .failure(
+          "Script already running",
+          detail: "\"\(definition.displayName)\" is already running in this worktree."
+        ))
       return .none
     }
     if requiresInputConfirmation(state: state, bypassConfirmation: bypassConfirmation) {
@@ -1015,22 +950,24 @@ extension AppFeature {
   ) -> Effect<Action> {
     // Read scripts from storage so cross-worktree deeplinks are selection-agnostic.
     guard let worktree = state.repositories.worktree(for: worktreeID) else {
-      state.alert = worktreeNotFoundAlert()
+      state.repositories.show(worktreeNotFoundFailure())
       return .none
     }
     guard let definition = resolveScript(scriptID: scriptID, in: worktree) else {
-      state.alert = scriptAlert(
-        title: "Script not found",
-        message: "No script matching the deeplink could be found. It may have been removed."
-      )
+      state.repositories.show(
+        .failure(
+          "Script not found",
+          detail: "No script matching the deeplink could be found. It may have been removed."
+        ))
       return .none
     }
     let runningScripts = state.repositories.sidebarItems[id: worktreeID]?.runningScripts ?? []
     guard runningScripts[id: scriptID] != nil else {
-      state.alert = scriptAlert(
-        title: "Script not running",
-        message: "\"\(definition.displayName)\" is not currently running in this worktree."
-      )
+      state.repositories.show(
+        .failure(
+          "Script not running",
+          detail: "\"\(definition.displayName)\" is not currently running in this worktree."
+        ))
       return .none
     }
     guard bypassConfirmation else {
@@ -1089,52 +1026,17 @@ extension AppFeature {
     return "export SUPACODE_FILE_PATH=\(quotedPath); \(script)"
   }
 
-  private func scriptAlert(title: String, message: String) -> AlertState<Alert> {
-    AlertState {
-      TextState(title)
-    } actions: {
-      ButtonState(role: .cancel, action: .dismiss) {
-        TextState("OK")
-      }
-    } message: {
-      TextState(message)
-    }
+  private func worktreeNotFoundFailure() -> SidebarMessage {
+    .failure(
+      "Worktree not found", detail: "No worktree matching the deeplink could be found. It may have been removed.")
   }
 
-  private func worktreeNotFoundAlert() -> AlertState<Alert> {
-    AlertState {
-      TextState("Worktree not found")
-    } actions: {
-      ButtonState(role: .cancel, action: .dismiss) {
-        TextState("OK")
-      }
-    } message: {
-      TextState("No worktree matching the deeplink could be found. It may have been removed.")
-    }
+  private func blankTabTitleFailure(message: String) -> SidebarMessage {
+    .failure("Tab title is blank", detail: message)
   }
 
-  private func blankTabTitleAlert(message: String) -> AlertState<Alert> {
-    AlertState {
-      TextState("Tab title is blank")
-    } actions: {
-      ButtonState(role: .cancel, action: .dismiss) {
-        TextState("OK")
-      }
-    } message: {
-      TextState(message)
-    }
-  }
-
-  private func repositoryNotFoundAlert() -> AlertState<Alert> {
-    AlertState {
-      TextState("Repository not found")
-    } actions: {
-      ButtonState(role: .cancel, action: .dismiss) {
-        TextState("OK")
-      }
-    } message: {
-      TextState("No repository matching the deeplink could be found.")
-    }
+  private func repositoryNotFoundFailure() -> SidebarMessage {
+    .failure("Repository not found", detail: "No repository matching the deeplink could be found.")
   }
 
   private func deeplinkArchiveWorktreeEffect(
@@ -1152,29 +1054,31 @@ extension AppFeature {
     guard let repository = state.repositories.repositories[id: repositoryID],
       let worktree = repository.worktrees[id: worktreeID]
     else {
-      state.alert = scriptAlert(
-        title: "Archive failed",
-        message: "The worktree could not be found. It may have already been removed.")
+      state.repositories.show(
+        .failure(
+          "Archive failed",
+          detail: "The worktree could not be found. It may have already been removed."))
       return .none
     }
     // Defense in depth: the bypass path reaches `archiveWorktreeConfirmed`, which has no folder guard of its own.
     guard repository.isGitRepository else {
-      let copy = RepositoriesFeature.FolderIncompatibleAction.archive.alertCopy
-      state.alert = scriptAlert(title: copy.title, message: copy.message)
+      state.repositories.show(RepositoriesFeature.FolderIncompatibleAction.archive.failure)
       return .none
     }
     guard !state.repositories.isMainWorktree(worktree) else {
-      state.alert = scriptAlert(
-        title: "Archive not allowed", message: "Archiving the main worktree is not allowed.")
+      state.repositories.show(
+        .failure(
+          "Archive not allowed", detail: "Archiving the main worktree is not allowed."))
       return .none
     }
     // Already archived: nothing to do, so the command reports success without a dialog.
     guard !state.repositories.isWorktreeArchived(worktreeID) else { return .none }
     let lifecycle = state.repositories.sidebarItems[id: worktreeID]?.lifecycle ?? .idle
     guard !lifecycle.isTerminating else {
-      state.alert = scriptAlert(
-        title: "Archive unavailable",
-        message: "\"\(worktree.name)\" can't be archived right now (another operation is in progress).")
+      state.repositories.show(
+        .failure(
+          "Archive unavailable",
+          detail: "\"\(worktree.name)\" can't be archived right now (another operation is in progress)."))
       return .none
     }
     // Without a dialog the ack still waits for the archive, so the CLI exit code stays honest.
@@ -1209,7 +1113,7 @@ extension AppFeature {
     // Folder repos have a synthesized main-worktree whose
     // `workingDirectory == rootURL`, so `isMainWorktree(worktree)`
     // is true by geometry — rejecting them here would show a
-    // misleading "main worktree" alert and prevent folders from
+    // misleading "main worktree" message and prevent folders from
     // ever being removed via deeplink. Route folder targets to
     // `.requestDeleteSidebarItems([target])` so the 3-button folder
     // alert pipeline (Remove / Delete / Cancel) handles the
@@ -1220,15 +1124,7 @@ extension AppFeature {
       state.repositories.isMainWorktree(worktree),
       !isFolder
     {
-      state.alert = AlertState {
-        TextState("Delete not allowed")
-      } actions: {
-        ButtonState(role: .cancel, action: .dismiss) {
-          TextState("OK")
-        }
-      } message: {
-        TextState("Deleting the main worktree is not allowed.")
-      }
+      state.repositories.show(.failure("Delete not allowed", detail: "Deleting the main worktree is not allowed."))
       return .none
     }
     let target = RepositoriesFeature.DeleteWorktreeTarget(
@@ -1252,13 +1148,10 @@ extension AppFeature {
         && (state.repositories.sidebarItems[id: worktreeID]?.lifecycle ?? .idle) == .idle
       guard folderEligible else {
         let folderName = state.repositories.repositoryName(for: repositoryID) ?? "This folder"
-        state.alert = AlertState {
-          TextState("Delete unavailable")
-        } actions: {
-          ButtonState(role: .cancel, action: .dismiss) { TextState("OK") }
-        } message: {
-          TextState("\(folderName) can't be deleted right now (another operation is in progress).")
-        }
+        state.repositories.show(
+          .failure(
+            "Delete unavailable", detail: "\(folderName) can't be deleted right now (another operation is in progress)."
+          ))
         return .none
       }
       // Folders always surface the 3-button confirmation so users
@@ -1279,26 +1172,19 @@ extension AppFeature {
     // guard, which no-ops with no completion event, so an ack could only time out.
     let lifecycle = state.repositories.sidebarItems[id: worktreeID]?.lifecycle ?? .idle
     guard !lifecycle.isTerminating else {
-      state.alert = AlertState {
-        TextState("Delete unavailable")
-      } actions: {
-        ButtonState(role: .cancel, action: .dismiss) { TextState("OK") }
-      } message: {
-        TextState("\"\(worktreeName)\" can't be deleted right now (another operation is in progress).")
-      }
+      state.repositories.show(
+        .failure(
+          "Delete unavailable",
+          detail: "\"\(worktreeName)\" can't be deleted right now (another operation is in progress)."))
       return .none
     }
     guard bypassConfirmation else {
       // The one question every delete asks. While another dialog is open it would
       // not appear and the ack could only time out.
       guard !state.isAsking else {
-        state.alert = AlertState {
-          TextState("Delete unavailable")
-        } actions: {
-          ButtonState(role: .cancel, action: .dismiss) { TextState("OK") }
-        } message: {
-          TextState("\"\(worktreeName)\" can't be deleted right now (another dialog is open).")
-        }
+        state.repositories.show(
+          .failure(
+            "Delete unavailable", detail: "\"\(worktreeName)\" can't be deleted right now (another dialog is open)."))
         return .none
       }
       state.isOpeningQuestion = true
@@ -1320,15 +1206,8 @@ extension AppFeature {
   ) -> Repository.ID? {
     guard let repositoryID = state.repositories.repositoryID(containing: worktreeID) else {
       deeplinkLogger.warning("Repository not found for worktree \(worktreeID) during \(label)")
-      state.alert = AlertState {
-        TextState("\(label.capitalized) failed")
-      } actions: {
-        ButtonState(role: .cancel, action: .dismiss) {
-          TextState("OK")
-        }
-      } message: {
-        TextState("Could not resolve the repository for this worktree.")
-      }
+      state.repositories.show(
+        .failure("\(label.capitalized) failed", detail: "Could not resolve the repository for this worktree."))
       return nil
     }
     return repositoryID
@@ -1373,8 +1252,8 @@ extension AppFeature {
   ) -> Effect<Action> {
     guard let worktree = state.repositories.worktree(for: worktreeID) else {
       deeplinkLogger.warning("Worktree \(worktreeID) vanished before terminal command could be dispatched.")
-      // Alert so the CLI socket response surfaces a real error instead of silent ok=true.
-      state.alert = worktreeNotFoundAlert()
+      // Tell it so the CLI socket response surfaces a real error instead of silent ok=true.
+      state.repositories.show(worktreeNotFoundFailure())
       return .none
     }
     let cmd = command(worktree)
@@ -1382,33 +1261,20 @@ extension AppFeature {
     return .run { _ in await terminalClient.send(cmd) }
   }
 
-  /// Captures alerts raised by the current socket command and converts them into
-  /// the command's error, never a dialog: the CLI is the error channel for a CLI
-  /// command, and a modal would interrupt whatever the user is doing in the app
-  /// for a failure they already see on stderr. The alert in place before the
-  /// command is always put back, so a command never displaces or inherits one.
-  private func isolateSocketCommandAlert(
+  /// Turns the failure of a socket command into its answer, never into a message: the caller
+  /// already sees it on stderr. The messages in place before the command stay as they were.
+  private func isolateCommandFailure(
     responseFD: Int32?,
     state: inout State,
     operation: (inout State) -> Effect<Action>
   ) -> (effect: Effect<Action>, error: String?) {
     guard responseFD != nil else { return (operation(&state), nil) }
-    let previousAlert = state.alert
-    state.alert = nil
+    let shown = state.repositories.messages
+    state.repositories.messages = []
     let effect = operation(&state)
-    let error = state.alert.map(extractAlertMessage)
-    state.alert = previousAlert
-    return (effect, error)
-  }
-
-  /// Extracts a human-readable message from an alert state for CLI error responses.
-  private func extractAlertMessage(_ alert: AlertState<Alert>?) -> String {
-    guard let alert else { return "Command failed." }
-    // TextState.customDumpValue returns the plain string for verbatim content.
-    let raw =
-      (alert.message?.customDumpValue as? String)
-      ?? (alert.title.customDumpValue as? String)
-    return raw?.isEmpty == false ? raw! : "Command failed."
+    let failure = state.repositories.messages.last
+    state.repositories.messages = shown
+    return (effect, failure.map { $0.detail ?? $0.title })
   }
 
   /// Sends a socket response on the given FD and closes it.
@@ -1476,7 +1342,7 @@ extension AppFeature {
   /// Registers a deferred completion ack and merges in its watchdog. A `nil`
   /// `match` (e.g. tab-new without a correlatable id) or `nil` `responseFD`
   /// (no socket caller) leaves the ack immediate, returning `effect` unchanged.
-  /// So does an alert raised while dispatching (`isolateSocketCommandAlert` clears
+  /// So does a failure told while dispatching (`isolateCommandFailure` clears
   /// the slot first): the command already failed, so no completion signal is coming.
   private func awaitingCompletion(
     _ effect: Effect<Action>,
@@ -1485,7 +1351,7 @@ extension AppFeature {
     timeoutSeconds: Int,
     state: inout State
   ) -> Effect<Action> {
-    guard let responseFD, let match, state.alert == nil else { return effect }
+    guard let responseFD, let match, state.repositories.messages.isEmpty else { return effect }
     // One open fd carries one command, so a pending ack here is unexpected.
     // Cancel its watchdog before overwriting so no stale timer lingers.
     var supersede: Effect<Action> = .none
@@ -1596,7 +1462,7 @@ extension AppFeature {
   ) -> Effect<Action> {
     if waitsAsLink(link, responseFD: responseFD, state: &state) { return .none }
     guard let question = deeplinkQuestion(for: link, state: state) else {
-      state.alert = worktreeNotFoundAlert()
+      state.repositories.show(worktreeNotFoundFailure())
       return .none
     }
     // Close any previously pending FD so the CLI does not hang.
@@ -1767,7 +1633,7 @@ extension AppFeature {
   // MARK: Validation helpers.
 
   /// Validates that a pane token (a pane, tab, or content id) resolves to a pane
-  /// in the worktree, showing an alert if not. Keeps the CLI ack honest instead
+  /// in the worktree, telling it if not. Keeps the CLI ack honest instead
   /// of reporting a silent no-op as success.
   private func validatePane(
     worktreeID: Worktree.ID,
@@ -1776,21 +1642,14 @@ extension AppFeature {
   ) -> Bool {
     guard terminalClient.paneExists(worktreeID, token) else {
       deeplinkLogger.warning("Pane token \(token) not found in worktree \(worktreeID)")
-      state.alert = AlertState {
-        TextState("Pane not found")
-      } actions: {
-        ButtonState(role: .cancel, action: .dismiss) {
-          TextState("OK")
-        }
-      } message: {
-        TextState("No pane matching the deeplink could be found. It may have been closed.")
-      }
+      state.repositories.show(
+        .failure("Pane not found", detail: "No pane matching the deeplink could be found. It may have been closed."))
       return false
     }
     return true
   }
 
-  /// Validates that a tab exists in the given worktree, showing an alert if not.
+  /// Validates that a tab exists in the given worktree, telling it if not.
   private func validateTab(
     worktreeID: Worktree.ID,
     tabID: UUID,
@@ -1798,21 +1657,14 @@ extension AppFeature {
   ) -> Bool {
     guard terminalClient.tabExists(worktreeID, TabID(rawValue: tabID)) else {
       deeplinkLogger.warning("Tab \(tabID) not found in worktree \(worktreeID)")
-      state.alert = AlertState {
-        TextState("Tab not found")
-      } actions: {
-        ButtonState(role: .cancel, action: .dismiss) {
-          TextState("OK")
-        }
-      } message: {
-        TextState("No tab matching the deeplink could be found. It may have been closed.")
-      }
+      state.repositories.show(
+        .failure("Tab not found", detail: "No tab matching the deeplink could be found. It may have been closed."))
       return false
     }
     return true
   }
 
-  /// Validates that a tab and surface exist in the given worktree, showing an alert if not.
+  /// Validates that a tab and surface exist in the given worktree, telling it if not.
   private func validateSurface(
     worktreeID: Worktree.ID,
     tabID: UUID,
@@ -1828,15 +1680,9 @@ extension AppFeature {
     guard validateTab(worktreeID: worktreeID, tabID: tabID, state: &state) else { return false }
     guard terminalClient.surfaceExists(worktreeID, TabID(rawValue: tabID), surfaceID) else {
       deeplinkLogger.warning("Surface \(surfaceID) not found in tab \(tabID) of worktree \(worktreeID)")
-      state.alert = AlertState {
-        TextState("Surface not found")
-      } actions: {
-        ButtonState(role: .cancel, action: .dismiss) {
-          TextState("OK")
-        }
-      } message: {
-        TextState("No surface matching the deeplink could be found. It may have been closed.")
-      }
+      state.repositories.show(
+        .failure(
+          "Surface not found", detail: "No surface matching the deeplink could be found. It may have been closed."))
       return false
     }
     return true

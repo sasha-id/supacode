@@ -4,13 +4,52 @@ import SupacodeSettingsShared
 
 private nonisolated let successMessageDuration: Duration = .seconds(4)
 
+extension RepositoriesFeature.State {
+  mutating func show(_ message: SidebarMessage) {
+    // Commands share these places. An unread failure moves out of the way of the next command.
+    if [SidebarMessage.operationID, SidebarMessage.imageUploadID].contains(message.id) {
+      let moved = { (old: SidebarMessage) in
+        SidebarMessage.failure(old.title, subject: old.subject, detail: old.detail, action: old.action)
+      }
+      if let unread = messages[id: message.id], unread.kind == .failure { messages.updateOrAppend(moved(unread)) }
+      if message.kind == .failure { messages.remove(id: moved(message).id) }
+    }
+    messages.updateOrAppend(message)
+    joinFailures(after: message)
+  }
+
+  /// Three worktrees that failed make one message. Each row keeps what happened to it.
+  private mutating func joinFailures(after message: SidebarMessage) {
+    guard message.kind == .failure, case .showTab(let worktreeID, _) = message.action,
+      sidebarItems[id: worktreeID]?.failure != nil
+    else { return }
+    let failed = sidebarItems.filter { $0.failure != nil && !$0.isFailedCreation }
+    guard failed.count >= 3 else { return }
+    let worktreeIDs = Set(failed.map(\.id))
+    messages.removeAll { shown in
+      guard shown.kind == .failure, case .showTab(let id, _) = shown.action else { return false }
+      return worktreeIDs.contains(id)
+    }
+    let repositoryCount = Set(failed.map(\.repositoryID)).count
+    messages.updateOrAppend(
+      SidebarMessage(
+        id: SidebarMessage.failedWorktreesID,
+        kind: .failure,
+        title: "\(failed.count) worktrees failed",
+        detail: repositoryCount == 1 ? "In one repository" : "In \(repositoryCount) repositories",
+        action: .showFailed
+      )
+    )
+  }
+}
+
 extension RepositoriesFeature {
   /// The messages at the foot of the sidebar, and which list the sidebar shows.
   var messagesReducer: some Reducer<State, Action> {
     Reduce { state, action in
       switch action {
       case .showMessage(let message):
-        state.messages.updateOrAppend(message)
+        state.show(message)
         let timer = CancelID.messageAutoDismiss(message.id)
         // Only a success leaves by itself: a failure waits until it was read.
         guard message.kind == .success else { return .cancel(id: timer) }

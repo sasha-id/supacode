@@ -49,16 +49,15 @@ struct ContentView: View {
       case .failure:
         store.send(
           .repositories(
-            .presentAlert(
-              title: "Unable to open folders",
-              message: "Supacode could not read the selected folders."
-            )
+            .showMessage(
+              .failure(
+                "Unable to open folders",
+                detail: "Supacode could not read the selected folders."
+              ))
           )
         )
       }
     }
-    .alert($repositoriesStore.scope(state: \.alert, action: \.alert))
-    .alert($store.scope(state: \.alert, action: \.alert))
     // An unanswered alert must not hold up a logout or shutdown.
     .dialogPreventsAppTermination(false)
     .sheet(

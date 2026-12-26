@@ -677,7 +677,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     await store.finish()
     await store.skipReceivedActions(strict: false)
     if requests.value.isEmpty {
-      #expect(store.state.messages.first?.kind == .failure || store.state.alert != nil)
+      #expect(store.state.messages.first?.kind == .failure)
     }
     return requests.value
   }
@@ -1561,7 +1561,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     #expect(store.state.sidebarItems[id: featureWorktree.id]?.pullRequest == nil)
   }
 
-  @Test func pullRequestMergeAlertsWhenNoForgeResolves() async {
+  @Test func pullRequestMergeShowsAMessageWhenNoForgeResolves() async {
     let repoRoot = "/tmp/unresolved-repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let featureWorktree = makeWorktree(
@@ -1587,9 +1587,9 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
 
     store.exhaustivity = .off
     await confirmPullRequestAction(.merge, for: featureWorktree.id, in: store)
-    await store.receive(\.presentAlert)
+    await store.receive(\.showMessage)
     await store.finish()
-    #expect(store.state.alert?.title == TextState("No git forge configured"))
+    #expect(store.state.messages.last?.title == "No git forge configured")
   }
 
   @Test func worktreeInfoEventRepositoryPullRequestRefreshClearsRowsWhenForgeOverrideIsNone() async {

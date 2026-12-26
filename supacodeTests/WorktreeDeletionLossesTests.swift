@@ -272,7 +272,7 @@ struct DeletionQuestionTests {
     await store.finish()
     #expect(removals.value == 0)
     #expect(store.state.sidebarItems[id: worktree("login-fix").id]?.lifecycle == .idle)
-    #expect(store.state.alert == nil)
+    #expect(store.state.messages.isEmpty)
   }
 
   @Test(.dependencies) func saysWhenTheBranchStays() async {

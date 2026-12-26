@@ -23,10 +23,6 @@ extension RepositoriesFeature {
         setPinned(worktreeIDs, isPinned, state: &state)
         return .none
 
-      case .presentAlert(let title, let message):
-        state.alert = messageAlert(title: title, message: message)
-        return .none
-
       case .toggleInspectorPane(let target):
         if state.inspectorPresented, state.inspectorPane == target {
           state.inspectorPresented = false

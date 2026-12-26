@@ -83,54 +83,27 @@ extension RepositoriesFeature {
     var pending: Set<Repository.ID>
     var succeeded: [Repository.ID] = []
     var selectionWasRemoved: Bool = false
-    /// Per-target failure messages collected as completions drain.
-    /// Surfaced in a single consolidated alert when the batch
-    /// finishes so bulk trash failures don't clobber each other
-    /// via per-target `.presentAlert` races.
+    /// Per-target failure messages collected as completions drain,
+    /// told in one message when the batch finishes.
     var failureMessagesByRepositoryID: [Repository.ID: String] = [:]
-    /// Set to `true` when any target in the batch reported a
-    /// `.failureSilent` outcome — i.e. a failure whose caller
-    /// already set `state.alert` directly (blocking-script
-    /// failure, user cancel, kind-flip). At drain time the
-    /// aggregator uses this to avoid overwriting the caller's
-    /// alert with the consolidated trash alert; any accumulated
-    /// trash-failure messages are logged instead so they stay
-    /// visible in telemetry without clobbering the UI.
-    var hasSilentFailure: Bool = false
   }
 
   /// What a per-target `.repositoryRemovalCompleted` signal reports
-  /// back to the batch aggregator. Split into three cases so the
-  /// type system distinguishes "caller owns the alert" (silent
-  /// failure) from "aggregator owns the alert" (failure with a
-  /// user-facing message) — previously folded into a single
-  /// `.failure(message: String?)` case where `nil` meant the
-  /// former. With the silent variant separated, the aggregator can
-  /// never accidentally overwrite a script-failure alert that
-  /// shares a batch with a trash failure.
+  /// back to the batch aggregator.
   enum RemovalOutcome: Equatable, Sendable {
     /// Target completed cleanly. Aggregator appends to
     /// `batch.succeeded` and the terminal `.repositoriesRemoved`
     /// prunes it from state.
     case success
-    /// Target failed AND the caller has already set `state.alert`
-    /// (e.g. blocking-script failure, user-cancelled confirm,
-    /// kind-flip after `git init`). Aggregator drains the target
-    /// without touching `state.alert` and without contributing to
-    /// the consolidated trash-failure alert.
+    /// Target failed AND the caller has already told why, or the person cancelled it.
     case failureSilent
-    /// Target failed with a user-facing explanation the aggregator
-    /// should include in the consolidated alert (primarily
-    /// `FileManager.trashItem` errors). The aggregator coalesces
-    /// parallel `.failureWithMessage` outcomes into a single alert
-    /// so each failure doesn't overwrite the last via per-target
-    /// `.presentAlert` races.
+    /// Target failed with a user-facing explanation for the one message of the
+    /// batch (primarily `FileManager.trashItem` errors).
     case failureWithMessage(String)
   }
 
   /// Git-only sidebar actions that can be dispatched against a
-  /// folder row (hotkey, deeplink). Drives
-  /// `folderIncompatibleAlert` so every entry point presents the
+  /// folder row (hotkey, deeplink). Every entry point presents the
   /// same precise copy ("Archive only applies to git repositories.")
   /// instead of a generic "Action not available." Shared between
   /// this feature's hotkey handlers and the `AppFeature` deeplink
@@ -146,16 +119,9 @@ extension RepositoriesFeature {
       }
     }
 
-    /// Single source of truth for the "git-only action dispatched
-    /// against a folder" alert copy. Both the reducer's
-    /// `folderIncompatibleAlert` helper and `AppFeature`'s
-    /// deeplink folder-rejection handler consume this — the
-    /// `AlertState<Alert>` shape diverges between the two features
-    /// (different `Alert` action types), but the title / message
-    /// strings must stay identical so users see the same wording
-    /// regardless of entry point.
-    var alertCopy: (title: String, message: String) {
-      ("\(displayName) not available", "\(displayName) only applies to git repositories.")
+    /// What every entry point says, so that the words cannot drift.
+    var failure: SidebarMessage {
+      .failure("\(displayName) not available", detail: "\(displayName) only applies to git repositories.")
     }
   }
 }
@@ -187,17 +153,7 @@ extension RepositoriesFeature {
         repositoryID, outcome: .failureSilent, selectionWasRemoved: false))
   }
 
-  /// Shared "Action not available" alert shown when archive /
-  /// unarchive is dispatched against a folder repository. Multiple
-  /// call sites produced the same `AlertState` inline before this
-  /// helper existed; now they share one construction so the copy
-  /// can't drift.
-  func folderIncompatibleAlert(action: FolderIncompatibleAction) -> AlertState<Alert> {
-    let copy = action.alertCopy
-    return messageAlert(title: copy.title, message: copy.message)
-  }
-
-  /// Consolidated alert shown when one or more folder trashes
+  /// The one message when one or more folder trashes
   /// fail within the same batch. Single-target: plain "Delete
   /// from disk failed" with the one error message (same UX as
   /// before). Multi-target: titled with the count, body lists
@@ -206,15 +162,15 @@ extension RepositoriesFeature {
   ///
   /// `namesByRepositoryID` is resolved by the aggregator at drain
   /// time (BEFORE `.repositoriesRemoved` prunes state) so the
-  /// alert shows stable, user-recognizable folder names even if a
+  /// message shows stable, user-recognizable folder names even if a
   /// concurrent reload removes the repo from `state.repositories`
-  /// between the failure signal and the alert construction. Both
+  /// between the failure signal and the message. Both
   /// fallback paths use the last path component of the repo id so
   /// single-target and multi-target copy stay visually consistent.
-  func consolidatedTrashFailureAlert(
+  func consolidatedTrashFailure(
     failureMessagesByRepositoryID: [Repository.ID: String],
     namesByRepositoryID: [Repository.ID: String]
-  ) -> AlertState<Alert> {
+  ) -> SidebarMessage {
     func displayName(for id: Repository.ID) -> String {
       if let resolved = namesByRepositoryID[id], !resolved.isEmpty {
         return resolved
@@ -224,9 +180,9 @@ extension RepositoriesFeature {
     }
     let count = failureMessagesByRepositoryID.count
     if count == 1, let (id, message) = failureMessagesByRepositoryID.first {
-      return messageAlert(
-        title: "Delete from disk failed",
-        message: "Couldn't move \(displayName(for: id)) to the Trash: \(message)"
+      return .failure(
+        "Delete from disk failed",
+        detail: "Couldn't move \(displayName(for: id)) to the Trash: \(message)"
       )
     }
     let lines =
@@ -234,9 +190,9 @@ extension RepositoriesFeature {
       .map { id, message -> String in "• \(displayName(for: id)): \(message)" }
       .sorted()
       .joined(separator: "\n")
-    return messageAlert(
-      title: "Delete from disk failed for \(count) folders",
-      message: "These folders stayed on disk:\n\n\(lines)"
+    return .failure(
+      "Delete from disk failed for \(count) folders",
+      detail: "These folders stayed on disk:\n\(lines)"
     )
   }
 
@@ -251,8 +207,7 @@ extension RepositoriesFeature {
     // operation before reporting completion — on failure we pass
     // the localized error message via
     // `RemovalOutcome.failureWithMessage` so the aggregator can
-    // coalesce parallel failures into a single alert instead of
-    // each overwriting `state.alert`.
+    // coalesce parallel failures into one message.
     guard let diskDeletionURL else {
       return .send(
         .repositoryRemovalCompleted(
@@ -333,23 +288,6 @@ extension RepositoriesFeature {
     guard !state.isShowingDialog else { return }
     state.removalQuestion = RemoveRepositoryQuestion(subject, in: state)
   }
-
-  /// Narrow generic message alert used by every dispatched alert
-  /// path in this reducer (presentAlert, folder-incompatible,
-  /// trash-failure fallback, delete-not-found). Lives here instead
-  /// of on the main reducer so helpers in this extension can use
-  /// it without exposing more private surface.
-  func messageAlert(title: String, message: String) -> AlertState<Alert> {
-    AlertState {
-      TextState(title)
-    } actions: {
-      ButtonState(role: .cancel) {
-        TextState("OK")
-      }
-    } message: {
-      TextState(message)
-    }
-  }
 }
 
 extension RepositoriesFeature.State {
@@ -361,7 +299,7 @@ extension RepositoriesFeature.State {
 
   /// The window shows one at a time, so a question would wait unseen behind it.
   var isShowingDialog: Bool {
-    alert != nil || deletionQuestion != nil || archiveQuestion != nil || removalQuestion != nil
+    deletionQuestion != nil || archiveQuestion != nil || removalQuestion != nil
       || pullRequestQuestion != nil
       || worktreeCreationPrompt != nil || renameBranchPrompt != nil || remoteConnectionForm != nil
       || cloneRepositoryForm != nil

@@ -296,7 +296,6 @@ struct RepositoriesFeature {
     var archivesToAnnounce: Set<Worktree.ID> = []
     @Presents var removalQuestion: RemoveRepositoryQuestion?
     @Presents var pullRequestQuestion: PullRequestQuestionFeature.State?
-    @Presents var alert: AlertState<Alert>?
 
     // MARK: - Sidebar items (per-row TCA collection).
     var sidebarItems: IdentifiedArrayOf<SidebarItemFeature.State> = []
@@ -327,8 +326,7 @@ struct RepositoriesFeature {
   // `DeleteDisposition`, `RepositoryRemovalRecord`,
   // `ActiveRemovalBatch`, `FolderIncompatibleAction`, `BatchID`,
   // and the `folderRemovalEffect` / `signalFolderRemovalFailure`
-  // / `folderIncompatibleAlert` / `consolidatedTrashFailureAlert`
-  // / `messageAlert`
+  // / `consolidatedTrashFailure`
   // helpers the reducer body below calls into.
 
   enum GithubIntegrationAvailability: Equatable {
@@ -539,9 +537,7 @@ struct RepositoriesFeature {
     /// / cancellations / kind-flip / trash failures so a bulk
     /// batch drains even when individual targets fail. `.failure`
     /// with a `message` is collected by the aggregator and
-    /// surfaced in a consolidated alert once the batch finishes —
-    /// so N parallel trash failures don't each clobber
-    /// `state.alert`.
+    /// told in one message once the batch finishes.
     case repositoryRemovalCompleted(
       Repository.ID,
       outcome: RemovalOutcome,
@@ -556,7 +552,6 @@ struct RepositoriesFeature {
     case pinWorktree(Worktree.ID)
     case unpinWorktree(Worktree.ID)
     case setWorktreesPinned([Worktree.ID], Bool)
-    case presentAlert(title: String, message: String)
     case worktreeInfoEvent(WorktreeInfoWatcherClient.Event)
     case worktreeBranchNameLoaded(worktreeID: Worktree.ID, name: String)
     case worktreeLineChangesLoaded(worktreeID: Worktree.ID, added: Int, removed: Int)
@@ -640,7 +635,6 @@ struct RepositoriesFeature {
     case archiveQuestion(PresentationAction<ArchiveQuestionFeature.Action>)
     case removalQuestion(PresentationAction<RemoveRepositoryQuestion.Answer>)
     case pullRequestQuestion(PresentationAction<PullRequestQuestionFeature.Action>)
-    case alert(PresentationAction<Alert>)
     case delegate(Delegate)
   }
 
@@ -691,10 +685,6 @@ struct RepositoriesFeature {
 
   private struct ApplyRepositoriesResult {
     let didPruneArchivedWorktreeIDs: Bool
-  }
-
-  enum Alert: Hashable {
-    case viewTerminalTab(Worktree.ID, tabId: TabID)
   }
 
   enum PullRequestAction: Equatable {
@@ -888,7 +878,6 @@ struct RepositoriesFeature {
         )
 
       case .loadPersistedRepositories:
-        state.alert = nil
         state.isRefreshingWorktrees = false
         let isFirstLoad = !state.isInitialLoadComplete
         return .merge(
@@ -917,16 +906,6 @@ struct RepositoriesFeature {
         return .send(.reloadRepositories(animated: false))
 
       case .reloadRepositories(let animated, let sweepsExpired):
-        // Deliberately NOT clearing `state.alert` here,
-        // `.reloadRepositories` is a data-layer refresh and fires
-        // from both user intents (refresh hotkey) and downstream of
-        // delete/archive flows. Wiping a just-set terminal alert
-        // (e.g. the consolidated trash-failure alert the aggregator
-        // set before firing `.repositoriesRemoved` → `.repositoriesLoaded`
-        // → `.autoDeleteExpiredArchivedWorktrees`) was the source
-        // of an observable "failure alert vanishes on the same
-        // tick" bug. Confirmation-style alerts are already cleared
-        // by their own confirm handlers upstream of this action.
         let roots = state.repositoryRoots
         // A remote-only setup has no local roots, but the load path still
         // appends persisted remote configs, so a refresh must run for it.
@@ -1157,10 +1136,11 @@ struct RepositoriesFeature {
         state.dropStaleFailedRepositorySelection()
         if !invalidRoots.isEmpty {
           let message = invalidRoots.map { "Supacode couldn't read \($0)." }.joined(separator: "\n")
-          state.alert = messageAlert(
-            title: "Some items couldn't be opened",
-            message: message
-          )
+          state.show(
+            .failure(
+              "Some items couldn't be opened",
+              detail: message
+            ))
         }
         let selectedWorktree = state.worktree(for: state.selectedWorktreeID)
         let selectionChanged = state.hasSelectionChanged(
@@ -1350,7 +1330,7 @@ struct RepositoriesFeature {
         // the type-checker's complexity limit.
         return .none
 
-      case .pinWorktree, .unpinWorktree, .setWorktreesPinned, .presentAlert, .delayedPullRequestRefresh,
+      case .pinWorktree, .unpinWorktree, .setWorktreesPinned, .delayedPullRequestRefresh,
         .toggleInspectorPane, .setInspectorPresented,
         .worktreeInfoEvent:
         // Real handling lives in `worktreeNotificationReducer` (combined below) to keep `body`
@@ -1447,19 +1427,6 @@ struct RepositoriesFeature {
       case .contextMenuOpenWorktree(let worktreeID, let action):
         return .send(.delegate(.openWorktreeInApp(worktreeID, action)))
 
-      case .alert(.presented(.viewTerminalTab(let worktreeID, let tabId))):
-        return .merge(
-          .send(.selectWorktree(worktreeID, focusTerminal: true)),
-          .send(.delegate(.selectTerminalTab(worktreeID, tabId: tabId)))
-        )
-
-      case .alert(.dismiss):
-        state.alert = nil
-        return .none
-
-      case .alert:
-        return .none
-
       case .delegate:
         return .none
 
@@ -1479,6 +1446,10 @@ struct RepositoriesFeature {
 
       case .fileExplorer(.delegate(.reloadWorktrees)):
         return .send(.reloadRepositories(animated: false, sweepsExpired: false))
+
+      case .fileExplorer(.delegate(.failed(let message))):
+        state.show(message)
+        return .none
 
       case .fileExplorer:
         return .none
@@ -2146,35 +2117,16 @@ struct RepositoriesFeature {
     return (removing, batches)
   }
 
-  func blockingScriptFailureAlert(
+  func blockingScriptFailure(
     kind: BlockingScriptKind,
     exitCode: Int,
     worktreeID: Worktree.ID,
     tabId: TabID?,
     state: State
-  ) -> AlertState<Alert> {
-    let worktreeName = state.worktree(for: worktreeID)?.name
-    let repoName = state.repositoryID(containing: worktreeID)
-      .flatMap { state.repositoryName(for: $0) }
-    let parts = [repoName, worktreeName].compactMap(\.self)
-    if parts.isEmpty {
-      repositoriesLogger.debug("blockingScriptFailureAlert: worktree \(worktreeID) not found in state")
-    }
-    let subtitle = parts.isEmpty ? "Unknown worktree" : parts.joined(separator: " — ")
-    return AlertState {
-      TextState("\(kind.tabTitle) failed")
-    } actions: {
-      if let tabId {
-        ButtonState(action: .viewTerminalTab(worktreeID, tabId: tabId)) {
-          TextState("View Terminal")
-        }
-      }
-      ButtonState(role: .cancel) {
-        TextState("Dismiss")
-      }
-    } message: {
-      TextState("\(subtitle)\n\n\(blockingScriptExitMessage(exitCode))")
-    }
+  ) -> SidebarMessage {
+    .failure(
+      "\(kind.tabTitle) failed", subject: state.worktree(for: worktreeID).map { "in \($0.name)" },
+      detail: blockingScriptExitMessage(exitCode), action: .showTab(worktreeID, tabId))
   }
 }
 

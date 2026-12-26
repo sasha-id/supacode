@@ -145,7 +145,7 @@ struct AppFeature {
     /// A question of the repositories is on its way to the screen.
     var isOpeningQuestion = false
     var isAsking: Bool {
-      isOpeningQuestion || deeplinkInputConfirmation != nil || alert != nil || quitQuestion != nil
+      isOpeningQuestion || deeplinkInputConfirmation != nil || quitQuestion != nil
         || quitAlert != nil
         || repositories.isShowingDialog
     }
@@ -156,7 +156,6 @@ struct AppFeature {
     /// `_modify`, which previously made every per-row mutation rebuild the
     /// system menu and drop hover state (#289).
     var worktreeMenuSnapshot: WorktreeMenuSnapshot = .init()
-    @Presents var alert: AlertState<Alert>?
     @Presents var quitQuestion: QuitQuestion?
     /// The same question in a system alert, where another dialog is open.
     var quitAlert: QuitQuestion?
@@ -346,17 +345,12 @@ struct AppFeature {
     case deeplinkReferenceOpened
     case settingsRelocationDidNotFinish(problems: [String])
     case settingsStoreUnreadable
-    case alert(PresentationAction<Alert>)
     case quitQuestion(PresentationAction<QuitQuestion.Answer>)
     case quitAlertAnswered(QuitQuestion.Answer?)
     case quitNow
     case quitDidNotHappen
     case deeplinkInputConfirmation(PresentationAction<DeeplinkInputConfirmationFeature.Action>)
     case terminalEvent(TerminalClient.Event)
-  }
-
-  enum Alert: Equatable {
-    case dismiss
   }
 
   @Dependency(AppLifecycleClient.self) var appLifecycleClient
@@ -972,15 +966,7 @@ struct AppFeature {
         return .run { _ in await terminalClient.send(.openFileWithScript(worktree, input: input)) }
 
       case .openWorktreeFailed(let error):
-        state.alert = AlertState {
-          TextState(error.title)
-        } actions: {
-          ButtonState(role: .cancel, action: .dismiss) {
-            TextState("OK")
-          }
-        } message: {
-          TextState(error.message)
-        }
+        state.repositories.show(.failure(error.title, detail: error.message))
         return .none
 
       case .newTerminal:
@@ -1227,53 +1213,25 @@ struct AppFeature {
       case .settingsStoreUnreadable:
         // The settings store loaded degraded (a file was present but unreadable),
         // so saves are refused this session to avoid overwriting the real data.
-        state.alert = AlertState {
-          TextState("Settings couldn't be read")
-        } actions: {
-          ButtonState(role: .cancel, action: .dismiss) { TextState("OK") }
-        } message: {
-          TextState(
-            """
-            Supacode couldn't read your settings this launch, so changes you make now \
-            won't be saved until you relaunch. Your existing settings are safe. This is \
-            usually a permissions or disk issue; relaunching after it clears will restore \
-            normal saving.
-            """
-          )
-        }
+        state.repositories.show(
+          .failure(
+            "Settings couldn't be read. Changes won't be saved until you relaunch.",
+            detail: "Your settings are safe. This is usually a permissions or disk issue."))
         return .none
 
       case .settingsRelocationDidNotFinish(let problems):
         // The relocation preserves the originals in place on any failure, so this
         // is reassurance plus a concrete next step, not a data-loss warning.
-        state.alert = AlertState {
-          TextState("Settings move incomplete")
-        } actions: {
-          ButtonState(role: .cancel, action: .dismiss) { TextState("OK") }
-        } message: {
-          let detail = problems.isEmpty ? "" : "\n\n" + problems.joined(separator: "\n")
-          return TextState(
-            """
-            Supacode couldn't finish moving your settings to ~/.config/supacode. \
-            Your existing settings are safe and untouched in ~/.supacode (and ~/.supacode/.backup).\(detail)
-
-            This is usually low disk space or a permissions issue. Free up space or check \
-            permissions on ~/.config/supacode, then relaunch. Supacode will retry automatically.
-            """
-          )
-        }
+        state.repositories.show(
+          .failure(
+            "Settings could not be moved to ~/.config/supacode",
+            detail: (["They are safe in ~/.supacode. Free up space or check permissions, then relaunch."] + problems)
+              .joined(separator: "\n")))
         return .none
 
       case .systemNotificationsPermissionFailed(let errorMessage):
         appLogger.warning("macOS blocks notifications: \(errorMessage ?? "not granted")")
         return .send(.settings(.notificationPermissionChecked(isBlocked: true)))
-
-      case .alert(.dismiss):
-        state.alert = nil
-        return .none
-
-      case .alert:
-        return .none
 
       case .repositories(.createRandomWorktreeSucceeded(let worktree, _, let pendingID)):
         // Bind this creation's ack (matched by its pending id) to the real

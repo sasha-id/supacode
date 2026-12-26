@@ -28,7 +28,7 @@ extension RepositoriesFeature {
         {
           return .none
         }
-        // F4: folder targets only arrive here after the alert's
+        // F4: folder targets only arrive here after the question's
         // confirm handler seeded a `RepositoryRemovalRecord`. If a
         // future caller short-circuits to this action without going
         // through `.requestDeleteSidebarItems` → confirm, the
@@ -48,12 +48,6 @@ extension RepositoriesFeature {
           )
           return .none
         }
-        // NOTE: we do NOT clear `state.alert` here.
-        //   - Auto-delete / merged-sweep path: this action fires
-        //     programmatically; an unconditional clear here would
-        //     wipe unrelated alerts, specifically the consolidated
-        //     trash-failure alert just set by the batch aggregator.
-        //   - Deeplink path: same, the caller decides alert state.
         // Only folder-row intents (`.folderUnlink` / `.folderTrash`)
         // route through the folder-removal success branch.
         // `.gitRepositoryUnlink` is a concurrent git-repo section
@@ -73,7 +67,7 @@ extension RepositoriesFeature {
             let selectionWasRemoved = state.selectedWorktreeID == worktreeID
             // `localRootURL` so a remote folder's synthetic path can never aim
             // the local trash at a same-named local directory; remote targets
-            // downgrade to remove-only (the alert copy says so).
+            // downgrade to remove-only (the question says so).
             let trashURL = folderIntent == .folderTrash ? repository.localRootURL : nil
             return .merge(
               state.setRowLifecycleEffect(worktree.id, .deleting),
@@ -130,17 +124,18 @@ extension RepositoriesFeature {
             if owningRepo.isGitRepository {
               // Kind flipped between confirmation and completion. Bail out
               // rather than silently picking a path.
-              state.alert = messageAlert(
-                title: "Folder is now a git repository",
-                message: "Supacode stopped the removal because \(owningRepo.name) became a git "
-                  + "repository while the delete script was running. Review it and try again."
-              )
+              state.show(
+                .failure(
+                  "Folder is now a git repository",
+                  detail: "Supacode stopped the removal because \(owningRepo.name) became a git "
+                    + "repository while the delete script was running. Review it and try again."
+                ))
               followupEffect = signalFolderRemovalFailure(worktreeID: worktreeID, state: &state)
             } else {
               let selectionWasRemoved = state.selectedWorktreeID == worktreeID
               // `localRootURL` so a remote folder's synthetic path can never aim
               // the local trash at a same-named local directory; remote targets
-              // downgrade to remove-only (the alert copy says so).
+              // downgrade to remove-only (the question says so).
               let trashURL = folderIntent == .folderTrash ? owningRepo.localRootURL : nil
               followupEffect = folderRemovalEffect(
                 repositoryID: owningRepo.id,
@@ -154,7 +149,7 @@ extension RepositoriesFeature {
             == true
           {
             // Synthetic folder id + open folder record: drain the aggregator
-            // so siblings don't hang. Only surface the alert when no folder
+            // so siblings don't hang. Only tell it when no folder
             // record exists.
             repositoriesLogger.warning(
               "Delete script succeeded but repository vanished for folder worktree "
@@ -176,12 +171,11 @@ extension RepositoriesFeature {
             "Delete script cancelled or tab closed for worktree \(worktreeID).")
           followupEffect = signalFolderRemovalFailure(worktreeID: worktreeID, state: &state)
         case let code?:
-          // Script failed. Show the standard failure alert AND for folder
+          // Script failed. Tell it AND for folder
           // removals signal the aggregator so bulk batches don't hang.
           // Git worktree delete has no batch.
-          state.alert = blockingScriptFailureAlert(
-            kind: .delete, exitCode: code, worktreeID: worktreeID, tabId: tabId, state: state
-          )
+          state.show(
+            blockingScriptFailure(kind: .delete, exitCode: code, worktreeID: worktreeID, tabId: tabId, state: state))
           followupEffect = signalFolderRemovalFailure(worktreeID: worktreeID, state: &state)
         }
         return .merge(resetLifecycle, followupEffect)
@@ -348,9 +342,17 @@ extension RepositoriesFeature {
         return .none
 
       case .deleteWorktreeFailed(let message, let worktreeID):
-        state.alert = messageAlert(title: "Unable to delete worktree", message: message)
-        guard state.sidebarItems[id: worktreeID]?.lifecycle == .deleting else { return .none }
-        return state.setRowLifecycleEffect(worktreeID, .idle)
+        let worktree = state.worktree(for: worktreeID)
+        let isDeleting = state.sidebarItems[id: worktreeID]?.lifecycle == .deleting
+        if isDeleting {
+          state.sidebarItems[id: worktreeID]?.failure = RowFailure(
+            title: "Not deleted: \(message)", since: now, retry: .delete)
+        }
+        state.show(
+          .failure(
+            "Unable to delete worktree", subject: worktree?.name, detail: message,
+            action: worktree.map { .showTab($0.id, nil) }))
+        return isDeleting ? state.setRowLifecycleEffect(worktreeID, .idle) : .none
 
       case .removeFailedRepository(let repositoryID):
         // Its root is saved elsewhere: left there it would come back, without its name, colour and pins.
@@ -460,9 +462,10 @@ extension RepositoriesFeature {
           case .failureSilent:
             return state.clearFolderRowLifecycleEffect(orphanFolderWorktreeID)
           case .failureWithMessage(let message):
-            state.alert = messageAlert(
-              title: "Delete from disk failed", message: message
-            )
+            state.show(
+              .failure(
+                "Delete from disk failed", detail: message
+              ))
             return state.clearFolderRowLifecycleEffect(orphanFolderWorktreeID)
           }
         }
@@ -486,7 +489,6 @@ extension RepositoriesFeature {
           if let folderWorktreeIDForFailure {
             rowEffects.append(state.clearFolderRowLifecycleEffect(folderWorktreeIDForFailure))
           }
-          batch.hasSilentFailure = true
         case .failureWithMessage(let message):
           state.removingRepositoryIDs[repositoryID] = nil
           if let folderWorktreeIDForFailure {
@@ -496,46 +498,20 @@ extension RepositoriesFeature {
         }
         if batch.pending.isEmpty {
           state.activeRemovalBatches[batchID] = nil
-          // Consolidated failure alert: when any target in the
-          // batch reported a `.failureWithMessage`, surface one
-          // alert listing them. Avoids parallel `.presentAlert`
-          // races where the last trash failure overwrites the
-          // others.
-          //
-          // When a `.failureSilent` target in the same batch has
-          // already set `state.alert` directly (blocking-script
-          // failure / user cancel / kind-flip), preserve the
-          // caller's alert and log the trash failures instead of
-          // clobbering. macOS only shows one alert at a time, and
-          // the script-failure alert carries actionable context
-          // (the "View Terminal" button) that the consolidated
-          // trash alert does not.
           if !batch.failureMessagesByRepositoryID.isEmpty {
-            if batch.hasSilentFailure {
-              for (id, message) in batch.failureMessagesByRepositoryID {
-                let name = state.repositories[id: id]?.name ?? id.rawValue
-                repositoriesLogger.warning(
-                  "Trash failure for \(name) (\(id)) suppressed "
-                    + "(silent-failure alert already showing for sibling target): \(message)"
-                )
+            // Resolve names NOW: the reload after `.repositoriesRemoved` can prune an entry.
+            var namesByRepositoryID: [Repository.ID: String] = [:]
+            for id in batch.failureMessagesByRepositoryID.keys {
+              if let name = state.repositoryName(for: id) {
+                namesByRepositoryID[id] = name
               }
-            } else {
-              // Resolve names NOW (while `state.repositories`
-              // still has every batch member) so the alert stays
-              // user-recognizable even if the downstream
-              // `.repositoriesRemoved` → `.repositoriesLoaded`
-              // reloads prune an entry before the alert is read.
-              var namesByRepositoryID: [Repository.ID: String] = [:]
-              for id in batch.failureMessagesByRepositoryID.keys {
-                if let name = state.repositoryName(for: id) {
-                  namesByRepositoryID[id] = name
-                }
-              }
-              state.alert = consolidatedTrashFailureAlert(
+            }
+            state.show(
+              consolidatedTrashFailure(
                 failureMessagesByRepositoryID: batch.failureMessagesByRepositoryID,
                 namesByRepositoryID: namesByRepositoryID
               )
-            }
+            )
           }
           guard !batch.succeeded.isEmpty else {
             return .merge(rowEffects)

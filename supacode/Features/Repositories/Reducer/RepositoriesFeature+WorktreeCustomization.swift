@@ -75,6 +75,13 @@ extension RepositoriesFeature {
           title: "Delete script failed", tabID: tabID, since: now, retry: .delete)
         return .none
 
+      case .delegate(.selectedWorktreeChanged(let worktree?)):
+        // One that can be tried again stays until it was, or is closed.
+        guard let row = state.sidebarItems[id: worktree.id], let failure = row.failure, failure.retry == nil,
+          !row.isFailedCreation
+        else { return .none }
+        return .send(.sidebarItems(.element(id: row.id, action: .failureChanged(nil))))
+
       case .agentStatus(.markWorktreesRead(let worktreeIDs)):
         for id in worktreeIDs where state.sidebarItems[id: id]?.isFailedCreation == false {
           state.sidebarItems[id: id]?.failure = nil

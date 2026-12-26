@@ -400,10 +400,11 @@ extension RepositoriesFeature {
           let pullRequest = row.pullRequest
         else {
           return .send(
-            .presentAlert(
-              title: "Pull request not available",
-              message: "Supacode could not find a pull request for this worktree."
-            )
+            .showMessage(
+              .failure(
+                "Pull request not available",
+                detail: "Supacode could not find a pull request for this worktree."
+              ))
           )
         }
         let repoRoot = worktree.repositoryRootURL
@@ -419,10 +420,11 @@ extension RepositoriesFeature {
         case .openOnGithub:
           guard let url = URL(string: pullRequest.url) else {
             return .send(
-              .presentAlert(
-                title: "Invalid pull request URL",
-                message: "Supacode could not open the pull request URL."
-              )
+              .showMessage(
+                .failure(
+                  "Invalid pull request URL",
+                  detail: "Supacode could not open the pull request URL."
+                ))
             )
           }
           return .run { @MainActor _ in
@@ -432,10 +434,11 @@ extension RepositoriesFeature {
         case .copyFailingJobURL:
           guard let failingCheckDetailsURL, !failingCheckDetailsURL.isEmpty else {
             return .send(
-              .presentAlert(
-                title: "Failing check not found",
-                message: "Supacode could not find a failing check URL."
-              )
+              .showMessage(
+                .failure(
+                  "Failing check not found",
+                  detail: "Supacode could not find a failing check URL."
+                ))
             )
           }
           return .run { send in
@@ -449,10 +452,11 @@ extension RepositoriesFeature {
         case .openFailingCheckDetails:
           guard let failingCheckDetailsURL, let url = URL(string: failingCheckDetailsURL) else {
             return .send(
-              .presentAlert(
-                title: "Failing check not found",
-                message: "Supacode could not find a failing check with details."
-              )
+              .showMessage(
+                .failure(
+                  "Failing check not found",
+                  detail: "Supacode could not find a failing check with details."
+                ))
             )
           }
           return .run { @MainActor _ in
@@ -479,10 +483,11 @@ extension RepositoriesFeature {
             } catch {
               await send(.dismissMessage(SidebarMessage.operationID))
               await send(
-                .presentAlert(
-                  title: "Failed to mark pull request ready",
-                  message: error.localizedDescription
-                )
+                .showMessage(
+                  .failure(
+                    "Failed to mark pull request ready",
+                    detail: error.localizedDescription, action: .showWorktree(worktreeID)
+                  ))
               )
             }
           }
@@ -536,10 +541,11 @@ extension RepositoriesFeature {
               guard !logs.isEmpty else {
                 await send(.dismissMessage(SidebarMessage.operationID))
                 await send(
-                  .presentAlert(
-                    title: "No CI logs available",
-                    message: "The workflow run failed but produced no logs."
-                  )
+                  .showMessage(
+                    .failure(
+                      "No CI logs available",
+                      detail: "The workflow run failed but produced no logs."
+                    ))
                 )
                 return
               }
@@ -551,10 +557,11 @@ extension RepositoriesFeature {
             } catch {
               await send(.dismissMessage(SidebarMessage.operationID))
               await send(
-                .presentAlert(
-                  title: "Failed to copy CI failure logs",
-                  message: error.localizedDescription
-                )
+                .showMessage(
+                  .failure(
+                    "Failed to copy CI failure logs",
+                    detail: error.localizedDescription, action: .showWorktree(worktreeID)
+                  ))
               )
             }
           }
@@ -590,10 +597,11 @@ extension RepositoriesFeature {
             } catch {
               await send(.dismissMessage(SidebarMessage.operationID))
               await send(
-                .presentAlert(
-                  title: "Failed to re-run failed jobs",
-                  message: error.localizedDescription
-                )
+                .showMessage(
+                  .failure(
+                    "Failed to re-run failed jobs",
+                    detail: error.localizedDescription, action: .showWorktree(worktreeID)
+                  ))
               )
             }
           }
@@ -945,10 +953,11 @@ extension RepositoriesFeature {
       } catch {
         await send(.dismissMessage(SidebarMessage.operationID))
         await send(
-          .presentAlert(
-            title: isMerge ? "Failed to merge pull request" : "Failed to close pull request",
-            message: error.localizedDescription
-          )
+          .showMessage(
+            .failure(
+              "\(pullRequest.numberSigil)\(pullRequest.number) was not \(isMerge ? "merged" : "closed")",
+              detail: error.localizedDescription, action: .showWorktree(worktree.id)
+            ))
         )
       }
     }

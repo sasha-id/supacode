@@ -179,7 +179,6 @@ struct WorktreeCreationPromptParentTests {
     await store.receive(\.showMessage)
     await store.finish()
 
-    #expect(store.state.alert == nil)
     #expect(store.state.messages.first?.title == "Worktree created, upstream not updated")
   }
 
@@ -545,7 +544,6 @@ struct WorktreeCreationPromptParentTests {
     await store.receive(\.createRandomWorktreeFailed)
     await store.finish()
 
-    #expect(store.state.alert == nil)
     #expect(store.state.worktreeCreationPrompt == nil)
     let failed = try #require(store.state.pendingWorktrees.first)
     #expect(failed.failure?.title.contains("boom") == true)

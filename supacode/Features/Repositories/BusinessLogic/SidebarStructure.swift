@@ -751,13 +751,6 @@ extension RepositoriesFeature.Action {
     // cache projects (the context menu gates archive / delete / rename on it).
     case .confirmDeleteSidebarItems, .confirmDeleteRepository:
       return .allSidebar
-    // The alert arms only clear `state.alert` and forward an action;
-    // the forwarded action declares its own invalidations. Listed one by one so a
-    // new alert that mutates a row cannot default into this bucket.
-    case .alert(.presented(.viewTerminalTab)),
-      .alert(.dismiss):
-      return []
-
     // Everything else is UI / effects / transient state, no cache touched.
     case .task, .setOpenPanelPresented,
       .agentStatus,
@@ -781,7 +774,6 @@ extension RepositoriesFeature.Action {
       .requestDeleteSidebarItems, .deletionRefused, .deleteSidebarItemConfirmed,
       .deleteWorktreeFailed,
       .requestDeleteRepository, .requestRemoveFailedRepository, .removalQuestion,
-      .presentAlert,
       .refreshGithubIntegrationAvailability,
       .githubIntegrationAvailabilityUpdated,
       .repositoryPullRequestRefreshCompleted,

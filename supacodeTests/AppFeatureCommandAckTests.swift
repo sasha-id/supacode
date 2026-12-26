@@ -468,7 +468,7 @@ struct AppFeatureCommandAckTests {
         source: .socket, responseFD: writeFD, timeoutSeconds: 0))
     await store.finish()
 
-    #expect(store.state.alert == nil)
+    #expect(store.state.repositories.messages.isEmpty)
     #expect(store.state.pendingCommandAcks[id: writeFD] == nil)
     #expect(readPipeJSON(readFD)?["ok"] as? Bool == false)
   }
@@ -654,7 +654,7 @@ struct AppFeatureCommandAckTests {
       #expect(response?["ok"] as? Bool == false)
       #expect((response?["error"] as? String)?.localizedCaseInsensitiveContains("locked") == true)
     }
-    #expect(store.state.alert == nil)
+    #expect(store.state.repositories.messages.isEmpty)
     #expect(sent.value.isEmpty)
   }
 
@@ -831,17 +831,17 @@ struct AppFeatureCommandAckTests {
     #expect((response?["error"] as? String)?.localizedCaseInsensitiveContains("closed") == true)
   }
 
-  @Test(.dependencies) func successfulSocketDeeplinkPreservesExistingAlert() async {
+  @Test(.dependencies) func successfulSocketDeeplinkKeepsAnUnreadMessage() async {
     let worktree = makeWorktree()
     let tabID = UUID()
     let store = makeStore(worktree: worktree, tabExists: true) {
       $0.terminalClient.tabCanRename = { _, _ in true }
     }
-    // The alert is raised in-app: a socket command no longer opens one of its own.
+    // The message is raised in-app: a socket command shows none of its own.
     await store.send(.deeplink(.worktree(id: "/tmp/gone/", action: .select)))
     await store.finish()
-    let raisedAlert = store.state.alert
-    #expect(raisedAlert != nil)
+    let raised = store.state.repositories.messages
+    #expect(!raised.isEmpty)
 
     let (readFD, writeFD) = makePipe()
     defer { close(readFD) }
@@ -861,10 +861,10 @@ struct AppFeatureCommandAckTests {
     await store.finish()
 
     #expect(readPipeJSON(readFD)?["ok"] as? Bool == true)
-    // The command raised no alert of its own, so the one on screen survives.
-    #expect(store.state.alert == raisedAlert)
+    // The command showed no message of its own, so the unread one survives.
+    #expect(store.state.repositories.messages == raised)
 
-    // A failing command reports on its fd and leaves that same alert in place,
+    // A failing command reports on its fd and leaves that same message in place,
     // rather than displacing it with one of its own.
     let (failReadFD, failWriteFD) = makePipe()
     defer { close(failReadFD) }
@@ -879,7 +879,7 @@ struct AppFeatureCommandAckTests {
     await store.finish()
 
     #expect(readPipeJSON(failReadFD)?["ok"] as? Bool == false)
-    #expect(store.state.alert == raisedAlert)
+    #expect(store.state.repositories.messages == raised)
   }
 
   @Test(.dependencies) func confirmedTabNewFailsWhenWorktreeVanishes() async {
@@ -1161,7 +1161,7 @@ struct AppFeatureCommandAckTests {
     )
     await store.finish()
     #expect(readPipeJSON(priorReadFD)?["ok"] as? Bool == false)
-    #expect(store.state.alert == nil)
+    #expect(store.state.repositories.messages.isEmpty)
 
     tabExists.withValue { $0 = true }
     let (closeReadFD, closeWriteFD) = makePipe()
@@ -1454,7 +1454,7 @@ struct AppFeatureCommandAckTests {
     #expect(store.state.pendingCommandAcks.isEmpty)
     // The rejection reaches the CLI, not the screen: a socket command never
     // raises a dialog over whatever the user is doing in the app.
-    #expect(store.state.alert == nil)
+    #expect(store.state.repositories.messages.isEmpty)
     let response = readPipeJSON(readFD)
     #expect(response?["ok"] as? Bool == false)
     #expect((response?["error"] as? String)?.contains("another operation is in progress") == true)
@@ -1981,7 +1981,7 @@ struct AppFeatureCommandAckTests {
     await store.finish()
 
     #expect(store.state.pendingCommandAcks.isEmpty)
-    #expect(store.state.alert == nil)
+    #expect(store.state.repositories.messages.isEmpty)
     let response = readPipeJSON(readFD)
     #expect(response?["ok"] as? Bool == false)
     #expect((response?["error"] as? String)?.contains("another operation is in progress") == true)

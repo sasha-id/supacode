@@ -17,7 +17,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
   @Test func requestArchiveWorktreeForFolderShowsActionNotAvailable() async {
     // Archive still rejects on folders (no archived bucket for them); pin
     // and unpin now flow through the standard bucket machinery so they
-    // produce no alert. See `folderPinUnpinFlowsThroughBucketMachinery`.
+    // produce no message. See `folderPinUnpinFlowsThroughBucketMachinery`.
     let folderRoot = "/tmp/folder-archive-\(UUID().uuidString)"
     let folderURL = URL(fileURLWithPath: folderRoot)
     let folderWorktree = Worktree(
@@ -35,17 +35,11 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     }
 
-    let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Archive not available")
-    } actions: {
-      ButtonState(role: .cancel) { TextState("OK") }
-    } message: {
-      TextState("Archive only applies to git repositories.")
-    }
     await store.send(.requestArchiveWorktree(folderWorktree.id, folderRepo.id)) {
-      $0.alert = expectedAlert
+      $0.messages = [
+        .failure("Archive not available", detail: "Archive only applies to git repositories.")
+      ]
     }
-    await store.send(.alert(.dismiss)) { $0.alert = nil }
   }
 
   @Test func requestArchiveWorktreeMergedArchivesImmediately() async {
@@ -148,14 +142,15 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
       $0.sidebarItems[id: featureWorktree.id]?.failure = RowFailure(
         title: "Archive script failed", tabID: tabId, since: Date(timeIntervalSince1970: 0),
         retry: .archive)
-      $0.alert = expectedScriptFailureAlert(
-        kind: .archive,
-        exitMessage: "Script failed (exit code 1).",
-        worktreeID: featureWorktree.id,
-        tabId: tabId,
-        repoName: "repo",
-        worktreeName: "feature"
-      )
+      $0.messages = [
+        expectedScriptFailure(
+          kind: .archive,
+          exitMessage: "Script failed (exit code 1).",
+          worktreeID: featureWorktree.id,
+          tabId: tabId,
+          worktreeName: "feature"
+        )
+      ]
     }
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
@@ -196,7 +191,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     #expect((store.state.sidebarItems[id: featureWorktree.id]?.lifecycle ?? .idle) == .idle)
   }
 
-  @Test(.dependencies) func archiveScriptCompletedFailureShowsAlert() async {
+  @Test(.dependencies) func archiveScriptCompletedFailureShowsAMessage() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let featureWorktree = makeWorktree(
@@ -217,13 +212,14 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
       $0.sidebarItems[id: featureWorktree.id]?.failure = RowFailure(
         title: "Archive script failed", tabID: nil, since: Date(timeIntervalSince1970: 0),
         retry: .archive)
-      $0.alert = expectedScriptFailureAlert(
-        kind: .archive,
-        exitMessage: "Script exited with code 7.",
-        worktreeID: featureWorktree.id,
-        repoName: "repo",
-        worktreeName: "feature"
-      )
+      $0.messages = [
+        expectedScriptFailure(
+          kind: .archive,
+          exitMessage: "Script exited with code 7.",
+          worktreeID: featureWorktree.id,
+          worktreeName: "feature"
+        )
+      ]
     }
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
@@ -269,7 +265,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     await store.send(.archiveWorktreeApply(WorktreeID("\(repoRoot)/gone"), repository.id))
     await store.receive(\.archiveWorktreeCommit)
     await store.receive(\.archiveWorktreeApplyFailed)
-    #expect(store.state.alert != nil)
+    #expect(!store.state.messages.isEmpty)
   }
 
   @Test func archiveScriptCompletedCancellationClearsState() async {
@@ -294,7 +290,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
       $0.applyPostReduceCacheRecomputes()
     }
-    #expect(store.state.alert == nil)
+    #expect(store.state.messages.isEmpty)
     #expect(store.state.archivedWorktreeIDs.isEmpty)
   }
 
@@ -389,7 +385,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     }
     await store.finish()
     #expect((store.state.sidebarItems[id: featureWorktree.id]?.lifecycle ?? .idle) == .idle)
-    #expect(store.state.alert != nil)
+    #expect(!store.state.messages.isEmpty)
   }
 
   // MARK: - Archive script exit code coverage
@@ -424,13 +420,14 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
       $0.sidebarItems[id: featureWorktree.id]?.failure = RowFailure(
         title: "Archive script failed", tabID: nil, since: Date(timeIntervalSince1970: 0),
         retry: .archive)
-      $0.alert = expectedScriptFailureAlert(
-        kind: .archive,
-        exitMessage: expectedMessage,
-        worktreeID: featureWorktree.id,
-        repoName: "repo",
-        worktreeName: "feature",
-      )
+      $0.messages = [
+        expectedScriptFailure(
+          kind: .archive,
+          exitMessage: expectedMessage,
+          worktreeID: featureWorktree.id,
+          worktreeName: "feature",
+        )
+      ]
     }
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
@@ -564,13 +561,14 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
       $0.sidebarItems[id: featureWorktree.id]?.failure = RowFailure(
         title: "Archive script failed", tabID: nil, since: Date(timeIntervalSince1970: 0),
         retry: .archive)
-      $0.alert = expectedScriptFailureAlert(
-        kind: .archive,
-        exitMessage: "Script failed (exit code 1).",
-        worktreeID: featureWorktree.id,
-        repoName: "repo",
-        worktreeName: "feature"
-      )
+      $0.messages = [
+        expectedScriptFailure(
+          kind: .archive,
+          exitMessage: "Script failed (exit code 1).",
+          worktreeID: featureWorktree.id,
+          worktreeName: "feature"
+        )
+      ]
     }
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
@@ -603,7 +601,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
       $0.applyPostReduceCacheRecomputes()
     }
     #expect(store.state.archivedWorktreeIDs.isEmpty)
-    #expect(store.state.alert == nil)
+    #expect(store.state.messages.isEmpty)
   }
 
   @Test func archiveScriptCompletedSuccessOnlyWhenExitCodeZero() async {
@@ -632,8 +630,8 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
         "Exit code \(exitCode) should NOT archive the worktree"
       )
       #expect(
-        store.state.alert != nil,
-        "Exit code \(exitCode) should show an alert"
+        !store.state.messages.isEmpty,
+        "Exit code \(exitCode) should show a message"
       )
     }
   }

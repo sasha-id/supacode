@@ -1,4 +1,5 @@
 import ComposableArchitecture
+import CryptoKit
 import Foundation
 import SupacodeSettingsShared
 
@@ -43,6 +44,7 @@ struct SidebarMessage: Equatable, Identifiable {
   /// Shared by the pull request and forge commands, so that a result replaces its own progress.
   static let operationID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1))
   static let archiveID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4))
+  static let failedWorktreesID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5))
   static let imageUploadID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2))
 
   static func progress(_ title: String, id: UUID = operationID) -> Self {
@@ -55,6 +57,19 @@ struct SidebarMessage: Equatable, Identifiable {
 
   static func failure(_ title: String, id: UUID = operationID) -> Self {
     Self(id: id, kind: .failure, title: title)
+  }
+
+  /// A failure with a place of its own: no other one replaces it, and the same one is told once.
+  static func failure(_ title: String, subject: String? = nil, detail: String?, action: Action? = nil) -> Self {
+    Self(
+      id: id(for: [title, subject ?? "", detail ?? "", String(describing: action)]),
+      kind: .failure, title: title, subject: subject, detail: detail, action: action)
+  }
+
+  static func id(for parts: [String]) -> UUID {
+    Insecure.MD5.hash(data: Data(parts.joined(separator: "\u{0}").utf8)).withUnsafeBytes {
+      UUID(uuid: $0.load(as: uuid_t.self))
+    }
   }
 }
 
@@ -69,6 +84,8 @@ struct RowFailure: Equatable, Sendable {
   var tabID: TabID?
   var since: Date
   var retry: Retry?
+  /// The script that failed; a new run of it ends the failure.
+  var scriptID: UUID?
 
   /// Git can answer with a page; a row has room for a line.
   var firstLine: String {
