@@ -50,8 +50,8 @@ window.K = (() => {
   };
   // Options: repo (id, draws arrow and stripe), open, end (HTML at the right), stay (keeps its place while scrolling).
   const head = (label, n, o = {}) => `<div class="h ${o.repo ? 'repo-head' : ''} ${o.stay ? 'stay' : ''}">${o.repo ? `${icon(o.open === false ? 'right' : 'down')}${stripe(o.repo)}` : ''}<span class="label">${esc(label)}</span>${n === undefined || n === '' ? '' : `<span class="num">${n}</span>`}${o.end ? `<span class="sum">${o.end}</span>` : ''}</div>`;
-  // What a closed repository holds: worst state first.
-  const summary = (list) => ['failed', 'waiting', 'working', 'unread'].map((s) => [s, list.filter((w) => isIn(w, s)).length]).filter(([, n]) => n).map(([s, n]) => `${status(s)}<span class="num">${n}</span>`).join('');
+  // What a closed repository holds: what needs the person first.
+  const summary = (list) => ['waiting', 'failed', 'working', 'unread'].map((s) => [s, list.filter((w) => isIn(w, s)).length]).filter(([, n]) => n).map(([s, n]) => `${status(s)}<span class="num">${n}</span>`).join('');
 
   // The whole list as chosen: needs you, failed, pinned, working, then repositories in the person's order.
   // needs: false leaves out Needs you and Failed; those worktrees then sit in their normal place with their state.

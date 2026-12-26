@@ -161,3 +161,5 @@
 /* Things on top lie over sticky headings and scroll lines. */
 .k .win { isolation: isolate; } .k .shade, .k .at { z-index: 5; } .k :is(.dialog, .popover, .menu) .h { position: static; background: none; }
 .k .s-idle { color: color-mix(in oklab, var(--text) 62%, var(--terminal)); }
+/* With several panes only the one you type in has a filled tab. */
+.k .win:has(.pane.focus) .pane:not(.focus) .tab[aria-selected=true] { background: none; }
