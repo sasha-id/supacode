@@ -20,9 +20,30 @@ public enum SettingOverride: CaseIterable {
     }
   }
 
+  /// The row of the page that search leads to.
+  var settingID: String { "repository.\(self)" }
+
+  /// Further words that find it: what the repository has instead of the global value.
+  func searchWords(in settings: RepositorySettings) -> [String] {
+    switch self {
+    case .folder: [settings.worktreeBaseDirectoryPath].compactMap(\.self)
+    case .copy: ["ignored files", "untracked files"]
+    case .afterMerge: [settings.mergedWorktreeAction?.choice].compactMap(\.self)
+    case .mergeMethod: [settings.pullRequestMergeStrategy?.title].compactMap(\.self)
+    case .editor: ["editor", "app"]
+    case .openFiles: ["script"]
+    }
+  }
+
   /// Those the page shows as overridden, also when the value is the same as the global one.
   static func overridden(in state: RepositorySettingsFeature.State) -> [SettingOverride] {
-    allCases.filter { $0.applies(to: state) && $0.isSet(in: state.settings) }
+    overridden(in: state.settings, isRemote: state.host != nil, isBare: state.isBareRepository)
+  }
+
+  static func overridden(
+    in settings: RepositorySettings, isRemote: Bool, isBare: Bool = false
+  ) -> [SettingOverride] {
+    allCases.filter { $0.applies(isRemote: isRemote, isBare: isBare) && $0.isSet(in: settings) }
   }
 
   func isSet(in settings: RepositorySettings) -> Bool {
@@ -55,10 +76,10 @@ public enum SettingOverride: CaseIterable {
   }
 
   /// The app copies nothing into a bare repository's worktrees, and another machine has its own folder.
-  private func applies(to state: RepositorySettingsFeature.State) -> Bool {
+  private func applies(isRemote: Bool, isBare: Bool) -> Bool {
     switch self {
-    case .folder: state.host == nil
-    case .copy: state.host == nil && !state.isBareRepository
+    case .folder: !isRemote
+    case .copy: !isRemote && !isBare
     case .afterMerge, .mergeMethod, .editor, .openFiles: true
     }
   }

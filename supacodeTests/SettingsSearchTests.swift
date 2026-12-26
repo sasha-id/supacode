@@ -63,6 +63,38 @@ struct SettingsSearchTests {
     #expect(groups.first?.results.map(\.section) == [.repository(ledger.id)])
   }
 
+  /// Only what a repository has of its own, also by its value; everything else is on the global page.
+  @Test func whatARepositoryHasOfItsOwnIsFound() {
+    let notes = SettingsRepositorySummary(id: "/tmp/notes", name: "notes", isGitRepository: false)
+    var atlasSettings = RepositorySettings.default
+    atlasSettings.deleteScript = "make clean"
+    atlasSettings.archiveScript = "  "
+    var ledgerSettings = RepositorySettings.default
+    ledgerSettings.mergedWorktreeAction = .delete
+    var notesSettings = RepositorySettings.default
+    notesSettings.deleteScript = "make clean"
+    notesSettings.mergedWorktreeAction = .delete
+    func found(_ query: String) -> [SettingsSearch.Group] {
+      SettingsSearch.groups(
+        for: query, entries: Self.entries, shortcuts: .defaults, repositories: [atlas, ledger, notes],
+        repositorySettings: [atlas.id: atlasSettings, ledger.id: ledgerSettings, notes.id: notesSettings]
+      ).filter { if case .repository = $0.place { true } else { false } }
+    }
+
+    let groups = found("delete")
+    #expect(groups.map(\.place) == [.repository(atlas), .repository(ledger), .repository(notes)])
+    #expect(
+      groups.flatMap(\.results).map(\.title) == [
+        "Before deleting", "When a pull request is merged", "Before deleting",
+      ])
+    #expect(
+      groups.flatMap(\.results).map(\.section) == [
+        .repositoryScripts(atlas.id), .repository(ledger.id), .repositoryScripts(notes.id),
+      ])
+    #expect(found("archive").isEmpty)
+    #expect(found("remove").map(\.place) == [.repository(notes)])
+  }
+
   @Test func pageFoundByItsName() {
     #expect(search("git hosting").first?.results.map(\.section) == [.forges])
   }
