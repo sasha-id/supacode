@@ -188,7 +188,9 @@ cd "${ghostty_dir}"
 zig_version="$(awk -F'"' '/\.minimum_zig_version[[:space:]]*=/ { print $2; exit }' build.zig.zon)"
 : "${zig_version:?missing minimum_zig_version in ${ghostty_dir}/build.zig.zon}"
 zig_bin="$(mise which --tool "zig@${zig_version}" zig)"
-"${zig_bin}" build -Doptimize=ReleaseFast -Demit-xcframework=true -Demit-macos-app=false -Dsentry=false --prefix "${ghostty_build_root}" --cache-dir "${ghostty_local_cache_dir}" --global-cache-dir "${ghostty_global_cache_dir}"
+# `zig build` takes no --global-cache-dir since 0.17.
+export ZIG_GLOBAL_CACHE_DIR="${ghostty_global_cache_dir}"
+"${zig_bin}" build -Doptimize=ReleaseFast -Demit-xcframework=true -Demit-macos-app=false -Dsentry=false --prefix "${ghostty_build_root}" --cache-dir "${ghostty_local_cache_dir}"
 rsync -a --delete "${ghostty_dir}/macos/GhosttyKit.xcframework/" "${xcframework_path}/"
 prepare_xcframework
 printf '%s\n' "${fingerprint}" > "${ghostty_fingerprint_path}"
