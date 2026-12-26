@@ -209,6 +209,7 @@ private struct IntegrationRow: View {
 
 /// Installs the agents that were missing when it opened.
 private struct InstallIntegrationsView: View {
+  @Environment(\.kitMetrics) private var metrics
   let store: StoreOf<SettingsFeature>
 
   var body: some View {
@@ -229,7 +230,10 @@ private struct InstallIntegrationsView: View {
         VStack(spacing: 0) {
           ForEach(agents) { IntegrationRow(store: store, agent: $0, isInstalling: true) }
         }
+        .padding(.trailing, metrics.scaled(14))
       }
+      // The scroll line stands beside the buttons, in the margin of the sheet.
+      .padding(.trailing, -metrics.scaled(14))
     }
     .interactiveDismissDisabled(isInstalling)
   }

@@ -84,8 +84,9 @@ private final class NumberedTextView: NSTextView {
     didSet { if numberColor != oldValue { needsDisplay = true } }
   }
 
-  override func draw(_ dirtyRect: NSRect) {
-    super.draw(dirtyRect)
+  // What `draw(_:)` paints itself never reaches the screen; this does, also without a background colour.
+  override func drawBackground(in dirtyRect: NSRect) {
+    super.drawBackground(in: dirtyRect)
     guard let layoutManager, let font else { return }
     let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: numberColor]
     let text = string as NSString
