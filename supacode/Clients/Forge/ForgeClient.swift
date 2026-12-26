@@ -138,6 +138,14 @@ struct ForgeClient: Sendable {
 }
 
 extension ForgeClient {
+  /// Without an explicit repository `gh` picks one itself.
+  nonisolated private static func requireGithubRemote(_ project: ForgeProjectRef?) throws -> GithubRemoteInfo {
+    guard let project, project.forgeID == .github, let remote = GithubRemoteInfo(project) else {
+      throw URLError(.unsupportedURL)
+    }
+    return remote
+  }
+
   /// GitHub adapter: dispatches to the gh-backed client resolved at call time,
   /// so dependency overrides in tests keep applying.
   nonisolated static var github: ForgeClient {
@@ -170,11 +178,11 @@ extension ForgeClient {
       },
       mergePullRequest: { worktreeRoot, project, number, strategy in
         @Dependency(GithubCLIClient.self) var githubCLI
-        try await githubCLI.mergePullRequest(worktreeRoot, project.flatMap(GithubRemoteInfo.init), number, strategy)
+        try await githubCLI.mergePullRequest(worktreeRoot, requireGithubRemote(project), number, strategy)
       },
       closePullRequest: { worktreeRoot, project, number in
         @Dependency(GithubCLIClient.self) var githubCLI
-        try await githubCLI.closePullRequest(worktreeRoot, project.flatMap(GithubRemoteInfo.init), number)
+        try await githubCLI.closePullRequest(worktreeRoot, requireGithubRemote(project), number)
       },
       markPullRequestReady: { worktreeRoot, project, number in
         @Dependency(GithubCLIClient.self) var githubCLI

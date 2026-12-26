@@ -1,3 +1,4 @@
+import ComposableArchitecture
 import Foundation
 import SupacodeSettingsShared
 import Testing
@@ -129,6 +130,29 @@ struct ForgePullRequestProjectTests {
   @Test(arguments: ["", "https://github.com/pull/42", "https://github.com/a/b/c/pull/42", "https://github.com/a/b"])
   func unrecognizedURLThrowsInsteadOfGuessing(url: String) {
     #expect(throws: URLError.self) { try pullRequest(url: url).project }
+  }
+
+  @MainActor
+  @Test func mergeAndCloseRefuseAProjectOfAnotherForge() async throws {
+    let root = URL(fileURLWithPath: "/tmp/repo")
+    let githubProject = try pullRequest(url: "https://github.com/a/b/pull/42").project
+    let gitlabProject = try pullRequest(url: "https://gitlab.com/a/b/-/merge_requests/42").project
+    let cases: [(ForgeClient, ForgeProjectRef?)] = [
+      (.github, gitlabProject), (.github, nil), (.gitlab, githubProject),
+    ]
+    let calls = LockIsolated(0)
+    await withDependencies {
+      $0[GithubCLIClient.self].mergePullRequest = { _, _, _, _ in calls.withValue { $0 += 1 } }
+      $0[GithubCLIClient.self].closePullRequest = { _, _, _ in calls.withValue { $0 += 1 } }
+      $0[GitLabCLIClient.self].mergeMergeRequest = { _, _, _, _, _ in calls.withValue { $0 += 1 } }
+      $0[GitLabCLIClient.self].closeMergeRequest = { _, _, _, _ in calls.withValue { $0 += 1 } }
+    } operation: {
+      for (forge, project) in cases {
+        await #expect(throws: (any Error).self) { try await forge.mergePullRequest(root, project, 42, .merge) }
+        await #expect(throws: (any Error).self) { try await forge.closePullRequest(root, project, 42) }
+      }
+    }
+    #expect(calls.value == 0)
   }
 
   private func pullRequest(url: String) -> ForgePullRequest {
