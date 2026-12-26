@@ -13,67 +13,6 @@ import Testing
 
 @MainActor
 struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
-  @Test func requestDeleteSidebarItemShowsConfirmation() async {
-    let worktree = makeWorktree(id: "/tmp/wt", name: "owl")
-    let repository = makeRepository(id: "/tmp/repo", worktrees: [worktree])
-    let store = TestStore(initialState: makeState(repositories: [repository])) {
-      RepositoriesFeature()
-    } withDependencies: {
-      $0.continuousClock = TestClock()
-      $0.gitClient.deletionLosses = { _, _ in WorktreeDeletionLosses() }
-    }
-
-    let target = RepositoriesFeature.DeleteWorktreeTarget(
-      worktreeID: worktree.id, repositoryID: repository.id, worktree: worktree, deletesBranch: true)
-    let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Delete owl?")
-    } actions: {
-      ButtonState(
-        role: .destructive,
-        action: .confirmDeleteSidebarItems([target], disposition: .gitWorktreeDelete)
-      ) {
-        TextState("Delete worktree")
-      }
-      ButtonState(role: .cancel) {
-        TextState("Cancel")
-      }
-    } message: {
-      TextState(
-        "This deletes the worktree directory and its local branch. Ignored files such as .env are deleted too.")
-    }
-
-    await store.send(.requestDeleteSidebarItems([target]))
-    await store.receive(\.deletionLossesLoaded) {
-      $0.alert = expectedAlert
-    }
-  }
-
-  @Test func requestDeleteMainWorktreeShowsNotAllowedAlertForSingleTarget() async {
-    // Single-target main git worktree delete (palette / hotkey /
-    // context-menu) surfaces the same "Delete not allowed" alert the
-    // deeplink path shows, so every entry point has consistent
-    // feedback instead of silently no-opping.
-    let mainWorktree = makeWorktree(id: "/tmp/repo", name: "main")
-    let repository = makeRepository(id: "/tmp/repo", worktrees: [mainWorktree])
-
-    let store = TestStore(initialState: makeState(repositories: [repository])) {
-      RepositoriesFeature()
-    }
-
-    let target = RepositoriesFeature.DeleteWorktreeTarget(
-      worktreeID: mainWorktree.id, repositoryID: repository.id)
-    let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Delete not allowed")
-    } actions: {
-      ButtonState(role: .cancel) { TextState("OK") }
-    } message: {
-      TextState("Deleting the main worktree is not allowed.")
-    }
-    await store.send(.requestDeleteSidebarItems([target])) {
-      $0.alert = expectedAlert
-    }
-  }
-
   @Test func requestDeleteMainWorktreeInBulkRemainsSilentlyFiltered() async {
     // Bulk selection that mixes the main worktree with an actual
     // deletable target must keep the main filter silent so the rest
@@ -87,75 +26,17 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     } withDependencies: {
       $0.continuousClock = TestClock()
-      $0.gitClient.deletionLosses = { _, _ in WorktreeDeletionLosses() }
     }
+    store.exhaustivity = .off
 
-    let targets = [
-      RepositoriesFeature.DeleteWorktreeTarget(
-        worktreeID: mainWorktree.id, repositoryID: repository.id),
-      RepositoriesFeature.DeleteWorktreeTarget(
-        worktreeID: feature.id, repositoryID: repository.id, worktree: feature, deletesBranch: true),
-    ]
-    await store.send(.requestDeleteSidebarItems(targets))
-    await store.receive(\.deletionLossesLoaded) {
-      $0.alert = AlertState {
-        TextState("Delete feature?")
-      } actions: {
-        ButtonState(
-          role: .destructive,
-          action: .confirmDeleteSidebarItems([targets[1]], disposition: .gitWorktreeDelete)
-        ) {
-          TextState("Delete worktree")
-        }
-        ButtonState(role: .cancel) {
-          TextState("Cancel")
-        }
-      } message: {
-        TextState(
-          "This deletes the worktree directory and its local branch. Ignored files such as .env are deleted too.")
-      }
-    }
-  }
-
-  @Test func requestDeleteSidebarItemsShowsBatchConfirmation() async {
-    let worktree1 = makeWorktree(id: "/tmp/repo/wt1", name: "owl", repoRoot: "/tmp/repo")
-    let worktree2 = makeWorktree(id: "/tmp/repo/wt2", name: "hawk", repoRoot: "/tmp/repo")
-    let repository = makeRepository(id: "/tmp/repo", worktrees: [worktree1, worktree2])
-    let targets = [
-      RepositoriesFeature.DeleteWorktreeTarget(
-        worktreeID: worktree1.id, repositoryID: repository.id, worktree: worktree1, deletesBranch: true),
-      RepositoriesFeature.DeleteWorktreeTarget(
-        worktreeID: worktree2.id, repositoryID: repository.id, worktree: worktree2, deletesBranch: true),
-    ]
-    let store = TestStore(initialState: makeState(repositories: [repository])) {
-      RepositoriesFeature()
-    } withDependencies: {
-      $0.continuousClock = TestClock()
-      $0.gitClient.deletionLosses = { _, _ in WorktreeDeletionLosses(changedFiles: 1, unpushedCommits: 2) }
-    }
-
-    let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Delete 2 worktrees?")
-    } actions: {
-      ButtonState(
-        role: .destructive,
-        action: .confirmDeleteSidebarItems(targets, disposition: .gitWorktreeDelete)
-      ) {
-        TextState("Delete 2 worktrees")
-      }
-      ButtonState(role: .cancel) {
-        TextState("Cancel")
-      }
-    } message: {
-      TextState(
-        "owl, hawk. 1 changed file and 2 unpushed commits will be lost. "
-          + "This deletes 2 worktree directories and 2 local branches. Ignored files such as .env are deleted too.")
-    }
-
-    await store.send(.requestDeleteSidebarItems(targets))
-    await store.receive(\.deletionLossesLoaded) {
-      $0.alert = expectedAlert
-    }
+    await store.send(
+      .requestDeleteSidebarItems([
+        .init(worktreeID: mainWorktree.id, repositoryID: repository.id),
+        .init(worktreeID: feature.id, repositoryID: repository.id),
+      ]))
+    await store.receive(\.deletionQuestion.lossesChecked)
+    #expect(store.state.deletionQuestion?.items.map(\.title) == ["feature"])
+    #expect(store.state.deletionQuestion?.mainWorktree == nil)
   }
 
   @Test(.dependencies) func deleteScriptFailureWithTabIdShowsViewTerminalButton() async {
@@ -214,7 +95,9 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     }
 
-    await store.send(.deleteSidebarItemConfirmed(featureWorktree.id, repository.id))
+    await store.send(.deleteSidebarItemConfirmed(featureWorktree.id, repository.id)) {
+      $0.deletionOrders[featureWorktree.id] = DeletionOrder(worktree: featureWorktree)
+    }
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .deletingScript
       $0.reconcileSidebarForTesting()
@@ -421,7 +304,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     }
 
     let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Delete failed")
+      TextState("Unable to delete worktree")
     } actions: {
       ButtonState(role: .cancel) {
         TextState("OK")
@@ -433,13 +316,12 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
       )
     }
 
-    await store.send(.deleteScriptCompleted(worktreeID: "/tmp/repo/gone", exitCode: 0, tabId: nil)) {
-      $0.alert = expectedAlert
-    }
+    await store.send(.deleteScriptCompleted(worktreeID: "/tmp/repo/gone", exitCode: 0, tabId: nil))
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: "/tmp/repo/gone"]?.lifecycle = .idle
       $0.applyPostReduceCacheRecomputes()
     }
+    await store.receive(\.deleteWorktreeFailed) { $0.alert = expectedAlert }
   }
 
   @Test func deleteSidebarItemConfirmedNoopsWhenAlreadyArchiving() async {

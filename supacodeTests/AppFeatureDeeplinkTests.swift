@@ -897,13 +897,15 @@ struct AppFeatureDeeplinkTests {
     #expect(store.state.alert != nil)
   }
 
-  @Test(.dependencies) func deleteWorktreeDeeplinkShowsConfirmation() async {
+  @Test(.dependencies) func deleteWorktreeDeeplinkAsksTheDeletionQuestion() async {
     let worktree = makeWorktree()
     let store = makeStore(worktree: worktree)
+    store.dependencies.continuousClock = TestClock()
 
     await store.send(.deeplink(.worktree(id: worktree.id, action: .delete)))
-    #expect(store.state.deeplinkInputConfirmation?.message == .confirmation("Delete worktree \"wt-1\"?"))
-    #expect(store.state.deeplinkInputConfirmation?.action == .delete)
+    await store.receive(\.repositories.requestDeleteSidebarItems)
+    #expect(store.state.repositories.deletionQuestion?.title == "Delete wt-1?")
+    #expect(store.state.deeplinkInputConfirmation == nil)
   }
 
   @Test(.dependencies) func deeplinkConfirmationNamesCustomizedRepositoryTitle() async {
@@ -922,7 +924,7 @@ struct AppFeatureDeeplinkTests {
     }
     store.exhaustivity = .off
 
-    await store.send(.deeplink(.worktree(id: worktree.id, action: .delete)))
+    await store.send(.deeplink(.worktree(id: worktree.id, action: .archive)))
     #expect(store.state.deeplinkInputConfirmation?.repositoryName == "Backend")
   }
 
