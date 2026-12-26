@@ -209,7 +209,7 @@ struct WorktreeStatusCLITests {
       #expect(resources.value.isEmpty)
 
       _ = try await cli(["worktree", verb, "-w", "named%2Fworktree"]).succeeding()
-      #expect(commands.value == ["supacode://worktree/named%2Fworktree/\(verb)"])
+      #expect(commands.value == ["supacode://worktree/named%2Fworktree/\(verb)?timeout=30"])
 
       let help = try await Self.runCLI(arguments: ["help", "worktree", verb], socketPath: "")
       #expect(help.succeeding().contains("Worktree ID (required)."))
@@ -221,7 +221,7 @@ struct WorktreeStatusCLITests {
     let commands = LockIsolated<[String]>([])
     try await withFixture(rows: [], commands: commands) { cli, _, _ in
       _ = try await cli(["worktree", "unarchive"]).succeeding()
-      #expect(commands.value == ["supacode://worktree/own%2Fworktree/unarchive"])
+      #expect(commands.value == ["supacode://worktree/own%2Fworktree/unarchive?timeout=30"])
     }
   }
 
