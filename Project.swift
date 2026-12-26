@@ -101,6 +101,8 @@ let featureTestSources: [Path] = [
   "supacodeTests/AppFeature*.swift",
   "supacodeTests/ArchiveQuestionTests.swift",
   "supacodeTests/DeeplinkInputConfirmationFeatureTests.swift",
+  "supacodeTests/QuitQuestionTests.swift",
+  "supacodeTests/RemoveRepositoryQuestionTests.swift",
   "supacodeTests/RepositoriesFeature*.swift",
 ]
 
