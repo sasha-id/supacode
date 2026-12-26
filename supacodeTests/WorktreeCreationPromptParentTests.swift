@@ -2,6 +2,7 @@ import ComposableArchitecture
 import DependenciesTestSupport
 import Foundation
 import IdentifiedCollections
+import Sharing
 import Testing
 
 @testable import SupacodeSettingsShared
@@ -55,6 +56,27 @@ struct WorktreeCreationPromptParentTests {
     }
     store.exhaustivity = .off
     return store
+  }
+
+  @Test(.dependencies, arguments: [true, false])
+  func withoutAnOpenWorktreeNewWorktreeNeedsTheSheet(asksForAName: Bool) {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.promptForWorktreeCreation = asksForAName }
+    var state = RepositoriesFeature.State()
+    #expect(!state.canCreateWorktree)
+    state.repositories = IdentifiedArray(
+      uniqueElements: ["/tmp/folder", "/tmp/shop", "/tmp/docs"].map { path in
+        let root = URL(fileURLWithPath: path)
+        return Repository(
+          id: RepositoryID(path), rootURL: root, name: root.lastPathComponent, worktrees: [],
+          isGitRepository: path != "/tmp/folder")
+      })
+    state.repositoryRoots = state.repositories.map(\.rootURL)
+
+    // The sheet lets the person pick; without it nothing says which repository is meant.
+    #expect(state.canCreateWorktree == asksForAName)
+    let expected: Repository.ID? = asksForAName ? "/tmp/shop" : nil
+    #expect(state.newWorktreeRepositoryID == expected)
   }
 
   @Test func submitThreadsUpstreamThroughToTheCreatedWorktree() async {

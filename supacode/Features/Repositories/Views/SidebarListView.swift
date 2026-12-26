@@ -54,7 +54,7 @@ struct SidebarListView: View {
     let isFailureSelected = { (section: SidebarStructure.Section) in
       section.repositoryID.map { currentSelections.contains(.failedRepository($0)) } ?? false
     }
-    let isEmpty = state.isInitialLoadComplete && state.repositories.isEmpty && state.repositoryRoots.isEmpty
+    let isEmpty = state.hasNoRepositories
 
     return ScrollViewReader { scrollProxy in
       VStack(spacing: 0) {
@@ -173,7 +173,9 @@ struct SidebarListView: View {
         )
         .background(SidebarSelectionHighlightRemover())
         .environment(\.defaultMinListRowHeight, 1)
-        .kitScrollLine(marks: structure.scrollMarks)
+        .kitScrollLine(
+          marks: structure.scrollMarks, staysAtTop: state.renaming == nil && pendingSidebarReveal == nil
+        )
         .overlay {
           if isEmpty {
             SidebarNoRepositories(

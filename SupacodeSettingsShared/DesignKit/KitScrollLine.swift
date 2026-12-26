@@ -16,28 +16,35 @@ public nonisolated struct KitScrollMark: Hashable, Sendable {
 extension View {
   /// Replaces the system scroller of a `ScrollView` or `List` by a thin line over the content that widens under the
   /// pointer. Apply it to the scrolling view itself. Wheel, keys and VoiceOver scroll as always.
-  public func kitScrollLine(marks: [KitScrollMark] = []) -> some View {
-    modifier(KitScrollLineModifier(marks: marks))
+  /// With `staysAtTop` a list that shows its top still shows it when rows arrive there; a `List` keeps the old rows in
+  /// place instead. Off while the code scrolls to a row.
+  public func kitScrollLine(marks: [KitScrollMark] = [], staysAtTop: Bool = false) -> some View {
+    modifier(KitScrollLineModifier(marks: marks, staysAtTop: staysAtTop))
   }
 }
 
 private struct KitScrollLineModifier: ViewModifier {
   let marks: [KitScrollMark]
+  let staysAtTop: Bool
 
   func body(content: Content) -> some View {
     content
       .scrollIndicators(.never)
-      .overlay(alignment: .trailing) { KitScrollLineHost(marks: marks).frame(width: KitScrollLineView.width) }
+      .overlay(alignment: .trailing) {
+        KitScrollLineHost(marks: marks, staysAtTop: staysAtTop).frame(width: KitScrollLineView.width)
+      }
   }
 }
 
 private struct KitScrollLineHost: NSViewRepresentable {
   let marks: [KitScrollMark]
+  let staysAtTop: Bool
 
   func makeNSView(context: Context) -> KitScrollLineView { KitScrollLineView() }
 
   func updateNSView(_ view: KitScrollLineView, context: Context) {
     view.findsScrollView = true
+    view.staysAtTop = staysAtTop
     view.update(theme: context.environment.kitTheme, marks: marks)
   }
 }
@@ -76,6 +83,29 @@ nonisolated struct KitScrollGeometry: Equatable {
   private func clamped(_ offset: CGFloat) -> CGFloat { min(max(offset, 0), range) }
 }
 
+/// Tells a list that moved away from its top because its rows changed from one that somebody scrolled.
+nonisolated struct KitTopHold {
+  private var topSeenAt: TimeInterval?
+  private var rowsChangedAt: TimeInterval?
+
+  mutating func reset() { self = Self() }
+
+  /// Whether to go back to the top. Rows and place change one after the other, in either order, and while the change is
+  /// animated the place changes many times.
+  mutating func returnsToTop(
+    from old: KitScrollGeometry, to new: KitScrollGeometry, at time: TimeInterval, isByHand: Bool
+  ) -> Bool {
+    guard !isByHand else {
+      reset()
+      return false
+    }
+    if old.offset <= 1 { topSeenAt = time }
+    if new.content != old.content, let topSeenAt, time - topSeenAt < 0.1 { rowsChangedAt = time }
+    guard new.offset > 1, let rowsChangedAt else { return false }
+    return time - rowsChangedAt < 0.5
+  }
+}
+
 /// The scroll line of one `NSScrollView`. SwiftUI scroll views get it through `kitScrollLine(marks:)`; for any other,
 /// such as the terminal's, lay it over the right edge, `width` wide, and call `attach(to:)`.
 ///
@@ -91,6 +121,9 @@ public final class KitScrollLineView: NSView {
   private weak var observedDocument: NSView?
   /// Set by the SwiftUI host, whose scroll view has to be looked up.
   fileprivate var findsScrollView = false
+  fileprivate var staysAtTop = false { didSet { if !staysAtTop { topHold.reset() } } }
+  private var topHold = KitTopHold()
+  private var isLiveScrolling = false
   private var theme: KitTheme?
   private var marks: [KitScrollMark] = []
   private var geometry: KitScrollGeometry?
@@ -125,12 +158,18 @@ public final class KitScrollLineView: NSView {
     center.removeObserver(self)
     self.scrollView = scrollView
     observedDocument = nil
+    isLiveScrolling = false
     let clip = scrollView.contentView
     clip.postsBoundsChangedNotifications = true
     clip.postsFrameChangedNotifications = true
     for name in [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification] {
       center.addObserver(self, selector: #selector(scrollViewDidChange), name: name, object: clip)
     }
+    center.addObserver(
+      self, selector: #selector(liveScrollDidStart), name: NSScrollView.willStartLiveScrollNotification,
+      object: scrollView)
+    center.addObserver(
+      self, selector: #selector(liveScrollDidEnd), name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
     scrollViewDidChange()
   }
 
@@ -186,6 +225,26 @@ public final class KitScrollLineView: NSView {
     return nil
   }
 
+  @objc private func liveScrollDidStart() { isLiveScrolling = true }
+
+  @objc private func liveScrollDidEnd() { isLiveScrolling = false }
+
+  /// The trackpad and the line announce their scrolling; a wheel with notches and the keys do not.
+  private var isScrolledByHand: Bool {
+    if isLiveScrolling || grip != nil { return true }
+    guard let scrollView, let event = NSApp.currentEvent, event.window === window,
+      ProcessInfo.processInfo.systemUptime - event.timestamp < 0.2
+    else { return false }
+    switch event.type {
+    case .scrollWheel:
+      return scrollView.bounds.contains(scrollView.convert(event.locationInWindow, from: nil))
+    case .keyDown:
+      return (window?.firstResponder as? NSView)?.isDescendant(of: scrollView) == true
+    default:
+      return false
+    }
+  }
+
   @objc private func scrollViewDidChange() {
     guard let scrollView, let document = scrollView.documentView else { return }
     if document !== observedDocument {
@@ -205,7 +264,14 @@ public final class KitScrollLineView: NSView {
       content: document.frame.height + insets.top + insets.bottom, visible: visible.height,
       offset: fromTop + insets.top, track: bounds.height - 2 * Self.margin)
     guard new != geometry else { return }
+    let old = geometry
     geometry = new
+    if staysAtTop, let old,
+      topHold.returnsToTop(
+        from: old, to: new, at: ProcessInfo.processInfo.systemUptime, isByHand: isScrolledByHand)
+    {
+      move(to: 0)
+    }
     layoutLine(animated: false)
   }
 
@@ -288,13 +354,17 @@ public final class KitScrollLineView: NSView {
   }
 
   private func scroll(to offset: CGFloat) {
+    move(to: offset)
+    notify(NSScrollView.didLiveScrollNotification)
+  }
+
+  private func move(to offset: CGFloat) {
     guard let scrollView, let document = scrollView.documentView else { return }
     let clip = scrollView.contentView
     let top = offset - clip.contentInsets.top
     let vertical = document.isFlipped ? top : document.frame.height - top - clip.bounds.height
     clip.scroll(to: NSPoint(x: clip.bounds.minX, y: vertical))
     scrollView.reflectScrolledClipView(clip)
-    notify(NSScrollView.didLiveScrollNotification)
   }
 
   /// What a system scroller announces while it is dragged; the terminal follows these.

@@ -294,9 +294,11 @@ struct DetailPageTitle: View {
         KitIcon(.archive)
         Text("Archived worktrees").kitFont(.large, weight: .medium)
         let count = store.state.archivedWorktreesByRepository().reduce(0) { $0 + $1.worktrees.count }
-        Text(count, format: .number.grouping(.never))
-          .kitFont(.mono)
-          .foregroundStyle(theme.text2)
+        if count > 0 {
+          Text(count, format: .number.grouping(.never))
+            .kitFont(.mono)
+            .foregroundStyle(theme.text2)
+        }
       } else if let repositoryID = store.state.selectedFailedRepositoryID {
         UnavailableRepositoryTitle(repositoryID: repositoryID, store: store)
       } else if store.selection == nil, !store.repositories.isEmpty {

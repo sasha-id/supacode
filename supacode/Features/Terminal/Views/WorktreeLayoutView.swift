@@ -42,7 +42,7 @@ struct WorktreeLayoutView: View {
         )
       } else if let appStore = manager.appStore {
         // Its buttons act on the selected worktree; every other tree is hidden.
-        EmptyTerminalPaneView(store: appStore)
+        EmptyTerminalPaneView(store: appStore).kitPanel()
       } else {
         Color.clear
       }

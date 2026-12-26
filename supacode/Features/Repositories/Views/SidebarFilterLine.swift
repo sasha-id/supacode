@@ -11,9 +11,7 @@ struct SidebarFilterLine: View {
   let repositoriesStore: StoreOf<RepositoriesFeature>
 
   var body: some View {
-    if repositoriesStore.sidebarPane == .worktrees,
-      !repositoriesStore.isInitialLoadComplete || !repositoriesStore.repositories.isEmpty
-    {
+    if repositoriesStore.sidebarPane == .worktrees, !repositoriesStore.state.hasNoRepositories {
       VStack(spacing: metrics.space1) {
         SidebarFindLine(store: store)
         HStack(spacing: metrics.space1) {

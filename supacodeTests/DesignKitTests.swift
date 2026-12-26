@@ -132,6 +132,64 @@ struct DesignKitTests {
     #expect(bouncing.handleTop == 0)
   }
 
+  /// The place in the list, and how high its rows are together.
+  private static func place(_ offset: CGFloat, content: CGFloat) -> KitScrollGeometry {
+    KitScrollGeometry(content: content, visible: 200, offset: offset, track: 196)
+  }
+
+  @Test func aListAtItsTopShowsRowsThatArriveThere() {
+    var hold = KitTopHold()
+    // The rows, then the place, which an animation changes more than once.
+    #expect(
+      !hold.returnsToTop(
+        from: Self.place(0, content: 1000), to: Self.place(0, content: 1114), at: 10, isByHand: false))
+    for time in [10, 10.1, 10.3] {
+      #expect(
+        hold.returnsToTop(
+          from: Self.place(0, content: 1114), to: Self.place(114, content: 1114), at: time, isByHand: false))
+    }
+  }
+
+  @Test func aListAtItsTopStaysThereWhenThePlaceChangesFirst() {
+    var hold = KitTopHold()
+    #expect(
+      !hold.returnsToTop(
+        from: Self.place(0, content: 1000), to: Self.place(114, content: 1000), at: 10, isByHand: false))
+    #expect(
+      hold.returnsToTop(
+        from: Self.place(114, content: 1000), to: Self.place(114, content: 1114), at: 10.001, isByHand: false))
+  }
+
+  @Test func aScrolledListIsNotMoved() {
+    var hold = KitTopHold()
+    #expect(
+      !hold.returnsToTop(
+        from: Self.place(300, content: 1000), to: Self.place(414, content: 1114), at: 10, isByHand: false))
+  }
+
+  @Test func scrollingByHandWinsOverRowsThatArrive() {
+    var hold = KitTopHold()
+    _ = hold.returnsToTop(
+      from: Self.place(0, content: 1000), to: Self.place(0, content: 1114), at: 10, isByHand: false)
+    #expect(
+      !hold.returnsToTop(
+        from: Self.place(0, content: 1114), to: Self.place(40, content: 1114), at: 10.1, isByHand: true))
+    #expect(
+      !hold.returnsToTop(
+        from: Self.place(40, content: 1114), to: Self.place(154, content: 1228), at: 10.15, isByHand: false))
+  }
+
+  @Test func scrollingToARowIsNoArrival() {
+    var hold = KitTopHold()
+    // VoiceOver, or the code itself, with the same rows.
+    #expect(
+      !hold.returnsToTop(
+        from: Self.place(0, content: 1000), to: Self.place(300, content: 1000), at: 10, isByHand: false))
+    #expect(
+      !hold.returnsToTop(
+        from: Self.place(300, content: 1000), to: Self.place(414, content: 1114), at: 12, isByHand: false))
+  }
+
   @Test func aClickOnTheTrackCentresThatPlace() {
     #expect(geometry.offset(centredAt: 98) == 400)
     #expect(geometry.offset(centredAt: 0) == 0)
