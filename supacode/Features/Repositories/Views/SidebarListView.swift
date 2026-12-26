@@ -16,6 +16,7 @@ struct SidebarListView: View {
   /// reads the toggles via local `@Shared` inside the reducer.
   @Shared(.sidebarNestWorktreesByBranch) private var nestWorktreesByBranch: Bool
   @Shared(.sidebarSectionSort) private var sectionSort: SidebarSectionSort
+  @Shared(.sidebarPinnedClosed) private var isPinnedClosed: Bool
 
   var body: some View {
     let state = store.state
@@ -71,6 +72,7 @@ struct SidebarListView: View {
               isRaised: raisedSectionIDs.contains(section.id),
               hasDivider: groupAboveDivider.map { section.id == .highlight($0) } ?? false,
               isFiltered: isFiltered,
+              isClosed: structure.isPinnedClosed && section.id == .highlight(.pinned),
               isNarrow: isNarrow,
               newWorktreeKey: AppShortcuts.newWorktree.effective(from: overrides)?.display,
               isFailureSelected: section.repositoryID.map {
@@ -96,12 +98,16 @@ struct SidebarListView: View {
         .scrollContentBackground(.hidden)
         .focused($isSidebarFocused)
         .frame(minWidth: 220)
-        .onChange(of: isFiltered) { _, isOn in
+        .onChange(of: state.statusFilter) { _, filter in
           // Esc must reach the list, not the agent in the terminal.
-          if isOn { isSidebarFocused = true }
+          if filter != .all { isSidebarFocused = true }
         }
         .onChange(of: nestWorktreesByBranch, initial: true) { _, _ in
           store.send(.sidebarNestByBranchChanged)
+        }
+        .onChange(of: isPinnedClosed) { _, _ in
+          // Has no effect of its own: the structure is built again and reads the new value.
+          store.send(.sidebarNestByBranchChanged, animation: .easeOut(duration: 0.2))
         }
         .onChange(of: sectionSort, initial: true) { oldValue, newValue in
           // `initial: true` so a change made while the sidebar column is
@@ -117,11 +123,12 @@ struct SidebarListView: View {
           return true
         }
         .onKeyPress { keyPress in
-          guard !keyPress.characters.isEmpty else { return .ignored }
-          if keyPress.key == .escape, isFiltered {
-            store.send(.setStatusFilter(.all))
+          if keyPress.key == .escape {
+            // Never forwarded below: in a terminal it interrupts the agent.
+            if isFiltered { store.send(.setStatusFilter(.all)) }
             return .handled
           }
+          guard !keyPress.characters.isEmpty else { return .ignored }
           let navigationKeys: Set<KeyEquivalent> = [
             .upArrow, .downArrow, .leftArrow, .rightArrow,
             .home, .end, .pageUp, .pageDown,
@@ -229,14 +236,19 @@ struct SidebarListView: View {
     with scrollProxy: ScrollViewProxy
   ) async {
     guard let pendingSidebarReveal else { return }
-    if store.sidebarStructure.sections.contains(where: { section in
-      if case .highlight(.pinned, let rowIDs) = section {
-        rowIDs.contains(pendingSidebarReveal.worktreeID)
-      } else {
-        false
-      }
-    }) {
-      SidebarViewState.shared.isPinnedClosed = false
+    if store.state.isHiddenByFilter(pendingSidebarReveal.worktreeID) { store.send(.setStatusFilter(.all)) }
+    if store.sidebarStructure.isPinnedClosed,
+      store.sidebarStructure.sections.contains(where: { section in
+        if case .highlight(.pinned, let rowIDs) = section {
+          rowIDs.contains(pendingSidebarReveal.worktreeID)
+        } else {
+          false
+        }
+      })
+    {
+      $isPinnedClosed.withLock { $0 = false }
+      // Now, not in the next update: the rows must be there before the scrolling.
+      store.send(.sidebarNestByBranchChanged)
     }
     // Give SwiftUI time to materialize newly expanded section rows before scrolling.
     await Task.yield()
@@ -297,6 +309,7 @@ private struct SidebarSectionDispatcher: View {
   let isRaised: Bool
   let hasDivider: Bool
   let isFiltered: Bool
+  let isClosed: Bool
   let isNarrow: Bool
   let newWorktreeKey: String?
   let isFailureSelected: Bool
@@ -315,6 +328,7 @@ private struct SidebarSectionDispatcher: View {
         repositoryHighlightByID: repositoryHighlightByID,
         hasDivider: hasDivider,
         isFiltered: isFiltered,
+        isClosed: isClosed,
         isNarrow: isNarrow,
         store: store
       )

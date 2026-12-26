@@ -61,6 +61,11 @@ struct SidebarRowTextTests {
         == "Working, 4m")
   }
 
+  @Test func aRemoteRepositoryNamesItsComputer() {
+    #expect(SidebarRowText.repository("ml-train", host: "build-box") == "ml-train on build-box")
+    #expect(SidebarRowText.repository("ml-train", host: nil) == "ml-train")
+  }
+
   @Test func detailLineNamesWhatFailed() {
     let since = ago(minutes: 5)
     let failure = RowFailure(title: "Setup script failed", since: since)

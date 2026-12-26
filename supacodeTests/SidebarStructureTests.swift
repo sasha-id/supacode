@@ -1231,6 +1231,105 @@ struct SidebarStructureTests {
     #expect(filtered.computeSidebarStructure().groupAboveDivider == nil)
   }
 
+  @Test func aStatusChangeKeepsTheNamesAndARenameDoesNot() {
+    var state = makeState(["a": .idle, "b": .idle])
+    let headings = state.sidebarStructure.headingByID
+    let tails = state.sidebarStructure.nameTailByID
+    // Poisoned, so that computing them again shows.
+    state.sidebarStructure.headingByID = [:]
+    state.sidebarStructure.nameTailByID = ["/tmp/repo/a": 99]
+
+    state.sidebarItems[id: "/tmp/repo/a"]?.agentSnapshot.statuses = []
+    state.sidebarItems[id: "/tmp/repo/b"]?.isProgressBusy = true
+    state.recomputeSidebarStructureIfChanged()
+    #expect(state.sidebarStructure.hoistedRowIDs == ["/tmp/repo/b"])
+    #expect(state.sidebarStructure.nameTailByID == ["/tmp/repo/a": 99])
+    #expect(state.sidebarStructure.headingByID.isEmpty)
+
+    state.sidebarItems[id: "/tmp/repo/a"]?.branchName = "renamed"
+    state.recomputeSidebarStructureIfChanged()
+    #expect(state.sidebarStructure.nameTailByID["/tmp/repo/a"] == "renamed".count)
+    #expect(state.sidebarStructure.nameTailByID["/tmp/repo/b"] == tails["/tmp/repo/b"])
+    #expect(state.sidebarStructure.headingByID == headings)
+  }
+
+  @Test func closedPinnedRowsAreSkippedByKeysAndMarks() {
+    withDependencies {
+      $0.defaultInMemoryStorage = InMemoryStorage()
+    } operation: {
+      let pinned = WorktreeID("/tmp/repo/pinned")
+      var state = makeState(["pinned": .waiting, "quiet": .idle])
+      state.showAgentsThatNeedYouAtTop = false
+      state.$sidebar.withLock { $0.insert(worktree: pinned, in: "/tmp/repo", bucket: .pinned) }
+      state.$sidebar.withLock {
+        $0.sections["/tmp/repo"]?.buckets[.unpinned]?.items.removeValue(forKey: pinned)
+      }
+      state.reconcileSidebarForTesting()
+      #expect(state.sidebarStructure.hotkeySlots.first?.id == pinned)
+      #expect(state.sidebarStructure.scrollMarks.map(\.status) == [.waiting])
+
+      @Shared(.sidebarPinnedClosed) var isPinnedClosed
+      $isPinnedClosed.withLock { $0 = true }
+      state.recomputeSidebarStructureIfChanged()
+
+      #expect(state.sidebarStructure.sections.first == .highlight(kind: .pinned, rowIDs: [pinned]))
+      #expect(!state.sidebarStructure.hotkeySlots.map(\.id).contains(pinned))
+      #expect(state.sidebarStructure.slotByID[pinned] == nil)
+      #expect(state.sidebarStructure.scrollMarks.isEmpty)
+      state.selection = .worktree("/tmp/repo/quiet")
+      #expect(state.worktreeID(byOffset: 1) == "/tmp/repo")
+      #expect(state.worktreeID(byOffset: -1) == "/tmp/repo")
+    }
+  }
+
+  @Test func aFilterTakesHiddenRowsOutOfTheTargets() async {
+    let finished = WorktreeID("/tmp/repo/finished")
+    let quiet = WorktreeID("/tmp/repo/quiet")
+    var state = makeState(["finished": .finished, "quiet": .idle])
+    state.selection = .worktree(quiet)
+    state.sidebarSelectedWorktreeIDs = [finished, quiet]
+    state.applyPostReduceCacheRecomputes()
+    let store = TestStore(initialState: state) { RepositoriesFeature() }
+    store.exhaustivity = .off
+    #expect(store.state.sidebarSelectionSlice.deleteTargets.count == 2)
+
+    await store.send(.setStatusFilter(.finished))
+    #expect(store.state.sidebarSelectionSlice.rows.map(\.id) == [finished])
+    #expect(store.state.sidebarSelectionSlice.archiveTargets.map(\.worktreeID) == [finished])
+    #expect(store.state.sidebarSelectionSlice.deleteTargets.map(\.worktreeID) == [finished])
+    #expect(store.state.selectedWorktreeID == quiet)
+    #expect(store.state.isHiddenByFilter(quiet))
+    #expect(!store.state.isHiddenByFilter(finished))
+
+    // Its status changes, so it leaves the list and the targets.
+    await store.send(.sidebarItems(.element(id: finished, action: .agentSnapshotChanged(.init()))))
+    #expect(store.state.sidebarSelectionSlice.rows.isEmpty)
+    #expect(store.state.sidebarSelectionSlice.archiveTargets.isEmpty)
+    #expect(store.state.sidebarSelectionSlice.deleteTargets.isEmpty)
+
+    await store.send(.setStatusFilter(.all))
+    #expect(store.state.sidebarSelectionSlice.deleteTargets.count == 2)
+    #expect(!store.state.isHiddenByFilter(quiet))
+  }
+
+  @Test func groupingKeepsAnArchivedRowWhoseDeleteScriptRuns() {
+    var state = makeState(["docs/a": .idle, "docs/b": .idle])
+    let archived = WorktreeID("/tmp/repo/docs/b")
+    state.$sidebar.withLock { sidebar in
+      sidebar.sections["/tmp/repo"]?.buckets[.unpinned]?.items.removeValue(forKey: archived)
+      sidebar.insert(
+        worktree: archived, in: "/tmp/repo", bucket: .archived,
+        item: .init(archivedAt: Date(timeIntervalSince1970: 0)))
+    }
+    state.reconcileSidebarForTesting()
+    state.sidebarItems[id: archived]?.lifecycle = .deletingScript
+
+    let groups = SidebarItemGroup.computeSlots(
+      in: state, repositoryID: "/tmp/repo", pendingIDs: [], hoistedRowIDs: [], nestWorktreesByBranch: true)
+    #expect(
+      groups.flatMap(\.rows).contains(.leaf(id: archived, depth: 1, displayName: "b")))
+  }
+
   @Test func aSelectionReachesOnlyItsOwnSection() {
     let context = SidebarListContext(
       nameTailByID: ["a": 3], shortcutHintByID: [:], selectedRowIDs: ["a"], isFocused: true)

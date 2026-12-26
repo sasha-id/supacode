@@ -1,4 +1,5 @@
 import ComposableArchitecture
+import Sharing
 import SupacodeSettingsShared
 import SwiftUI
 
@@ -11,12 +12,12 @@ struct SidebarHighlightSection: View {
   /// The line below the last group.
   let hasDivider: Bool
   let isFiltered: Bool
+  let isClosed: Bool
   /// In a narrow sidebar the repository goes below the name.
   let isNarrow: Bool
   let store: StoreOf<RepositoriesFeature>
 
   var body: some View {
-    let isClosed = kind == .pinned && !isFiltered && SidebarViewState.shared.isPinnedClosed
     Section {
       if kind == .pinned, !isFiltered {
         SidebarPinnedHeading(count: rowIDs.count, isClosed: isClosed).sidebarListRow()
@@ -71,10 +72,11 @@ struct SidebarGroupHeading: View {
 private struct SidebarPinnedHeading: View {
   let count: Int
   let isClosed: Bool
+  @Shared(.sidebarPinnedClosed) private var isPinnedClosed: Bool
 
   var body: some View {
     Button {
-      withAnimation(.easeOut(duration: 0.2)) { SidebarViewState.shared.isPinnedClosed.toggle() }
+      $isPinnedClosed.withLock { $0 = !isClosed }
     } label: {
       KitHeading(SidebarStructure.HighlightKind.pinned.title, count: count) {
         if isClosed { KitIcon(.right, size: 12) }
@@ -104,7 +106,12 @@ private struct SidebarHighlightRow: View {
       rowID: rowID,
       store: store,
       context: context,
-      style: .group(repository: repository?.repoName ?? "", isDimmed: isDimmed, isNarrow: isNarrow),
+      style: .group(
+        repository: SidebarRowText.repository(repository?.repoName ?? "", host: repository?.hostInfo),
+        isDimmed: isDimmed,
+        // Name and computer need a line of their own.
+        isNarrow: isNarrow || repository?.hostInfo != nil
+      ),
       isRepositoryRemoving: false,
       moveMode: .alwaysDisabled,
       standsForRepository: repository?.isOneLine ?? false

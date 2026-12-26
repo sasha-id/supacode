@@ -11,7 +11,6 @@ final class SidebarViewState {
 
   /// The row under the pointer. Only the strip reads it, so moving over the list evaluates no row.
   private(set) var hoveredRowID: Worktree.ID?
-  var isPinnedClosed = false
 
   @ObservationIgnored private var rowUnderPointer: Worktree.ID?
   @ObservationIgnored private var isOverStrip = false
@@ -74,6 +73,10 @@ enum SidebarRowText {
     }
     let title = activity.status == .failed ? failure?.title : nil
     return joined(title ?? activity.status.title, since: activity.since, now: now)
+  }
+
+  static func repository(_ name: String, host: String?) -> String {
+    host.map { "\(name) on \($0)" } ?? name
   }
 
   private static func joined(_ words: String, since: Date?, now: Date) -> String {
@@ -150,7 +153,7 @@ private struct SidebarRowDetails: View {
       .foregroundStyle(theme.text2)
       HStack(spacing: metrics.scaled(7)) {
         if let repository {
-          Text(repository.hostInfo.map { "\(repository.name) on \($0)" } ?? repository.name)
+          Text(SidebarRowText.repository(repository.name, host: repository.hostInfo))
             .kitFont(.mono)
             .foregroundStyle(theme.text2)
             .lineLimit(1)

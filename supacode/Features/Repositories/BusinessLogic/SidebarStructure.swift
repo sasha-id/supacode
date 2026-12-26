@@ -2,6 +2,7 @@ import ComposableArchitecture
 import Dependencies
 import Foundation
 import OrderedCollections
+import Sharing
 import SupacodeSettingsShared
 
 /// Dependency switch that gates the reducer's post-reduce sidebar-structure
@@ -213,6 +214,7 @@ struct SidebarStructure: Equatable, Sendable {
   var headingByID: [Repository.ID: SidebarRepositoryHeading] = [:]
   /// How much of the end of a long branch name must stay, to tell it from its neighbours in the repository.
   var nameTailByID: [Worktree.ID: Int] = [:]
+  var isPinnedClosed = false
   /// Rows that need the person, for the marks beside the scroll line.
   var scrollMarks: [KitScrollMark] = []
 
@@ -257,6 +259,7 @@ struct SidebarStructure: Equatable, Sendable {
   static func scrollMarks(
     in sections: [Section],
     headingByID: [Repository.ID: SidebarRepositoryHeading],
+    isPinnedClosed: Bool,
     status: (Worktree.ID) -> ActivityStatus?
   ) -> [KitScrollMark] {
     let metrics = KitMetrics()
@@ -273,6 +276,7 @@ struct SidebarStructure: Equatable, Sendable {
       case .highlight(let kind, let rowIDs):
         // The heading of "Needs you" stands above the list.
         if kind != .needsYou { height += metrics.heading }
+        if kind == .pinned, isPinnedClosed { continue }
         rowIDs.forEach(add)
       case .repository(let repositoryID, let groups):
         height += metrics.heading
@@ -360,8 +364,9 @@ struct SidebarStructureInputs: Equatable {
   let showAgentsThatNeedYouAtTop: Bool
   let statusFilter: StatusFilter
   let sectionSort: SidebarSectionSort
+  let isPinnedClosed: Bool
 
-  init(state: RepositoriesFeature.State, sectionSort: SidebarSectionSort) {
+  init(state: RepositoriesFeature.State, sectionSort: SidebarSectionSort, isPinnedClosed: Bool) {
     self.rows = state.sidebarItems.map(Row.init)
     self.repositories = state.repositories
     self.repositoryRoots = state.repositoryRoots
@@ -375,6 +380,26 @@ struct SidebarStructureInputs: Equatable {
     self.showAgentsThatNeedYouAtTop = state.showAgentsThatNeedYouAtTop
     self.statusFilter = state.statusFilter
     self.sectionSort = sectionSort
+    self.isPinnedClosed = isPinnedClosed
+  }
+
+  /// Whether the headings and shortened names built from `other` still hold. False for every status an agent reports.
+  func hasSameNames(as other: Self) -> Bool {
+    isInitialLoadComplete == other.isInitialLoadComplete
+      && repositories == other.repositories
+      && pendingWorktrees == other.pendingWorktrees
+      && sidebar.sections == other.sidebar.sections
+      && rows.elementsEqual(other.rows) {
+        $0.id == $1.id && $0.repositoryID == $1.repositoryID && $0.branchName == $1.branchName
+          && $0.lifecycle == $1.lifecycle
+      }
+  }
+}
+
+extension SharedReaderKey where Self == InMemoryKey<Bool>.Default {
+  /// "Pinned" closed by hand, until the app quits.
+  static var sidebarPinnedClosed: Self {
+    Self[.inMemory("sidebarPinnedClosed"), default: false]
   }
 }
 
@@ -395,14 +420,28 @@ extension RepositoriesFeature.State {
   /// snapshot so an unchanged input set skips the rebuild itself.
   mutating func recomputeSidebarStructureIfChanged() {
     @Shared(.sidebarSectionSort) var sectionSort
-    let inputs = SidebarStructureInputs(state: self, sectionSort: sectionSort)
-    guard sidebarStructureInputs.last != inputs else { return }
+    @Shared(.sidebarPinnedClosed) var isPinnedClosed
+    let inputs = SidebarStructureInputs(state: self, sectionSort: sectionSort, isPinnedClosed: isPinnedClosed)
+    let last = sidebarStructureInputs.last
+    guard last != inputs else { return }
     sidebarStructureInputs.last = inputs
-    let new = computeSidebarStructure(sectionSort: sectionSort)
+    let new = computeSidebarStructure(
+      sectionSort: sectionSort,
+      isPinnedClosed: isPinnedClosed,
+      keepingNamesOf: last.map(inputs.hasSameNames) == true ? sidebarStructure : nil
+    )
     if new != sidebarStructure {
       sidebarStructure = new
     }
+    // A status can take a selected row out of a filtered list, and then it is no longer a target.
+    if statusFilter != .all || last.map({ $0.statusFilter != .all }) == true {
+      recomputeSidebarSelectionSliceIfChanged()
+    }
     recomputeStatusCountsIfChanged()
+  }
+
+  func isHiddenByFilter(_ rowID: Worktree.ID) -> Bool {
+    statusFilter != .all && !sidebarStructure.hoistedRowIDs.contains(rowID)
   }
 
   /// Every worktree the sidebar can list: not archived, or archived with its
@@ -455,7 +494,15 @@ extension RepositoriesFeature.State {
   /// observation surface. Kept off `sidebarStructure` so an arrow-key selection
   /// move recomputes a `|selection|`-sized value, not the whole render plan.
   mutating func recomputeSidebarSelectionSliceIfChanged() {
-    let new = computeSidebarSelectionSlice()
+    var new = computeSidebarSelectionSlice()
+    if statusFilter != .all {
+      // Nobody archives or deletes what they do not see.
+      new.rows.removeAll { isHiddenByFilter($0.id) }
+      new.archiveTargets.removeAll { isHiddenByFilter($0.worktreeID) }
+      new.deleteTargets.removeAll { isHiddenByFilter($0.worktreeID) }
+      new.hasMixedKindSelection = Set(new.rows.map(\.kind)).count > 1
+      new.isAllFoldersBulk = new.rows.count > 1 && new.rows.allSatisfy(\.isFolder)
+    }
     if new != sidebarSelectionSlice {
       sidebarSelectionSlice = new
     }
@@ -837,7 +884,11 @@ extension RepositoriesFeature.State {
     )
   }
 
-  func computeSidebarStructure(sectionSort: SidebarSectionSort = .default) -> SidebarStructure {
+  func computeSidebarStructure(
+    sectionSort: SidebarSectionSort = .default,
+    isPinnedClosed: Bool = false,
+    keepingNamesOf previous: SidebarStructure? = nil
+  ) -> SidebarStructure {
     if !isInitialLoadComplete, repositories.isEmpty {
       return SidebarStructure(
         sections: [.placeholder],
@@ -864,8 +915,12 @@ extension RepositoriesFeature.State {
       : RepositorySectionsBuild(sections: [], reorderableRepositoryIDs: [])
     let sections: [SidebarStructure.Section] =
       hoists.map { .highlight(kind: $0.kind, rowIDs: $0.rowIDs) } + repoSections.sections
-    let hotkey = computeHotkeyOrdering(hoistedIDs: hoistedIDs, hoisted: hoisted, sections: sections)
-    let headingByID = repositoryHeadings()
+    let hotkey = computeHotkeyOrdering(
+      hoistedIDs: isPinnedClosed ? hoists.filter { $0.kind != .pinned }.flatMap(\.rowIDs) : hoistedIDs,
+      hoisted: hoisted,
+      sections: sections
+    )
+    let headingByID = previous?.headingByID ?? repositoryHeadings()
 
     return SidebarStructure(
       sections: sections,
@@ -875,8 +930,11 @@ extension RepositoriesFeature.State {
       repositoryHighlightByID: repositoryHighlights(for: hoistedIDs),
       reorderableRepositoryIDs: repoSections.reorderableRepositoryIDs,
       headingByID: headingByID,
-      nameTailByID: nameTails(of: items),
-      scrollMarks: SidebarStructure.scrollMarks(in: sections, headingByID: headingByID) {
+      nameTailByID: previous?.nameTailByID ?? nameTails(of: items),
+      isPinnedClosed: isPinnedClosed,
+      scrollMarks: SidebarStructure.scrollMarks(
+        in: sections, headingByID: headingByID, isPinnedClosed: isPinnedClosed
+      ) {
         sidebarItems[id: $0]?.activity.status
       }
     )
@@ -1143,12 +1201,10 @@ extension RepositoriesFeature.State {
 
   /// Walk the freshly-built sections to extract visible per-repo row IDs in
   /// the same top-down order the user sees them. Skips group headers (only
-  /// leaves get hotkeys) and falls back to `orderedSidebarItemIDs` for repo
-  /// sections where branch nesting hides some rows inside collapsed groups.
+  /// leaves get hotkeys) and archived rows shown for their delete script.
   private func hotkeyEligibleIDs(in sections: [SidebarStructure.Section]) -> [Worktree.ID] {
     let expandedRepoIDs = expandedRepositoryIDs
-    let nestingFilter = orderedSidebarItemIDs(includingRepositoryIDs: expandedRepoIDs)
-    let visibleSet = Set(nestingFilter)
+    let archivedIDs = archivedWorktreeIDSet
     var ids: [Worktree.ID] = []
     for section in sections {
       switch section {
@@ -1158,10 +1214,8 @@ extension RepositoriesFeature.State {
         ids.append(rowID)
       case .repository(let repositoryID, let groups):
         guard expandedRepoIDs.contains(repositoryID) else { continue }
-        for group in groups {
-          for rowID in group.rowIDs where visibleSet.contains(rowID) {
-            ids.append(rowID)
-          }
+        for case .leaf(let rowID, _, _) in groups.flatMap(\.rows) where !archivedIDs.contains(rowID) {
+          ids.append(rowID)
         }
       }
     }
@@ -1249,13 +1303,11 @@ extension SidebarItemGroup {
 
     var nestedRows: [SidebarBranchNesting.Row]?
     if nestWorktreesByBranch {
-      // The same rows as `orderedSidebarItemIDs`, which the arrow keys follow.
-      let treeIDs = unpinnedRows.filter { !pendingIDs.contains($0) }
       let shown = Set(unpinnedTail)
       nestedRows = SidebarBranchNesting.buildRows(
-        itemIDs: treeIDs,
+        itemIDs: rawUnpinnedTail,
         branchNames: Dictionary(
-          treeIDs.compactMap { id in state.sidebarItems[id: id].map { (id, $0.branchName) } },
+          rawUnpinnedTail.compactMap { id in state.sidebarItems[id: id].map { (id, $0.branchName) } },
           uniquingKeysWith: { first, _ in first }),
         collapsedPrefixes: state.sidebar.sections[repositoryID]?.buckets[.unpinned]?.collapsedBranchPrefixes ?? []
       )
