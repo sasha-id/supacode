@@ -273,6 +273,40 @@ struct GitStatusParserTests {
     #expect(snapshot.decoration(for: "node_modules_backup", isDirectory: true, isExpanded: false) == nil)
   }
 
+  @Test(arguments: ["build output", "缓存/编译", "cafe\u{301}/📦"])
+  func ignoredAncestorsRespectPathBoundaries(root: String) {
+    let snapshot = GitStatusSnapshot(ignoredPrefixes: [root])
+    for path in [root, root + "/nested/file.txt"] {
+      #expect(snapshot.decoration(for: path, isDirectory: false, isExpanded: false) == .ignored)
+      #expect(snapshot.decoration(for: path, isDirectory: true, isExpanded: true) == .ignored)
+    }
+    for path in [root + "-backup/nested/file.txt", "parent/" + root + "/file.txt"] {
+      #expect(snapshot.decoration(for: path, isDirectory: false, isExpanded: false) == nil)
+    }
+  }
+
+  @Test func trackedChangeTakesPrecedenceOverIgnoredAncestor() {
+    let path = "build/tracked.txt"
+    let snapshot = GitStatusSnapshot(
+      statuses: [path: GitFileStatus(index: .modified)], ignoredPrefixes: ["build"]
+    )
+    #expect(
+      snapshot.decoration(for: path, isDirectory: false, isExpanded: false)
+        == .file(state: .modified, isStaged: true)
+    )
+  }
+
+  @Test func ignoredLookupCostDoesNotGrowWithIgnoredRoots() {
+    // A generous ceiling: scanning every root per row takes seconds here, an ancestor probe under a millisecond.
+    let snapshot = GitStatusSnapshot(ignoredPrefixes: Set((0..<20_000).map { "generated/output-\($0)" }))
+    let elapsed = ContinuousClock().measure {
+      for row in 0..<200 {
+        #expect(snapshot.decoration(for: "Sources/file-\(row).swift", isDirectory: false, isExpanded: false) == nil)
+      }
+    }
+    #expect(elapsed < .milliseconds(500))
+  }
+
   // MARK: - Discard classification
 
   private static func discardKind(_ records: [String]) -> GitDiscardKind? {
