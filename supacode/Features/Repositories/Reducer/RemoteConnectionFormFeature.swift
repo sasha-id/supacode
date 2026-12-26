@@ -5,9 +5,16 @@ import SupacodeSettingsShared
 /// Why a remote folder could not be opened.
 nonisolated enum RemoteConnectionProblem: Error, Equatable {
   case unknownHost
+  /// Another than before.
+  case changedHostKey
+  /// Not accepted yet.
+  case unknownHostKey
+  case onlyPassword
   case refusedKey
   case noAnswer
   case noFolder
+  /// Host and folder belong to another connection.
+  case alreadySaved
   /// One line of what ssh or the host said.
   case other(String)
 
@@ -16,20 +23,30 @@ nonisolated enum RemoteConnectionProblem: Error, Equatable {
       self = .other(Self.line(error.localizedDescription))
       return
     }
+    let said = error.stderr
     // 255 is ssh's own exit code; any other comes from the host.
-    let saysSSH = error.exitCode == 255
-    if saysSSH, error.stderr.contains("Could not resolve hostname") {
-      self = .unknownHost
-    } else if saysSSH,
-      error.stderr.contains("Permission denied (") || error.stderr.contains("Too many authentication failures")
-    {
-      self = .refusedKey
-    } else if saysSSH, error.stderr.contains("timed out") || error.stderr.contains("not responding") {
-      self = .noAnswer
+    if error.exitCode == 255, let known = Self.known(in: said) {
+      self = known
     } else {
-      let said = RepositoriesFeature.lastNonEmptyLine(of: error.stderr)
-      self = .other(said.isEmpty ? "ssh ended with code \(error.exitCode)." : Self.line(said))
+      let last = RepositoriesFeature.lastNonEmptyLine(of: said)
+      self = .other(last.isEmpty ? "ssh ended with code \(error.exitCode)." : Self.line(last))
     }
+  }
+
+  /// The cause may stand anywhere in what ssh wrote, between a banner and what followed from it.
+  private static func known(in said: String) -> RemoteConnectionProblem? {
+    if said.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") { return .changedHostKey }
+    if said.contains("Host key verification failed"), !said.contains("REVOKED HOST KEY") { return .unknownHostKey }
+    if said.contains("Could not resolve hostname") { return .unknownHost }
+    if let refusal = said.components(separatedBy: "Permission denied (").dropFirst().last {
+      let takesOnlyPassword = refusal.prefix { $0 != ")" }.split(separator: ",").allSatisfy {
+        $0 == "password" || $0 == "keyboard-interactive"
+      }
+      return takesOnlyPassword ? .onlyPassword : .refusedKey
+    }
+    if said.contains("Too many authentication failures") { return .refusedKey }
+    let isSilent = ["Operation timed out", "Connection timed out", "not responding"].contains { said.contains($0) }
+    return isSilent ? .noAnswer : nil
   }
 
   private static func line(_ text: String) -> String {
@@ -118,11 +135,23 @@ struct RemoteConnectionFormFeature {
 
     var hostNote: Note? {
       switch problem {
-      case nil, .noFolder: nil
+      case nil, .noFolder, .alreadySaved: nil
       case .unknownHost:
         Note(
           error: "No host with this name.",
           fix: "Check the spelling" + (hosts.isEmpty ? "." : ", or pick one from your SSH config."))
+      case .changedHostKey:
+        Note(
+          error: "\(trimmedServer) shows another host key than before.",
+          fix: "It may be set up anew, or be a different machine. Ask who runs it before you accept the new key.")
+      case .unknownHostKey:
+        Note(
+          error: "The host key of \(trimmedServer) is not known yet.",
+          fix: "Connect once in a terminal to accept its key.")
+      case .onlyPassword:
+        Note(
+          error: "\(trimmedServer) only takes a password.",
+          fix: "Supacode needs a key. Set one up for this host, then try again.")
       case .refusedKey:
         Note(
           error: "\(trimmedServer) did not accept your SSH key.",
@@ -137,9 +166,15 @@ struct RemoteConnectionFormFeature {
     }
 
     var folderNote: Note? {
-      guard problem == .noFolder else { return nil }
-      return Note(
-        error: "\(trimmedServer) has no such folder.", fix: "The connection works. Only the folder is wrong.")
+      switch problem {
+      case .noFolder:
+        Note(error: "\(trimmedServer) has no such folder.", fix: "The connection works. Only the folder is wrong.")
+      case .alreadySaved:
+        Note(
+          error: "Another connection has this host and folder.",
+          fix: "Nothing was changed. Choose another folder or host.")
+      default: nil
+      }
     }
 
     var portNote: Note? {
@@ -186,6 +221,8 @@ struct RemoteConnectionFormFeature {
     Reduce { state, action in
       switch action {
       case .binding(\.showsAdvanced):
+        // What is wrong stays in sight.
+        if state.portNote != nil { state.showsAdvanced = true }
         return .none
 
       case .binding:
@@ -217,9 +254,9 @@ struct RemoteConnectionFormFeature {
         state.isValidating = true
         state.problem = nil
         let path = state.trimmedPath
-        return .run { [clock, shellClient] send in
-          let result = await RepositoriesFeature.resolveRemotePath(
-            path, host: host, shell: .ssh(host: host, base: shellClient), clock: clock)
+        let shell = ShellClient.ssh(host: host, base: shellClient, extraOptions: SSHCommand.backgroundProbeOptions)
+        return .run { [clock] send in
+          let result = await RepositoriesFeature.resolveRemotePath(path, host: host, shell: shell, clock: clock)
           await send(.resolutionFinished(result))
         }
 

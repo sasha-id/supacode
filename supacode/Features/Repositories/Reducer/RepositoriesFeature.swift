@@ -760,6 +760,10 @@ struct RepositoriesFeature {
     }
     let newID = Self.remoteRepositoryID(host: host, remotePath: remotePath)
     @Shared(.remoteRepositoryRoots) var remoteRepositoryRoots
+    if let originalRepositoryID, originalRepositoryID != newID, remoteRepositoryRoots.contains(newID.rawValue) {
+      state.remoteConnectionForm?.problem = .alreadySaved
+      return .none
+    }
     $remoteRepositoryRoots.withLock { roots in
       // Replace the edited entry in place; for an add, dedupe on the derived id
       // (host authority + port + path) so a second identical connection isn't a
@@ -771,6 +775,11 @@ struct RepositoriesFeature {
       }
     }
     if let originalRepositoryID, originalRepositoryID != newID {
+      // At the same path on the new host may be another worktree, which the automatic delete must not take for expired.
+      @Dependency(\.date.now) var now
+      for archived in state.sidebar.archivedWorktrees where archived.repositoryID == originalRepositoryID {
+        state.restartArchivePeriod(of: archived.worktreeID, in: originalRepositoryID, at: now)
+      }
       let sidebar = Self.sidebar(state.sidebar, movingRemote: originalRepositoryID, to: newID)
       state.$sidebar.withLock { $0 = sidebar }
     }

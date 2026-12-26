@@ -476,8 +476,14 @@ extension RepositoriesFeature {
       // remote host's Supacode settings (per-repo, then global), then the
       // local-style default (alongside the repo root on the host). The leaf is
       // the prompt's worktree-name override, falling back to the branch name.
-      let parentDirectory = await Self.remoteWorktreeParentDirectory(
-        host: host, repoRoot: repoRoot, placementPath: placement?.path)
+      let parentDirectory: URL
+      do {
+        parentDirectory = try await Self.remoteWorktreeParentDirectory(
+          host: host, repoRoot: repoRoot, placementPath: placement?.path)
+      } catch {
+        await send(.presentAlert(title: "Unable to create worktree", message: error.localizedDescription))
+        return
+      }
       let leaf = Self.remoteWorktreeLeaf(nameOverride: placement?.name, branchName: name)
       let worktreePath = parentDirectory.appending(path: leaf, directoryHint: .isDirectory)
       let baseRef = await Self.resolveRemoteBaseRef(
@@ -541,39 +547,49 @@ extension RepositoriesFeature {
   /// explicit parent override, then the remote host's Supacode per-repo
   /// `worktreeBaseDirectoryPath`, then the remote global default (joined with the
   /// repo's directory name), then the local-style default of placing the
-  /// worktree alongside the repo root on the host.
+  /// worktree alongside the repo root on the host. Throws where that names no
+  /// folder on the host.
   static func remoteWorktreeParentDirectory(
     host: RemoteHost,
     repoRoot: URL,
     placementPath: String?,
     shell: ShellClient? = nil
-  ) async -> URL {
+  ) async throws -> URL {
     if let placementPath {
       let trimmed = placementPath.trimmingCharacters(in: .whitespacesAndNewlines)
       if !trimmed.isEmpty {
-        return await remoteFolder(trimmed, host: host, shell: shell)
+        return try await remoteFolder(trimmed, host: host, shell: shell)
       }
     }
     let bases = await readRemoteWorktreeBaseDirectories(host: host, repoRoot: repoRoot, shell: shell)
     if let perRepo = bases.perRepo?.trimmingCharacters(in: .whitespacesAndNewlines), !perRepo.isEmpty {
-      return await remoteFolder(perRepo, host: host, shell: shell)
+      return try await remoteFolder(perRepo, host: host, shell: shell)
     }
     if let global = bases.global?.trimmingCharacters(in: .whitespacesAndNewlines), !global.isEmpty {
-      return await remoteFolder(global, host: host, shell: shell)
+      return try await remoteFolder(global, host: host, shell: shell)
         .appending(path: repoRoot.lastPathComponent, directoryHint: .isDirectory)
     }
     return repoRoot.deletingLastPathComponent()
   }
 
-  /// `~` is the home folder on the host; this Mac would read it as its own.
-  private static func remoteFolder(_ path: String, host: RemoteHost, shell: ShellClient?) async -> URL {
-    var path = path
+  private nonisolated struct NoRemoteFolder: LocalizedError {
+    let path: String
+    let host: String
+    var errorDescription: String? {
+      "\"\(path)\" could not be resolved on \(host). Try again, or type the whole path, starting with \"/\"."
+    }
+  }
+
+  /// `~` is the home folder on the host. A path that is not whole would become one of this Mac.
+  private static func remoteFolder(_ typed: String, host: RemoteHost, shell: ShellClient?) async throws -> URL {
+    var path = typed
     if path == "~" || path.hasPrefix("~/") {
       let shell = shell ?? .ssh(host: host)
       let output = try? await shell.run(URL(fileURLWithPath: "/bin/sh"), ["-c", #"printf '%s\n' "$HOME""#], nil)
       let home = lastNonEmptyLine(of: output?.stdout ?? "")
       if home.hasPrefix("/") { path = home + path.dropFirst() }
     }
+    guard path.hasPrefix("/") else { throw NoRemoteFolder(path: typed, host: host.alias) }
     return URL(filePath: path, directoryHint: .isDirectory)
   }
 

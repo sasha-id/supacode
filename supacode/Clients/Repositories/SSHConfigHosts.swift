@@ -23,10 +23,15 @@ nonisolated struct SSHConfigHosts: Sendable {
   static func hosts(inFolder folder: URL) -> [SSHConfigHost] {
     let file = folder.appending(path: "config", directoryHint: .notDirectory)
     guard let config = try? String(contentsOf: file, encoding: .utf8) else { return [] }
+    var seen: Set<String> = [file.resolvingSymlinksInPath().path(percentEncoded: false)]
     return hosts(in: config) { path in
       let isWhole = path.hasPrefix("/") || path.hasPrefix("~")
       let pattern = isWhole ? path : folder.appending(path: path).path(percentEncoded: false)
-      return files(matching: pattern).compactMap { try? String(contentsOfFile: $0, encoding: .utf8) }
+      return files(matching: pattern).compactMap { name in
+        let file = URL(filePath: name).resolvingSymlinksInPath()
+        guard !Task.isCancelled, seen.insert(file.path(percentEncoded: false)).inserted else { return nil }
+        return try? String(contentsOf: file, encoding: .utf8)
+      }
     }
   }
 
@@ -48,12 +53,12 @@ nonisolated struct SSHConfigHosts: Sendable {
     let value: String
   }
 
-  /// `include` returns the texts of the files an `Include` line names.
+  /// `include` returns the texts of the files an `Include` line names, each file once.
   static func hosts(in config: String, include: (String) -> [String] = { _ in [] }) -> [SSHConfigHost] {
     var aliases: [String] = []
     var settings: [Setting] = []
 
-    func read(_ config: String, patterns outer: [String], depth: Int) {
+    func read(_ config: String, patterns outer: [String]) {
       var patterns = outer
       for line in config.split(whereSeparator: \.isNewline) {
         guard let (key, values) = words(of: line), let first = values.first else { continue }
@@ -64,8 +69,8 @@ nonisolated struct SSHConfigHosts: Sendable {
         case "match":
           // Its conditions are not known here, so nothing in it counts.
           patterns = []
-        case "include" where depth < 16:
-          for text in values.flatMap(include) { read(text, patterns: patterns, depth: depth + 1) }
+        case "include":
+          for text in values.flatMap(include) { read(text, patterns: patterns) }
         case "user", "port":
           settings.append(Setting(patterns: patterns, key: key, value: first))
         default:
@@ -73,7 +78,7 @@ nonisolated struct SSHConfigHosts: Sendable {
         }
       }
     }
-    read(config, patterns: ["*"], depth: 0)
+    read(config, patterns: ["*"])
 
     // As in ssh, the first value that applies wins.
     func value(_ key: String, for alias: String) -> String? {

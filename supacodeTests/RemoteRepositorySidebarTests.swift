@@ -522,6 +522,8 @@ struct RemoteWorktreeInfoTests {
 /// against the real `RepositoriesFeature` reducer to cover the persist itself.
 @MainActor
 struct SaveRemoteConnectionTests {
+  private static let now = Date(timeIntervalSince1970: 1_000_000)
+
   /// Run `body` with the settings-file dependencies pinned to a per-test
   /// in-memory storage so the reducer's `@Shared(.settingsFile)` mutations and
   /// the test body's reads resolve the same key (the key captures
@@ -533,6 +535,7 @@ struct SaveRemoteConnectionTests {
     let storage = SettingsTestStorage()
     let settingsFileURL = URL(fileURLWithPath: "/tmp/supacode-remote-save-\(UUID().uuidString).json")
     await withDependencies {
+      $0.date = .constant(Self.now)
       $0.settingsFileStorage = storage.storage
       $0.settingsFileURL = settingsFileURL
       $0.sidebarStructureAutoRecompute = false
@@ -618,7 +621,7 @@ struct SaveRemoteConnectionTests {
       @Shared(.settingsFile) var settingsFile
       $settingsFile.withLock { $0.remoteRepositoryRoots = [oldID.rawValue, neighbourID.rawValue] }
       var neighbour = SidebarState.Section(title: "Neighbour")
-      neighbour.buckets[.pinned] = .init(items: ["devbox/home/me/other/wt": .init()])
+      neighbour.buckets[.archived] = .init(items: ["devbox/home/me/other/wt": .init(archivedAt: .distantPast)])
       @Shared(.sidebar) var sidebar
       $sidebar.withLock {
         $0.sections = [
@@ -650,7 +653,8 @@ struct SaveRemoteConnectionTests {
         "me@gpu-lab:2222/srv/proj/wt": .init(title: "Map"), "me@gpu-lab:2222/wt/b": .init(),
       ]
       #expect(moved?.buckets[.pinned]?.items == pins)
-      #expect(moved?.buckets[.archived]?.items["me@gpu-lab:2222/wt/c"]?.archivedAt == .distantPast)
+      // Another worktree may be there on the new host: it gets the whole period.
+      #expect(moved?.buckets[.archived]?.items["me@gpu-lab:2222/wt/c"]?.archivedAt == Self.now)
       #expect(sections[neighbourID] == neighbour)
       #expect(store.state.sidebar.focusedWorktreeID == "me@gpu-lab:2222/wt/b")
       #expect(remoteRepositories().map(\.id) == [newID, neighbourID])
@@ -658,14 +662,33 @@ struct SaveRemoteConnectionTests {
     }
   }
 
-  /// A connection that is there already keeps what it has.
-  @Test func editIntoAnotherConnectionKeepsItsOwnTitle() {
-    let sidebar = SidebarState(sections: [
-      "a/p": SidebarState.Section(title: "Edited"), "b/p": SidebarState.Section(title: "There before"),
-    ])
-    let moved = RepositoriesFeature.sidebar(sidebar, movingRemote: "a/p", to: "b/p")
-    #expect(moved.sections.count == 1)
-    #expect(moved.sections["b/p"]?.title == "There before")
+  @Test(.dependencies) func editIntoAnotherConnectionIsRefused() async {
+    await withRemoteStore { store in
+      let editedID: Repository.ID = "devbox/home/me/proj"
+      let otherID: Repository.ID = "gpu-lab/srv/proj"
+      @Shared(.settingsFile) var settingsFile
+      $settingsFile.withLock { $0.remoteRepositoryRoots = [editedID.rawValue, otherID.rawValue] }
+      @Shared(.sidebar) var sidebar
+      $sidebar.withLock {
+        $0.sections = [
+          editedID: SidebarState.Section(
+            buckets: [.archived: .init(items: ["devbox/wt/c": .init(archivedAt: .distantPast)])], title: "Edited"),
+          otherID: SidebarState.Section(title: "There before"),
+        ]
+      }
+      let before = sidebar
+
+      await store.send(.requestEditRemoteRepository(editedID))
+      await store.send(
+        .remoteConnectionForm(
+          .presented(.delegate(.save(host: RemoteHost(alias: "gpu-lab"), remotePath: "/srv/proj/")))))
+      await store.finish()
+
+      #expect(store.state.remoteConnectionForm?.problem == .alreadySaved)
+      #expect(store.state.remoteConnectionForm?.folderNote?.error == "Another connection has this host and folder.")
+      #expect(remoteRepositories().map(\.id) == [editedID, otherID])
+      #expect(store.state.sidebar == before)
+    }
   }
 
   @Test(.dependencies) func addOfDuplicateHostAndPathIsDeduped() async {
@@ -1058,7 +1081,7 @@ struct RemoteWorktreeParentDirectoryTests {
   @Test func explicitPlacementPathWinsAndShortCircuits() async throws {
     // Even with per-repo + global configured, the explicit override wins and the
     // shell is never consulted.
-    let parent = await RepositoriesFeature.remoteWorktreeParentDirectory(
+    let parent = try await RepositoriesFeature.remoteWorktreeParentDirectory(
       host: host,
       repoRoot: repoRoot,
       placementPath: "/explicit/parent",
@@ -1069,19 +1092,35 @@ struct RemoteWorktreeParentDirectoryTests {
 
   /// Neither this Mac's home folder nor a folder named `~`.
   @Test(arguments: [("~/wt", "/home/me/wt"), ("~", "/home/me"), ("/srv/~/wt", "/srv/~/wt")])
-  func aTildeIsTheHomeFolderOnTheHost(typed: String, expected: String) async {
+  func aTildeIsTheHomeFolderOnTheHost(typed: String, expected: String) async throws {
     let shell = ShellClient(
       run: { _, _, _ in ShellOutput(stdout: "Welcome\n/home/me\n", stderr: "", exitCode: 0) },
       runLoginImpl: { _, _, _, _ in ShellOutput(stdout: "", stderr: "", exitCode: 0) }
     )
-    let parent = await RepositoriesFeature.remoteWorktreeParentDirectory(
+    let parent = try await RepositoriesFeature.remoteWorktreeParentDirectory(
       host: host, repoRoot: repoRoot, placementPath: typed, shell: shell)
     #expect(parent == URL(filePath: expected, directoryHint: .isDirectory))
   }
 
+  /// Never a folder of this Mac instead.
+  @Test(arguments: ["~/wt", "~", "wt"], ["", "Welcome", nil])
+  func aFolderThatIsNotWholeStops(typed: String, answer: String?) async {
+    let shell = ShellClient(
+      run: { _, _, _ in
+        guard let answer else { throw ShellClientError(command: "ssh", stdout: "", stderr: "", exitCode: 255) }
+        return ShellOutput(stdout: answer, stderr: "", exitCode: 0)
+      },
+      runLoginImpl: { _, _, _, _ in ShellOutput(stdout: "", stderr: "", exitCode: 0) }
+    )
+    await #expect(throws: (any Error).self) {
+      try await RepositoriesFeature.remoteWorktreeParentDirectory(
+        host: host, repoRoot: repoRoot, placementPath: typed, shell: shell)
+    }
+  }
+
   @Test func blankExplicitPlacementFallsThroughToPerRepo() async throws {
     // A whitespace-only override is not a placement; precedence continues.
-    let parent = await RepositoriesFeature.remoteWorktreeParentDirectory(
+    let parent = try await RepositoriesFeature.remoteWorktreeParentDirectory(
       host: host,
       repoRoot: repoRoot,
       placementPath: "   ",
@@ -1091,7 +1130,7 @@ struct RemoteWorktreeParentDirectoryTests {
   }
 
   @Test func perRepoWinsOverGlobal() async throws {
-    let parent = await RepositoriesFeature.remoteWorktreeParentDirectory(
+    let parent = try await RepositoriesFeature.remoteWorktreeParentDirectory(
       host: host,
       repoRoot: repoRoot,
       placementPath: nil,
@@ -1103,7 +1142,7 @@ struct RemoteWorktreeParentDirectoryTests {
   @Test func globalAppendsRepoRootLastPathComponent() async throws {
     // The global default is a shared base; the repo's directory name is appended
     // so worktrees for different repos don't collide under it.
-    let parent = await RepositoriesFeature.remoteWorktreeParentDirectory(
+    let parent = try await RepositoriesFeature.remoteWorktreeParentDirectory(
       host: host,
       repoRoot: repoRoot,
       placementPath: nil,
@@ -1117,7 +1156,7 @@ struct RemoteWorktreeParentDirectoryTests {
   }
 
   @Test func allEmptyFallsBackToRepoRootParent() async throws {
-    let parent = await RepositoriesFeature.remoteWorktreeParentDirectory(
+    let parent = try await RepositoriesFeature.remoteWorktreeParentDirectory(
       host: host,
       repoRoot: repoRoot,
       placementPath: nil,

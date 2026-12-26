@@ -21,7 +21,43 @@ struct RemoteConnectionFormFeatureTests {
     Failure(
       stderr: "ssh: Could not resolve hostname biuld-box: nodename nor servname provided, or not known",
       expected: .unknownHost),
-    Failure(stderr: "Welcome!\ndev@build-box: Permission denied (publickey,password).", expected: .refusedKey),
+    Failure(
+      stderr: """
+        ** Authorized use only. Connection problems? Call 1234. **
+        Load key "/Users/dev/.ssh/id_ed25519": Permission denied
+        dev@build-box: Permission denied (publickey,password).
+        Connection to build-box closed.
+        """,
+      expected: .refusedKey),
+    Failure(
+      stderr: """
+        ** Authorized use only **
+        dev@build-box: Permission denied (password,keyboard-interactive).
+        """,
+      expected: .onlyPassword),
+    Failure(
+      stderr: """
+        @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+        @    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @
+        @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+        IT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!
+        Someone could be eavesdropping on you right now (man-in-the-middle attack)!
+        It is also possible that a host key has just been changed.
+        The fingerprint for the ED25519 key sent by the remote host is
+        SHA256:0000000000000000000000000000000000000000000.
+        Please contact your system administrator.
+        Add correct host key in /Users/dev/.ssh/known_hosts to get rid of this message.
+        Offending ED25519 key in /Users/dev/.ssh/known_hosts:7
+        Host key for build-box has changed and you have requested strict checking.
+        Host key verification failed.
+        """,
+      expected: .changedHostKey),
+    Failure(
+      stderr: """
+        No ED25519 host key is known for build-box and you have requested strict checking.
+        Host key verification failed.
+        """,
+      expected: .unknownHostKey),
     Failure(
       stderr: "Received disconnect from 10.0.0.1 port 22:2: Too many authentication failures", expected: .refusedKey),
     Failure(stderr: "ssh: connect to host build-box port 22: Operation timed out", expected: .noAnswer),
@@ -30,7 +66,14 @@ struct RemoteConnectionFormFeatureTests {
     Failure(
       stderr: "ssh: connect to host build-box port 22: Connection refused",
       expected: .other("ssh: connect to host build-box port 22: Connection refused")),
-    Failure(stderr: "Host key verification failed.\r\n", expected: .other("Host key verification failed.")),
+    // All that ssh says when it may not ask.
+    Failure(stderr: "Host key verification failed.\r\n", expected: .unknownHostKey),
+    Failure(
+      stderr: """
+        @       WARNING: REVOKED HOST KEY DETECTED!               @
+        Host key verification failed.
+        """,
+      expected: .other("Host key verification failed.")),
     // The host answered: a folder that may not be entered is no refused key.
     Failure(
       exitCode: 1, stderr: "sh: line 6: cd: /root: Permission denied",
@@ -66,14 +109,23 @@ struct RemoteConnectionFormFeatureTests {
   }
 
   @Test func theFoundFolderIsSaved() async {
+    let arguments = LockIsolated<[String]>([])
     let store = makeStore(server: " build-box ") {
       $0.continuousClock = TestClock()
-      $0[ShellClient.self] = Self.shell { "/home/dev/ml-train" }
+      $0[ShellClient.self] = ShellClient(
+        run: { _, passed, _ in
+          arguments.setValue(passed)
+          return ShellOutput(stdout: "/home/dev/ml-train", stderr: "", exitCode: 0)
+        },
+        runLoginImpl: { _, _, _, _ in ShellOutput(stdout: "", stderr: "", exitCode: 0) }
+      )
     }
     #expect(store.state.remotePath == "~")
     await store.send(.submitButtonTapped) { $0.isValidating = true }
     await store.receive(\.resolutionFinished) { $0.isValidating = false }
     await store.receive(\.delegate.save)
+    // It never waits for a password nobody can type.
+    #expect(arguments.value.contains("BatchMode=yes"))
   }
 
   @Test func aMissingFolderIsSaidAtTheFolder() async {
@@ -115,6 +167,16 @@ struct RemoteConnectionFormFeatureTests {
       #expect(note.error == "A port is a number from 1 to 65535.")
       #expect(note.fix == "Leave it blank to use the SSH config.")
     }
+  }
+
+  @Test func advancedStaysOpenWhileThePortIsWrong() async {
+    let store = TestStore(initialState: RemoteConnectionFormFeature.State(server: "build-box", port: "22a")) {
+      RemoteConnectionFormFeature()
+    }
+    await store.send(.set(\.showsAdvanced, false))
+    #expect(store.state.showsAdvanced)
+    await store.send(.set(\.port, "22")) { $0.port = "22" }
+    await store.send(.set(\.showsAdvanced, false)) { $0.showsAdvanced = false }
   }
 
   @Test func hostsFromTheConfigAreOffered() async {

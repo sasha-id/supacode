@@ -44,7 +44,7 @@ struct RemoteConnectionFormView: View {
     .onChange(of: store.server) { highlighted = nil }
     // Being disabled took the focus from the field.
     .onChange(of: store.isValidating) {
-      if !store.isValidating { focus = store.problem == .noFolder ? .folder : .host }
+      if !store.isValidating { focus = store.folderNote != nil ? .folder : .host }
     }
   }
 
