@@ -1375,6 +1375,21 @@ struct GitClient {
     return worktree.workingDirectory
   }
 
+  /// Deletes a branch only while it still sits on `baseRef`'s commit, so no commit is lost.
+  nonisolated func deleteBranch(_ name: String, ifAt baseRef: String, for repoRoot: URL) async throws {
+    let rootPath = repoRoot.path(percentEncoded: false)
+    let commit = try await runGit(
+      operation: .branchDelete,
+      arguments: ["-C", rootPath, "rev-parse", "--verify", "\(baseRef.isEmpty ? "HEAD" : baseRef)^{commit}"]
+    ).trimmingCharacters(in: .whitespacesAndNewlines)
+    // `update-ref` skips its check when the expected value is empty.
+    guard !commit.isEmpty else { return }
+    _ = try await runGit(
+      operation: .branchDelete,
+      arguments: ["-C", rootPath, "update-ref", "--no-deref", "-d", "refs/heads/\(name)", commit]
+    )
+  }
+
   nonisolated private func parseShortstat(_ output: String) -> (added: Int, removed: Int) {
     let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else {
@@ -1618,7 +1633,7 @@ struct GitClient {
     return entries.first { Self.canonicalPath(of: $0.worktreeDirectory) == target }
   }
 
-  nonisolated private static func canonicalPath(of url: URL) -> String {
+  nonisolated static func canonicalPath(of url: URL) -> String {
     normalizingExistingAncestor(of: url.standardizedFileURL) { $0.resolvingSymlinksInPath() }
       .path(percentEncoded: false)
   }

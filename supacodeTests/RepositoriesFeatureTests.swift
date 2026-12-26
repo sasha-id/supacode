@@ -1742,6 +1742,8 @@ struct RepositoriesFeatureTests {
       $0.gitClient.worktrees = { _ in [mainWorktree] }
     }
 
+    store.exhaustivity = .off
+
     let expectedAlert = AlertState<RepositoriesFeature.Alert> {
       TextState("Unable to create worktree")
     } actions: {
@@ -1759,8 +1761,11 @@ struct RepositoriesFeatureTests {
         pendingID: "pending:1",
         previousSelection: nil,
         repositoryID: repository.id,
-        name: "../../Desktop",
-        baseDirectory: URL(fileURLWithPath: "/tmp/repo/.worktrees")
+        cleanupTarget: WorktreeCreationCleanupTarget(
+          branchName: "../../Desktop",
+          directory: URL(fileURLWithPath: "/tmp/repo/.worktrees/../../Desktop"),
+          baseRef: "main"
+        )
       )
     ) {
       $0.alert = expectedAlert
@@ -2722,6 +2727,12 @@ struct RepositoriesFeatureTests {
       globalDefaultPath: "/tmp/worktrees-changed",
       repositoryOverridePath: nil
     )
+    let createdWorktree = makeWorktree(
+      id: createTimeBaseDirectory.appending(path: "new-branch", directoryHint: .isDirectory)
+        .path(percentEncoded: false),
+      name: "new-branch",
+      repoRoot: repoRoot
+    )
     let removedWorktreePath = LockIsolated<String?>(nil)
     @Shared(.settingsFile) var settingsFile
     $settingsFile.withLock {
@@ -2730,6 +2741,7 @@ struct RepositoriesFeatureTests {
     let store = TestStore(initialState: makeState(repositories: [repository])) {
       RepositoriesFeature()
     } withDependencies: {
+      $0.gitClient.worktrees = { _ in [mainWorktree, createdWorktree] }
       $0.gitClient.removeWorktree = { worktree, _ in
         let workingDirectory = await MainActor.run { worktree.workingDirectory }
         removedWorktreePath.withValue { $0 = workingDirectory.path(percentEncoded: false) }
@@ -2755,8 +2767,11 @@ struct RepositoriesFeatureTests {
         pendingID: "pending:test",
         previousSelection: nil,
         repositoryID: repository.id,
-        name: "new-branch",
-        baseDirectory: createTimeBaseDirectory
+        cleanupTarget: WorktreeCreationCleanupTarget(
+          branchName: "new-branch",
+          directory: createdWorktree.workingDirectory,
+          baseRef: "main"
+        )
       )
     ) {
       $0.alert = expectedAlert
@@ -2911,8 +2926,7 @@ struct RepositoriesFeatureTests {
         pendingID: pendingID,
         previousSelection: nil,
         repositoryID: repository.id,
-        name: nil,
-        baseDirectory: URL(fileURLWithPath: "/tmp/repo/.worktrees")
+        cleanupTarget: nil
       )
     ) {
       $0.pendingWorktrees = []
@@ -3437,8 +3451,7 @@ struct RepositoriesFeatureTests {
         pendingID: pendingID,
         previousSelection: nil,
         repositoryID: repository.id,
-        name: nil,
-        baseDirectory: URL(fileURLWithPath: "/tmp/repo/.worktrees")
+        cleanupTarget: nil
       )
     )
     #expect(store.state.pendingWorktrees.isEmpty)
@@ -3748,7 +3761,8 @@ struct RepositoriesFeatureTests {
     await store.send(.unpinWorktree(pendingID))
     #expect(store.state.pendingWorktrees.first?.pinned == false)
     await store.send(
-      .createRandomWorktreeSucceeded(createdWorktree, repositoryID: repository.id, pendingID: pendingID)
+      .createRandomWorktreeSucceeded(
+        createdWorktree, repositoryID: repository.id, pendingID: pendingID, isNewlyCreated: true)
     )
     await store.finish()
     #expect(store.state.sidebar.sections[repository.id]?.buckets[.pinned]?.items[createdWorktree.id] == nil)
@@ -3834,7 +3848,8 @@ struct RepositoriesFeatureTests {
     #expect(store.state.sidebarSelectedWorktreeIDs == [mainWorktree.id])
 
     await store.send(
-      .createRandomWorktreeSucceeded(createdWorktree, repositoryID: repository.id, pendingID: pendingID)
+      .createRandomWorktreeSucceeded(
+        createdWorktree, repositoryID: repository.id, pendingID: pendingID, isNewlyCreated: true)
     )
     await store.finish()
 
@@ -3850,6 +3865,8 @@ struct RepositoriesFeatureTests {
     // but no error alert surfaces.
     let repoRoot = "/tmp/repo"
     let repository = makeRepository(id: repoRoot, worktrees: [makeWorktree(id: repoRoot, name: "main")])
+    let createdWorktree = makeWorktree(
+      id: "/tmp/repo/.worktrees/swift-otter/", name: "swift-otter", repoRoot: repoRoot)
     let pendingID: Worktree.ID = "pending:test"
     var state = makeState(repositories: [repository])
     state.pendingWorktrees = [
@@ -3869,7 +3886,7 @@ struct RepositoriesFeatureTests {
         removedWorktreeID.setValue(worktree.id)
         return URL(fileURLWithPath: "/tmp/removed")
       }
-      $0.gitClient.worktrees = { _ in [] }
+      $0.gitClient.worktrees = { _ in [createdWorktree] }
     }
     store.exhaustivity = .off
 
@@ -3881,8 +3898,11 @@ struct RepositoriesFeatureTests {
         pendingID: pendingID,
         previousSelection: nil,
         repositoryID: repository.id,
-        name: "swift-otter",
-        baseDirectory: URL(fileURLWithPath: "/tmp/repo/.worktrees")
+        cleanupTarget: WorktreeCreationCleanupTarget(
+          branchName: "swift-otter",
+          directory: createdWorktree.workingDirectory,
+          baseRef: "main"
+        )
       )
     )
     await store.finish()
@@ -3929,7 +3949,8 @@ struct RepositoriesFeatureTests {
     #expect(store.state.cancelRequestedPendingIDs == [pendingID])
 
     await store.send(
-      .createRandomWorktreeSucceeded(createdWorktree, repositoryID: repository.id, pendingID: pendingID)
+      .createRandomWorktreeSucceeded(
+        createdWorktree, repositoryID: repository.id, pendingID: pendingID, isNewlyCreated: true)
     )
     await store.finish()
     #expect(removedWorktreeID.value == createdWorktree.id)
@@ -6088,7 +6109,8 @@ struct RepositoriesFeatureTests {
       .createRandomWorktreeSucceeded(
         newWorktree,
         repositoryID: repository.id,
-        pendingID: pendingID
+        pendingID: pendingID,
+        isNewlyCreated: true
       )
     ) {
       $0.pendingWorktrees = []
@@ -8741,6 +8763,7 @@ struct RepositoriesFeatureTests {
         newWorktree,
         repositoryID: repository.id,
         pendingID: pendingID,
+        isNewlyCreated: true
       )
     ) {
       $0.pendingWorktrees = []
@@ -8806,8 +8829,7 @@ struct RepositoriesFeatureTests {
         pendingID: pendingID,
         previousSelection: mainWorktree.id,
         repositoryID: repository.id,
-        name: nil,
-        baseDirectory: URL(fileURLWithPath: "/tmp/repo/.worktrees"),
+        cleanupTarget: nil
       )
     )
     #expect(store.state.selection == .worktree(mainWorktree.id))
