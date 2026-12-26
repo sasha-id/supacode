@@ -122,6 +122,10 @@ public struct SettingsFeature {
     /// The folder for new worktrees that he entered, but that cannot be used. The one before stays.
     public var refusedWorktreeFolder: String?
     public var repositorySettings: RepositorySettingsFeature.State?
+    /// Whether it goes is asked.
+    public var globalScriptToRemove: ScriptToRemove?
+    /// What he typed into a global script a moment ago is not written yet.
+    var hasUnsavedText = false
     @Presents public var alert: AlertState<Alert>?
 
     /// macOS does not allow notifications; found out when it matters, never saved.
@@ -295,6 +299,9 @@ public struct SettingsFeature {
     case repositorySettings(RepositorySettingsFeature.Action)
     case addGlobalScript
     case removeGlobalScript(ScriptDefinition.ID)
+    case removeGlobalScriptAnswered(Bool)
+    /// He paused, closed the editor, or is about to quit.
+    case saveTypedText
     case alert(PresentationAction<Alert>)
     case delegate(Delegate)
     case binding(BindingAction<State>)
@@ -302,24 +309,33 @@ public struct SettingsFeature {
 
   public enum Alert: Equatable {
     case dismiss
-    case confirmRemoveGlobalScript(ScriptDefinition.ID)
   }
 
   @CasePathable
   public enum Delegate: Equatable {
     case settingsChanged(GlobalSettings)
     case shorterArchivePeriodRequested(AutoDeletePeriod)
+    /// For a page that closes with this action, so that it cannot tell itself.
+    case repositorySettingsChanged(URL, host: RemoteHost?, editorChanged: Bool)
   }
 
   @Dependency(CLIInstallerClient.self) private var cliInstallerClient
   @Dependency(AgentIntegrationClient.self) private var agentIntegrationClient
   @Dependency(SystemNotificationClient.self) private var systemNotificationClient
   @Dependency(NotificationSoundClient.self) private var notificationSoundClient
+  @Dependency(\.continuousClock) private var clock
 
   public init() {}
 
   public var body: some Reducer<State, Action> {
     BindingReducer()
+    // Before the page can go.
+    Reduce { state, action in
+      switch action {
+      case .setSelection, .searchResultSelected, .repositoriesChanged, .saveTypedText: saveTypedText(&state)
+      default: .none
+      }
+    }
     Reduce { state, action in
       switch action {
       case .task:
@@ -426,6 +442,17 @@ public struct SettingsFeature {
           persist(state),
           shouldPreview ? .run { _ in await notificationSoundClient.play(sound) } : .none
         )
+
+      case .binding(\.globalScripts), .binding(\.openFileScript):
+        state.hasUnsavedText = true
+        return .run { [clock] send in
+          try await clock.sleep(for: .milliseconds(500))
+          await send(.saveTypedText)
+        }
+        .cancellable(id: TypingID(), cancelInFlight: true)
+
+      case .saveTypedText:
+        return .none
 
       case .binding:
         state.syncGlobalDefaults(from: state.globalSettings)
@@ -724,27 +751,14 @@ public struct SettingsFeature {
         return persist(state)
 
       case .removeGlobalScript(let id):
-        guard let script = state.globalScripts.first(where: { $0.id == id }) else { return .none }
-        state.alert = AlertState {
-          TextState("Remove \"\(script.displayName)\" script?")
-        } actions: {
-          ButtonState(role: .destructive, action: .confirmRemoveGlobalScript(id)) {
-            TextState("Remove")
-          }
-          ButtonState(role: .cancel, action: .dismiss) {
-            TextState("Cancel")
-          }
-        } message: {
-          TextState(
-            "This action cannot be undone. Any running instance keeps running in its terminal "
-              + "tab until you close it manually."
-          )
-        }
+        state.globalScriptToRemove = state.globalScripts.first { $0.id == id }.map(ScriptToRemove.script)
         return .none
 
-      case .alert(.presented(.confirmRemoveGlobalScript(let id))):
-        state.alert = nil
-        state.globalScripts.removeAll { $0.id == id }
+      case .removeGlobalScriptAnswered(let isApproved):
+        guard case .script(let script) = state.globalScriptToRemove else { return .none }
+        state.globalScriptToRemove = nil
+        guard isApproved else { return .none }
+        state.globalScripts.removeAll { $0 == script }
         return persist(state)
 
       case .repositoriesChanged(let repositories):
@@ -861,6 +875,24 @@ public struct SettingsFeature {
         .currentSettings()
     }
     return settings
+  }
+
+  private func saveTypedText(_ state: inout State) -> Effect<Action> {
+    var effects: [Effect<Action>] = []
+    if state.hasUnsavedText {
+      state.hasUnsavedText = false
+      effects.append(persist(state))
+    }
+    if state.repositorySettings?.hasUnsavedText == true,
+      case .settingsChanged(let rootURL, let host, let editorChanged)? = state.repositorySettings?.save()
+    {
+      if let id = state.selection?.repositoryID {
+        state.repositorySettingsByID[id] = state.repositorySettings?.savedSettings
+      }
+      effects.append(
+        .send(.delegate(.repositorySettingsChanged(rootURL, host: host, editorChanged: editorChanged))))
+    }
+    return .merge(effects)
   }
 
   private func persist(_ state: State) -> Effect<Action> {
@@ -1011,6 +1043,7 @@ private nonisolated struct AgentIntegrationProbe: Sendable {
 /// activations supersede the prior one. See `.refreshAgentIntegrationStates`.
 private nonisolated struct RefreshAgentIntegrationStatesID: Hashable, Sendable {}
 
+private nonisolated struct TypingID: Hashable, Sendable {}
 private nonisolated struct WorktreeFolderID: Hashable, Sendable {}
 private nonisolated struct ReadRepositorySettingsID: Hashable, Sendable {}
 

@@ -67,6 +67,7 @@ final class SupacodeAppDelegate: NSObject, NSApplicationDelegate {
   }
 
   func applicationWillTerminate(_ notification: Notification) {
+    appStore?.send(.settings(.saveTypedText))
     PersistenceQueue.shared.flush()
     // Release the global Carbon registration explicitly rather than leaning on
     // deinit timing.

@@ -1,25 +1,30 @@
 import AppKit
 import SwiftUI
 
+/// A monospaced editor with line numbers.
 struct PlainTextEditor: NSViewRepresentable {
+  static let inset: CGFloat = 7
+
   @Binding var text: String
-  var isMonospaced: Bool = false
+  let fontSize: CGFloat
+  let color: Color
+  let numberColor: Color
 
   func makeCoordinator() -> Coordinator {
     Coordinator(text: $text)
   }
 
   func makeNSView(context: Context) -> NSScrollView {
-    let textView = NSTextView(frame: .zero)
+    // TextKit 1, for the place of each line.
+    let textView = NumberedTextView(usingTextLayoutManager: false)
     textView.delegate = context.coordinator
     textView.drawsBackground = false
     textView.isRichText = false
     textView.importsGraphics = false
+    textView.allowsUndo = true
     textView.isAutomaticDashSubstitutionEnabled = false
     textView.isAutomaticQuoteSubstitutionEnabled = false
     textView.isAutomaticTextReplacementEnabled = false
-    textView.font = editorFont
-    textView.textContainerInset = NSSize(width: 4, height: 6)
     textView.minSize = NSSize(width: 0, height: 0)
     textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
     textView.isVerticallyResizable = true
@@ -40,33 +45,71 @@ struct PlainTextEditor: NSViewRepresentable {
   }
 
   func updateNSView(_ nsView: NSScrollView, context: Context) {
-    guard let textView = nsView.documentView as? NSTextView else { return }
+    guard let textView = nsView.documentView as? NumberedTextView else { return }
+    context.coordinator.text = $text
     if textView.string != text {
       textView.string = text
+      // They are for the text before.
+      textView.undoManager?.removeAllActions()
     }
-    let updatedFont = editorFont
-    if textView.font != updatedFont {
-      textView.font = updatedFont
+    let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+    if textView.font != font {
+      textView.font = font
+      textView.textContainerInset = NSSize(width: fontSize * 2.5, height: Self.inset)
     }
-  }
-
-  private var editorFont: NSFont {
-    if isMonospaced {
-      return NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-    }
-    return NSFont.preferredFont(forTextStyle: .body)
+    textView.textColor = NSColor(color)
+    textView.insertionPointColor = NSColor(color)
+    textView.numberColor = NSColor(numberColor)
   }
 
   final class Coordinator: NSObject, NSTextViewDelegate {
-    @Binding var text: String
+    var text: Binding<String>
 
     init(text: Binding<String>) {
-      _text = text
+      self.text = text
     }
 
     func textDidChange(_ notification: Notification) {
       guard let textView = notification.object as? NSTextView else { return }
-      text = textView.string
+      text.wrappedValue = textView.string
+      // The numbers below a new line move too.
+      textView.needsDisplay = true
+    }
+  }
+}
+
+/// Draws the number of each line in the margin at its left.
+private final class NumberedTextView: NSTextView {
+  var numberColor = NSColor.secondaryLabelColor {
+    didSet { if numberColor != oldValue { needsDisplay = true } }
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    super.draw(dirtyRect)
+    guard let layoutManager, let font else { return }
+    let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: numberColor]
+    let text = string as NSString
+    var start = 0
+    var number = 1
+    while true {
+      let isLast = start >= text.length
+      let line =
+        isLast
+        ? layoutManager.extraLineFragmentRect
+        : layoutManager.lineFragmentRect(
+          forGlyphAt: layoutManager.glyphIndexForCharacter(at: start), effectiveRange: nil)
+      let top = line.minY + textContainerOrigin.y
+      if top > dirtyRect.maxY { return }
+      if top + line.height >= dirtyRect.minY {
+        let label = "\(number)" as NSString
+        let width = label.size(withAttributes: attributes).width
+        label.draw(at: NSPoint(x: textContainerInset.width - width - 4, y: top), withAttributes: attributes)
+      }
+      guard !isLast else { return }
+      start = NSMaxRange(text.lineRange(for: NSRange(location: start, length: 0)))
+      // A line break at the end starts one more line.
+      guard start < text.length || text.hasSuffix("\n") else { return }
+      number += 1
     }
   }
 }

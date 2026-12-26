@@ -58,7 +58,7 @@ extension RepositorySettingsFeature.State: @retroactive CustomDumpRepresentable 
     (
       rootURL: rootURL.lastPathComponent,
       isBare: isBareRepository,
-      branchOptions: branchOptions.count
+      branches: branches
     )
   }
 }

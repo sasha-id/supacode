@@ -102,7 +102,7 @@ struct OpeningFilesSection: View {
       })
   }
 
-  private static func title(of settingsID: String, installed: [OpenWorktreeAction]) -> String {
+  static func title(of settingsID: String, installed: [OpenWorktreeAction]) -> String {
     OpenWorktreeAction.allCases.first { $0.settingsID == settingsID }?.labelTitle
       ?? "Automatic (\(OpenWorktreeAction.preferredDefault(installed: installed).labelTitle))"
   }
