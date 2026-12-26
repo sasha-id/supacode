@@ -1,6 +1,10 @@
+import ComposableArchitecture
 import Dependencies
 import Foundation
 import IdentifiedCollections
+import Sharing
+import SupacodeSettingsFeature
+import SupacodeSettingsShared
 import Testing
 
 @testable import supacode
@@ -123,6 +127,72 @@ struct WorktreeTerminalManagerReaperTests {
     await manager.terminateAllSessions()
 
     #expect(killed.value == [trackedSession])
+  }
+
+  @Test func quitSaveAfterTerminateKeepsTheLastWorkingDirectory() async {
+    let defaults = UserDefaults.inMemory
+    let manager = withDependencies {
+      $0.defaultAppStorage = defaults
+      $0.zmxClient = ZmxClient(
+        executableURL: { nil },
+        isBundled: { false },
+        killSession: { _ in },
+        killRemoteSession: { _, _ in },
+        listSessionsWithClients: { [] }
+      )
+    } operation: {
+      WorktreeTerminalManager(runtime: GhosttyRuntime())
+    }
+    let worktree = makeWorktree()
+    let paneID = PaneID()
+    let tabID = TabID()
+    let contentID = ContentID()
+    var state = AppFeature.State(repositories: RepositoriesFeature.State(), settings: SettingsFeature.State())
+    state.terminals.layouts = [
+      LayoutFeature.State(
+        id: worktree.id,
+        layout: PaneLayout(
+          tree: SplitTree(view: paneID),
+          panes: [
+            Pane(
+              id: paneID,
+              tabs: [
+                TabItem(
+                  id: tabID,
+                  title: "Tab",
+                  content: ContentSnapshot(
+                    id: contentID, state: .terminal(TerminalContentState(workingDirectory: "/created")))
+                )
+              ],
+              selectedTabID: tabID
+            )
+          ],
+          focusedPaneID: paneID
+        )
+      )
+    ]
+    let store = Store(initialState: state) { AppFeature() }
+    manager.appStore = store
+    _ = manager.host(for: worktree)
+    // The shell moved on and never reported a title.
+    let live = ChromeTabContent(id: contentID, workingDirectory: "/moved")
+    #expect(ContentRuntime.liveValue.provision(live, at: .fallback))
+
+    await manager.terminateAllSessions()
+    // What `applicationWillTerminate` writes, once no content is left alive.
+    manager.cancelPendingLayoutSaves()
+    manager.saveAllLayoutSnapshots()
+
+    #expect(ContentRuntime.liveValue.content(for: contentID) == nil)
+    guard case .file(let file) = LayoutsFile.readPersisted(from: defaults),
+      case .terminal(let saved) = file.worktrees[worktree.id.rawValue]?.layout
+        .panes[id: paneID]?.tabs[id: tabID]?.content.state
+    else {
+      Issue.record("Expected a saved terminal tab.")
+      return
+    }
+    #expect(saved.workingDirectory == "/moved")
+    withExtendedLifetime(store) {}
   }
 
   private func makeWorktree(id: String = "/tmp/repo/wt-1") -> Worktree {

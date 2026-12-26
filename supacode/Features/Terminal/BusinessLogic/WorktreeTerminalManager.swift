@@ -927,15 +927,14 @@ final class WorktreeTerminalManager {
     )
   }
 
-  /// Hands the content's last reported title back to the layout. The title is
-  /// carried by the content's chrome alone, so every teardown that keeps the
-  /// tab — a reattach rebuild, quit-time termination — must commit it first or
-  /// the tab falls back to its creation-time name.
-  private func commitReportedTitle(of contentID: ContentID, worktreeID: Worktree.ID) {
-    guard let title = ContentRuntime.liveValue.content(for: contentID)?.chrome?.reportedTitle,
-      !title.isEmpty
-    else { return }
-    sendLayout(worktreeID, .runtime(.titleCommitted(id: contentID, title: title)))
+  /// Hands the content's live state (working directory, grid) and last reported
+  /// title back to the layout. Only the content carries them, so every teardown
+  /// that keeps the tab — a reattach rebuild, quit-time termination — must
+  /// commit them first or the tab falls back to its creation-time state.
+  private func commitLiveState(of contentID: ContentID, worktreeID: Worktree.ID) {
+    guard let content = ContentRuntime.liveValue.content(for: contentID) else { return }
+    sendLayout(
+      worktreeID, .runtime(.contentCommitted(content.snapshot(), title: content.chrome?.reportedTitle)))
   }
 
   /// An unexpected zmx exit: probe the session, then spare, kill, or reattach.
@@ -957,7 +956,7 @@ final class WorktreeTerminalManager {
         self.sendLayout(worktreeID, .closeTab(id: tabID))
       case .alive(otherClients: 0):
         // Reattachable: rebuild the same content at its persisted geometry.
-        self.commitReportedTitle(of: ContentID(rawValue: surfaceID), worktreeID: worktreeID)
+        self.commitLiveState(of: ContentID(rawValue: surfaceID), worktreeID: worktreeID)
         ContentRuntime.liveValue.remove(ContentID(rawValue: surfaceID), tombstone: false)
         self.sendLayout(worktreeID, .wakeTab(id: tabID))
       case .alive:
@@ -1846,8 +1845,8 @@ final class WorktreeTerminalManager {
         let contentID = ContentID(rawValue: surfaceID)
         guard ContentRuntime.liveValue.content(for: contentID) != nil else { continue }
         // The quit-time snapshot save runs after this sweep has emptied the
-        // runtime, so the titles have to be in the layout by then.
-        commitReportedTitle(of: contentID, worktreeID: worktreeID)
+        // runtime, so the live state has to be in the layout by then.
+        commitLiveState(of: contentID, worktreeID: worktreeID)
         ContentRuntime.liveValue.hibernate(contentID)
         ContentRuntime.liveValue.remove(contentID, tombstone: false)
       }
