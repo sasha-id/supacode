@@ -481,7 +481,7 @@ struct WorktreeCreationPromptParentTests {
     #expect(title.isFailedCreation && !title.canOpen && !title.canRenameBranch && !title.canCustomize)
     let message = try #require(store.state.messages.first)
     #expect(message.title == "Worktree not created")
-    #expect(message.subject == "feature/print-view")
+    #expect(message.subject == .init("feature/print-view"))
     #expect(message.action == .editCreation(failed.id))
 
     await store.send(.messageActionTapped(message.id))

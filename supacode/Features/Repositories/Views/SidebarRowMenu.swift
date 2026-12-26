@@ -329,7 +329,7 @@ struct SidebarColourMenu: View {
   var body: some View {
     Menu {
       item(nil) { Text("None") }
-      ForEach(RepositoryColor.predefined, id: \.rawValue) { color in
+      ForEach(RepositoryColor.predefined + (current == .teal ? [.teal] : []), id: \.rawValue) { color in
         item(color) {
           Label {
             Text(color.displayName)
@@ -407,15 +407,19 @@ struct SidebarRepositoryMenuItems: View {
   let isRemoving: Bool
   /// A remote repository has no settings here, and removing it leaves its files alone.
   let isRemote: Bool
+  /// Not in the menu of the three dots: its keys work while it is closed, and there would be a second ⌘N.
+  var showsKey = true
   let store: StoreOf<RepositoriesFeature>
+  @Shared(.settingsFile) private var settingsFile
 
   var body: some View {
-    // Without its key: in the button's menu it would be a second ⌘N, for this repository.
+    let newWorktree = AppShortcuts.newWorktree.effective(from: settingsFile.global.shortcutOverrides)
     Button {
       store.send(.createRandomWorktreeInRepository(repositoryID))
     } label: {
       Label("New Worktree…", kitIcon: .plus)
     }
+    .appKeyboardShortcut(showsKey ? newWorktree : nil)
     .disabled(isRemoving)
     if !isRemote {
       Button {

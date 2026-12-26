@@ -47,7 +47,7 @@ struct BackgroundFailureTests: RepositoriesFeatureTestSupport {
     await fail("fox", in: store)
 
     #expect(store.state.messages.map(\.kind) == [.failure])
-    #expect(store.state.messages.first?.subject == "in fox (repo)")
+    #expect(store.state.messages.first?.subject == .init("fox"))
     #expect(store.state.messages.first?.action == .showTab(worktree("fox").id, nil))
     #expect(failure("fox", in: store)?.scriptID == Self.script.id)
     #expect(!store.state.isShowingDialog)
@@ -124,6 +124,35 @@ struct BackgroundFailureTests: RepositoriesFeatureTestSupport {
     await store.skipInFlightEffects(strict: false)
   }
 
+  @Test(.dependencies) func aMessageNamesTheRepositoryOnlyWhereTheNameStandsTwice() {
+    var state = makeState(
+      repositories: ["owl", "fox"].map { repository in
+        let root = "/tmp/\(repository)"
+        return makeRepository(
+          id: root, name: repository,
+          worktrees: ["main", repository].map { makeWorktree(id: "\(root)/\($0)", name: $0, repoRoot: root) })
+      })
+    state.reconcileSidebarForTesting()
+    #expect(state.place(of: "/tmp/fox/fox") == .init("fox"))
+    #expect(state.place(of: "/tmp/fox/main") == .init("main", in: "fox"))
+
+    // As its row calls it.
+    state.sidebarItems[id: "/tmp/fox/main"]?.customTitle = "Trunk"
+    #expect(state.place(of: "/tmp/fox/main") == .init("Trunk"))
+    #expect(state.place(of: "/tmp/gone") == nil)
+  }
+
+  @Test(.dependencies) func theTestScriptIsPlural() async {
+    let store = makeStore(["owl", "fox"], open: "owl")
+    for (kind, name) in [(ScriptKind.test, ""), (.test, "Unit"), (.lint, "")] {
+      let script = ScriptDefinition(kind: kind, name: name, command: "make")
+      await store.send(
+        .scriptCompleted(worktreeID: worktree("fox").id, kind: .script(script), exitCode: 1, tabId: nil))
+      await store.receive(\.showMessage)
+    }
+    #expect(store.state.messages.map(\.title) == ["Tests failed", "Unit failed", "Lint failed"])
+  }
+
   @Test(.dependencies) func showSaysThatTheOutputTabWasClosed() async {
     let store = makeStore(["owl", "fox"], open: "owl")
     store.dependencies.terminalClient.tabExists = { _, _ in false }
@@ -162,6 +191,7 @@ struct BackgroundFailureTests: RepositoriesFeatureTestSupport {
     await store.send(ForgeDispatch.failure("#12 was not merged", "A review is missing.", id: messageID))
     await store.receive(\.sidebarItems)
     #expect(failure("fox", in: store)?.title == "#12 was not merged")
+    #expect(store.state.messages.first?.subject == .init("fox"))
 
     await store.send(.showMessage(.progress("Merging pull request…", id: messageID)))
     await store.receive(\.sidebarItems)
@@ -170,6 +200,11 @@ struct BackgroundFailureTests: RepositoriesFeatureTestSupport {
 
     await store.send(.showMessage(.success("Pull request merged", id: messageID)))
     #expect(store.state.messages.map(\.title) == ["Pull request merged"])
+    #expect(store.state.messages.first?.subject == .init("fox"))
+
+    // Its title names it.
+    await store.send(.showMessage(.success("fox is back", id: .init("unarchive", worktree("fox").id))))
+    #expect(store.state.messages.last?.subject == nil)
     await store.skipInFlightEffects(strict: false)
   }
 
@@ -229,7 +264,7 @@ struct BackgroundFailureTests: RepositoriesFeatureTestSupport {
     #expect(store.state.messages.count == actions.count)
     #expect(
       store.state.messages.filter { $0.title.hasPrefix("Couldn't") }.map(\.subject) == [
-        "in owl (repo)", "in fox (repo)",
+        .init("owl"), .init("fox"),
       ])
 
     // The same one again is told once.

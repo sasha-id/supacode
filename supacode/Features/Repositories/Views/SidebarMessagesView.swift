@@ -25,7 +25,10 @@ struct SidebarMessagesView: View {
     VStack(spacing: 8) {
       ForEach(messages) { message in
         KitMessage(
-          message.subject.map { "\(message.title) \($0)" } ?? message.title,
+          message.title,
+          note: "",
+          name: message.subject?.name,
+          repository: message.subject?.repository,
           detail: message.detail,
           mark: message.kind.mark
         ) {

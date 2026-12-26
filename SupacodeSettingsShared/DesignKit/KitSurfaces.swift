@@ -167,20 +167,26 @@ public struct KitMessage<Actions: View>: View {
   @Environment(\.kitMetrics) private var metrics
   private let text: String
   private let note: String?
+  private let name: String?
+  private let repository: String?
   private let detail: String?
   private let mark: KitMark?
   private let isInline: Bool
   private let onDismiss: (() -> Void)?
   private let actions: Actions
 
-  /// `note` follows the text, dimmed, and makes the text strong, also when it is empty. `detail` is dimmed below it,
-  /// three lines at most. Without `onDismiss` there is no close button.
+  /// `note` follows the text, dimmed, and makes the text strong, also when it is empty. `name` is the worktree
+  /// it is about, on a line of its own; the text then has two at most. `detail` is dimmed below, three lines at most.
+  /// Without `onDismiss` there is no close button.
   public init(
-    _ text: String, note: String? = nil, detail: String? = nil, mark: KitMark? = nil, isInline: Bool = false,
+    _ text: String, note: String? = nil, name: String? = nil, repository: String? = nil, detail: String? = nil,
+    mark: KitMark? = nil, isInline: Bool = false,
     @ViewBuilder actions: () -> Actions = { EmptyView() }, onDismiss: (() -> Void)? = nil
   ) {
     self.text = text
     self.note = note
+    self.name = name
+    self.repository = repository
     self.detail = detail
     self.mark = mark
     self.isInline = isInline
@@ -192,11 +198,21 @@ public struct KitMessage<Actions: View>: View {
     let bar = HStack(spacing: metrics.scaled(9)) {
       if let mark { KitMarkView(mark) }
       VStack(alignment: .leading, spacing: 0) {
-        if let note {
-          let strong = Text(text).fontWeight(.semibold)
-          Text("\(strong) \(Text(note).foregroundStyle(theme.text2))")
-        } else {
-          Text(text)
+        Group {
+          if let note {
+            let strong = Text(text).fontWeight(.semibold)
+            Text("\(strong) \(Text(note).foregroundStyle(theme.text2))")
+          } else {
+            Text(text)
+          }
+        }
+        .lineLimit(name == nil ? nil : 2)
+        .help(name == nil ? "" : text)
+        if let name {
+          HStack(spacing: metrics.space1) {
+            if let repository { Text("\(repository) /").foregroundStyle(theme.text2).lineLimit(1) }
+            KitName(name, isDimmed: true)
+          }
         }
         if let detail { Text(detail).foregroundStyle(theme.text2).lineLimit(3).help(detail) }
       }

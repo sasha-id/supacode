@@ -95,7 +95,7 @@ extension RepositoriesFeatureTestSupport {
   ) -> SidebarMessage {
     let work = if case .archive = kind { "archive" } else { "delete" }
     return .failure(
-      "\(kind.tabTitle) failed", id: .init(work, worktreeID), subject: "in \(worktreeName) (repo)", detail: exitMessage,
+      "\(kind.tabTitle) failed", id: .init(work, worktreeID), subject: .init(worktreeName), detail: exitMessage,
       action: .showTab(worktreeID, tabId))
   }
 

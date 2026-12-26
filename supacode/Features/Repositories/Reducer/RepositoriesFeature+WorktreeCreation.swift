@@ -494,7 +494,7 @@ extension RepositoriesFeature {
               id: Self.creationMessageID(pendingID),
               kind: .failure,
               title: "Worktree not created",
-              subject: pending?.progress.worktreeName,
+              subject: (pending?.progress.worktreeName).map { SidebarMessage.Subject($0) },
               detail: message,
               action: pending?.draft == nil ? nil : .editCreation(pendingID)
             )

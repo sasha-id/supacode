@@ -89,7 +89,7 @@ struct SidebarItemView: View {
       row.overlay(alignment: .leading) {
         // Between mark and name, so that the names of all rows stay below each other.
         if let color = ownColor {
-          KitStripe(color).padding(.leading, metrics.rowIndent(level: level) + metrics.icon + metrics.scaled(2))
+          KitStripe(color).padding(.leading, metrics.rowIndent(level: level) + metrics.icon)
         }
       }
     }

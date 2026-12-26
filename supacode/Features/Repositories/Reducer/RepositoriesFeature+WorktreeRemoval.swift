@@ -233,7 +233,7 @@ extension RepositoriesFeature {
                   .showMessage(
                     SidebarMessage(
                       id: .init("delete", worktree.id), kind: .success, title: "Deleted the worktree",
-                      subject: keptBranch,
+                      subject: .init(keptBranch),
                       detail: "Its local branch stays, because it is not as it was when deleting began.")))
               }
             } catch {
@@ -352,8 +352,8 @@ extension RepositoriesFeature {
         }
         state.show(
           .failure(
-            "Unable to delete worktree", id: .init("delete", worktreeID), subject: worktree?.name, detail: message,
-            action: worktree.map { .showTab($0.id, nil) }))
+            "Unable to delete worktree", id: .init("delete", worktreeID), subject: state.place(of: worktreeID),
+            detail: message, action: worktree.map { .showTab($0.id, nil) }))
         return isDeleting ? state.setRowLifecycleEffect(worktreeID, .idle) : .none
 
       case .removeFailedRepository(let repositoryID):

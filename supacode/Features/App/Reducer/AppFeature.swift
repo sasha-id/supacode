@@ -728,7 +728,7 @@ struct AppFeature {
         // applies to them.
         let section: SettingsSection =
           repository.isGitRepository ? .repository(repositoryID.rawValue) : .repositoryScripts(repositoryID.rawValue)
-        return .send(.settings(.setSelection(section)))
+        return openSettings(section, state: &state)
 
       case .repositories(.delegate(.runBlockingScript(let worktree, _, let kind, let script, let focusing))):
         // Defense-in-depth against a future emitter forgetting the pre-screen.

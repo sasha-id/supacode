@@ -578,7 +578,7 @@ private struct SidebarRepositoryHeadingView: View {
     .overlay(alignment: .trailing) {
       // Hidden and not removed: the menu must outlive the pointer leaving the row while it is open.
       HStack(spacing: 0) {
-        KitToolMenu(.more, label: "More") { menuItems }
+        KitToolMenu(.more, label: "More") { menuItems(showsKey: false) }
         KitToolButton(.plus, label: "New Worktree", key: newWorktreeKey) {
           store.send(.createRandomWorktreeInRepository(repositoryID))
         }
@@ -590,12 +590,13 @@ private struct SidebarRepositoryHeadingView: View {
     }
     .kitRowGround()
     .onHover { isHovered = $0 }
-    .contextMenu { menuItems }
+    .contextMenu { menuItems(showsKey: true) }
   }
 
-  private var menuItems: some View {
+  private func menuItems(showsKey: Bool) -> some View {
     SidebarRepositoryMenuItems(
-      repositoryID: repositoryID, isRemoving: isRemoving, isRemote: heading.hostInfo != nil, store: store)
+      repositoryID: repositoryID, isRemoving: isRemoving, isRemote: heading.hostInfo != nil, showsKey: showsKey,
+      store: store)
   }
 }
 

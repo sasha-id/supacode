@@ -31,6 +31,18 @@ struct SidebarMessage: Equatable, Identifiable {
     }
   }
 
+  /// The worktree it is about, as its row calls it.
+  struct Subject: Equatable {
+    let name: String
+    /// Only where the name alone does not say which one.
+    let repository: String?
+
+    init(_ name: String, in repository: String? = nil) {
+      self.name = name
+      self.repository = repository
+    }
+  }
+
   /// Which work on what. The same work on the same target has one message: the latest result replaces the one before.
   nonisolated struct Identity: Hashable, Sendable {
     let work: String
@@ -60,12 +72,12 @@ struct SidebarMessage: Equatable, Identifiable {
   let id: Identity
   var kind: Kind
   var title: String
-  var subject: String?
+  var subject: Subject?
   var detail: String?
   var action: Action?
 
   init(
-    id: Identity, kind: Kind, title: String, subject: String? = nil, detail: String? = nil,
+    id: Identity, kind: Kind, title: String, subject: Subject? = nil, detail: String? = nil,
     action: Action? = nil
   ) {
     self.id = id
@@ -90,7 +102,7 @@ struct SidebarMessage: Equatable, Identifiable {
 
   /// Without an `id` the title says which work it was. So a title with a changing part needs one.
   static func failure(
-    _ title: String, id: Identity? = nil, subject: String? = nil, detail: String? = nil, action: Action? = nil
+    _ title: String, id: Identity? = nil, subject: Subject? = nil, detail: String? = nil, action: Action? = nil
   ) -> Self {
     Self(
       id: id ?? Identity(title, action?.worktreeID?.rawValue), kind: .failure, title: title, subject: subject,
