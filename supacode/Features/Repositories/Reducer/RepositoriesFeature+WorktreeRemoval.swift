@@ -367,7 +367,10 @@ extension RepositoriesFeature {
       case .removeFailedRepository(let repositoryID):
         // Its root is saved elsewhere: left there it would come back, without its name, colour and pins.
         if Self.parseRemoteRoot(repositoryID.rawValue) != nil {
-          return .send(.removeRemoteRepository(repositoryID))
+          return .merge(
+            state.forgetRemoteTerminals(of: repositoryID),
+            .send(.removeRemoteRepository(repositoryID))
+          )
         }
         state.loadFailuresByID.removeValue(forKey: repositoryID)
         state.resolvedForgeByRepositoryID.removeValue(forKey: repositoryID)

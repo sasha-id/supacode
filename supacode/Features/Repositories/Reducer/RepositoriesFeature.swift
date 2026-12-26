@@ -719,6 +719,8 @@ struct RepositoriesFeature {
     case selectTerminalTab(Worktree.ID, tabId: TabID)
     /// Opens a tab that runs `input`, which prints the diff.
     case openDiff(Worktree, title: String, input: String)
+    /// The address of a remote repository leaves the list. The roster prune would end its sessions on the host.
+    case remoteRepositoryForgotten(Repository.ID, worktreeIDs: Set<Worktree.ID>)
   }
 
   @Dependency(GitClientDependency.self) var gitClient
@@ -786,7 +788,9 @@ struct RepositoriesFeature {
         roots.append(newID.rawValue)
       }
     }
+    var forget: Effect<Action> = .none
     if let originalRepositoryID, originalRepositoryID != newID {
+      forget = state.forgetRemoteTerminals(of: originalRepositoryID)
       // At the same path on the new host may be another worktree, which the automatic delete must not take for expired.
       @Dependency(\.date.now) var now
       for archived in state.sidebar.archivedWorktrees where archived.repositoryID == originalRepositoryID {
@@ -797,7 +801,7 @@ struct RepositoriesFeature {
     }
     state.remoteConnectionForm = nil
     // Full reload so the remote repo materializes even with no local roots.
-    return .send(.loadPersistedRepositories)
+    return .merge(forget, .send(.loadPersistedRepositories))
   }
 
   /// Rebuilds the open-action map off the main actor. Every entry it resolves reads

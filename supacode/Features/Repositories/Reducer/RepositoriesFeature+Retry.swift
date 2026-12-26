@@ -1,5 +1,6 @@
 import ComposableArchitecture
 import Foundation
+import OrderedCollections
 import SupacodeSettingsShared
 
 extension RepositoriesFeature {
@@ -109,6 +110,13 @@ extension RepositoriesFeature.State {
       mark: isMissing ? .status(.missing) : .icon(host == nil ? .warning : .offline),
       retriedAt: retriedAtByID[repositoryID]
     )
+  }
+
+  /// Read before the sidebar loses or moves what it knows about `repositoryID`.
+  func forgetRemoteTerminals(of repositoryID: Repository.ID) -> Effect<RepositoriesFeature.Action> {
+    let buckets = sidebar.sections[repositoryID]?.buckets.values.map(\.items.keys) ?? []
+    let worktreeIDs = Set(buckets.joined()).union([WorktreeID(repositoryID.rawValue)])
+    return .send(.delegate(.remoteRepositoryForgotten(repositoryID, worktreeIDs: worktreeIDs)))
   }
 
   /// The answer of a full load, without what a retry begun after it knows better.

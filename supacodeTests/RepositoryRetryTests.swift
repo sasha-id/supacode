@@ -186,6 +186,50 @@ struct RepositoryRetryTests {
     #expect(commands.value.first == .forgetRemoteRepository(remote.id, worktreeIDs: [item, main]))
   }
 
+  @Test(.dependencies, arguments: ["/srv/tile-server", "/srv/elsewhere"])
+  func anEditedAddressForgetsTheTerminalsOfTheOldOne(path: String) async {
+    let main = RepositoriesFeature.remoteMainWorktree(config: remote)
+    let pinned = WorktreeID("gpu-lab/srv/tile-server-fix")
+    @Shared(.remoteRepositoryRoots) var remoteRepositoryRoots
+    $remoteRepositoryRoots.withLock { $0 = [remote.id.rawValue] }
+    // Reachable: nothing about it failed.
+    var repositories = RepositoriesFeature.State()
+    repositories.isInitialLoadComplete = true
+    repositories.repositories = [
+      Repository(
+        location: .remote(remote.host, path: remote.remotePath), kind: .git, name: "tile-server", worktrees: [main])
+    ]
+    repositories.$sidebar.withLock {
+      $0.sections[remote.id, default: .init()].buckets[.pinned] = .init(items: [pinned: .init()])
+    }
+    repositories.remoteConnectionForm = .editing(
+      host: remote.host, remotePath: remote.remotePath, repositoryID: remote.id)
+    let commands = LockIsolated<[TerminalClient.Command]>([])
+    let store = TestStore(
+      initialState: AppFeature.State(repositories: repositories, settings: SettingsFeature.State())
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.terminalClient.send = { command in commands.withValue { $0.append(command) } }
+      $0.worktreeInfoWatcher.send = { _ in }
+      $0.repositoryPersistence.loadRoots = { [] }
+    }
+    store.exhaustivity = .off
+
+    await store.send(
+      .repositories(.remoteConnectionForm(.presented(.delegate(.save(host: remote.host, remotePath: path))))))
+    await store.receive(\.repositories.repositoriesLoaded)
+    await store.skipInFlightEffects(strict: false)
+
+    let forgotten = commands.value.filter {
+      if case .forgetRemoteRepository = $0 { true } else { false }
+    }
+    // The same address again forgets nothing.
+    let isMoved = path != remote.remotePath
+    #expect(forgotten == (isMoved ? [.forgetRemoteRepository(remote.id, worktreeIDs: [main.id, pinned])] : []))
+    if isMoved { #expect(commands.value.first == forgotten.first) }
+  }
+
   @Test func theRefreshKeepsTheLastAnswerOfARemote() {
     var state = unreachableState()
     state.resolvingRemoteRepositoryIDs = [remote.id]

@@ -1304,11 +1304,7 @@ struct AppFeature {
           }
         )
 
-      case .repositories(.removeFailedRepository(let repositoryID)):
-        // The roster prune would end the sessions on the host as soon as it answers again.
-        guard RepositoriesFeature.parseRemoteRoot(repositoryID.rawValue) != nil else { return .none }
-        let buckets = state.repositories.sidebar.sections[repositoryID]?.buckets.values.map(\.items.keys) ?? []
-        let worktreeIDs = Set(buckets.joined()).union([WorktreeID(repositoryID.rawValue)])
+      case .repositories(.delegate(.remoteRepositoryForgotten(let repositoryID, let worktreeIDs))):
         return .run { _ in
           await terminalClient.send(.forgetRemoteRepository(repositoryID, worktreeIDs: worktreeIDs))
         }

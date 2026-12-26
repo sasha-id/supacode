@@ -116,8 +116,9 @@ struct TerminalClient {
     /// Explicitly deleted worktree: its layout, sessions, and persisted record
     /// go with it, host or no host.
     case removeWorktreeLayout(worktreeID: Worktree.ID, remoteHost: RemoteHost?)
-    /// A repository taken off the list while its host is away: the layouts of `worktreeIDs`, and of
-    /// whatever is open of it, are forgotten. Its programs on the host keep running.
+    /// A remote repository taken off the list while its host is away, or moved to another address:
+    /// the layouts of `worktreeIDs`, and of whatever is open of it, are forgotten. Its programs on
+    /// the host keep running.
     case forgetRemoteRepository(Repository.ID, worktreeIDs: Set<Worktree.ID>)
     case setNotificationsEnabled(Bool)
     case setSelectedWorktreeID(Worktree.ID?)
