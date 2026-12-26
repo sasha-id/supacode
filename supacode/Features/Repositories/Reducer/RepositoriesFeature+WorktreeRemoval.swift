@@ -56,9 +56,6 @@ extension RepositoriesFeature {
         //     wipe unrelated alerts, specifically the consolidated
         //     trash-failure alert just set by the batch aggregator.
         //   - Deeplink path: same, the caller decides alert state.
-        @Shared(.repositorySettings(worktree.repositoryRootURL, host: worktree.host)) var repositorySettings
-        let script = repositorySettings.deleteScript
-        let trimmed = script.trimmingCharacters(in: .whitespacesAndNewlines)
         // Only folder-row intents (`.folderUnlink` / `.folderTrash`)
         // route through the folder-removal success branch.
         // `.gitRepositoryUnlink` is a concurrent git-repo section
@@ -71,9 +68,7 @@ extension RepositoriesFeature {
           return record.disposition
         }()
         let order = order ?? DeletionOrder(worktree: worktree)
-        // Orphan rows have no working dir to run a script in; skip the
-        // script and apply the delete directly so the cleanup completes.
-        if trimmed.isEmpty || worktree.isMissing {
+        guard let script = worktree.currentScript(\.deleteScript) else {
           if let folderIntent {
             // Empty script: finish the folder flow immediately,
             // trashing the directory first if the user asked for it.
@@ -641,7 +636,7 @@ extension RepositoriesFeature {
         let now = DeletionQuestionFeature.State(
           targets: targets.compactMap(state.checkedForDeletion), in: state, origin: question.origin)
         // The branch, the setting or what runs there changed under the open question.
-        guard now.items.map(\.target) == targets, !now.stopsMore(than: question) else {
+        guard now.items.map(\.target) == targets, !now.doesMore(than: question) else {
           return .send(.requestDeleteSidebarItems(targets, origin: question.origin, hasChanged: true))
         }
         return .merge(

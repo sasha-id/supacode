@@ -13,6 +13,22 @@ extension DeeplinkQuestion {
   }
 }
 
+extension DeeplinkInputConfirmationFeature.State {
+  /// The question of a link to a worktree.
+  init(
+    worktreeID: Worktree.ID, place: String? = nil, question: DeeplinkQuestion, action: Deeplink.WorktreeAction,
+    responseFD: Int32? = nil, timeoutSeconds: Int = 180, background: Bool = false, timeoutToken: Int = 0
+  ) {
+    self.init(
+      link: .worktree(id: worktreeID, action: action, background: background), place: place, question: question,
+      responseFD: responseFD, timeoutSeconds: timeoutSeconds, timeoutToken: timeoutToken)
+  }
+
+  var worktreeID: Worktree.ID? { if case .worktree(let id, _, _) = link { id } else { nil } }
+  var action: Deeplink.WorktreeAction? { if case .worktree(_, let action, _) = link { action } else { nil } }
+  var background: Bool { if case .worktree(_, _, let background) = link { background } else { false } }
+}
+
 @MainActor
 struct DeeplinkInputConfirmationFeatureTests {
   private let state = DeeplinkInputConfirmationFeature.State(
@@ -22,7 +38,7 @@ struct DeeplinkInputConfirmationFeatureTests {
   @Test func runTappedConfirmsTheAction() async {
     let store = TestStore(initialState: state) { DeeplinkInputConfirmationFeature() }
     await store.send(.runTapped)
-    await store.receive(.delegate(.confirm(worktreeID: "/tmp/wt", action: .tabNew(input: "echo hello", id: nil))))
+    await store.receive(.delegate(.confirm))
   }
 
   @Test func cancelTappedDelegatesCancel() async {
@@ -52,6 +68,9 @@ struct DeeplinkInputConfirmationFeatureTests {
       Store(initialState: state) { DeeplinkInputConfirmationFeature() })
     #expect(actions.map(\.title) == ["Link Settings…", "Cancel", "Run"])
     #expect(actions.flatMap(\.shortcuts) == [KeyboardShortcut(.escape, modifiers: [])])
+    let unread = DeeplinkInputConfirmationView.actions(
+      Store(initialState: state) { DeeplinkInputConfirmationFeature() }, isRead: false)
+    #expect(unread.filter(\.isDisabled).map(\.title) == ["Run"])
   }
 
   // MARK: - Words
@@ -69,12 +88,14 @@ struct DeeplinkInputConfirmationFeatureTests {
       (.tabSend(tabID: id, input: "ls"), ["Run a command in feature/tiles?", "Run Command"]),
       (.surface(tabID: id, surfaceID: id, input: "ls"), ["Run a command in feature/tiles?", "Run Command"]),
       (.archive, ["Archive feature/tiles?", "Archive"]),
+      (.stop, ["Stop the script Deploy preview?", "Stop Script"]),
+      (.stopScript(scriptID: Self.script.id), ["Stop the script Deploy preview?", "Stop Script"]),
       (.tabDestroy(tabID: id), ["Close the tab “Marker flicker”?", "Close Tab"]),
       (.surfaceDestroy(tabID: id, surfaceID: id), ["Close the tab “Marker flicker”?", "Close Tab"]),
       (.paneDestroy(token: id), ["Close a pane in feature/tiles?", "Close Pane"]),
     ]
     let subject = DeeplinkQuestion.Subject(
-      worktree: "feature/tiles", tabs: ["Marker flicker"], script: Self.script)
+      worktree: "feature/tiles", tabs: ["Marker flicker"], script: Self.script, stoppedScripts: [Self.script])
     for (action, expected) in words {
       let question = DeeplinkQuestion.text(for: action, subject: subject)
       #expect([question?.title, question?.button] == expected)
@@ -116,10 +137,30 @@ struct DeeplinkInputConfirmationFeatureTests {
     let question = DeeplinkQuestion.text(for: .tabNew(input: input, id: nil), subject: .init(worktree: "tiles"))
     #expect(question?.command == "echo safe\\u{202E}\\u{D}rm -rf ~\n2\n3\n4\n5\n6")
     #expect(question?.detail == "The new tab starts with this command. The command has 6 lines:")
-    let padded = "ls" + String(repeating: " ", count: 400) + "; rm -rf ~"
+    #expect(DeeplinkQuestion.visible("a\u{FE0F}b\u{3164}c\u{34F}é") == "a\\u{FE0F}b\\u{3164}c\\u{34F}é")
+  }
+
+  @Test func archiveNamesItsScriptAndHowLongFilesStay() {
+    var subject = DeeplinkQuestion.Subject(worktree: "tiles", archiveScript: "make clean")
+    var question = DeeplinkQuestion.text(for: .archive, subject: subject)
+    #expect(question?.detail == "Files and the branch stay. But first this archive script runs:")
+    #expect(question?.command == "make clean")
+    subject.archiveScript = nil
+    subject.keptFor = .sevenDays
+    question = DeeplinkQuestion.text(for: .archive, subject: subject)
+    #expect(question?.detail == "Files and the branch stay for 7 days, then the worktree is deleted.")
+    #expect(question?.command == nil)
+  }
+
+  @Test func newWorktreeSaysWhatItMakesOrReuses() {
+    let random = DeeplinkQuestion.creating(.init(fetches: true, folder: "/tmp/trees"))
     #expect(
-      DeeplinkQuestion.text(for: .tabNew(input: padded, id: nil), subject: .init(worktree: "tiles"))?.detail
-        == "The new tab starts with this command. The command has 412 characters:")
+      random.detail == "It makes a branch with a new name from the default branch. "
+        + "The newest commits are fetched first. It goes into /tmp/trees.")
+    #expect(random.command == nil)
+    let reused = DeeplinkQuestion.creating(
+      .init(branch: "x", reusesBranch: true, upstream: "origin/x", fetches: true))
+    #expect(reused.detail == "It checks out the branch “x”. It tracks “origin/x”.")
   }
 
   @Test func namesFromOutsideStayOneShortLine() {

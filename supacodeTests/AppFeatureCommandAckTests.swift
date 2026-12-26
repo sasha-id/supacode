@@ -928,10 +928,7 @@ struct AppFeatureCommandAckTests {
         .deeplinkInputConfirmation(
           .presented(
             .delegate(
-              .confirm(
-                worktreeID: worktree.id,
-                action: .tabNew(input: "omp", id: tabID)
-              )
+              .confirm
             )
           )
         )
@@ -1184,10 +1181,7 @@ struct AppFeatureCommandAckTests {
         .deeplinkInputConfirmation(
           .presented(
             .delegate(
-              .confirm(
-                worktreeID: worktree.id,
-                action: .tabDestroy(tabID: tabID)
-              )
+              .confirm
             )
           )
         )
@@ -1641,7 +1635,7 @@ struct AppFeatureCommandAckTests {
     await withKnownIssue("TCA @Presents dismiss tracking") {
       await store.send(
         .deeplinkInputConfirmation(
-          .presented(.delegate(.confirm(worktreeID: worktree.id, action: .archive)))))
+          .presented(.delegate(.confirm))))
     }
     await store.receive(\.repositories.archiveWorktreeApplied)
     await store.finish()

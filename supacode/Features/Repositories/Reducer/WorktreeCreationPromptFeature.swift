@@ -48,6 +48,8 @@ struct WorktreeCreationPromptFeature {
     var repositories: [RepositoryChoice] = []
     /// Set while a command-line request waits for its worktree in this repository.
     var isRepositoryFixed = false
+    /// Set when a link opened the sheet, which then is the question to the person.
+    var linkQuestion: DeeplinkQuestion?
     /// The resolved auto base ref (e.g. `origin/main`); empty while it loads.
     var automaticBaseRef = ""
     /// Configured remote names, used to classify the selected ref as local or remote.
@@ -205,6 +207,7 @@ struct WorktreeCreationPromptFeature {
     mutating func startNext(after creation: Creation?, excluding taken: Set<String>) {
       branchName = ""
       worktreeNameOverride = ""
+      linkQuestion = nil
       selectedUpstream = .automatic
       problem = nil
       isValidating = false

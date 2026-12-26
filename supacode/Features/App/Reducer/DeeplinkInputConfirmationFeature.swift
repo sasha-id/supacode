@@ -15,6 +15,22 @@ nonisolated struct DeeplinkQuestion: Equatable, Sendable {
     var isScriptRunning = false
     /// The script that starts.
     var script: ScriptDefinition?
+    var stoppedScripts: [ScriptDefinition] = []
+    /// Runs before the worktree is archived.
+    var archiveScript: String?
+    /// How long the archive keeps it, `nil` for always.
+    var keptFor: AutoDeletePeriod?
+  }
+
+  struct NewWorktree: Equatable, Sendable {
+    /// `nil` for a name Supacode makes up.
+    var branch: String?
+    var reusesBranch = false
+    var base: String?
+    var upstream: String?
+    var fetches = false
+    var folder: String?
+    var script = ""
   }
 
   let title: String
@@ -23,7 +39,7 @@ nonisolated struct DeeplinkQuestion: Equatable, Sendable {
   /// What runs, whole and with nothing hidden in it.
   var command: String?
   var isDestructive = false
-  /// What stops, to notice when more would by the time of the answer.
+  /// What stops, to notice when more would by the time of the answer. A running script counts as a terminal.
   var agents: Set<AgentPresenceFeature.PresenceKey> = []
   var surfaces: Set<UUID> = []
 
@@ -55,13 +71,26 @@ extension DeeplinkQuestion {
       let tab = subject.tabs.first.map { "the tab “\(oneLine($0))”" } ?? "an open tab"
       return starting(
         input, title: "Run a command in \(worktree)?", detail: "It is typed into \(tab)", button: "Run Command")
+    case .stop, .stopScript:
+      let names = subject.stoppedScripts.map { oneLine($0.displayName) }
+      let several = names.count > 1 ? "\(names.joined(separator: ", ")) are running. " : ""
+      var question = DeeplinkQuestion(
+        title: names.count == 1 ? "Stop the script \(names[0])?" : "Stop the run scripts in \(worktree)?",
+        detail: "\(names.count == 1 ? "It is in \(worktree). " : several)What they started, such as a server or a "
+          + "deploy, is stopped too.",
+        button: names.count == 1 ? "Stop Script" : "Stop Scripts", isDestructive: true)
+      question.surfaces = Set(subject.stoppedScripts.map(\.id))
+      return question
     case .archive:
       let stopped = stopping(subject)
+      var sentences = [stopped ?? (subject.surfaces.isEmpty ? nil : "Its terminals close.")].compactMap(\.self)
+      let end = subject.keptFor.map { "\($0.stay), then the worktree is deleted" } ?? ""
+      sentences.append("Files and the branch stay\(end).")
+      if subject.archiveScript != nil { sentences.append("But first this archive script runs:") }
       return DeeplinkQuestion(
-        title: "Archive \(worktree)?",
-        detail: [stopped ?? (subject.surfaces.isEmpty ? nil : "Its terminals close."), "Files and the branch stay."]
-          .compactMap(\.self).joined(separator: " "),
-        button: stopped == nil ? "Archive" : "Stop and Archive", subject: subject)
+        title: "Archive \(worktree)?", detail: sentences.joined(separator: " "),
+        button: stopped == nil ? "Archive" : "Stop and Archive", command: subject.archiveScript.map { visible($0) },
+        subject: subject)
     case .tabDestroy, .surfaceDestroy:
       let place = subject.tabs.isEmpty ? "" : "It is in \(worktree). "
       return DeeplinkQuestion(
@@ -76,28 +105,57 @@ extension DeeplinkQuestion {
         title: "Close a pane in \(worktree)?",
         detail: (subject.tabs.isEmpty ? "" : tabs) + (stopping(subject) ?? "What runs in it is stopped."),
         button: "Close Pane", isDestructive: true, subject: subject)
-    case .select, .run, .stop, .stopScript, .unarchive, .delete, .pin, .unpin, .appearance, .tab, .tabNew, .tabRename,
+    case .select, .run, .unarchive, .delete, .pin, .unpin, .appearance, .tab, .tabNew, .tabRename,
       .tabMove, .paneFocus, .paneFocusDirection, .paneSplit, .paneZoom, .paneWindow, .paneEqualize, .surface,
       .surfaceSplit:
       return nil
     }
   }
 
-  private init(title: String, detail: String, button: String, isDestructive: Bool = false, subject: Subject) {
+  /// Nothing has looked into the folder yet, so there is only its path to show.
+  static func opening(_ folder: URL) -> Self {
+    DeeplinkQuestion(
+      title: "Open a folder in Supacode?", detail: "Supacode adds this folder to the sidebar and runs Git in it:",
+      button: "Open Folder", command: visible(folder.path(percentEncoded: false)))
+  }
+
+  static func creating(_ worktree: NewWorktree) -> Self {
+    let start = worktree.base.map { "“\(oneLine($0))”" } ?? "the default branch"
+    var sentences: [String] = []
+    if let branch = worktree.branch.map({ "“\(oneLine($0))”" }) {
+      sentences.append(
+        worktree.reusesBranch ? "It checks out the branch \(branch)." : "It makes the branch \(branch) from \(start).")
+    } else {
+      sentences.append("It makes a branch with a new name from \(start).")
+    }
+    if let upstream = worktree.upstream, !upstream.isEmpty { sentences.append("It tracks “\(oneLine(upstream))”.") }
+    if worktree.fetches, !worktree.reusesBranch { sentences.append("The newest commits are fetched first.") }
+    if let path = worktree.folder {
+      let folder = path.hasSuffix("/") ? String(path.dropLast()) : path
+      sentences.append("\(worktree.branch == nil ? "It goes into" : "Its folder is") \(oneLine(folder, limit: 1024)).")
+    }
+    let hasScript = !worktree.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    if hasScript { sentences.append("This setup script runs in it:") }
+    return DeeplinkQuestion(
+      title: "Create a worktree?", detail: sentences.joined(separator: " "), button: "Create Worktree",
+      command: hasScript ? visible(worktree.script) : nil)
+  }
+
+  private init(
+    title: String, detail: String, button: String, command: String? = nil, isDestructive: Bool = false,
+    subject: Subject
+  ) {
     self.init(
-      title: title, detail: detail, button: button, isDestructive: isDestructive,
+      title: title, detail: detail, button: button, command: command, isDestructive: isDestructive,
       agents: Set(subject.agents.map(\.id)), surfaces: subject.surfaces)
   }
 
   private static func starting(_ command: String, title: String, detail: String, button: String) -> Self {
     let command = visible(command.trimmingCharacters(in: .newlines))
     let lines = command.split(separator: "\n", omittingEmptySubsequences: false).count
-    // Said in words, because the end is out of sight until it is scrolled to.
-    let size =
-      lines > 5
-      ? ". The command has \(lines) lines:"
-      : command.count > 300 ? ". The command has \(command.count) characters:" : ":"
-    return DeeplinkQuestion(title: title, detail: detail + size, button: button, command: command)
+    return DeeplinkQuestion(
+      title: title, detail: detail + (lines > 5 ? ". The command has \(lines) lines:" : ":"), button: button,
+      command: command)
   }
 
   private static func stopping(_ subject: Subject) -> String? {
@@ -112,23 +170,57 @@ extension DeeplinkQuestion {
   }
 
   /// A name from outside, as one short line.
-  private static func oneLine(_ name: String) -> String {
+  static func oneLine(_ name: String, limit: Int = 120) -> String {
     let line = visible(name).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-    return line.count > 120 ? String(line.prefix(119)) + "…" : line
+    return line.count > limit ? String(line.prefix(limit - 1)) + "…" : line
   }
 
   /// Writes out what would not be seen, such as a carriage return or a change of the writing direction.
-  private static func visible(_ text: String) -> String {
+  static func visible(_ text: String) -> String {
     var result = String.UnicodeScalarView()
     for scalar in text.unicodeScalars {
       switch scalar.properties.generalCategory {
       case .control where scalar != "\n" && scalar != "\t", .format, .lineSeparator, .paragraphSeparator:
-        result.append(contentsOf: "\\u{\(String(scalar.value, radix: 16, uppercase: true))}".unicodeScalars)
+        result.append(contentsOf: escaped(scalar))
+      case _ where scalar.properties.isDefaultIgnorableCodePoint:
+        result.append(contentsOf: escaped(scalar))
       default:
         result.append(scalar)
       }
     }
     return String(result)
+  }
+
+  private static func escaped(_ scalar: Unicode.Scalar) -> String.UnicodeScalarView {
+    "\\u{\(String(scalar.value, radix: 16, uppercase: true))}".unicodeScalars
+  }
+}
+
+nonisolated extension AutoDeletePeriod {
+  /// " for 7 days".
+  var stay: String { " for \(rawValue) day\(rawValue == 1 ? "" : "s")" }
+}
+
+extension Worktree {
+  /// The script as its settings file has it now, or `nil` where none runs. The question and the run both read it
+  /// here, so that what was shown is what runs.
+  func currentScript(_ script: KeyPath<RepositorySettings, String>) -> String? {
+    // An orphan row has no folder to run a script in.
+    guard !isMissing else { return nil }
+    let settings = RepositorySettingsKey(rootURL: repositoryRootURL, host: host).currentSettings()
+    let command = settings[keyPath: script]
+    return command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : command
+  }
+}
+
+extension RepositoriesFeature.State {
+  /// The name for a question from outside: with the path where another repository has the same name.
+  func distinctRepositoryName(for id: Repository.ID) -> String? {
+    guard let repository = repositories[id: id], let name = repositoryName(for: id) else { return nil }
+    let line = DeeplinkQuestion.oneLine(name)
+    guard repositories.contains(where: { $0.id != id && repositoryName(for: $0.id) == name }) else { return line }
+    let path = repository.rootURL.path(percentEncoded: false)
+    return "\(line) (\(DeeplinkQuestion.oneLine(path, limit: 1024)))"
   }
 }
 
@@ -137,19 +229,15 @@ extension DeeplinkQuestion {
 struct DeeplinkInputConfirmationFeature {
   @ObservableState
   struct State: Equatable {
-    let worktreeID: Worktree.ID
+    let link: Deeplink
     /// Where it happens: the repository, and its host when that is another computer.
     var place: String?
     var question: DeeplinkQuestion
-    let action: Deeplink.WorktreeAction
     /// Socket client FD for CLI response, if this was triggered by a socket command.
     var responseFD: Int32?
     /// Seconds the deferred completion ack may wait once confirmed (carried from
     /// the CLI's `timeout` so the re-run registers with the right budget).
     var timeoutSeconds: Int = 180
-    /// Carried from the caller's `background` so confirming re-runs the action
-    /// without focusing, matching what the unconfirmed dispatch would have done.
-    var background: Bool = false
     /// Generation stamp so a stale timeout action can't fire against a later
     /// dialog that recycled the same `responseFD`.
     var timeoutToken: Int = 0
@@ -183,16 +271,16 @@ struct DeeplinkInputConfirmationFeature {
 
   @CasePathable
   enum Delegate: Equatable {
-    case confirm(worktreeID: Worktree.ID, action: Deeplink.WorktreeAction)
+    case confirm
     case cancel
     case openLinkSettings
   }
 
   var body: some Reducer<State, Action> {
-    Reduce { state, action in
+    Reduce { _, action in
       switch action {
       case .runTapped:
-        return .send(.delegate(.confirm(worktreeID: state.worktreeID, action: state.action)))
+        return .send(.delegate(.confirm))
       case .cancelTapped:
         return .send(.delegate(.cancel))
       case .linkSettingsTapped:

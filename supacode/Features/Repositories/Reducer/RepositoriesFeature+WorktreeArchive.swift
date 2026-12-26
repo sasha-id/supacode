@@ -171,12 +171,7 @@ extension RepositoriesFeature {
         else {
           return .send(.archiveWorktreeApplyFailed(worktreeID))
         }
-        @Shared(.repositorySettings(worktree.repositoryRootURL, host: worktree.host)) var repositorySettings
-        let script = repositorySettings.archiveScript
-        let trimmed = script.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Orphan rows have no working dir to run a script in; skip
-        // straight to the apply step so the cleanup still completes.
-        if trimmed.isEmpty || worktree.isMissing {
+        guard let script = worktree.currentScript(\.archiveScript) else {
           return .send(.archiveWorktreeApply(worktreeID, repositoryID))
         }
         // Publish `.archiving` before launching the script: `runBlockingScript`
@@ -393,10 +388,27 @@ extension RepositoriesFeature {
             } else {
               "move the local folders to the Trash (remote folders are only removed from Supacode)"
             }
+          let scripts = validTargets.compactMap { state.worktree(for: $0.worktreeID)?.currentScript(\.deleteScript) }
+          let scriptCopy =
+            switch scripts.count {
+            case 0: ""
+            case 1: "\n\nThis delete script runs first:\n\(DeeplinkQuestion.visible(scripts[0]))"
+            default: "\n\nThe delete scripts of \(scripts.count) folders run first."
+            }
+          let place = validTargets.first.flatMap { state.distinctRepositoryName(for: $0.repositoryID) } ?? ""
+          let asker = origin?.ackToken == nil ? "A link opened outside Supacode" : "A supacode command"
+          let originCopy = origin == nil ? "" : "\(asker) asks for this, for \(place).\n\n"
+          let removalCopy =
+            localCount > 0
+            ? "Remove \(messageSubject)? Choose \"Remove from Supacode\" to stop \(stayOnDiskCopy), "
+              + "or \"Delete from disk\" to \(trashCopy)."
+            : "Remove \(messageSubject)? This stops \(stayOnDiskCopy)."
           state.alert = AlertState {
             TextState(title)
           } actions: {
             ButtonState(
+              // Return picks the first button that is not destructive, so from outside there is none.
+              role: origin == nil ? nil : .destructive,
               action: .confirmDeleteSidebarItems(validTargets, disposition: .folderUnlink)
             ) {
               TextState("Remove from Supacode")
@@ -413,13 +425,7 @@ extension RepositoriesFeature {
               TextState("Cancel")
             }
           } message: {
-            TextState(
-              localCount > 0
-                ? "Remove \(messageSubject)? Choose \"Remove from Supacode\" to stop "
-                  + stayOnDiskCopy
-                  + ", or \"Delete from disk\" to " + trashCopy + "."
-                : "Remove \(messageSubject)? This stops " + stayOnDiskCopy + "."
-            )
+            TextState(originCopy + removalCopy + scriptCopy)
           }
           return .none
         }

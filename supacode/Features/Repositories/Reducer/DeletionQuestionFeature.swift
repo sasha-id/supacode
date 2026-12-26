@@ -26,6 +26,9 @@ struct DeletionQuestionFeature {
     let openPullRequest: String?
     let isArchived: Bool
     var check = Check.asking
+    /// Runs before the worktree is deleted.
+    var deleteScript: String?
+    var hasArchiveScript = false
 
     var id: Worktree.ID { target.worktreeID }
     var otherTerminals: Int { surfaces.subtracting(agents.map(\.surfaceID)).count }
@@ -45,6 +48,8 @@ struct DeletionQuestionFeature {
     var origin: DeletionOrigin?
     /// More would be lost than the question said when he answered it.
     var hasChanged = false
+    /// How long the archive keeps a worktree, `nil` for always.
+    var archiveKeepsFor: AutoDeletePeriod?
 
     var isChecking: Bool { items.contains { $0.check == .asking } }
     var canDelete: Bool { !items.isEmpty && !isChecking && !isConfirming }
@@ -171,6 +176,7 @@ extension DeletionQuestionFeature.State {
     origin: DeletionOrigin? = nil
   ) {
     self.origin = origin
+    archiveKeepsFor = state.autoDeleteArchivedWorktreesAfterDays
     items = targets.compactMap { target in
       guard let worktree = target.worktree else { return nil }
       let row = state.sidebarItems[id: worktree.id]
@@ -186,19 +192,22 @@ extension DeletionQuestionFeature.State {
         agents: agents,
         surfaces: Set(row?.surfaceIDs ?? []),
         openPullRequest: pullRequest.map { "\($0.numberSigil)\($0.number)" },
-        isArchived: state.isWorktreeArchived(worktree.id))
+        isArchived: state.isWorktreeArchived(worktree.id),
+        deleteScript: worktree.currentScript(\.deleteScript),
+        hasArchiveScript: worktree.currentScript(\.archiveScript) != nil)
     }
     let titles = items.map(\.title)
     for index in items.indices where origin != nil || titles.count(where: { $0 == titles[index] }) > 1 {
-      items[index].repositoryName = state.repositoryName(for: items[index].target.repositoryID)
+      items[index].repositoryName = state.distinctRepositoryName(for: items[index].target.repositoryID)
     }
   }
 
-  /// Whether agents or terminals run now that `shown` did not name.
-  func stopsMore(than shown: Self) -> Bool {
+  /// Whether agents, terminals or a script run now that `shown` did not name.
+  func doesMore(than shown: Self) -> Bool {
     zip(items, shown.items).contains { now, before in
       !now.surfaces.isSubset(of: before.surfaces)
         || !Set(now.agents.map(\.id)).isSubset(of: before.agents.map(\.id))
+        || now.deleteScript != before.deleteScript
     }
   }
 }
@@ -365,8 +374,24 @@ extension DeletionQuestionFeature.State {
   /// What the safe way out does, which is not nothing.
   var archiveNote: String? {
     guard offersArchive, !isChecking else { return nil }
-    return "Archive Instead keeps the folder and the branch"
+    return "Archive Instead keeps the folder and the branch\(archiveKeepsFor?.stay ?? "")"
       + (items.allSatisfy(\.surfaces.isEmpty) ? "." : ", but closes the terminals and stops their agents.")
+      + (items.contains { $0.hasArchiveScript && !$0.isArchived } ? " It runs the archive script first." : "")
+  }
+
+  /// The delete scripts, one of each repository.
+  var scriptFacts: [KitFact] {
+    let withScript = Dictionary(grouping: items.filter { $0.deleteScript != nil }, by: \.target.repositoryID)
+    return items.compactMap { item in
+      guard let script = item.deleteScript, withScript[item.target.repositoryID]?.first?.id == item.id else {
+        return nil
+      }
+      let path = item.worktree.repositoryRootURL.path(percentEncoded: false)
+      let owner = withScript.count == 1 ? "" : " of \(DeeplinkQuestion.oneLine(path, limit: 1024))"
+      return KitFact(
+        "The delete script\(owner) runs first", mark: .icon(.terminal), detail: DeeplinkQuestion.visible(script),
+        isMonospaced: true)
+    }
   }
 
   private var notesForSeveral: [String] {

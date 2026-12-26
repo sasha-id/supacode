@@ -406,7 +406,8 @@ struct RepositoriesFeature {
       upstream: WorktreeUpstreamPreference = .automatic,
       pendingID: Worktree.ID? = nil,
       background: Bool = false,
-      pin: Bool = false
+      pin: Bool = false,
+      linkQuestion: DeeplinkQuestion? = nil
     )
     /// A CLI-initiated creation prompt was abandoned; drains the parked ack.
     case cliWorktreeAckCancelled(pendingID: Worktree.ID, message: String = "Worktree creation cancelled.")

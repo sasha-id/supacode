@@ -97,31 +97,29 @@ extension AppFeature {
         state.isDeeplinkReferenceRequested = false
         return .none
 
-      case .deeplinkInputConfirmation(
-        .presented(.delegate(.confirm(let worktreeID, let confirmedAction)))):
+      case .deeplinkInputConfirmation(.presented(.delegate(.confirm))):
+        guard let shown = state.deeplinkInputConfirmation else { return .none }
         // What runs or stops can have changed under the open question.
-        if let shown = state.deeplinkInputConfirmation?.question,
-          let now = deeplinkQuestion(for: confirmedAction, worktreeID: worktreeID, state: state), now.goesBeyond(shown)
-        {
+        if let now = deeplinkQuestion(for: shown.link, state: state), now.goesBeyond(shown.question) {
           state.deeplinkInputConfirmation?.question = now
           state.deeplinkInputConfirmation?.hasChanged = true
           return .none
         }
-        let pendingFD = state.deeplinkInputConfirmation?.responseFD
-        let timeoutSeconds =
-          state.deeplinkInputConfirmation?.timeoutSeconds ?? defaultCommandTimeoutSeconds
-        let background = state.deeplinkInputConfirmation?.background ?? false
+        let pendingFD = shown.responseFD
         state.deeplinkInputConfirmation = nil
-        // The initial deeplink dispatch already ran the select (or deliberately
-        // skipped it when backgrounded). Re-dispatch only the action effect.
         let command = isolateSocketCommandAlert(responseFD: pendingFD, state: &state) { state in
-          worktreeActionEffect(
+          guard case .worktree(let worktreeID, let action, let background) = shown.link else {
+            return handleDeeplink(shown.link, state: &state, isConfirmed: true)
+          }
+          // The initial deeplink dispatch already ran the select (or deliberately
+          // skipped it when backgrounded). Re-dispatch only the action effect.
+          return worktreeActionEffect(
             worktreeID: worktreeID,
-            action: confirmedAction,
+            action: action,
             state: &state,
             bypassConfirmation: true,
             responseFD: pendingFD,
-            timeoutSeconds: timeoutSeconds,
+            timeoutSeconds: shown.timeoutSeconds,
             background: background,
           )
         }
@@ -178,8 +176,11 @@ extension AppFeature {
     source: ActionSource = .urlScheme,
     responseFD: Int32? = nil,
     timeoutSeconds: Int = defaultCommandTimeoutSeconds,
-    state: inout State
+    state: inout State,
+    isConfirmed: Bool = false
   ) -> Effect<Action> {
+    // Commands from the terminal open and create without a question; a link never does.
+    let asks = source == .urlScheme && !isConfirmed
     switch deeplink {
     case .open:
       return .run { @MainActor _ in NSApplication.shared.surfaceMainWindow() }
@@ -192,6 +193,7 @@ extension AppFeature {
         timeoutSeconds: timeoutSeconds, state: &state, background: background
       )
     case .repoOpen(let path):
+      if asks { return presentLinkQuestion(deeplink, state: &state) }
       return .send(.repositories(.openRepositories([path])))
     case .repoWorktreeNew(
       let repositoryID,
@@ -210,7 +212,7 @@ extension AppFeature {
         upstream: WorktreeUpstreamPreference(deeplinkValue: upstream), fetchOrigin: fetchOrigin,
         worktreeName: worktreeName, worktreePath: worktreePath,
         responseFD: responseFD, timeoutSeconds: timeoutSeconds, state: &state,
-        background: background, pin: pin, reuseExistingBranch: reuseExistingBranch)
+        background: background, pin: pin, reuseExistingBranch: reuseExistingBranch, linkToAsk: asks ? deeplink : nil)
     case .settings(let section):
       return handleSettingsDeeplink(section: section)
     case .settingsRepo(let repositoryID):
@@ -249,7 +251,8 @@ extension AppFeature {
     state: inout State,
     background: Bool = false,
     pin: Bool = false,
-    reuseExistingBranch: Bool = false
+    reuseExistingBranch: Bool = false,
+    linkToAsk: Deeplink? = nil
   ) -> Effect<Action> {
     guard let repository = state.repositories.repositories[id: repositoryID] else {
       deeplinkLogger.warning("Repository not found: \(repositoryID)")
@@ -293,6 +296,20 @@ extension AppFeature {
         state.alert = scriptAlert(title: "Branch name required", message: "Enter the name of an existing local branch.")
         return .none
       }
+    }
+    if let linkToAsk {
+      @Shared(.settingsFile) var settingsFile
+      guard branch == nil, settingsFile.global.promptForWorktreeCreation else {
+        return presentLinkQuestion(linkToAsk, state: &state)
+      }
+      // The New Worktree sheet is the question itself.
+      if waitsAsLink(linkToAsk, responseFD: nil, state: &state) { return .none }
+      state.isOpeningQuestion = true
+      return .send(
+        .repositories(
+          .createRandomWorktreeInRepository(
+            repositoryID, upstream: upstream, background: background, pin: pin,
+            linkQuestion: deeplinkQuestion(for: linkToAsk, state: state))))
     }
     // Remote creation bypasses the local pending / first-tab flow (git worktree
     // add over ssh + reload), so it has no completion signal yet and acks
@@ -407,9 +424,13 @@ extension AppFeature {
       }
     }
 
-    // The run script starts without a question for a command, never for a link.
-    let policyBypass =
-      state.settings.automatedActionPolicy.allowsBypass(from: source) || (action == .run && source == .socket)
+    // These never ask when a command sends them, whatever the setting says. A link always asks.
+    let isPlainCommand =
+      switch action {
+      case .run, .stop, .stopScript: source == .socket
+      default: false
+      }
+    let policyBypass = isPlainCommand || state.settings.automatedActionPolicy.allowsBypass(from: source)
     let waitingLinks = state.waitingLinks
     // Appearance and tab rename are metadata-only updates; don't steal focus for a title change.
     let selectEffect: Effect<Action> =
@@ -506,6 +527,10 @@ extension AppFeature {
         background: background
       )
     case .stop:
+      guard bypassConfirmation else {
+        return presentDeeplinkConfirmation(
+          worktreeID: worktreeID, action: action, state: &state, background: background)
+      }
       return sendTerminalCommand(worktreeID: worktreeID, state: &state) { worktree in
         .stopRunScript(worktree, focusing: !background)
       }
@@ -521,7 +546,8 @@ extension AppFeature {
       )
     case .stopScript(let scriptID):
       return stopScriptDeeplinkEffect(
-        worktreeID: worktreeID, scriptID: scriptID, state: &state, background: background)
+        worktreeID: worktreeID, scriptID: scriptID, state: &state, bypassConfirmation: bypassConfirmation,
+        background: background)
     case .archive:
       return deeplinkArchiveWorktreeEffect(
         worktreeID: worktreeID,
@@ -961,6 +987,7 @@ extension AppFeature {
     worktreeID: Worktree.ID,
     scriptID: UUID,
     state: inout State,
+    bypassConfirmation: Bool,
     background: Bool = false
   ) -> Effect<Action> {
     // Read scripts from storage so cross-worktree deeplinks are selection-agnostic.
@@ -982,6 +1009,10 @@ extension AppFeature {
         message: "\"\(definition.displayName)\" is not currently running in this worktree."
       )
       return .none
+    }
+    guard bypassConfirmation else {
+      return presentDeeplinkConfirmation(
+        worktreeID: worktreeID, action: .stopScript(scriptID: scriptID), state: &state, background: background)
     }
     let terminalClient = terminalClient
     return .run { _ in
@@ -1187,10 +1218,14 @@ extension AppFeature {
       worktreeID: worktreeID, repositoryID: repositoryID
     )
     if isFolder || !bypassConfirmation,
-      waitsAsLink(worktreeID, action, background, responseFD: responseFD, state: &state)
+      waitsAsLink(
+        .worktree(id: worktreeID, action: action, background: background), responseFD: responseFD, state: &state)
     {
       return .none
     }
+    // `awaitingCompletion` gives the command the next token.
+    let origin = DeletionOrigin(
+      background: background, ackToken: responseFD == nil ? nil : state.commandAckGeneration + 1)
     if isFolder {
       // A folder already removing / not idle, or one whose shared alert slot is
       // occupied (a second confirmation would displace the first, stranding its
@@ -1217,8 +1252,9 @@ extension AppFeature {
       // reasonable default disposition for folders. Hold the ack until
       // the removal completes (or the user cancels) instead of acking
       // success while the confirmation is still on screen.
+      state.isOpeningQuestion = true
       return awaitingCompletion(
-        .send(.repositories(.requestDeleteSidebarItems([target]))),
+        .send(.repositories(.requestDeleteSidebarItems([target], origin: origin))),
         match: .folderRemoved(repositoryID: repositoryID),
         responseFD: responseFD, timeoutSeconds: timeoutSeconds, state: &state)
     }
@@ -1249,9 +1285,7 @@ extension AppFeature {
         }
         return .none
       }
-      // `awaitingCompletion` gives the command the next token.
-      let origin = DeletionOrigin(
-        background: background, ackToken: responseFD == nil ? nil : state.commandAckGeneration + 1)
+      state.isOpeningQuestion = true
       return awaitingCompletion(
         .send(.repositories(.requestDeleteSidebarItems([target], origin: origin))),
         match: .worktreeRemoved(worktreeID: worktreeID),
@@ -1533,8 +1567,19 @@ extension AppFeature {
     state: inout State,
     background: Bool = false
   ) -> Effect<Action> {
-    if waitsAsLink(worktreeID, action, background, responseFD: responseFD, state: &state) { return .none }
-    guard let question = deeplinkQuestion(for: action, worktreeID: worktreeID, state: state) else {
+    presentLinkQuestion(
+      .worktree(id: worktreeID, action: action, background: background),
+      responseFD: responseFD, timeoutSeconds: timeoutSeconds, state: &state)
+  }
+
+  private func presentLinkQuestion(
+    _ link: Deeplink,
+    responseFD: Int32? = nil,
+    timeoutSeconds: Int = defaultCommandTimeoutSeconds,
+    state: inout State
+  ) -> Effect<Action> {
+    if waitsAsLink(link, responseFD: responseFD, state: &state) { return .none }
+    guard let question = deeplinkQuestion(for: link, state: state) else {
       state.alert = worktreeNotFoundAlert()
       return .none
     }
@@ -1545,22 +1590,16 @@ extension AppFeature {
       } ?? .none
     // A command takes the place of a link, which then asks again after it.
     if let shown = state.deeplinkInputConfirmation, shown.responseFD == nil {
-      state.waitingLinks.insert(
-        .worktree(id: shown.worktreeID, action: shown.action, background: shown.background), at: 0)
+      state.waitingLinks.insert(shown.link, at: 0)
     }
-    let place = state.repositories.repositoryID(containing: worktreeID)
-      .flatMap { state.repositories.repositoryName(for: $0) }
-    let host = state.repositories.worktree(for: worktreeID)?.host.map { " on \($0.displayAuthority)" } ?? ""
     state.confirmationGeneration += 1
     let token = state.confirmationGeneration
     state.deeplinkInputConfirmation = DeeplinkInputConfirmationFeature.State(
-      worktreeID: worktreeID,
-      place: place.map { $0 + host },
+      link: link,
+      place: place(of: link, state: state),
       question: question,
-      action: action,
       responseFD: responseFD,
       timeoutSeconds: timeoutSeconds,
-      background: background,
       timeoutToken: token,
       waitingLinks: state.waitingLinks.count
     )
@@ -1581,7 +1620,57 @@ extension AppFeature {
     return .merge(cancelPrior, supersededEffect, watchdog)
   }
 
-  /// The words of the question for `action`, about what is there now.
+  /// The repository `link` is about, and its host when that is another computer.
+  private func place(of link: Deeplink, state: State) -> String? {
+    let repositoryID: Repository.ID? =
+      switch link {
+      case .worktree(let worktreeID, _, _): state.repositories.repositoryID(containing: worktreeID)
+      case .repoWorktreeNew(let repositoryID, _, _, _, _, _, _, _, _, _): repositoryID
+      default: nil
+      }
+    guard let repositoryID, let name = state.repositories.distinctRepositoryName(for: repositoryID) else { return nil }
+    let host = state.repositories.repositories[id: repositoryID]?.host
+    return name + (host.map { " on \($0.displayAuthority)" } ?? "")
+  }
+
+  /// The words of the question for `link`, about what is there now.
+  private func deeplinkQuestion(for link: Deeplink, state: State) -> DeeplinkQuestion? {
+    switch link {
+    case .worktree(let worktreeID, let action, _):
+      return deeplinkQuestion(for: action, worktreeID: worktreeID, state: state)
+    case .repoOpen(let path):
+      return .opening(path)
+    case .repoWorktreeNew(
+      let repositoryID, let branch, let baseRef, let upstream, let fetchOrigin, let name, let path, _, _, let reuses):
+      guard let repository = state.repositories.repositories[id: repositoryID] else { return nil }
+      let settings = RepositorySettingsKey(rootURL: repository.rootURL, host: repository.host).currentSettings()
+      @Shared(.settingsFile) var settingsFile
+      let parent = SupacodePaths.worktreeBaseDirectory(
+        for: repository.rootURL, globalDefaultPath: settingsFile.global.defaultWorktreeBaseDirectoryPath,
+        repositoryOverridePath: settings.worktreeBaseDirectoryPath)
+      // Without a branch the link's other wishes are not used either.
+      var worktree = DeeplinkQuestion.NewWorktree(branch: branch, reusesBranch: reuses)
+      worktree.base = branch.flatMap { _ in baseRef } ?? settings.worktreeBaseRef
+      worktree.upstream = upstream
+      worktree.fetches = branch == nil ? settingsFile.global.fetchOriginBeforeWorktreeCreation : fetchOrigin
+      worktree.script = settings.setupScript
+      if let branch, repository.host == nil {
+        worktree.folder =
+          SupacodePaths.previewWorktreeDirectory(
+            defaultBaseDirectory: parent, repositoryRootURL: repository.rootURL, nameOverride: name,
+            pathOverride: path, branchName: branch
+          ).path(percentEncoded: false)
+      } else if branch != nil {
+        worktree.folder = [path, name ?? branch].compactMap(\.self).joined(separator: "/")
+      } else if repository.host == nil {
+        worktree.folder = parent.path(percentEncoded: false)
+      }
+      return .creating(worktree)
+    default:
+      return nil
+    }
+  }
+
   private func deeplinkQuestion(
     for action: Deeplink.WorktreeAction, worktreeID: Worktree.ID, state: State
   ) -> DeeplinkQuestion? {
@@ -1593,6 +1682,14 @@ extension AppFeature {
     switch action {
     case .runScript(let scriptID):
       subject.script = resolveScript(scriptID: scriptID, in: worktree)
+    case .stopScript(let scriptID):
+      subject.stoppedScripts = [resolveScript(scriptID: scriptID, in: worktree)].compactMap(\.self)
+    case .stop:
+      let running = row?.runningScripts.ids ?? []
+      subject.stoppedScripts = mergedScripts(in: worktree).filter { $0.kind == .run && running.contains($0.id) }
+    case .archive:
+      subject.archiveScript = worktree.currentScript(\.archiveScript)
+      subject.keptFor = state.repositories.autoDeleteArchivedWorktreesAfterDays
     case .tabSend(let tabID, _), .tabDestroy(let tabID):
       let id = TabID(rawValue: tabID)
       tabs = [layout?.pane(containingTab: id)?.tabs[id: id]].compactMap(\.self)
@@ -1622,14 +1719,10 @@ extension AppFeature {
   private static let maxWaitingLinks = 10
 
   /// Whether a link has to wait for the question on the screen. A command is answered at once instead.
-  private func waitsAsLink(
-    _ worktreeID: Worktree.ID, _ action: Deeplink.WorktreeAction, _ background: Bool, responseFD: Int32?,
-    state: inout State
-  ) -> Bool {
+  private func waitsAsLink(_ link: Deeplink, responseFD: Int32?, state: inout State) -> Bool {
     guard responseFD == nil, state.isAsking else { return false }
-    let link = Deeplink.worktree(id: worktreeID, action: action, background: background)
     let shown = state.deeplinkInputConfirmation
-    let isShown = shown?.responseFD == nil && shown?.worktreeID == worktreeID && shown?.action == action
+    let isShown = shown?.responseFD == nil && shown?.link == link
     // The same link clicked twice asks once.
     if !isShown, !state.waitingLinks.contains(link) {
       if state.waitingLinks.count < Self.maxWaitingLinks {
@@ -1642,16 +1735,20 @@ extension AppFeature {
     return true
   }
 
-  /// Shows the next waiting link once nothing else is on the screen, and not under a finger
-  /// that still clicks: the second half of a double-click must not answer it.
+  /// Shows the waiting links in the order they came, the next one once nothing else is on the screen.
   var waitingLinksReducer: some Reducer<State, Action> {
-    Reduce { state, _ in
-      guard !state.waitingLinks.isEmpty, !state.isAsking else { return .none }
-      let link = state.waitingLinks.removeFirst()
-      return .run { [clock] send in
-        try await clock.sleep(for: .milliseconds(500))
-        await send(.deeplink(link))
+    Reduce { state, action in
+      switch action {
+      case .repositories(.requestDeleteSidebarItems), .repositories(.createRandomWorktreeInRepository):
+        state.isOpeningQuestion = false
+      default: break
       }
+      var effects: [Effect<Action>] = []
+      while !state.waitingLinks.isEmpty, !state.isAsking {
+        let link = state.waitingLinks.removeFirst()
+        effects.append(handleDeeplink(link, state: &state))
+      }
+      return .merge(effects)
     }
   }
 

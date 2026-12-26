@@ -23,7 +23,7 @@ struct SettingsFeatureTests {
       mergedWorktreeAction: .archive,
       promptForWorktreeCreation: true,
       terminalThemeSyncEnabled: false,
-      automatedActionPolicy: .always,
+      automatedActionPolicy: .never,
       confirmCloseSurface: false,
     )
     @Shared(.settingsFile) var settingsFile
@@ -48,7 +48,7 @@ struct SettingsFeatureTests {
       $0.promptForWorktreeCreation = true
       $0.fetchOriginBeforeWorktreeCreation = true
       $0.terminalThemeSyncEnabled = false
-      $0.automatedActionPolicy = .always
+      $0.automatedActionPolicy = .never
       $0.confirmCloseSurface = false
     }
     await store.skipReceivedActions()
@@ -1388,10 +1388,18 @@ struct SettingsFeatureTests {
     #expect(settings.automatedActionPolicy == .never)
   }
 
-  @Test func decodingLegacyBoolTrueMigratedToAlways() throws {
+  @Test(arguments: [("always", AutomatedActionPolicy.cliOnly), ("deeplinksOnly", .never), ("cliOnly", .cliOnly)])
+  func decodingPolicyOfAnOlderVersionNeverLetsLinksRun(saved: String, policy: AutomatedActionPolicy) throws {
+    let json = try makeGlobalSettingsJSONWithPolicy(policy: saved)
+    let settings = try JSONDecoder().decode(GlobalSettings.self, from: json)
+    #expect(settings.automatedActionPolicy == policy)
+    #expect(!settings.automatedActionPolicy.allowsBypass(from: .urlScheme))
+  }
+
+  @Test func decodingLegacyBoolTrueMigratedToCLIOnly() throws {
     let json = try makeGlobalSettingsJSONWithLegacyBool(true)
     let settings = try JSONDecoder().decode(GlobalSettings.self, from: json)
-    #expect(settings.automatedActionPolicy == .always)
+    #expect(settings.automatedActionPolicy == .cliOnly)
   }
 
   @Test func decodingLegacyBoolFalseMigratedToNever() throws {

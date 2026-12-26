@@ -373,7 +373,7 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     } else if let legacyBool = try legacy.decodeIfPresent(
       Bool.self, forKey: LegacyCodingKey(stringValue: "allowArbitraryDeeplinkInput")!)
     {
-      automatedActionPolicy = legacyBool ? .always : .never
+      automatedActionPolicy = legacyBool ? .cliOnly : .never
     } else {
       automatedActionPolicy = Self.default.automatedActionPolicy
     }

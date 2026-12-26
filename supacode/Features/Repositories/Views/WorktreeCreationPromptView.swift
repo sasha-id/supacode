@@ -5,15 +5,29 @@ import SwiftUI
 struct WorktreeCreationPromptView: View {
   @Bindable var store: StoreOf<WorktreeCreationPromptFeature>
   @FocusState private var isNameFocused: Bool
+  @Environment(\.kitTheme) private var theme
+  @State private var readLink: DeeplinkQuestion?
 
   var body: some View {
+    let isStepDisabled = store.isStepDisabled || readLink != store.linkQuestion
     KitDialog(
       "New Worktree",
       actions: [
         .cancel { store.send(.cancelButtonTapped) },
-        .confirm(store.step.title, isDisabled: store.isStepDisabled) { store.send(.createButtonTapped) },
+        .confirm(
+          store.step.title, key: store.linkQuestion == nil ? .returnKey : .none, isDisabled: isStepDisabled
+        ) { store.send(.createButtonTapped) },
       ]
     ) {
+      if let link = store.linkQuestion {
+        Text(
+          "A link opened outside Supacode asks for this."
+            + (link.command == nil ? "" : " This setup script runs in the new worktree:")
+        )
+        .foregroundStyle(theme.text2)
+        .fixedSize(horizontal: false, vertical: true)
+        if let script = link.command { CommandBox(script) }
+      }
       if let creation = store.creation {
         KitMessage(
           creation.hasFailed ? "\(creation.name) was not created" : "Creating \(creation.name)",
@@ -34,12 +48,12 @@ struct WorktreeCreationPromptView: View {
           .disabled(store.isRepositoryFixed)
           .help(
             store.isRepositoryFixed
-              ? "The command that opened this sheet chose the repository" : "The repository the worktree belongs to")
+              ? "What opened this sheet chose the repository" : "The repository the worktree belongs to")
         }
         KitFormRow("Name") {
           KitTextField(store.suggestedName, text: $store.branchName, isWrong: store.nameProblem != nil)
             .focused($isNameFocused)
-            .onSubmit { store.send(.createButtonTapped) }
+            .onSubmit { if store.linkQuestion == nil { store.send(.createButtonTapped) } }
         }
         WorktreeNameNote(store: store)
         if store.step != .openExistingBranch {
@@ -68,6 +82,7 @@ struct WorktreeCreationPromptView: View {
         .disabled(store.isValidating)
         .help("Keep this sheet open for the next worktree")
     }
+    .pausesAnswer(to: store.linkQuestion, read: $readLink)
     .task { isNameFocused = true }
     // Being disabled took the focus from the field.
     .onChange(of: store.isValidating) { if !store.isValidating { isNameFocused = true } }
