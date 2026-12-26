@@ -1191,7 +1191,7 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     #expect(!state.isSelectionValid(worktree.id))
   }
 
-  @Test(.dependencies) func scriptCompletedWithFailureShowsAlert() async {
+  @Test(.dependencies) func scriptCompletedWithFailureShowsAMessage() async {
     let repoRoot = "/tmp/repo"
     let worktree = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
     let repository = makeRepository(id: repoRoot, worktrees: [worktree])
@@ -1203,7 +1203,7 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     }
 
-    // No seeded `runningScripts`: the alert must fire even when the row
+    // No seeded `runningScripts`: the message must fire even when the row
     // mirror already reconciled the removal (#573).
     await store.send(
       .scriptCompleted(
@@ -1212,15 +1212,11 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
         exitCode: 1,
         tabId: nil
       )
-    ) {
-      $0.alert = expectedScriptFailureAlert(
-        kind: .script(definition),
-        exitMessage: "Script failed (exit code 1).",
-        worktreeID: worktree.id,
-        repoName: "repo",
-        worktreeName: "feature"
-      )
-    }
+    )
+    var message = SidebarMessage.failure("Run failed", id: definition.id)
+    message.subject = "in feature"
+    message.action = .showTab(worktree.id, nil)
+    await store.receive(\.showMessage) { $0.messages = [message] }
   }
 
   @Test(.dependencies) func scriptCompletedWithSuccessDoesNotShowAlert() async {
@@ -1344,7 +1340,7 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     #expect(store.state.alert == nil)
   }
 
-  @Test(.dependencies) func viewTerminalTabSelectsWorktreeAndDelegatesTabSelection() async {
+  @Test(.dependencies) func showingAFailedScriptSelectsWorktreeAndTab() async {
     let testID = UUID().uuidString
     let repoRoot = "/tmp/\(testID)-repo"
     let worktree = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
@@ -1361,7 +1357,6 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     }
     store.exhaustivity = .off
 
-    // Trigger the failure alert through the normal flow.
     await store.send(
       .scriptCompleted(
         worktreeID: worktree.id,
@@ -1369,19 +1364,11 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
         exitCode: 1,
         tabId: tabId
       )
-    ) {
-      $0.alert = expectedScriptFailureAlert(
-        kind: .script(definition),
-        exitMessage: "Script failed (exit code 1).",
-        worktreeID: worktree.id,
-        tabId: tabId,
-        repoName: repository.name,
-        worktreeName: "feature"
-      )
-    }
+    )
+    await store.receive(\.showMessage)
 
-    // Tap "View Terminal".
-    await store.send(.alert(.presented(.viewTerminalTab(worktree.id, tabId: tabId))))
+    await store.send(.messageActionTapped(definition.id))
+    await store.receive(\.dismissMessage)
     await store.receive(\.selectWorktree)
     await store.receive(\.delegate.selectTerminalTab)
     await store.receive(\.delegate.selectedWorktreeChanged)

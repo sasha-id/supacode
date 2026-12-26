@@ -61,6 +61,8 @@ extension PaneTabDragModel: Equatable {
   @ObservationIgnored var isScrollable = false
   /// How wide all tabs are together.
   var contentWidth: CGFloat = 0
+  /// The person scrolled, so the strip stays there until the next selection.
+  @ObservationIgnored var isScrolledByHand = false
   /// Counts the wishes to see the selected tab again after scrolling away from it.
   var revealRequests = 0
 
@@ -94,19 +96,23 @@ struct PaneTabStrip: View {
   @State private var scroll = PaneTabScrollModel()
   @State private var stripWidth: CGFloat?
   @State private var zoomButtonWidth: CGFloat = 0
+  @State private var overflowButtonWidth: CGFloat = 0
   @State private var isAppendDropTargeted = false
 
   private var spacing: CGFloat { metrics.scaled(2) }
+  /// Room for the mark and the number: however narrow the pane, one tab shows.
+  private var minimumTab: CGFloat { metrics.scaled(48) }
 
   var body: some View {
     // Counts lose their words where the tabs need the room more.
     let isCompact = stripWidth.map { $0 < metrics.scaled(600) } ?? false
-    PaneTabStripLayout(spacing: spacing) {
+    PaneTabStripLayout(spacing: spacing, minimumTab: minimumTab) {
       tabsScroller
       PaneNewTabButton(contentID: pane.selectedTab?.content.id, store: store)
       HStack(spacing: spacing) {
         PaneTabOverflowButton(
-          pane: pane, scroll: scroll, room: tabRoom, isCompact: isCompact, store: store, runtime: runtime)
+          pane: pane, scroll: scroll, room: tabRoom, isCompact: isCompact, store: store, runtime: runtime,
+          width: $overflowButtonWidth)
         if isZoomed {
           PaneExitZoomButton(paneID: pane.id, isCompact: isCompact, store: store, runtime: runtime)
             .onGeometryChange(for: CGFloat.self) {
@@ -146,14 +152,16 @@ struct PaneTabStrip: View {
     guard let stripWidth else { return .infinity }
     let splitButton = spacing + (isWindowed ? 0 : metrics.toolWidth)
     let zoomButton = isZoomed ? zoomButtonWidth + spacing : 0
-    return stripWidth - 2 * metrics.scaled(5) - metrics.toolWidth - spacing - splitButton - zoomButton
+    let room = stripWidth - 2 * metrics.scaled(5) - metrics.toolWidth - spacing - splitButton - zoomButton
+    return max(minimumTab, room)
   }
 
   private var tabsScroller: some View {
     ScrollViewReader { scrollReader in
       ScrollView(.horizontal) {
         PaneTabRowLayout(
-          room: tabRoom, spacing: spacing, limits: metrics.scaled(128)...metrics.scaled(220)
+          room: tabRoom, visible: max(minimumTab, tabRoom - overflowButtonWidth - spacing), spacing: spacing,
+          limits: metrics.scaled(176)...metrics.scaled(220)
         ) {
           ForEach(Array(pane.tabs.enumerated()), id: \.element.id) { index, tab in
             let isSelected = pane.selectedTabID == tab.id
@@ -191,6 +199,15 @@ struct PaneTabStrip: View {
         $0.contentSize.width
       } action: { _, width in
         scroll.contentWidth = width
+        keepSelectedInView(in: scrollReader)
+      }
+      .onScrollGeometryChange(for: CGFloat.self) {
+        $0.containerSize.width
+      } action: { _, _ in
+        keepSelectedInView(in: scrollReader)
+      }
+      .onScrollPhaseChange { _, phase in
+        if phase == .interacting { scroll.isScrolledByHand = true }
       }
       .onAppear { reveal(pane.selectedTabID, in: scrollReader) }
       .onChange(of: scroll.revealRequests) { reveal(pane.selectedTabID, in: scrollReader) }
@@ -208,9 +225,16 @@ struct PaneTabStrip: View {
     }
   }
 
+  /// A longer title or a wider button at the end can push the selected tab out.
+  private func keepSelectedInView(in scrollReader: ScrollViewProxy) {
+    guard scroll.isScrollable, !scroll.isScrolledByHand else { return }
+    reveal(pane.selectedTabID, in: scrollReader)
+  }
+
   /// Without an anchor a tab that already shows stays where it is.
   private func reveal(_ tabID: TabID?, in scrollReader: ScrollViewProxy) {
     guard let tabID else { return }
+    scroll.isScrolledByHand = false
     scrollReader.scrollTo(tabID)
   }
 }
@@ -219,6 +243,7 @@ struct PaneTabStrip: View {
 /// what the other two leave.
 private struct PaneTabStripLayout: Layout {
   let spacing: CGFloat
+  let minimumTab: CGFloat
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     proposal.replacingUnspecifiedDimensions()
@@ -228,20 +253,23 @@ private struct PaneTabStripLayout: Layout {
     guard subviews.count == 3 else { return }
     let button = subviews[1].sizeThatFits(.unspecified)
     let end = subviews[2].sizeThatFits(.unspecified)
-    let room = max(0, bounds.width - button.width - end.width - 2 * spacing)
+    let room = max(minimumTab, bounds.width - button.width - end.width - 2 * spacing)
     let tabs = min(room, subviews[0].sizeThatFits(.unspecified).width)
     subviews[0].place(
       at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
       proposal: ProposedViewSize(width: tabs, height: bounds.height))
     subviews[1].place(
       at: CGPoint(x: bounds.minX + tabs + spacing, y: bounds.midY), anchor: .leading, proposal: .unspecified)
-    subviews[2].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: .unspecified)
+    // Without room for everything the end runs out of the pane, its first button last.
+    let endStart = max(bounds.maxX - end.width, bounds.minX + tabs + button.width + 2 * spacing)
+    subviews[2].place(at: CGPoint(x: endStart, y: bounds.midY), anchor: .leading, proposal: .unspecified)
   }
 }
 
 /// The tabs themselves, each as wide as its title where there is room.
 private struct PaneTabRowLayout: Layout {
   let room: CGFloat
+  let visible: CGFloat
   let spacing: CGFloat
   let limits: ClosedRange<CGFloat>
 
@@ -260,24 +288,23 @@ private struct PaneTabRowLayout: Layout {
   func updateCache(_ cache: inout TabWidths, subviews: Subviews) {}
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout TabWidths) -> CGSize {
-    let widths = widths(subviews, &cache)
-    return CGSize(
-      width: widths.reduce(0, +) + spacing * CGFloat(max(0, widths.count - 1)),
-      height: proposal.replacingUnspecifiedDimensions().height)
+    CGSize(width: row(subviews, &cache).width, height: proposal.replacingUnspecifiedDimensions().height)
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout TabWidths) {
     var left = bounds.minX
-    for (subview, width) in zip(subviews, widths(subviews, &cache)) {
+    let row = row(subviews, &cache)
+    for (subview, width) in zip(subviews, row.widths) {
       subview.place(
         at: CGPoint(x: left, y: bounds.midY), anchor: .leading,
         proposal: ProposedViewSize(width: width, height: bounds.height))
-      left += width + spacing
+      left += width + row.spacing
     }
   }
 
-  private func widths(_ subviews: Subviews, _ cache: inout TabWidths) -> [CGFloat] {
-    cache.widths(for: subviews.map { $0[WidthKey.self] }, room: room, spacing: spacing, limits: limits) {
+  private func row(_ subviews: Subviews, _ cache: inout TabWidths) -> TabWidths.Row {
+    let keys = subviews.map { $0[WidthKey.self] }
+    return cache.row(for: keys, room: room, visible: visible, spacing: spacing, limits: limits) {
       (subviews[$0].sizeThatFits(.unspecified).width - subviews[$0][TransientWidth.self]).rounded(.up)
     }
   }
@@ -416,9 +443,11 @@ private struct PaneTabView: View {
   @State private var initialEditingTitle = ""
   @State private var cancelOnExit = false
   @State private var isDropTargeted = false
+  @State private var isOutOfView = false
   @FocusState private var isFieldFocused: Bool
   @Environment(CommandKeyObserver.self) private var commandKeyObserver
   @Environment(\.kitMetrics) private var metrics
+  @Environment(\.kitTheme) private var theme
 
   private var isEditing: Bool {
     store.editingTabID == tab.id
@@ -431,6 +460,7 @@ private struct PaneTabView: View {
     let status = status(chrome)
     let title = TabTitle.resolved(for: tab, chrome: chrome)
     let closeWidth = metrics.smallIcon + metrics.scaled(6)
+    let note = isSelected ? chrome?.ending?.tabNote : nil
     Button {
       store.send(.selectTab(id: tab.id))
     } label: {
@@ -438,6 +468,7 @@ private struct PaneTabView: View {
         title, number: index + 1, status: status, isSelected: isSelected, isPaneFocused: isFilled,
         help: tooltip(title: title, status: status, chrome: chrome)
       ) {
+        if let note { Text(note).kitFont(.body).foregroundStyle(theme.text2).fixedSize() }
         // Room for the close button, which lies above this button.
         if isHovering { Color.clear.frame(width: metrics.smallIcon, height: 1) }
       }
@@ -480,6 +511,7 @@ private struct PaneTabView: View {
     .onGeometryChange(for: Bool.self) { proxy in
       TabOverflow.isOutOfView(proxy.size, visible: proxy.bounds(of: .scrollView(axis: .horizontal)))
     } action: {
+      isOutOfView = $0
       scroll.setOutOfView($0, tab.id)
     }
     .simultaneousGesture(
@@ -532,11 +564,15 @@ private struct PaneTabView: View {
       isDropTargeted = $0
     }
     .contextMenu { contextMenuItems }
+    // Only whole tabs show and take clicks.
+    .opacity(isOutOfView ? 0 : 1)
+    .allowsHitTesting(!isOutOfView)
     // Last: the modifiers above would hide them from the row.
     .layoutValue(
       key: PaneTabRowLayout.WidthKey.self,
       value: TabWidths.Key(
-        title: title, digits: index < 9 ? 1 : index < 99 ? 2 : 3, isEditing: isEditing, scale: metrics.scale)
+        title: title, digits: index < 9 ? 1 : index < 99 ? 2 : 3, isEditing: isEditing, scale: metrics.scale,
+        note: note)
     )
     .layoutValue(key: PaneTabRowLayout.TransientWidth.self, value: isHovering && !isEditing ? closeWidth : 0)
   }
@@ -582,6 +618,7 @@ private struct PaneTabView: View {
     if let progress = chrome?.presentedProgress, case .determinate = progress.style {
       parts.append(progress.accessibilityValue)
     }
+    if let note = chrome?.ending?.tabNote { parts.append(note) }
     if tab.isLocked { parts.append(Self.lockedText) }
     return parts.joined(separator: ", ")
   }
@@ -756,16 +793,23 @@ private struct PaneTabOverflowButton: View {
   let isCompact: Bool
   let store: StoreOf<LayoutFeature>
   let runtime: ContentRuntime
+  @Binding var width: CGFloat
 
   @Environment(\.kitTheme) private var theme
   @Environment(\.kitMetrics) private var metrics
   @State private var isPresented = false
 
+  /// A popover centers on its anchor: as wide as the list and ending with the button, it keeps the list in the window.
+  private var listAnchor: CGRect {
+    let listWidth = metrics.scaled(PaneTabList.width)
+    return CGRect(x: width - listWidth, y: 0, width: listWidth, height: metrics.control)
+  }
+
   var body: some View {
-    if scroll.contentWidth > room {
+    if pane.tabs.count > 1, scroll.contentWidth > room {
       let outOfView = scroll.outOfView
       let overflow = TabOverflow(pane.tabs.filter { outOfView.contains($0.id) }.map(runtime.status(of:)))
-      // Between two cut tabs that both count as visible.
+      // Until the tabs are measured.
       let isAll = overflow.hidden == 0
       Button {
         isPresented.toggle()
@@ -781,9 +825,14 @@ private struct PaneTabOverflowButton: View {
         .fixedSize()
       }
       .buttonStyle(KitChipButtonStyle(isOn: isPresented))
+      .onGeometryChange(for: CGFloat.self) {
+        $0.size.width
+      } action: {
+        width = $0
+      }
       .help("Show all tabs")
       .accessibilityLabel(isAll ? "All tabs" : overflow.text("more"))
-      .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+      .popover(isPresented: $isPresented, attachmentAnchor: .rect(.rect(listAnchor)), arrowEdge: .bottom) {
         PaneTabList(pane: pane, outOfView: outOfView, store: store, runtime: runtime) { tabID in
           isPresented = false
           store.send(.selectTab(id: tabID))
@@ -798,6 +847,8 @@ private struct PaneTabOverflowButton: View {
 
 /// All tabs of a pane, the ones out of view first.
 private struct PaneTabList: View {
+  static let width: CGFloat = 380
+
   let pane: Pane
   let outOfView: Set<TabID>
   let store: StoreOf<LayoutFeature>
@@ -830,7 +881,7 @@ private struct PaneTabList: View {
       }
     }
     .padding(metrics.space1)
-    .frame(width: metrics.scaled(380))
+    .frame(width: metrics.scaled(Self.width))
     .frame(maxHeight: metrics.scaled(560))
     .focusable()
     .focusEffectDisabled()

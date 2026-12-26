@@ -463,6 +463,7 @@ struct AgentAlertTests {
   private static let worktreeID = WorktreeID("/tmp/ledger-api/monthly-statements")
   private let surfaceID = UUID()
   private let clock = TestClock()
+  private let now = LockIsolated(Date(timeIntervalSince1970: 100))
   private let sent = LockIsolated<[Message]>([])
   private let plays = LockIsolated(0)
 
@@ -499,9 +500,9 @@ struct AgentAlertTests {
     state.agentPresence = presence
     let store = TestStore(initialState: state) {
       AppFeature()
-    } withDependencies: { [clock, sent, plays] in
+    } withDependencies: { [clock, now, sent, plays] in
       $0.continuousClock = clock
-      $0.date = .constant(Date(timeIntervalSince1970: 100))
+      $0.date = DateGenerator { now.value }
       $0.terminalClient.markLayoutsDirty = { _ in }
       $0.terminalClient.tabID = { _, _ in nil }
       $0.terminalClient.isSurfaceViewed = { _ in viewed }
@@ -532,13 +533,16 @@ struct AgentAlertTests {
 
   private func settle(_ store: TestStoreOf<AppFeature>) async {
     await clock.advance(by: .seconds(2))
+    now.withValue { $0 += 2 }
     await store.finish()
     await store.skipReceivedActions()
   }
 
   @Test(.dependencies) func titleNamesPlace() async throws {
-    let store = makeStore(.busy, question: "Which rounding rule?\nLine or total?")
+    // The list holds no message, as when notifications in the app are off.
+    let store = makeStore(.busy)
     try await report("awaiting_input", in: store)
+    await say(title: "Codex", "Which rounding rule?\nLine or total?", in: store)
     await settle(store)
 
     let message = try #require(sent.value.first)
@@ -547,6 +551,33 @@ struct AgentAlertTests {
     #expect(message.subtitle == "Codex needs you")
     #expect(message.body == "Which rounding rule? Line or total?")
     #expect(plays.value == 0)
+  }
+
+  @Test(.dependencies) func aQuestionTheAgentReportsItselfGivesOneBanner() async throws {
+    let store = makeStore(.busy)
+    let blocked = ProgramStatusReport(
+      state: .blocked, agent: .codex, kind: .permission, message: "Allow running “npm install”?")
+    await store.send(.terminalEvent(.programStatusReceived(surfaceID: surfaceID, report: blocked)))
+    await say(title: "Codex", "Allow running “npm install”?", in: store)
+    await settle(store)
+    // The same request again: as text, through a hook, and in other words.
+    await say(title: "", "Approval requested: npm install", in: store)
+    try await report("awaiting_input", in: store)
+    let reworded = ProgramStatusReport(state: .blocked, agent: .codex, kind: .permission, message: "npm install")
+    await store.send(.terminalEvent(.programStatusReceived(surfaceID: surfaceID, report: reworded)))
+    await settle(store)
+
+    #expect(sent.value.map(\.subtitle) == ["Codex needs you"])
+    #expect(sent.value.map(\.body) == ["Allow running “npm install”?"])
+  }
+
+  @Test(.dependencies) func anErrorTheAgentReportsItselfAlerts() async {
+    let store = makeStore(.busy)
+    let failed = ProgramStatusReport(state: .error, agent: .codex)
+    await store.send(.terminalEvent(.programStatusReceived(surfaceID: surfaceID, report: failed)))
+    await settle(store)
+
+    #expect(sent.value.map(\.subtitle) == ["Codex failed"])
   }
 
   @Test(.dependencies) func withoutAQuestionTheBodyIsEmpty() async throws {
@@ -653,5 +684,27 @@ struct AgentAlertTests {
     await settle(store)
 
     #expect(plays.value == 1)
+  }
+
+  @Test(.dependencies) func whatIsMarkedAsReadIsNotUnreadInEarlier() async throws {
+    let marked = LockIsolated<[UUID]>([])
+    let waiting = makeStore(.awaitingInput, question: "Which rounding rule?")
+    let finished = makeStore(.busy, question: "All tests pass.")
+    for store in [waiting, finished] {
+      store.dependencies.terminalClient.markNotificationRead = { _, id in marked.withValue { $0.append(id) } }
+    }
+    let key = AgentPresenceFeature.PresenceKey(agent: .codex, surfaceID: surfaceID)
+    await waiting.send(.repositories(.agentStatus(.markAgentRead(key))))
+    await settle(waiting)
+    try await report("idle", in: finished)
+    await settle(finished)
+    await finished.send(.repositories(.agentStatus(.markAllFinishedRead)))
+    await settle(finished)
+
+    let messages = [waiting, finished].flatMap { store in
+      store.state.repositories.sidebarItems[id: Self.worktreeID]?.notifications.map(\.id) ?? []
+    }
+    #expect(messages.count == 2)
+    #expect(marked.value == messages)
   }
 }

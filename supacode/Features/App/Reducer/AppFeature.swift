@@ -218,10 +218,8 @@ struct AppFeature {
       Set(repositories.selectedWorktreeSlice?.runningScripts.ids ?? [])
     }
 
-    /// Whether any `.run`-kind script is currently running in the selected worktree.
-    var hasRunningRunScript: Bool {
-      allScripts.hasRunningRunScript(in: runningScriptIDs)
-    }
+    /// Whether any script is currently running in the selected worktree.
+    var hasRunningScript: Bool { !runningScriptIDs.isEmpty }
   }
 
   /// A CLI socket command whose response is held open until the operation
@@ -274,7 +272,8 @@ struct AppFeature {
     case refreshWorktreesRequested
     case settings(SettingsFeature.Action)
     case commandPalette(CommandPaletteFeature.Action)
-    case openActionSelectionChanged(OpenWorktreeAction)
+    /// The usual editor of a repository; opens nothing.
+    case openActionSelectionChanged(OpenWorktreeAction, repositoryID: Repository.ID)
     /// Re-sweep LaunchServices. Activation is not enough on its own: an editor can be
     /// installed from a Supacode terminal (`brew install --cask …`), which never takes
     /// the app inactive, so the periodic refresh asks for one too.
@@ -312,7 +311,8 @@ struct AppFeature {
     case runScript
     case runNamedScript(ScriptDefinition)
     case manageRepositoryScripts
-    case stopScript(ScriptDefinition)
+    case stopScript(ScriptDefinition.ID)
+    /// Stops every running script, of any kind.
     case stopRunScripts
     case closeTab
     case closeSurface
@@ -321,7 +321,7 @@ struct AppFeature {
     case navigateSearchNext
     case navigateSearchPrevious
     case systemNotificationsPermissionFailed(errorMessage: String?)
-    case agentAlertDue(AgentPresenceFeature.PresenceKey, ActivityStatus)
+    case agentAlertDue(AgentPresenceFeature.PresenceKey, ActivityStatus, question: String?)
     case agentMessageDue(Worktree.ID, surfaceID: UUID, body: String)
     case deeplinkReceived(URL, source: ActionSource = .urlScheme, responseFD: Int32? = nil)
     case deeplink(
@@ -849,18 +849,18 @@ struct AppFeature {
         }
         return .merge(effects)
 
-      case .openActionSelectionChanged(let action):
-        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
-          appLogger.warning("openActionSelectionChanged: selected worktree not found, skipping persistence.")
+      case .openActionSelectionChanged(let action, let repositoryID):
+        guard let repository = state.repositories.repositories[id: repositoryID] else {
+          appLogger.warning("openActionSelectionChanged: repository not found, skipping persistence.")
           return .none
         }
-        let rootURL = worktree.repositoryRootURL
+        let rootURL = repository.rootURL
         // Read the file before writing it back: `save` encodes the whole struct, and the
         // cached reference can be a disk read old, so mutating it would drop whatever the
         // file gained out of band.
-        var settings = RepositorySettingsKey(rootURL: rootURL, host: worktree.host).currentSettings()
+        var settings = RepositorySettingsKey(rootURL: rootURL, host: repository.host).currentSettings()
         settings.openActionID = action.settingsID
-        @Shared(.repositorySettings(rootURL, host: worktree.host)) var repositorySettings
+        @Shared(.repositorySettings(rootURL, host: repository.host)) var repositorySettings
         $repositorySettings.withLock { $0 = settings }
         return .send(.repositories(.openActionSettingsChanged))
 
@@ -1084,20 +1084,23 @@ struct AppFeature {
           )
         }
 
-      case .stopScript(let definition):
+      case .stopScript(let scriptID):
         guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
           return .none
         }
         return .run { _ in
-          await terminalClient.send(.stopScript(worktree, definitionID: definition.id))
+          await terminalClient.send(.stopScript(worktree, definitionID: scriptID))
         }
 
       case .stopRunScripts:
         guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
           return .none
         }
+        let scriptIDs = state.repositories.sidebarItems[id: worktree.id]?.runningScripts.map(\.id) ?? []
         return .run { _ in
-          await terminalClient.send(.stopRunScript(worktree))
+          for scriptID in scriptIDs {
+            await terminalClient.send(.stopScript(worktree, definitionID: scriptID))
+          }
         }
 
       case .closeTab:

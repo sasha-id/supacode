@@ -80,6 +80,7 @@ private struct FilesHeader: View {
           NSWorkspace.shared.activateFileViewerSelecting([root])
         }
       }
+      InspectorCloseButton()
     }
     .padding(.horizontal, metrics.scaled(6))
     .frame(height: metrics.tabStrip)

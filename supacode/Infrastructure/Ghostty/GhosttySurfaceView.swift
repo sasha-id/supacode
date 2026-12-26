@@ -171,6 +171,10 @@ final class GhosttySurfaceView: NSView, Identifiable {
   private var ownedScrollWrapper: GhosttySurfaceScrollView?
   var onFocusChange: ((Bool) -> Void)?
   var onSplitMenuSelection: ((TerminalSplitMenuDirection) -> Void)?
+  var onToggleZoomMenuSelection: (() -> Void)?
+  /// The window's colours, for the cover shown until the first frame.
+  var coverTheme: KitTheme?
+  var menuPlace: () -> TerminalMenuPlace = { TerminalMenuPlace() }
   /// Asks the owning state to re-derive activity because user input reached an
   /// occluded surface, passing the window's fresh key/visibility readings so
   /// input alone never stamps unproven visibility into the state.
@@ -1666,45 +1670,6 @@ final class GhosttySurfaceView: NSView, Identifiable {
     return makeContextMenu(hasSelection: ghostty_surface_has_selection(surface))
   }
 
-  func makeContextMenu(hasSelection: Bool) -> NSMenu {
-    let menu = NSMenu()
-    if hasSelection {
-      menu.addItem(NSMenuItem(title: "Copy", action: #selector(copy(_:)), keyEquivalent: ""))
-    }
-    menu.addItem(NSMenuItem(title: "Paste", action: #selector(paste(_:)), keyEquivalent: ""))
-    menu.addItem(.separator())
-    for direction in TerminalSplitMenuDirection.allCases {
-      let item = menuItem(title: direction.title, action: #selector(splitPane(_:)), symbol: direction.systemImage)
-      // The clicked terminal, not whichever one is first responder.
-      item.target = self
-      item.representedObject = direction
-      menu.addItem(item)
-    }
-    menu.addItem(.separator())
-    menu.addItem(
-      menuItem(
-        title: "Reset Terminal",
-        action: #selector(resetTerminal(_:)),
-        symbol: "arrow.trianglehead.2.clockwise"
-      ))
-    menu.addItem(.separator())
-    let changeTitle = menuItem(title: "Change Title...", action: #selector(changeTitle(_:)), symbol: "pencil.line")
-    changeTitle.target = self
-    menu.addItem(changeTitle)
-    return menu
-  }
-
-  private func menuItem(title: String, action: Selector, symbol: String) -> NSMenuItem {
-    let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-    item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-    return item
-  }
-
-  @objc private func splitPane(_ sender: NSMenuItem) {
-    guard let direction = sender.representedObject as? TerminalSplitMenuDirection else { return }
-    onSplitMenuSelection?(direction)
-  }
-
   @IBAction func resetTerminal(_ sender: Any?) {
     performBindingAction("reset")
   }
@@ -2419,7 +2384,8 @@ final class GhosttySurfaceScrollView: NSView, WindowTintMaskRegion {
     addSubview(presentationCover)
     surfaceView.presentation.onChange = { [weak self, weak surfaceView] in
       guard let self, let surfaceView else { return }
-      self.presentationCover.update(surfaceView.presentation, contentID: surfaceView.id)
+      self.presentationCover.update(
+        surfaceView.presentation, contentID: surfaceView.id, theme: surfaceView.coverTheme)
     }
     surfaceView.scrollWrapper = self
     refreshAppearance()

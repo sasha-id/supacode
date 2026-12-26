@@ -31,7 +31,7 @@ struct NotificationsSidebarView: View {
           earlier: earlier,
           nextAgentKey: AppShortcuts.jumpToLatestUnread
             .effective(from: settingsFile.global.shortcutOverrides)?.keyboardShortcut.kitHint,
-          tabNumber: tabNumber,
+          terminalManager: terminalManager,
           takesKeyboard: isOpenedByKey
         )
       } else {
@@ -60,18 +60,6 @@ struct NotificationsSidebarView: View {
       terminalManager.hostIfExists(for: worktreeID)?
         .dismissReadNotifications(ofSurfaces: Set(entries.map(\.surfaceID)))
     }
-  }
-
-  /// The number the tab shows in its pane.
-  private func tabNumber(_ entry: AgentList.Entry) -> Int? {
-    guard entry.hasSiblings,
-      let (pane, tab) = terminalManager.appStore?.withState({
-        $0.terminals.layouts[id: entry.worktreeID]?.layout
-          .tab(containingContent: ContentID(rawValue: entry.surfaceID))
-      }),
-      let index = pane.tabs.index(id: tab.id)
-    else { return nil }
-    return index + 1
   }
 }
 
@@ -122,7 +110,7 @@ private struct AgentListView: View {
   let list: AgentList
   let earlier: [AgentList.Entry]
   let nextAgentKey: String?
-  let tabNumber: (AgentList.Entry) -> Int?
+  let terminalManager: WorktreeTerminalManager
   let takesKeyboard: Bool
   @State private var isEarlierExpanded = true
   /// The entry the arrow keys are on.
@@ -190,12 +178,10 @@ private struct AgentListView: View {
 
   private func agentRows(_ entries: [AgentList.Entry], selected: Worktree.ID?) -> some View {
     ForEach(entries) { entry in
-      AgentListRow(
+      AgentEntryRow(
         entry: entry,
-        tabNumber: tabNumber(entry),
-        // As many as fit without pushing the other agents out of view.
-        noteLines: 2,
-        isSelected: entry.worktreeID == selected,
+        terminalManager: terminalManager,
+        isWorktreeSelected: entry.worktreeID == selected,
         isFocused: isFocused && cursor == entry.id,
         markRead: { markRead(entry) },
         show: { show(entry) }
@@ -239,6 +225,43 @@ private struct AgentListView: View {
   }
 }
 
+/// Reads the layout in its own body, and only where agents share a worktree, so tabs do not invalidate the list.
+private struct AgentEntryRow: View {
+  let entry: AgentList.Entry
+  let terminalManager: WorktreeTerminalManager
+  let isWorktreeSelected: Bool
+  let isFocused: Bool
+  let markRead: () -> Void
+  let show: () -> Void
+
+  var body: some View {
+    let layout = entry.hasSiblings ? terminalManager.appStore?.terminals.layouts[id: entry.worktreeID]?.layout : nil
+    AgentListRow(
+      entry: entry,
+      tabNumber: layout.flatMap(tabNumber),
+      // As many as fit without pushing the other agents out of view.
+      noteLines: 2,
+      isSelected: isWorktreeSelected && (!entry.hasSiblings || isOpenTab(in: layout)),
+      isFocused: isFocused,
+      markRead: markRead,
+      show: show
+    )
+  }
+
+  /// The number the tab shows in its pane.
+  private func tabNumber(in layout: PaneLayout) -> Int? {
+    guard let (pane, tab) = layout.tab(containingContent: ContentID(rawValue: entry.surfaceID)),
+      let index = pane.tabs.index(id: tab.id)
+    else { return nil }
+    return index + 1
+  }
+
+  private func isOpenTab(in layout: PaneLayout?) -> Bool {
+    guard let layout, let paneID = layout.focusedPaneID else { return false }
+    return layout.panes[id: paneID]?.selectedTab?.content.id.rawValue == entry.surfaceID
+  }
+}
+
 /// One entry of the bell's list or of the menu bar.
 struct AgentListRow: View {
   @Environment(\.kitMetrics) private var metrics
@@ -259,7 +282,7 @@ struct AgentListRow: View {
     .buttonStyle(.plain)
     .disabled(!entry.isOpen)
     .help(entry.isOpen ? entry.question ?? entry.message ?? "Show this tab" : "This tab is closed")
-    .accessibilityValue(entry.isUnread ? "Unread" : "")
+    .accessibilityValue([entry.isUnread ? "Unread" : nil, entry.message].compactMap(\.self).joined(separator: ", "))
     .overlay(alignment: .topTrailing) {
       if isHovered, let markRead {
         KitToolButton(.check, label: "Mark as Read", key: "Delete", action: markRead)
@@ -276,8 +299,8 @@ struct AgentListRow: View {
     let age = entry.state.since.map { AgentList.ageText(since: $0, now: .now) }
     if entry.agent == nil {
       KitRow(
-        entry.title, mark: .icon(entry.isUnread ? .bell : .check), subtitle: entry.message,
-        repository: entry.repository, age: age, isDimmed: !entry.isUnread, isFocused: isFocused, isTopAligned: true)
+        entry.title, mark: .icon(entry.isUnread ? .bell : .check), repository: entry.repository, age: age,
+        isDimmed: !entry.isUnread, isFocused: isFocused)
     } else {
       KitRow(
         entry.title,

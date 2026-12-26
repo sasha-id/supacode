@@ -59,7 +59,7 @@ struct ActivityStatusTests {
 
     #expect(overview.items == [early, late, failed, done])
     #expect(overview.attentionCount == 3)
-    #expect(overview.finishedCount == 1)
+    #expect(overview.hasFinished)
     #expect(overview.workingCount == 1)
   }
 

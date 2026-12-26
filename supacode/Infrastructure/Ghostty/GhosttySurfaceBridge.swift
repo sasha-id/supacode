@@ -120,6 +120,9 @@ final class GhosttySurfaceBridge {
     let value: Int?
   }
 
+  /// Core's `abnormal-command-exit-runtime` default: a surface that ends within it asks for no close.
+  static let abnormalRuntimeMilliseconds: UInt64 = 250
+
   func handleAction(target: ghostty_target_s, action: ghostty_action_s) -> Bool {
     if let handled = handleAppAction(action) { return handled }
     if let handled = handleSplitAction(action) { return handled }
@@ -131,14 +134,9 @@ final class GhosttySurfaceBridge {
       // into the grid whenever the embedder reports no native child-exited
       // UI, and that text sits on screen for the whole probe-then-close
       // window. Our exit flow is that UI — the close request collapses the
-      // tab — so claim the routine notice. Abnormal exits (runtime at or
-      // below core's 250ms `abnormal-command-exit-runtime` default) keep
-      // core's in-terminal diagnostics: that surface stays open, and a
-      // blank pane would hide the only explanation of what failed.
-      if action.tag == GHOSTTY_ACTION_SHOW_CHILD_EXITED {
-        return action.action.child_exited.timetime_ms > 250
-      }
-      return false
+      // tab, and a program that ended right after its start keeps it and gets
+      // its own line below — so claim the notice.
+      return action.tag == GHOSTTY_ACTION_SHOW_CHILD_EXITED
     }
     if handleMouseAndLink(action) {
       return action.tag == GHOSTTY_ACTION_OPEN_URL

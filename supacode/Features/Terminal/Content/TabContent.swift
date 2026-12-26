@@ -183,13 +183,16 @@ final class TerminalContent: TabContent {
   // Ghostty keeps reporting confirm-quit for work nothing can lose; the lock
   // is the gate, NOT Ghostty's read-only bit, which a user can toggle on a
   // genuinely busy terminal.
+  // A lost connection says nothing about the session on the host, which closing the tab ends too.
   var isBusy: Bool {
-    guard let surfaceView, !terminalChrome.isReadOnly else { return false }
+    guard !terminalChrome.isReadOnly else { return false }
+    if case .connectionLost = terminalChrome.ending { return true }
+    guard let surfaceView, terminalChrome.ending == nil else { return false }
     return surfaceView.needsCloseConfirmation
   }
 
-  // Only a zmx-backed live surface can drop its renderer and reattach.
-  var isHibernatable: Bool { surfaceView != nil && usesZmx }
+  // Only a zmx-backed live surface can drop its renderer and reattach. An ended one would come back as a new shell.
+  var isHibernatable: Bool { surfaceView != nil && usesZmx && terminalChrome.ending == nil }
 
   func startSession(at geometry: ContentGeometry) {
     guard surfaceView == nil else { return }

@@ -105,17 +105,14 @@ struct WorktreeContentHostTests {
     #expect(actions.isEmpty)
 
     let menu = view.makeContextMenu(hasSelection: false)
-    for title in ["Split Right", "Split Left", "Split Down", "Split Up"] {
+    for title in ["Split Right", "Split Down"] {
       menu.performActionForItem(at: try #require(menu.items.firstIndex { $0.title == title }))
     }
     #expect(
-      actions
-        == [.right, .left, .down, .top].map {
-          .contentRequestedSplit(content: content.id, direction: $0)
-        })
+      actions == [.right, .down].map { .contentRequestedSplit(content: content.id, direction: $0) })
   }
 
-  @Test func contextMenuChangeTitleRenamesTheClickedTerminalsTab() throws {
+  @Test func contextMenuRenamesTheClickedTerminalsTab() throws {
     let view = makeSurfaceView(id: UUID())
     let content = makeContent(view)
     let runtime = ContentRuntime()
@@ -127,9 +124,9 @@ struct WorktreeContentHostTests {
     var actions: [LayoutFeature.Action] = []
     host.sendLayoutAction = { actions.append($0) }
 
-    let item = try #require(view.makeContextMenu(hasSelection: false).items.last)
-    #expect(item.title == "Change Title...")
+    let item = try #require(view.makeContextMenu(hasSelection: false).item(withTitle: "Rename Tab…"))
     #expect(item.target === view)
+    #expect(item.isEnabled)
     // Ghostty answers the item's binding with this action.
     var prompt = ghostty_action_s(tag: GHOSTTY_ACTION_PROMPT_TITLE, action: .init())
     prompt.action.prompt_title = GHOSTTY_PROMPT_TITLE_SURFACE
@@ -378,6 +375,20 @@ struct WorktreeContentHostTests {
     // Re-running the script unlocks the parked shell's replacement.
     host.trackBlockingScript(kind: .archive, tabID: tabID, launchDirectory: nil)
     #expect(content.terminalChrome.isReadOnly == false)
+  }
+
+  @Test(.dependencies) func aRunningScriptHasItsNameAndStart() {
+    let surfaceID = UUID()
+    let host = makeHost(layout: singleTabLayout(contentID: surfaceID))
+    let script = ScriptDefinition(kind: .custom, name: "Deploy", command: "deploy")
+    let before = Date.now
+    host.trackBlockingScript(kind: .script(script), tabID: TabID(rawValue: surfaceID), launchDirectory: nil)
+
+    let running = host.currentProjection().runningScripts
+    #expect(running.map(\.name) == ["Deploy"])
+    #expect(running.first?.startedAt.map { $0 >= before } == true)
+    // Not read anew from the clock: an unchanged projection must stay equal.
+    #expect(host.currentProjection().runningScripts == running)
   }
 
   @Test(.dependencies) func aReportedTitleLandsOnTheChromeWithoutTouchingTheLayout() {
