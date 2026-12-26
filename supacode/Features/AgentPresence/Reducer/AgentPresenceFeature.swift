@@ -36,6 +36,16 @@ struct AgentPresenceFeature {
       case .idle: .idle
       }
     }
+
+    init?(_ state: ProgramStatusReport.State) {
+      switch state {
+      case .idle, .done: self = .idle
+      case .working: self = .busy
+      case .blocked: self = .awaitingInput
+      case .error: self = .error
+      case .clear: return nil
+      }
+    }
   }
 
   /// One badge worth of state. Surface ID is redundant; callers scope by surface set.
@@ -76,6 +86,8 @@ struct AgentPresenceFeature {
     /// arrives over OSC now, so there is no "socket-owned" record to defend
     /// against.
     var pids: Set<pid_t>
+    /// The agent's last own report. Once there is one, hooks no longer set the state.
+    private(set) var programStatus: ProgramStatusReport?
 
     init(activity: Activity = .idle, pids: Set<pid_t>, since: Date? = nil) {
       self.activity = activity
@@ -90,6 +102,15 @@ struct AgentPresenceFeature {
     /// failed finished nothing.
     mutating func report(_ next: Activity, at now: Date, isViewed: Bool) {
       let status = next == .idle && activity != .error && !isViewed ? .finished : next.status
+      activity = next
+      if state.status != status { state = ActivityState(status, since: now) }
+    }
+
+    /// The agent says itself whether it finished or was interrupted, so nothing
+    /// is concluded from what it did before.
+    mutating func report(_ report: ProgramStatusReport, as next: Activity, at now: Date, isViewed: Bool) {
+      let status = report.state == .done && !isViewed ? .finished : next.status
+      programStatus = report
       activity = next
       if state.status != status { state = ActivityState(status, since: now) }
     }
@@ -121,6 +142,8 @@ struct AgentPresenceFeature {
     case delegate(Delegate)
     /// `isViewed`: the user is looking at the agent's tab right now.
     case hookEventReceived(AgentHookEvent, isViewed: Bool = false)
+    /// The agent on this surface reported its own state (OSC 7501).
+    case programStatusReceived(surfaceID: UUID, report: ProgramStatusReport, isViewed: Bool = false)
     case livenessSweepTick
     case livenessSweepResult(snapshot: [PresenceKey: Set<pid_t>], alive: [PresenceKey: Set<pid_t>])
     case start
@@ -172,6 +195,10 @@ struct AgentPresenceFeature {
 
       case .hookEventReceived(let event, let isViewed):
         let changed = Self.apply(event: event, isViewed: isViewed, into: &state)
+        return Self.surfacesChangedEffect(changed)
+
+      case .programStatusReceived(let surfaceID, let report, let isViewed):
+        let changed = Self.apply(report: report, surfaceID: surfaceID, isViewed: isViewed, into: &state)
         return Self.surfacesChangedEffect(changed)
 
       case .livenessSweepTick:
@@ -255,6 +282,13 @@ struct AgentPresenceFeature {
   ) -> Set<UUID> {
     guard let agent = SkillAgent(rawValue: event.agent) else { return [] }
     let key = PresenceKey(agent: agent, surfaceID: event.surfaceID)
+    if let reporting = reportingKey(on: event.surfaceID, in: state) {
+      // The pid is no state: it still tells when the agent died and what to restore.
+      guard event.eventName == .sessionStart, reporting == key, let pid = event.pid,
+        state.records[key]?.pids.insert(pid).inserted == true
+      else { return [] }
+      return [event.surfaceID]
+    }
     switch event.eventName {
     case .sessionStart:
       return applySessionStart(event: event, key: key, into: &state)
@@ -289,6 +323,33 @@ struct AgentPresenceFeature {
     case .notification, .none:
       return []
     }
+  }
+
+  /// The agent on this surface that reports its own state, if one does.
+  private static func reportingKey(on surfaceID: UUID, in state: State) -> PresenceKey? {
+    state.records.first { $0.key.surfaceID == surfaceID && $0.value.programStatus != nil }?.key
+  }
+
+  /// A terminal has one program status, so a report takes the place of every other
+  /// agent on the surface. `clear` hands the surface back to the hooks.
+  private static func apply(
+    report: ProgramStatusReport, surfaceID: UUID, isViewed: Bool, into state: inout State
+  ) -> Set<UUID> {
+    @Dependency(\.date) var date
+    guard let agent = report.agent, let activity = Activity(report.state) else {
+      guard let ended = reportingKey(on: surfaceID, in: state) else { return [] }
+      state.records.removeValue(forKey: ended)
+      rebuildPresence(forSurface: surfaceID, in: &state)
+      return [surfaceID]
+    }
+    let key = PresenceKey(agent: agent, surfaceID: surfaceID)
+    var record = state.records[key] ?? PresenceRecord(pids: [], since: date.now)
+    guard record.programStatus != report else { return [] }
+    record.report(report, as: activity, at: date.now, isViewed: isViewed)
+    state.records = state.records.filter { $0.key.surfaceID != surfaceID }
+    state.records[key] = record
+    rebuildPresence(forSurface: surfaceID, in: &state)
+    return [surfaceID]
   }
 
   /// A pid is the local-hook source; a missing pid is a remote surface, whose pid

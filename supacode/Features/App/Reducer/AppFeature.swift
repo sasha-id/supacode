@@ -1604,6 +1604,17 @@ struct AppFeature {
           )
         )
 
+      case .terminalEvent(.programStatusReceived(let surfaceID, let report)):
+        return .send(
+          .agentPresence(
+            .programStatusReceived(
+              surfaceID: surfaceID,
+              report: report,
+              isViewed: report.state == .done && terminalClient.isSurfaceViewed(surfaceID)
+            )
+          )
+        )
+
       case .terminalEvent(.focusChanged(_, let surfaceID)), .terminalEvent(.surfaceViewed(let surfaceID)):
         return .send(.agentPresence(.viewed(surfaceID: surfaceID)))
 

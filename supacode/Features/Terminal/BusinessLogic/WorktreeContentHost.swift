@@ -49,6 +49,7 @@ final class WorktreeContentHost {
   @ObservationIgnored var onSurfacesHibernated: ((Set<UUID>) -> Void)?
   @ObservationIgnored var onDormancyChanged: (() -> Void)?
   @ObservationIgnored var onAgentHookEvent: ((AgentHookEvent) -> Void)?
+  @ObservationIgnored var onProgramStatus: ((UUID, ProgramStatusReport) -> Void)?
 
   var socketPath: String?
   var notificationsEnabled = true
@@ -63,6 +64,8 @@ final class WorktreeContentHost {
   @ObservationIgnored private(set) var surfaceStates: [UUID: WorktreeSurfaceState] = [:]
   @ObservationIgnored private var lastCustomNotificationAt: [UUID: any InstantProtocol<Duration>] = [:]
   @ObservationIgnored private var pendingAgentOSCNotifications: [UUID: Task<Void, Never>] = [:]
+  /// What the agent on each surface last reported about itself, until it ended.
+  @ObservationIgnored private var programStatuses: [UUID: ProgramStatusReport] = [:]
   @ObservationIgnored private var lastEmittedFocusSurfaceId: UUID?
   @ObservationIgnored private var viewedSurfaceID: UUID?
   /// A focus request that arrived before its surface was live (launch restore of
@@ -315,6 +318,7 @@ final class WorktreeContentHost {
   /// The agent's own OSC 9: dropped inside the post-custom suppression window,
   /// otherwise held briefly so a richer custom notify can supersede it.
   func handleAgentOSCNotification(title: String, body: String, surfaceID: UUID) {
+    guard !repeatsProgramStatus(body, surfaceID: surfaceID) else { return }
     if let lastCustom = lastCustomNotificationAt[surfaceID],
       AgentSignal.elapsed(from: lastCustom, to: clock.now)
         <= .seconds(AgentSignal.oscSuppressionAfterCustom)
@@ -481,11 +485,55 @@ final class WorktreeContentHost {
       if resolved.body.isEmpty, resolved.wireBodyByteCount > 0 {
         Self.logger.warning("Notify body decoded empty from \(resolved.wireBodyByteCount) wire bytes")
       }
+      guard !repeatsProgramStatus(resolved.body, surfaceID: surfaceID) else { return }
       appendHookNotification(title: resolved.title, body: resolved.body, surfaceID: surfaceID)
     case .failure(.parseFailed):
       Self.logger.warning("Dropped malformed notify signal (\(metadata.utf8.count) metadata bytes)")
     case .failure(.unknownSurface), .failure(.empty):
       Self.logger.debug("Dropped notify signal for surface \(surfaceID)")
+    }
+  }
+
+  // MARK: - Program status (OSC 7501).
+
+  func handleProgramStatus(surfaceID: UUID, report: ProgramStatusReport) {
+    guard isKnownSurface(surfaceID) else { return }
+    let previous = programStatuses[surfaceID]
+    programStatuses[surfaceID] = report.state == .clear ? nil : report
+    onProgramStatus?(surfaceID, report)
+    if report != previous { notify(report, surfaceID: surfaceID) }
+  }
+
+  /// The shell is back at its prompt, so the program that reported is gone. One
+  /// that crashed never said so itself.
+  func handleProgramEnded(surfaceID: UUID) {
+    guard programStatuses[surfaceID] != nil else { return }
+    handleProgramStatus(surfaceID: surfaceID, report: .clear)
+  }
+
+  /// Only what needs the user is told. A reported question is shown at once; without
+  /// one, any text the agent sends by itself says more and takes its place.
+  private func notify(_ report: ProgramStatusReport, surfaceID: UUID) {
+    @Shared(.settingsFile) var settingsFile: SettingsFile
+    guard settingsFile.global.richAgentNotificationsEnabled, let agent = report.agent,
+      let body = AgentSignal.notificationBody(for: report)
+    else { return }
+    if report.state == .blocked, report.message != nil {
+      appendHookNotification(title: agent.displayName, body: body, surfaceID: surfaceID)
+    } else if pendingAgentOSCNotifications[surfaceID] == nil {
+      handleAgentOSCNotification(title: agent.displayName, body: body, surfaceID: surfaceID)
+    }
+  }
+
+  /// Claude tells its state a second time as text: a general line seconds after
+  /// its question, and a reminder a minute after it finished.
+  private func repeatsProgramStatus(_ body: String, surfaceID: UUID) -> Bool {
+    guard let report = programStatuses[surfaceID] else { return false }
+    @Shared(.settingsFile) var settingsFile: SettingsFile
+    return switch report.state {
+    case .blocked: report.message != nil && settingsFile.global.richAgentNotificationsEnabled
+    case .done: body.hasSuffix("is waiting for your input")
+    case .idle, .working, .error, .clear: false
     }
   }
 
@@ -1235,6 +1283,7 @@ final class WorktreeContentHost {
   private func discardSurfaceBookkeeping(for surfaceID: UUID) {
     pendingAgentOSCNotifications.removeValue(forKey: surfaceID)?.cancel()
     lastCustomNotificationAt.removeValue(forKey: surfaceID)
+    programStatuses.removeValue(forKey: surfaceID)
     pendingExplicitSurfaceCloseIDs.remove(surfaceID)
     bypassCloseConfirmationSurfaceIDs.remove(surfaceID)
     if pendingFocusText?.surfaceID == surfaceID {
@@ -1287,7 +1336,7 @@ final class WorktreeContentHost {
     return state.launch?.bypassZmx != true
   }
 
-  private func handleDormantOSCSequence(surfaceID: UUID, sequence: ZmxOSCSequence) {
+  func handleDormantOSCSequence(surfaceID: UUID, sequence: ZmxOSCSequence) {
     guard isKnownSurface(surfaceID) else { return }
     switch sequence.code {
     case 9:
@@ -1305,6 +1354,13 @@ final class WorktreeContentHost {
         let fields = AgentSignal.contextSignalFields(payload: payload)
       else { return }
       handleContextSignal(surfaceID: surfaceID, id: fields.id, metadata: fields.metadata)
+    case 7501:
+      guard let payload = sequence.payloadString, let report = ProgramStatusReport.parse(payload) else { return }
+      handleProgramStatus(surfaceID: surfaceID, report: report)
+    case 133:
+      // `D` is the end of a command, which a live surface reports as command finished.
+      guard sequence.payload.first == UInt8(ascii: "D") else { return }
+      handleProgramEnded(surfaceID: surfaceID)
     case 0, 2:
       guard let payload = sequence.payloadString else { return }
       updateDormantTabTitle(surfaceID: surfaceID, title: payload)

@@ -111,7 +111,7 @@ extension AppFeature.Action {
         .taskStatusChanged, .blockingScriptCompleted, .commandPaletteToggleRequested,
         .setupScriptConsumed, .worktreeProjectionChanged, .surfaceCreated,
         .tabRemoved, .tabRenamed, .tabInputSent, .worktreeStateTornDown,
-        .surfacesClosed, .agentHookEventReceived, .terminalHasAnySurfaceChanged,
+        .surfacesClosed, .agentHookEventReceived, .programStatusReceived, .terminalHasAnySurfaceChanged,
         .surfaceCreationFailed, .initialTabCreationFailed, .remoteImagePasteStatusChanged:
         return false
       }

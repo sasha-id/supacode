@@ -139,6 +139,8 @@ final class WorktreeTerminalManager {
     case .worktreeProjectionChanged(let worktreeID, _): "worktreeProjectionChanged(\(worktreeID))"
     case .notificationReceived(let worktreeID, let surfaceID, _, _, _):
       "notificationReceived(\(worktreeID), surface: \(surfaceID))"
+    case .programStatusReceived(let surfaceID, let report):
+      "programStatusReceived(\(report.state), surface: \(surfaceID))"
     default: String(describing: event)
     }
   }
@@ -798,6 +800,9 @@ final class WorktreeTerminalManager {
     // OSC-sourced presence events go through the existing idle-debounce funnel.
     host.onAgentHookEvent = { [weak self] event in
       self?.dispatchHookEvent(event)
+    }
+    host.onProgramStatus = { [weak self] surfaceID, report in
+      self?.emit(.programStatusReceived(surfaceID: surfaceID, report: report))
     }
     host.onNotificationReceived = { [weak self] surfaceID, title, body, isViewed in
       self?.emit(
