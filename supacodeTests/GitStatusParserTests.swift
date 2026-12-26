@@ -3,10 +3,6 @@ import Testing
 
 @testable import supacode
 
-extension GitStatusSnapshot {
-  nonisolated static func parse(porcelainV2 output: String) -> Self { parse(porcelainV2: Data(output.utf8)) }
-}
-
 @MainActor
 struct GitStatusParserTests {
   // MARK: - Porcelain v2 record builders
@@ -27,14 +23,14 @@ struct GitStatusParserTests {
   }
 
   /// Joins records into the NUL-delimited, NUL-terminated stream git emits.
-  private static func stream(_ records: [String]) -> String {
-    records.map { $0 + "\0" }.joined()
+  private static func stream(_ records: [String]) -> Data {
+    Data(records.map { $0 + "\0" }.joined().utf8)
   }
 
   // MARK: - Axis parsing
 
   @Test func emptyOutputIsCleanSnapshot() {
-    #expect(GitStatusSnapshot.parse(porcelainV2: "") == .empty)
+    #expect(GitStatusSnapshot.parse(porcelainV2: Data()) == .empty)
   }
 
   @Test func unstagedModificationSetsWorktreeAxisOnly() {

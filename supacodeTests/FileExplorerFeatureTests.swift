@@ -77,7 +77,7 @@ struct FileExplorerFeatureTests {
   private nonisolated static func untracked(_ path: String) -> String { "? \(path)" }
 
   private nonisolated static func gitSnapshot(_ records: [String]) -> GitStatusSnapshot {
-    GitStatusSnapshot.parse(porcelainV2: records.map { $0 + "\0" }.joined())
+    GitStatusSnapshot.parse(porcelainV2: Data(records.map { $0 + "\0" }.joined().utf8))
   }
 
   private nonisolated static func listing(
