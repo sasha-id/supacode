@@ -31,6 +31,12 @@ public struct SettingsFeature {
     }
   }
 
+  public nonisolated enum AlertChoice: CaseIterable, Sendable {
+    case notifications
+    case sound
+    case nothing
+  }
+
   @ObservableState
   public struct State: Equatable {
     public var appearanceMode: AppearanceMode
@@ -118,10 +124,22 @@ public struct SettingsFeature {
     public var repositorySettings: RepositorySettingsFeature.State?
     @Presents public var alert: AlertState<Alert>?
 
-    /// True when at least one notification delivery channel (macOS banner or
-    /// the fallback sound) can fire, so surface-mute has something to mute.
-    public var hasActiveNotificationChannel: Bool {
-      systemNotificationsEnabled || notificationSound != .never
+    /// macOS does not allow notifications; found out when it matters, never saved.
+    public var areNotificationsBlocked = false
+
+    /// The one choice for what is saved as two settings.
+    public var alertChoice: AlertChoice {
+      get { systemNotificationsEnabled ? .notifications : notificationSound == .never ? .nothing : .sound }
+      set {
+        systemNotificationsEnabled = newValue == .notifications
+        switch newValue {
+        // The sound stays: it plays where macOS blocks notifications.
+        case .notifications: break
+        case .sound:
+          if notificationSound == .never { notificationSound = GlobalSettings.default.notificationSound }
+        case .nothing: notificationSound = .never
+        }
+      }
     }
 
     /// Rows for the main "Coding Agents" list
@@ -237,15 +255,16 @@ public struct SettingsFeature {
     /// The page that was open last, or General.
     case openTapped
     case searchResultSelected(SettingsSearch.Result)
-    case setSystemNotificationsEnabled(Bool)
+    case notificationPermissionCheckRequested
+    case notificationPermissionChecked(isBlocked: Bool)
+    case notificationSettingsTapped
+    case playSoundTapped
+    case testAlertTapped
     case setAppVisibility(AppVisibility)
-    case setGlobalToggleHotkey(AppShortcutOverride?)
     case setGlobalHotkeyRegistrationFailed(Bool)
     case setAutomatedActionPolicy(AutomatedActionPolicy)
-    case showNotificationPermissionAlert(errorMessage: String?)
-    case updateShortcut(id: AppShortcutID, override: AppShortcutOverride?)
-    case toggleShortcutEnabled(id: AppShortcutID, enabled: Bool)
-    case resetAllShortcuts
+    /// Whatever uses the keys now gives them up.
+    case changeShortcuts(ShortcutKeys.Change)
     case requestAutoDeleteDaysChange(AutoDeletePeriod?)
     /// Every worktree that goes at once was approved.
     case archivePeriodAccepted(AutoDeletePeriod)
@@ -283,7 +302,6 @@ public struct SettingsFeature {
 
   public enum Alert: Equatable {
     case dismiss
-    case openSystemNotificationSettings
     case confirmRemoveGlobalScript(ScriptDefinition.ID)
   }
 
@@ -413,28 +431,32 @@ public struct SettingsFeature {
         state.syncGlobalDefaults(from: state.globalSettings)
         return persist(state)
 
-      case .setSystemNotificationsEnabled(let isEnabled):
-        state.systemNotificationsEnabled = isEnabled
-        state.syncGlobalDefaults(from: state.globalSettings)
-        return persist(state)
+      case .notificationPermissionCheckRequested:
+        return .run { [systemNotificationClient] send in
+          let status = await systemNotificationClient.authorizationStatus()
+          await send(.notificationPermissionChecked(isBlocked: status == .denied))
+        }
+
+      case .notificationPermissionChecked(let isBlocked):
+        state.areNotificationsBlocked = isBlocked
+        return .none
+
+      case .notificationSettingsTapped:
+        return .run { [systemNotificationClient] _ in await systemNotificationClient.openSettings() }
+
+      case .playSoundTapped:
+        return .run { [notificationSoundClient, sound = state.notificationSound] _ in
+          await notificationSoundClient.play(sound)
+        }
+
+      case .testAlertTapped:
+        return testAlertEffect(state.alertChoice, sound: state.notificationSound)
 
       case .setAppVisibility(let visibility):
         // MenuBarExtra echoes the current value on every scene evaluation;
         // persisting each echo would loop scene -> persist -> scene.
         guard state.appVisibility != visibility else { return .none }
         state.appVisibility = visibility
-        state.syncGlobalDefaults(from: state.globalSettings)
-        return persist(state)
-
-      case .setGlobalToggleHotkey(let override):
-        // Presence encodes "bound", so collapse a disabled chord to nil; the row
-        // and the monitor both read nil-or-enabled and would otherwise disagree.
-        let normalized = override?.isEnabled == true ? override : nil
-        guard state.globalToggleVisibilityHotkey != normalized else { return .none }
-        state.globalToggleVisibilityHotkey = normalized
-        // A fresh chord clears the stale registration-failure warning; the
-        // pending registration decides whether it comes back.
-        state.globalHotkeyRegistrationFailed = false
         state.syncGlobalDefaults(from: state.globalSettings)
         return persist(state)
 
@@ -446,29 +468,6 @@ public struct SettingsFeature {
         state.automatedActionPolicy = policy
         state.syncGlobalDefaults(from: state.globalSettings)
         return persist(state)
-
-      case .showNotificationPermissionAlert(let errorMessage):
-        let message: String
-        if let errorMessage, !errorMessage.isEmpty {
-          message =
-            "Supacode cannot send system notifications.\n\n"
-            + "Error: \(errorMessage)"
-        } else {
-          message = "Supacode cannot send system notifications while permission is denied."
-        }
-        state.alert = AlertState {
-          TextState("Enable Notifications in System Settings")
-        } actions: {
-          ButtonState(action: .openSystemNotificationSettings) {
-            TextState("Open System Settings")
-          }
-          ButtonState(role: .cancel, action: .dismiss) {
-            TextState("Cancel")
-          }
-        } message: {
-          TextState(message)
-        }
-        return .none
 
       case .cliInstallChecked(let installed):
         state.cliInstallState = installed ? .installed : .notInstalled
@@ -671,44 +670,16 @@ public struct SettingsFeature {
         }
         return clearedFailure ? .send(.refreshAgentIntegrationStates) : .none
 
-      case .updateShortcut(let id, let override):
-        // A non-customizable shortcut ignores overrides; refuse to persist one.
-        guard AppShortcuts.all.first(where: { $0.id == id })?.isCustomizable != false else { return .none }
-        if let override {
-          state.shortcutOverrides[id] = override
-        } else {
-          state.shortcutOverrides.removeValue(forKey: id)
+      case .changeShortcuts(let change):
+        let before = state.shortcutKeys
+        let after = before.applying(change)
+        guard after != before else { return .none }
+        state.shortcutOverrides = after.overrides
+        if after.hotkey != before.hotkey {
+          state.globalToggleVisibilityHotkey = after.hotkey
+          // The pending registration decides whether the warning comes back.
+          state.globalHotkeyRegistrationFailed = false
         }
-        return persist(state)
-
-      case .toggleShortcutEnabled(let id, let enabled):
-        // A non-customizable shortcut is always enabled; refuse to persist a toggle.
-        guard AppShortcuts.all.first(where: { $0.id == id })?.isCustomizable != false else { return .none }
-        if enabled {
-          // A real binding just flips its enabled flag. A sentinel (or no override)
-          // carries no binding, so restore the default: a disabled-by-default
-          // shortcut needs its default key bound, an enabled-by-default one drops
-          // the sentinel.
-          if var existing = state.shortcutOverrides[id], existing.keyCode != 0 || !existing.modifiers.isEmpty {
-            existing.isEnabled = true
-            state.shortcutOverrides[id] = existing
-          } else if let override = AppShortcuts.defaultEnabledOverride(for: id) {
-            state.shortcutOverrides[id] = override
-          } else {
-            state.shortcutOverrides.removeValue(forKey: id)
-          }
-        } else {
-          if var existing = state.shortcutOverrides[id] {
-            existing.isEnabled = false
-            state.shortcutOverrides[id] = existing
-          } else {
-            state.shortcutOverrides[id] = .disabled
-          }
-        }
-        return persist(state)
-
-      case .resetAllShortcuts:
-        state.shortcutOverrides = [:]
         return persist(state)
 
       case .requestAutoDeleteDaysChange(let newPeriod):
@@ -816,12 +787,6 @@ public struct SettingsFeature {
         state.alert = nil
         return .none
 
-      case .alert(.presented(.openSystemNotificationSettings)):
-        state.alert = nil
-        return .run { _ in
-          await systemNotificationClient.openSettings()
-        }
-
       case .alert:
         return .none
 
@@ -840,6 +805,23 @@ public struct SettingsFeature {
     }
     .ifLet(\.repositorySettings, action: \.repositorySettings) {
       RepositorySettingsFeature()
+    }
+  }
+
+  /// As a real alert: a banner, or the sound where macOS does not show one.
+  private func testAlertEffect(_ choice: AlertChoice, sound: NotificationSound) -> Effect<Action> {
+    guard choice != .nothing else { return .none }
+    return .run { [systemNotificationClient, notificationSoundClient] send in
+      if choice == .notifications {
+        if await systemNotificationClient.authorizationStatus() == .notDetermined {
+          _ = await systemNotificationClient.requestAuthorization()
+        }
+        let isShown = await systemNotificationClient.send(
+          SystemNotificationClient.Message(title: "Supacode", body: "This is how an alert looks.", threadID: "test"))
+        await send(.notificationPermissionCheckRequested)
+        guard !isShown else { return }
+      }
+      await notificationSoundClient.play(sound)
     }
   }
 

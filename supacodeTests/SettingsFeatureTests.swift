@@ -267,7 +267,7 @@ struct SettingsFeatureTests {
     }
 
     let chord = AppShortcutOverride(keyCode: 49, modifiers: [.command, .shift])
-    await store.send(.setGlobalToggleHotkey(chord)) {
+    await store.send(.changeShortcuts(.anyApp(chord))) {
       $0.globalToggleVisibilityHotkey = chord
     }
     await store.receive(\.delegate.settingsChanged)
@@ -285,7 +285,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.setGlobalToggleHotkey(nil)) {
+    await store.send(.changeShortcuts(.anyApp(nil))) {
       $0.globalToggleVisibilityHotkey = nil
     }
     await store.receive(\.delegate.settingsChanged)
@@ -304,7 +304,7 @@ struct SettingsFeatureTests {
     }
 
     // No state mutation and no persist effect when the chord is unchanged.
-    await store.send(.setGlobalToggleHotkey(chord))
+    await store.send(.changeShortcuts(.anyApp(chord)))
   }
 
   @Test(.dependencies) func settingDisabledGlobalToggleHotkeyStoresNil() async {
@@ -316,7 +316,7 @@ struct SettingsFeatureTests {
     }
 
     // A disabled override is unbound; it must collapse to nil, not a phantom chord.
-    await store.send(.setGlobalToggleHotkey(.disabled))
+    await store.send(.changeShortcuts(.anyApp(.disabled)))
     #expect(store.state.globalToggleVisibilityHotkey == nil)
   }
 
@@ -332,7 +332,7 @@ struct SettingsFeatureTests {
       $0.globalHotkeyRegistrationFailed = true
     }
     let chord = AppShortcutOverride(keyCode: 49, modifiers: [.command, .shift])
-    await store.send(.setGlobalToggleHotkey(chord)) {
+    await store.send(.changeShortcuts(.anyApp(chord))) {
       $0.globalToggleVisibilityHotkey = chord
       $0.globalHotkeyRegistrationFailed = false
     }
@@ -356,21 +356,83 @@ struct SettingsFeatureTests {
     #expect(!settingsFile.global.confirmCloseSurface)
   }
 
-  @Test(.dependencies) func setSystemNotificationsEnabledPersistsChanges() async {
-    var initialSettings = GlobalSettings.default
-    initialSettings.systemNotificationsEnabled = false
-    @Shared(.settingsFile) var settingsFile
-    $settingsFile.withLock { $0.global = initialSettings }
+  /// Both settings of before stay in the file; the page shows them as one choice.
+  @Test func alertChoiceMapsOldSettings() {
+    #expect(Self.deliveryState(system: false, sound: false).alertChoice == .nothing)
+    #expect(Self.deliveryState(system: true, sound: false).alertChoice == .notifications)
+    #expect(Self.deliveryState(system: false, sound: true).alertChoice == .sound)
+    #expect(Self.deliveryState(system: true, sound: true).alertChoice == .notifications)
+  }
 
+  @Test(.dependencies) func alertChoiceIsSavedAsBothSettings() async {
+    @Shared(.settingsFile) var settingsFile
+    var initialSettings = GlobalSettings.default
+    initialSettings.notificationSound = .glass
+    $settingsFile.withLock { $0.global = initialSettings }
     let store = TestStore(initialState: SettingsFeature.State(settings: initialSettings)) {
       SettingsFeature()
     }
 
-    await store.send(.setSystemNotificationsEnabled(true)) {
+    await store.send(.binding(.set(\.alertChoice, .notifications))) {
       $0.systemNotificationsEnabled = true
     }
     await store.receive(\.delegate.settingsChanged)
-    #expect(settingsFile.global.systemNotificationsEnabled == true)
+    // Still there for when macOS blocks notifications.
+    #expect(settingsFile.global.notificationSound == .glass)
+
+    await store.send(.binding(.set(\.alertChoice, .nothing))) {
+      $0.systemNotificationsEnabled = false
+      $0.notificationSound = .never
+    }
+    await store.receive(\.delegate.settingsChanged)
+    #expect(settingsFile.global.notificationSound == .never)
+
+    await store.send(.binding(.set(\.alertChoice, .sound))) {
+      $0.notificationSound = GlobalSettings.default.notificationSound
+    }
+    await store.receive(\.delegate.settingsChanged)
+    #expect(!settingsFile.global.systemNotificationsEnabled)
+  }
+
+  @Test(.dependencies, arguments: [true, false]) func testAlertUsesChoice(isAllowed: Bool) async {
+    let sent = LockIsolated<[String]>([])
+    let played = LockIsolated<[NotificationSound]>([])
+    let store = TestStore(initialState: Self.deliveryState(system: true, sound: true)) {
+      SettingsFeature()
+    } withDependencies: {
+      $0[SystemNotificationClient.self].authorizationStatus = { isAllowed ? .authorized : .denied }
+      $0[SystemNotificationClient.self].send = { message in
+        sent.withValue { $0.append(message.title) }
+        return isAllowed
+      }
+      $0[NotificationSoundClient.self].play = { sound in played.withValue { $0.append(sound) } }
+    }
+
+    await store.send(.testAlertTapped)
+    await store.receive(\.notificationPermissionCheckRequested)
+    await store.receive(\.notificationPermissionChecked) {
+      $0.areNotificationsBlocked = !isAllowed
+    }
+    await store.finish()
+    #expect(sent.value == ["Supacode"])
+    #expect(played.value == (isAllowed ? [] : [.hero]))
+  }
+
+  @Test(.dependencies) func testAlertWithSoundOnlySendsNoBanner() async {
+    let played = LockIsolated<[NotificationSound]>([])
+    let store = TestStore(initialState: Self.deliveryState(system: false, sound: true)) {
+      SettingsFeature()
+    } withDependencies: {
+      $0[SystemNotificationClient.self].send = { _ in
+        Issue.record("No banner was asked for")
+        return true
+      }
+      $0[NotificationSoundClient.self].play = { sound in played.withValue { $0.append(sound) } }
+    }
+
+    await store.send(.testAlertTapped)
+    await store.finish()
+    #expect(played.value == [.hero])
   }
 
   @Test(.dependencies) func settingAppVisibilityPersistsChanges() async {
@@ -487,7 +549,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
     let expected = AppShortcuts.defaultEnabledOverride(for: .cloneRepository)
-    await store.send(.toggleShortcutEnabled(id: .cloneRepository, enabled: true)) {
+    await store.send(.changeShortcuts(.setEnabled([.cloneRepository], true))) {
       $0.shortcutOverrides[.cloneRepository] = expected
     }
     await store.receive(\.delegate.settingsChanged)
@@ -898,11 +960,41 @@ struct SettingsFeatureTests {
     }
 
     let override = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_K), modifiers: [.command])
-    await store.send(.updateShortcut(id: .newWorktree, override: override)) {
+    await store.send(.changeShortcuts(.record([.newWorktree: override]))) {
       $0.shortcutOverrides[.newWorktree] = override
     }
     await store.receive(\.delegate.settingsChanged)
     #expect(settingsFile.global.shortcutOverrides[.newWorktree] == override)
+  }
+
+  /// "Use Here Instead": two things on the same keys would leave one of them dead.
+  @Test(.dependencies) func newKeysAreTakenFromWhoeverHasThem() async {
+    let hotkey = AppShortcutOverride(keyCode: UInt16(kVK_Space), modifiers: [.control, .option])
+    var initialSettings = GlobalSettings.default
+    initialSettings.globalToggleVisibilityHotkey = hotkey
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global = initialSettings }
+    let store = TestStore(initialState: SettingsFeature.State(settings: initialSettings)) {
+      SettingsFeature()
+    }
+
+    let splitKeys = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_D), modifiers: [.command])
+    await store.send(.changeShortcuts(.record([.splitLeft: splitKeys]))) {
+      $0.shortcutOverrides = [.splitLeft: splitKeys, .splitRight: .disabled]
+    }
+    await store.receive(\.delegate.settingsChanged)
+
+    await store.send(.changeShortcuts(.record([.previousAgent: hotkey]))) {
+      $0.shortcutOverrides[.previousAgent] = hotkey
+      $0.globalToggleVisibilityHotkey = nil
+    }
+    await store.receive(\.delegate.settingsChanged)
+
+    await store.send(.changeShortcuts(.anyApp(splitKeys))) {
+      $0.globalToggleVisibilityHotkey = splitKeys
+      $0.shortcutOverrides[.splitLeft]?.isEnabled = false
+    }
+    await store.receive(\.delegate.settingsChanged)
   }
 
   @Test(.dependencies) func updateShortcutRemovesOverride() async {
@@ -916,7 +1008,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.updateShortcut(id: .newWorktree, override: nil)) {
+    await store.send(.changeShortcuts(.reset([.newWorktree]))) {
       $0.shortcutOverrides.removeValue(forKey: .newWorktree)
     }
     await store.receive(\.delegate.settingsChanged)
@@ -932,7 +1024,7 @@ struct SettingsFeatureTests {
     }
 
     let override = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_K), modifiers: [.command])
-    await store.send(.updateShortcut(id: .closeTab, override: override))
+    await store.send(.changeShortcuts(.record([.closeTab: override])))
     #expect(settingsFile.global.shortcutOverrides[.closeTab] == nil)
   }
 
@@ -944,7 +1036,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.toggleShortcutEnabled(id: .closeTab, enabled: false))
+    await store.send(.changeShortcuts(.setEnabled([.closeTab], false)))
     #expect(settingsFile.global.shortcutOverrides[.closeTab] == nil)
   }
 
@@ -960,8 +1052,8 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.toggleShortcutEnabled(id: .closeTab, enabled: false))
-    await store.send(.updateShortcut(id: .closeTab, override: nil))
+    await store.send(.changeShortcuts(.setEnabled([.closeTab], false)))
+    await store.send(.changeShortcuts(.reset([.closeTab])))
     #expect(settingsFile.global.shortcutOverrides[.closeTab] == stale)
   }
 
@@ -979,7 +1071,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.resetAllShortcuts) {
+    await store.send(.changeShortcuts(.resetAll)) {
       $0.shortcutOverrides = [:]
     }
     await store.receive(\.delegate.settingsChanged)
@@ -996,7 +1088,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.toggleShortcutEnabled(id: .newWorktree, enabled: false)) {
+    await store.send(.changeShortcuts(.setEnabled([.newWorktree], false))) {
       $0.shortcutOverrides[.newWorktree] = .disabled
     }
     await store.receive(\.delegate.settingsChanged)
@@ -1015,7 +1107,7 @@ struct SettingsFeatureTests {
     }
 
     let expected = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_K), modifiers: [.command], isEnabled: false)
-    await store.send(.toggleShortcutEnabled(id: .newWorktree, enabled: false)) {
+    await store.send(.changeShortcuts(.setEnabled([.newWorktree], false))) {
       $0.shortcutOverrides[.newWorktree] = expected
     }
     await store.receive(\.delegate.settingsChanged)
@@ -1032,7 +1124,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.toggleShortcutEnabled(id: .newWorktree, enabled: true)) {
+    await store.send(.changeShortcuts(.setEnabled([.newWorktree], true))) {
       $0.shortcutOverrides.removeValue(forKey: .newWorktree)
     }
     await store.receive(\.delegate.settingsChanged)
@@ -1053,7 +1145,7 @@ struct SettingsFeatureTests {
     }
 
     let expected = AppShortcuts.defaultEnabledOverride(for: .cloneRepository)
-    await store.send(.toggleShortcutEnabled(id: .cloneRepository, enabled: true)) {
+    await store.send(.changeShortcuts(.setEnabled([.cloneRepository], true))) {
       $0.shortcutOverrides[.cloneRepository] = expected
     }
     await store.receive(\.delegate.settingsChanged)
@@ -1073,7 +1165,7 @@ struct SettingsFeatureTests {
     }
 
     let expected = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_K), modifiers: [.command], isEnabled: true)
-    await store.send(.toggleShortcutEnabled(id: .newWorktree, enabled: true)) {
+    await store.send(.changeShortcuts(.setEnabled([.newWorktree], true))) {
       $0.shortcutOverrides[.newWorktree] = expected
     }
     await store.receive(\.delegate.settingsChanged)
@@ -1375,13 +1467,6 @@ struct SettingsFeatureTests {
     dict.removeValue(forKey: "automatedActionPolicy")
     dict["allowArbitraryDeeplinkInput"] = value
     return try JSONSerialization.data(withJSONObject: dict)
-  }
-
-  @Test func hasActiveNotificationChannelReflectsDeliveryToggles() {
-    #expect(!Self.deliveryState(system: false, sound: false).hasActiveNotificationChannel)
-    #expect(Self.deliveryState(system: true, sound: false).hasActiveNotificationChannel)
-    #expect(Self.deliveryState(system: false, sound: true).hasActiveNotificationChannel)
-    #expect(Self.deliveryState(system: true, sound: true).hasActiveNotificationChannel)
   }
 
   private static func deliveryState(system: Bool, sound: Bool) -> SettingsFeature.State {

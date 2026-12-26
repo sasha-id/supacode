@@ -277,7 +277,10 @@ final class WorktreeContentHost {
 
   /// The single commit point: mutate log and counter first, then emit. The
   /// received callback fires even when notifications are disabled.
-  func appendNotification(title: String, body: String, surfaceID: UUID) {
+  /// What an agent says stops here when the user wants only its status.
+  func appendNotification(title: String, body: String, surfaceID: UUID, isFromAgent: Bool = false) {
+    @Shared(.settingsFile) var settingsFile: SettingsFile
+    guard settingsFile.global.richAgentNotificationsEnabled || !(isFromAgent || hasAgent(surfaceID)) else { return }
     let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
     let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !(trimmedTitle.isEmpty && trimmedBody.isEmpty) else { return }
@@ -303,6 +306,10 @@ final class WorktreeContentHost {
     onNotificationReceived?(surfaceID, trimmedTitle, trimmedBody, isViewed)
   }
 
+  private func hasAgent(_ surfaceID: UUID) -> Bool {
+    programStatuses[surfaceID]?.agent != nil || hibernationAgentsBySurface?()[surfaceID] != nil
+  }
+
   /// Custom (hook / OSC 3008 notify) source; supersedes any held OSC 9.
   func appendHookNotification(title: String, body: String, surfaceID: UUID) {
     guard isKnownSurface(surfaceID) else {
@@ -314,7 +321,7 @@ final class WorktreeContentHost {
       held.cancel()
       Self.logger.debug("Custom notification superseded a held OSC 9 for surface \(surfaceID)")
     }
-    appendNotification(title: title, body: body, surfaceID: surfaceID)
+    appendNotification(title: title, body: body, surfaceID: surfaceID, isFromAgent: true)
   }
 
   /// The agent's own OSC 9: dropped inside the post-custom suppression window,
@@ -484,8 +491,6 @@ final class WorktreeContentHost {
       surfaceExists: isKnownSurface(surfaceID)
     ) {
     case .success(let resolved):
-      @Shared(.settingsFile) var settingsFile: SettingsFile
-      guard settingsFile.global.richAgentNotificationsEnabled else { return }
       if resolved.body.isEmpty, resolved.wireBodyByteCount > 0 {
         Self.logger.warning("Notify body decoded empty from \(resolved.wireBodyByteCount) wire bytes")
       }
@@ -517,10 +522,7 @@ final class WorktreeContentHost {
   /// Only what needs the user is told. A reported question is shown at once; without
   /// one, any text the agent sends by itself says more and takes its place.
   private func notify(_ report: ProgramStatusReport, surfaceID: UUID) {
-    @Shared(.settingsFile) var settingsFile: SettingsFile
-    guard settingsFile.global.richAgentNotificationsEnabled, let agent = report.agent,
-      let body = AgentSignal.notificationBody(for: report)
-    else { return }
+    guard let agent = report.agent, let body = AgentSignal.notificationBody(for: report) else { return }
     if report.state == .blocked, report.message != nil {
       appendHookNotification(title: agent.displayName, body: body, surfaceID: surfaceID)
     } else if pendingAgentOSCNotifications[surfaceID] == nil {
@@ -532,10 +534,9 @@ final class WorktreeContentHost {
   /// its question, and a reminder a minute after it finished.
   private func repeatsProgramStatus(_ body: String, surfaceID: UUID) -> Bool {
     guard let report = programStatuses[surfaceID] else { return false }
-    @Shared(.settingsFile) var settingsFile: SettingsFile
     return switch report.state {
     case .blocked:
-      settingsFile.global.richAgentNotificationsEnabled && report.message != nil
+      report.message != nil
         && (body == report.message || body.hasPrefix("Claude needs your ") || body.hasPrefix("Claude Code needs your "))
     case .done: body.hasSuffix("is waiting for your input")
     case .idle, .working, .error, .clear: false

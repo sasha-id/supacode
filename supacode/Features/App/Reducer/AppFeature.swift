@@ -1255,10 +1255,8 @@ struct AppFeature {
         return .none
 
       case .systemNotificationsPermissionFailed(let errorMessage):
-        return .concatenate(
-          .send(.settings(.setSystemNotificationsEnabled(false))),
-          .send(.settings(.showNotificationPermissionAlert(errorMessage: errorMessage)))
-        )
+        appLogger.warning("macOS blocks notifications: \(errorMessage ?? "not granted")")
+        return .send(.settings(.notificationPermissionChecked(isBlocked: true)))
 
       case .alert(.dismiss):
         state.alert = nil

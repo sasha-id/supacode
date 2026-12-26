@@ -11,7 +11,8 @@ import Testing
 struct SettingsSearchTests {
   private static let entries =
     AppearanceSettingsView.searchEntries + WorktreeSettingsView.searchEntries + TerminalSettingsView.searchEntries
-    + ForgesSettingsView.searchEntries
+    + ForgesSettingsView.searchEntries + NotificationsSettingsView.searchEntries
+    + KeyboardShortcutsSettingsView.searchEntries
   private let atlas = SettingsRepositorySummary(id: "/tmp/atlas-web", name: "atlas-web")
   private let ledger = SettingsRepositorySummary(id: "/tmp/ledger-api", name: "ledger-api")
 
@@ -19,7 +20,8 @@ struct SettingsSearchTests {
     _ query: String, overrides: [AppShortcutID: AppShortcutOverride] = [:]
   ) -> [SettingsSearch.Group] {
     SettingsSearch.groups(
-      for: query, entries: Self.entries, shortcutOverrides: overrides, repositories: [atlas, ledger])
+      for: query, entries: Self.entries, shortcuts: ShortcutList(ShortcutKeys(overrides: overrides), system: []),
+      repositories: [atlas, ledger])
   }
 
   /// Without shortcuts, pages and repositories.
@@ -31,6 +33,7 @@ struct SettingsSearchTests {
   @Test func findsByWord() {
     #expect(settings("exit") == ["Ask before quitting"])
     #expect(settings("dark mode") == ["Appearance"])
+    #expect(settings("kill sessions") == ["When quitting"])
     #expect(settings("rate refresh").isEmpty)
     #expect(settings("refresh background") == ["Check for changes in the background"])
   }
@@ -46,6 +49,12 @@ struct SettingsSearchTests {
       .first { $0.place == .page(.shortcuts) }?.results.first
     #expect(result?.section == .shortcuts)
     #expect(result?.key == own.displayString)
+  }
+
+  @Test func nineShortcutsAreOneResult() {
+    let results = search("select tab 4").first { $0.place == .page(.shortcuts) }?.results ?? []
+    #expect(results.map(\.title) == ["Select Tab 1 to 9"])
+    #expect(results.map(\.settingID) == ["shortcut.selectTab1"])
   }
 
   @Test func repositoryFound() {

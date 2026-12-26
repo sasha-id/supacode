@@ -9,6 +9,8 @@ struct SettingsView: View {
   @Environment(\.kitMetrics) private var metrics
   @Bindable var settingsStore: StoreOf<SettingsFeature>
   @Bindable var repositoriesStore: StoreOf<RepositoriesFeature>
+  /// Both searches and the page read it, and typing does not ask the keyboard layout for every key again.
+  @State private var shortcuts = ShortcutList.defaults
 
   init(store: StoreOf<AppFeature>) {
     settingsStore = store.scope(state: \.settings, action: \.settings)
@@ -18,13 +20,13 @@ struct SettingsView: View {
   var body: some View {
     let selection = settingsStore.selection ?? .general
     HStack(spacing: 0) {
-      SettingsSidebarView(store: settingsStore)
+      SettingsSidebarView(store: settingsStore, shortcuts: shortcuts)
         .frame(width: metrics.scaled(210))
       VStack(alignment: .leading, spacing: 0) {
         SettingsHeaderView(store: settingsStore, selection: selection)
           .padding(.top, metrics.scaled(18))
           .padding(.horizontal, metrics.scaled(28))
-        SettingsDetailView(selection: selection, settingsStore: settingsStore)
+        SettingsDetailView(selection: selection, settingsStore: settingsStore, shortcuts: shortcuts)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
       .kitPanel()
@@ -42,6 +44,7 @@ struct SettingsView: View {
       ExpiryQuestionView(store: $0, colors: repositoryColors)
     }
     .frame(minWidth: 750, minHeight: 500)
+    .onChange(of: settingsStore.state.shortcutKeys, initial: true) { _, keys in shortcuts = ShortcutList(keys) }
     .onAppear {
       settingsStore.send(.openTapped)
     }
@@ -67,6 +70,7 @@ private struct SettingsSidebarView: View {
 
   @Environment(\.kitMetrics) private var metrics
   let store: StoreOf<SettingsFeature>
+  let shortcuts: ShortcutList
   @State private var query = ""
   /// Kept, so that an arrow key does not search again.
   @State private var groups: [SettingsSearch.Group] = []
@@ -135,8 +139,7 @@ private struct SettingsSidebarView: View {
       return
     }
     groups = SettingsSearch.groups(
-      for: query, entries: Self.searchEntries, shortcutOverrides: store.shortcutOverrides,
-      repositories: store.repositorySummaries)
+      for: query, entries: Self.searchEntries, shortcuts: shortcuts, repositories: store.repositorySummaries)
     highlighted = groups.first?.results.first?.id
   }
 
@@ -317,6 +320,7 @@ private struct SettingsHeaderView: View {
 private struct SettingsDetailView: View {
   let selection: SettingsSection
   let settingsStore: StoreOf<SettingsFeature>
+  let shortcuts: ShortcutList
   @Environment(GhosttyShortcutManager.self) private var ghosttyShortcuts: GhosttyShortcutManager?
 
   var body: some View {
@@ -336,7 +340,7 @@ private struct SettingsDetailView: View {
     case .developer:
       AgentsSettingsView(store: settingsStore)
     case .shortcuts:
-      KeyboardShortcutsSettingsView(store: settingsStore)
+      KeyboardShortcutsSettingsView(store: settingsStore, shortcuts: shortcuts)
     case .forges:
       ForgesSettingsView(store: settingsStore)
     case .scripts:
