@@ -16,15 +16,17 @@ struct WorktreeFilesInspectorView: View {
   /// Primary open of an unchanged file: runs the open-file script or the system default app.
   let onActivateFile: (URL) -> Void
   let onFocusTerminal: () -> Void
+  /// The agent a path is sent to, asked when a menu opens.
+  let agentForPath: () -> AgentStatus?
+  let onSendPath: (URL, AgentStatus) -> Void
 
   var body: some View {
     if let context = store.context {
       switch context.unavailabilityReason {
       case .remote:
-        KitEmptyState(
-          "Files unavailable", text: "The file tree isn't available for remote worktrees yet.", icon: .remote)
+        KitEmptyState("Files are not available on remote hosts.", icon: .remote)
       case .missing:
-        KitEmptyState("Folder missing", text: "This worktree's folder is missing on disk.", icon: .folder)
+        FilesFolderFailure(failure: .notFound, store: store)
       case nil:
         VStack(spacing: 0) {
           FilesHeader(store: store)
@@ -34,9 +36,11 @@ struct WorktreeFilesInspectorView: View {
             resolvedOpenAction: resolvedOpenAction,
             onOpenFile: onOpenFile,
             onActivateFile: onActivateFile,
-            onFocusTerminal: onFocusTerminal
+            onFocusTerminal: onFocusTerminal,
+            agentForPath: agentForPath,
+            onSendPath: onSendPath
           )
-          if store.tracksChanges {
+          if store.tracksChanges, store.rootFailure == nil {
             FilesFooter(store: store)
           }
         }
@@ -106,35 +110,29 @@ private struct FilesHeader: View {
   }
 }
 
-/// What the list holds, and when git was last asked.
+/// What the list holds, and when git last answered.
 private struct FilesFooter: View {
   let store: StoreOf<FileExplorerFeature>
   @Environment(\.kitTheme) private var theme
   @Environment(\.kitMetrics) private var metrics
 
   var body: some View {
-    HStack(spacing: metrics.space2) {
-      Text(store.summary)
-      Spacer(minLength: 0)
-      if let checkedAt = store.checkedAt {
-        // Every answer moves the start, so this only runs once checks stay out.
-        TimelineView(.periodic(from: checkedAt.addingTimeInterval(60), by: 60)) { _ in
-          Text(Self.age(of: checkedAt, at: .now))
+    if let footer = store.footer {
+      // Every answer moves the start, so this only runs once answers stay out.
+      TimelineView(.periodic(from: footer.checkedAt.addingTimeInterval(60), by: 60)) { _ in
+        HStack(spacing: metrics.space2) {
+          Text(footer.words(at: .now))
+          Spacer(minLength: 0)
+          Text(footer.age(at: .now))
         }
       }
+      .kitFont(.small)
+      .foregroundStyle(theme.text2)
+      .lineLimit(1)
+      .padding(.horizontal, metrics.scaled(14))
+      .padding(.vertical, metrics.space2)
+      .overlay(alignment: .top) { theme.line.frame(height: 1) }
     }
-    .kitFont(.small)
-    .foregroundStyle(theme.text2)
-    .lineLimit(1)
-    .padding(.horizontal, metrics.scaled(14))
-    .padding(.vertical, metrics.space2)
-    .overlay(alignment: .top) { theme.line.frame(height: 1) }
-  }
-
-  private static func age(of date: Date, at now: Date) -> String {
-    let minutes = Int(now.timeIntervalSince(date) / 60)
-    guard minutes > 0 else { return "Checked just now" }
-    return minutes == 1 ? "From 1 minute ago" : "From \(minutes) minutes ago"
   }
 }
 
@@ -145,22 +143,29 @@ private struct FilesListContent: View {
   let onOpenFile: (URL, OpenWorktreeAction?) -> Void
   let onActivateFile: (URL) -> Void
   let onFocusTerminal: () -> Void
+  let agentForPath: () -> AgentStatus?
+  let onSendPath: (URL, AgentStatus) -> Void
   @State private var quickLookURL: URL?
+  @Environment(\.kitMetrics) private var metrics
   @Environment(OpenActionIconStore.self) private var iconStore: OpenActionIconStore?
   @Shared(.settingsFile) private var settingsFile
 
   var body: some View {
     let flatPaths = store.flatPaths
-    Group {
+    VStack(spacing: 0) {
       if let failure = store.rootFailure {
-        FileExplorerRootFailureView(
-          failure: failure,
-          onRetry: { store.send(.refreshRequested) }
-        )
+        FilesFolderFailure(failure: failure, store: store)
       } else if let tree = store.activeTree, flatPaths != nil || store.rootListing != nil {
+        if store.checkFailed {
+          KitMessage("Can’t read changes", mark: .icon(.warning), isInline: true) {
+            KitButton("Retry", help: "Check for changes again") { store.send(.refreshRequested) }
+          }
+          .padding([.horizontal, .bottom], metrics.scaled(6))
+        }
         FileExplorerOutlineView(
           tree: tree,
           flatPaths: flatPaths,
+          conflictCount: store.search == nil ? tree.gitStatus.conflictCount : 0,
           showsIgnored: store.showsIgnored,
           isPaneVisible: store.isVisible,
           wantsFocus: store.listWantsFocus,
@@ -176,6 +181,8 @@ private struct FilesListContent: View {
               store.send(.showChangesRequested(path: $0))
               return store.alert == nil
             },
+            agentForPath: agentForPath,
+            sendPath: onSendPath,
             activateFile: onActivateFile,
             openFile: onOpenFile,
             showMore: { store.send(.showMoreTapped(directory: $0)) },
@@ -236,7 +243,8 @@ private struct FilesEmptyState: View {
 
   var body: some View {
     if let paths = store.flatPaths {
-      if !paths.isEmpty {
+      if !paths.isEmpty || store.search == nil && store.checkFailed {
+        // A failed check says nothing about changes.
         EmptyView()
       } else if store.search != nil {
         KitEmptyState("No files found")
@@ -254,21 +262,27 @@ private struct FilesEmptyState: View {
   }
 }
 
-private struct FileExplorerRootFailureView: View {
+/// Why the worktree's folder cannot be shown.
+private struct FilesFolderFailure: View {
   let failure: FileExplorerListingError
-  let onRetry: () -> Void
+  let store: StoreOf<FileExplorerFeature>
 
   var body: some View {
-    KitEmptyState("Can't read folder", text: description, icon: .folder) {
-      KitButton("Try Again", help: "Reload this folder", action: onRetry)
+    switch failure {
+    case .notFound:
+      KitEmptyState("Folder missing", text: "It was moved or deleted outside Supacode.", icon: .folder) {
+        KitButton("Check Again", help: "Look for the folder again") { store.send(.folderCheckRequested) }
+      }
+    case .permissionDenied:
+      KitEmptyState("Can’t open this folder", text: "Supacode has no permission to read it.", icon: .lock) {
+        tryAgain
+      }
+    case .unreadable:
+      KitEmptyState("Can’t open this folder", text: "It cannot be read.", icon: .folder) { tryAgain }
     }
   }
 
-  private var description: String {
-    switch failure {
-    case .notFound: "This folder no longer exists on disk."
-    case .permissionDenied: "Supacode doesn't have permission to read this folder."
-    case .unreadable: "This folder can't be read."
-    }
+  private var tryAgain: some View {
+    KitButton("Try Again", help: "Read this folder again") { store.send(.refreshRequested) }
   }
 }

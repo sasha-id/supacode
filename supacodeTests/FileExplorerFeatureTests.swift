@@ -124,6 +124,8 @@ struct FileExplorerFeatureTests {
     await store.receive(\.listingLoaded) {
       $0.trees[worktree.id]?.directories[""]?.status = .loaded(rootListing)
     }
+    // Git gives no answer here.
+    await store.receive(\.gitStatusLoaded) { $0.failedChecks = [worktree.id] }
     #expect(store.state.rootListing == rootListing)
 
     await store.send(.contextChanged(nil, isVisible: false)) {
@@ -910,8 +912,7 @@ struct FileExplorerFeatureTests {
     await store.skipReceivedActions()
     #expect(store.state.trees[worktree.id]?.gitStatus == good)
 
-    // A failing probe returns nil, which sends no action, so the last-good
-    // snapshot survives rather than the tree flashing clean.
+    // The last-good snapshot survives rather than the tree flashing clean.
     probe.setValue(nil)
     await clock.advance(by: .seconds(5))
     await store.skipReceivedActions()

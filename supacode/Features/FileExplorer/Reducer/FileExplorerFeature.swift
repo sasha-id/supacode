@@ -151,6 +151,8 @@ struct FileExplorerFeature {
     /// The last answer of git per worktree. Beside the trees, so that a check
     /// which finds nothing new leaves the rows alone.
     var statusCheckedAt: [Worktree.ID: Date] = [:]
+    /// Worktrees whose last check failed. What was known before stays on screen.
+    var failedChecks: Set<Worktree.ID> = []
     /// Asks the view to give the list the keyboard, once.
     var listWantsFocus = false
     var listHasFocus = false
@@ -180,7 +182,40 @@ struct FileExplorerFeature {
 
     var checkedAt: Date? { activeWorktreeID.flatMap { statusCheckedAt[$0] } }
 
-    /// The words at the bottom left.
+    var checkFailed: Bool { activeWorktreeID.map(failedChecks.contains) == true }
+
+    /// The line at the bottom, `nil` before git's first answer.
+    var footer: Footer? {
+      checkedAt.map {
+        Footer(summary: summary, isSearch: search != nil, checkFailed: checkFailed, checkedAt: $0)
+      }
+    }
+
+    struct Footer: Equatable {
+      let summary: String
+      let isSearch: Bool
+      let checkFailed: Bool
+      let checkedAt: Date
+
+      /// The next check starts seconds after the last one, so without a failure an answer
+      /// older than a minute means that one is still running.
+      func words(at date: Date) -> String {
+        if isSearch { return summary }
+        return checkFailed ? "" : minutes(at: date) > 0 ? "Checking changes…" : summary
+      }
+
+      func age(at date: Date) -> String {
+        switch minutes(at: date) {
+        case 2...: "From \(minutes(at: date)) minutes ago"
+        case 1: "From 1 minute ago"
+        default: checkFailed ? "From a moment ago" : "Checked just now"
+        }
+      }
+
+      private func minutes(at date: Date) -> Int { Int(date.timeIntervalSince(checkedAt) / 60) }
+    }
+
+    /// What the list holds.
     var summary: String {
       guard let status = activeTree?.gitStatus else { return "" }
       if let search {
@@ -213,6 +248,8 @@ struct FileExplorerFeature {
     case directoryToggled(String)
     case showMoreTapped(directory: String)
     case refreshRequested
+    /// Looks for a worktree's missing folder again.
+    case folderCheckRequested
     case rowSelected(String?)
     case listPicked(FileList)
     case queryChanged(String)
@@ -232,7 +269,8 @@ struct FileExplorerFeature {
     )
     case sweepTicked
     case sweepCompleted(worktreeID: Worktree.ID, changedDirectories: [String])
-    case gitStatusLoaded(worktreeID: Worktree.ID, root: URL, GitStatusSnapshot)
+    /// `nil` when git could not say.
+    case gitStatusLoaded(worktreeID: Worktree.ID, root: URL, GitStatusSnapshot?)
     case stageToggled(path: String)
     case discardRequested(path: String)
     /// Move any file or folder to the system Trash, regardless of git state.
@@ -255,6 +293,8 @@ struct FileExplorerFeature {
     enum Delegate: Equatable {
       /// Open a terminal tab that runs `input`, which prints the diff.
       case openDiff(Worktree, title: String, input: String)
+      /// The worktree's folder may be back.
+      case reloadWorktrees
     }
 
     enum Alert: Equatable {
@@ -320,10 +360,15 @@ struct FileExplorerFeature {
           let id = state.activeWorktreeID,
           let tree = state.trees[id]
         else { return .none }
+        state.failedChecks.remove(id)
         let eligible = tree.directories.keys.filter {
           $0 == TreeState.rootPath || tree.expanded.contains($0)
         }
         return .merge(relist(&state, worktreeID: id, directories: eligible), checkEffect(state))
+
+      case .folderCheckRequested:
+        let reload = Effect<Action>.send(.delegate(.reloadWorktrees))
+        return state.context?.root == nil ? reload : .merge(reload, .send(.refreshRequested))
 
       case .applicationBecameActive:
         return .merge(sweepEffect(state), checkEffect(state))
@@ -422,6 +467,11 @@ struct FileExplorerFeature {
         // switched, like `listingLoaded`. Diff-and-skip so an unchanged tick
         // (the steady state) mutates nothing and invalidates no rows.
         guard var tree = state.trees[worktreeID], tree.root == root else { return .none }
+        guard let snapshot else {
+          if !state.failedChecks.contains(worktreeID) { state.failedChecks.insert(worktreeID) }
+          return .none
+        }
+        if state.failedChecks.contains(worktreeID) { state.failedChecks.remove(worktreeID) }
         state.statusCheckedAt[worktreeID] = now
         guard !tree.hasGitStatus || tree.gitStatus != snapshot else { return .none }
         tree.gitStatus = snapshot
@@ -507,6 +557,7 @@ struct FileExplorerFeature {
     let isNewTree = state.trees[worktreeID]?.root != root
     if !wasVisible || isNewTree || worktreeID != previousWorktreeID {
       state.query = ""
+      state.failedChecks.remove(worktreeID)
       effects.append(searchEffect(&state))
     }
     if isNewTree {
@@ -521,6 +572,10 @@ struct FileExplorerFeature {
     } else if worktreeID != previousWorktreeID {
       // Cached tree re-activated: freshen it instead of trusting stale listings.
       effects.append(sweepEffect(state))
+    }
+    if !wasRunningSweep || worktreeID != previousWorktreeID, state.rootFailure != nil {
+      // The sweep passes over what could not be read.
+      effects.append(relist(&state, worktreeID: worktreeID, directories: [TreeState.rootPath]))
     }
     effects.append(touchRecentWorktree(&state, worktreeID: worktreeID))
     effects.append(checkEffect(state))
@@ -581,6 +636,7 @@ struct FileExplorerFeature {
       let evicted = state.recentWorktreeIDs.removeFirst()
       state.trees[evicted] = nil
       state.statusCheckedAt[evicted] = nil
+      state.failedChecks.remove(evicted)
       // In-flight listings die with the tree; a late response would otherwise
       // repopulate a recreated tree with stale entries through matching echoes.
       cancellations.append(.cancel(id: CancelID.listings(evicted)))
@@ -1090,12 +1146,13 @@ struct FileExplorerFeature {
 
   /// Checks the visible worktree now and after every pause. One check ends before
   /// the next begins, so a slow repository gets its answer; starting this again
-  /// replaces a running check. Sends nothing when git fails, so the last answer stays.
+  /// replaces a running check.
   private func checkEffect(_ state: State) -> Effect<Action> {
     guard state.isVisible, let worktree = state.context?.worktree, let root = state.context?.root else { return .none }
     return .run { send in
       while !Task.isCancelled {
-        if !worktree.isFolder, let snapshot = await gitClient.fileStatus(root) {
+        if !worktree.isFolder {
+          let snapshot = await gitClient.fileStatus(root)
           await send(.gitStatusLoaded(worktreeID: worktree.id, root: root, snapshot))
         }
         try await clock.sleep(for: Self.sweepInterval)
@@ -1139,7 +1196,7 @@ struct FileExplorerFeature {
 
   /// A standardized path with any trailing slash dropped, so a directory URL
   /// matches the tree's slash-free keys.
-  private nonisolated static func slashFreePath(_ url: URL) -> String {
+  nonisolated static func slashFreePath(_ url: URL) -> String {
     var path = url.standardizedFileURL.path(percentEncoded: false)
     if path.count > 1, path.hasSuffix("/") { path.removeLast() }
     return path

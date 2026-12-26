@@ -192,6 +192,45 @@ struct FileExplorerClientTests {
     #expect(listing.entries.contains { $0.name == "with space.txt" })
   }
 
+  @Test func takenNameRefused() throws {
+    let dir = try makeTempDir()
+    defer { try? fileManager.removeItem(at: dir) }
+    try touch("index.ts", in: dir)
+    try touch("limits.ts", in: dir)
+    let source = dir.appending(path: "index.ts")
+    #expect(FileExplorerClient.renameRefusal(of: source, to: " limits.ts ") == "“limits.ts” already exists")
+    #expect(FileExplorerClient.renameRefusal(of: source, to: "Index.ts") == nil)
+    #expect(FileExplorerClient.renameRefusal(of: source, to: "free.ts") == nil)
+  }
+
+  @Test func dropsMoveOnlyInsideTheWorktree() throws {
+    let dir = try makeTempDir()
+    defer { try? fileManager.removeItem(at: dir) }
+    try makeDir("wt/src/tiles", in: dir)
+    try makeDir("other", in: dir)
+    let root = dir.appending(path: "wt", directoryHint: .isDirectory)
+    try fileManager.createSymbolicLink(
+      at: root.appending(path: "linked"), withDestinationURL: dir.appending(path: "other"))
+    func operation(_ path: String, into directory: String, option: Bool = false) -> FileTransferOperation? {
+      FileDrop(sources: [dir.appending(path: path)], root: root)
+        .operation(into: directory, canMove: !option, canCopy: true)
+    }
+
+    #expect(operation("wt/a.ts", into: "src") == .move)
+    #expect(operation("wt/a.ts", into: "src", option: true) == .copy)
+    #expect(operation("other/a.ts", into: "src") == .copy)
+    // A link leads out of the worktree.
+    #expect(operation("wt/linked/a.ts", into: "src") == .copy)
+    #expect(operation("wt/a.ts", into: "linked") == .copy)
+    // Already there, and a folder into itself.
+    #expect(operation("wt/a.ts", into: "") == nil)
+    #expect(operation("wt/a.ts", into: "", option: true) == .copy)
+    #expect(operation("wt/src", into: "src/tiles") == nil)
+    #expect(operation("wt/src", into: "src", option: true) == nil)
+    let mixed = FileDrop(sources: ["wt/a.ts", "other/b.ts"].map { dir.appending(path: $0) }, root: root)
+    #expect(mixed.operation(into: "src", canMove: true, canCopy: true) == .copy)
+  }
+
   @Test func missingDirectoryThrowsNotFound() throws {
     let dir = try makeTempDir()
     defer { try? fileManager.removeItem(at: dir) }

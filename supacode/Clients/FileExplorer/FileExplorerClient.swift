@@ -380,6 +380,16 @@ extension FileExplorerClient {
     return target == ancestorPath || target.hasPrefix(ancestorPath + "/")
   }
 
+  /// Why `source` cannot take `newName`, or `nil` when it can. A change of case is no collision.
+  nonisolated static func renameRefusal(of source: URL, to newName: String) -> String? {
+    let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let isSame = name.lowercased() == source.lastPathComponent.lowercased()
+    guard !name.isEmpty, !name.contains("/"), !isSame else { return nil }
+    let target = source.deletingLastPathComponent().appending(path: name)
+    guard FileManager.default.fileExists(atPath: target.path(percentEncoded: false)) else { return nil }
+    return "“\(name)” already exists"
+  }
+
   /// Renames `source` to `newName` in its own directory. A case-only change on
   /// a case-insensitive volume goes through a temp name, since moving straight
   /// to the new case reads as "already exists".

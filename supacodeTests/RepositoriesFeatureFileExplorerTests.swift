@@ -75,6 +75,7 @@ struct RepositoriesFeatureFileExplorerTests {
         FileExplorerListing(entries: [], totalCount: 0, modificationDate: nil)
       )
     }
+    await store.receive(\.fileExplorer.gitStatusLoaded) { $0.fileExplorer.failedChecks = [worktree.id] }
 
     // An unrelated action while the pane is open must not re-forward context.
     await store.send(.dismissMessage(SidebarMessage.operationID))
