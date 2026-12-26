@@ -11,11 +11,12 @@ struct DeeplinkInputConfirmationView: View {
 
   var body: some View {
     let question = store.question
-    let actions = Self.actions(store, isRead: read == question) {
-      store.send(.linkSettingsTapped)
+    let openSettings = {
+      _ = store.send(.linkSettingsTapped)
       // Also brings a window forward that shows this page already.
       openWindow(id: WindowID.settings)
     }
+    let actions = Self.actions(question, isRead: read == question, openSettings: openSettings) { store.send($0) }
     KitDialog(question.title, actions: actions) {
       // A name in it can be of any length, and is never cut.
       ShortList {
@@ -38,17 +39,17 @@ struct DeeplinkInputConfirmationView: View {
 
   /// Nothing but Esc has a key, so that typing cannot allow anything.
   static func actions(
-    _ store: StoreOf<DeeplinkInputConfirmationFeature>, isRead: Bool = true, openSettings: @escaping () -> Void = {}
+    _ question: DeeplinkQuestion, isRead: Bool = true, openSettings: @escaping () -> Void = {},
+    send: @escaping (DeeplinkInputConfirmationFeature.Action) -> Void
   ) -> [KitDialogAction] {
-    let run = { _ = store.send(.runTapped) }
-    let question = store.question
+    let run = { send(.runTapped) }
     let answer: KitDialogAction =
       question.isDestructive
       ? .destructive(question.button, hasKey: false, isDisabled: !isRead, action: run)
       : .confirm(question.button, key: .none, isDisabled: !isRead, action: run)
     return [
       .other("Link Settings…", isPlain: true, action: openSettings),
-      .cancel { store.send(.cancelTapped) },
+      .cancel { send(.cancelTapped) },
       answer,
     ]
   }
