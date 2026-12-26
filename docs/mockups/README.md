@@ -6,6 +6,7 @@ Open `review.html` in a browser to choose: every drawn screen with A, B and C on
 | --- | --- |
 | `assets/screens.js` | Every screen with its size, verdict and status |
 | `assets/review.js` | The page for choosing: headings, recommendations and the short notes |
+| `main-window.html`, `assets/main-window.js`, `assets/main-window.css` | Five variants of the main window in muted colours |
 | `assets/data.js` | The one made-up data set |
 | `assets/macos.css`, `assets/ui.js` | The neutral macOS base: colours, window parts, controls, icons |
 | `assets/samples.js` | The base put together into whole windows, shown in `base.html` |

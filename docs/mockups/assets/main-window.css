@@ -1,0 +1,120 @@
+/* Main window, round two. Every grey is mixed from the terminal's background and text; every hue is a system
+   colour mixed with gray, with the ratios of GitStatusPalette.swift, then set to one lightness and calmed once more. */
+.mw {
+  --terminal: #232331; --terminal-text: #cdd1e3; --frame: color-mix(in srgb, var(--terminal) 78%, #000);
+  --level: .68; --level-needs: .73; --sys-gray: #98989d;
+  --sys-green: #30d158; --sys-yellow: #ffd600; --sys-orange: #ff9230; --sys-red: #ff4245; --sys-purple: #db34f2; --sys-blue: #0091ff;
+  --second: 73%;
+}
+:root[data-theme=light] .mw {
+  --terminal: #fbfbfe; --terminal-text: #2b2b3d; --frame: color-mix(in srgb, var(--terminal) 94%, #1b1b4a);
+  --level: .5; --level-needs: .49; --sys-gray: #8e8e93;
+  --sys-green: #34c759; --sys-yellow: #fc0; --sys-orange: #ff8d28; --sys-red: #ff383c; --sys-purple: #cb30e0; --sys-blue: #08f;
+  --second: 76%;
+}
+.mw {
+  --text: var(--terminal-text); --text-2: color-mix(in oklab, var(--text) var(--second), var(--terminal)); --text-3: color-mix(in oklab, var(--text) 52%, var(--terminal));
+  --line: color-mix(in oklab, var(--text) 15%, var(--terminal)); --line-2: color-mix(in oklab, var(--text) 32%, var(--terminal));
+  --hover: color-mix(in oklab, var(--text) 5%, transparent); --on: color-mix(in oklab, var(--text) 9%, transparent);
+  --m-green: oklch(from color-mix(in oklab, var(--sys-green), var(--sys-gray) 50%) var(--level) calc(c * .72) h);
+  --m-yellow: oklch(from color-mix(in oklab, var(--sys-yellow), var(--sys-gray) 55%) var(--level) calc(c * .72) h);
+  --m-orange: oklch(from color-mix(in oklab, var(--sys-orange), var(--sys-gray) 50%) var(--level-needs) calc(c * .85) h);
+  --m-red: oklch(from color-mix(in oklab, var(--sys-red), var(--sys-gray) 40%) var(--level) calc(c * .72) h);
+  --m-blue: oklch(from color-mix(in oklab, var(--sys-blue), var(--sys-gray) 50%) var(--level) calc(c * .72) h);
+  --m-gray: oklch(from var(--sys-gray) var(--level) calc(c * .72) h);
+  --green-text: color-mix(in oklab, var(--m-green) 60%, var(--text)); --red-text: color-mix(in oklab, var(--m-red) 72%, var(--text));
+  --yellow-text: color-mix(in oklab, var(--m-yellow) 70%, var(--text)); --blue-text: color-mix(in oklab, var(--m-blue) 65%, var(--text));
+  width: 100%; height: 100%; font-size: 12px; line-height: 15px;
+}
+.mw .s-waiting { color: var(--m-orange); } .mw .s-failed { color: var(--m-red); } .mw .s-unread { color: var(--m-blue); } .mw .s-missing { color: var(--m-yellow); }
+.mw .s-working, .mw .s-creating, .mw .s-archiving { color: var(--m-gray); } .mw .s-idle { color: var(--text-3); }
+.mw .plus { color: var(--m-green); } .mw .minus { color: var(--m-red); }
+
+.mw .win { width: 100%; height: 100%; display: flex; overflow: hidden; border-radius: 16px; background: var(--frame); box-shadow: 0 0 0 1px var(--line-2); }
+.mw .side { width: 344px; flex: none; display: flex; flex-direction: column; padding: 0 8px; }
+.mw .main { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 0 6px 6px 0; }
+.mw .top { height: 44px; flex: none; display: flex; align-items: center; gap: 2px; padding-left: 10px; }
+.mw .mac-lights { margin-right: 12px; }
+.mw button { border: 0; background: none; padding: 0; color: inherit; }
+.mw .tool { width: 26px; height: 24px; flex: none; display: grid; place-items: center; border-radius: 4px; color: var(--text-2); }
+.mw .tool:hover { background: var(--hover); color: var(--text); } .mw .tool.on { background: var(--on); color: var(--text); }
+.mw .icon { width: 14px; height: 14px; }
+.mw .num { font: 11px/15px ui-monospace, "SF Mono", Menlo, monospace; white-space: nowrap; }
+.mw .second { color: var(--text-2); }
+.mw .mid { display: flex; min-width: 0; white-space: pre; } .mw .mid > span:first-child { overflow: hidden; text-overflow: ellipsis; min-width: 0; } .mw .mid > span:last-child { flex: none; }
+.mw .stripe { width: 3px; height: 10px; flex: none; border-radius: 1px; }
+
+.mw .find { flex: none; display: flex; gap: 4px; }
+.mw .find > button:first-child { flex: 1; height: 26px; display: flex; align-items: center; gap: 7px; padding: 0 8px; border-radius: 4px; background: var(--hover); color: var(--text-2); }
+.mw .find .tool { height: 26px; }
+.mw .counts { flex: none; display: flex; gap: 2px; padding-top: 4px; }
+.mw .counts button { flex: 1 1 auto; height: 22px; display: flex; align-items: center; justify-content: center; gap: 5px; border-radius: 3px; color: var(--text-2); white-space: nowrap; }
+.mw .counts button:hover { background: var(--hover); } .mw .counts [aria-pressed=true] { background: var(--on); color: var(--text); }
+.mw .list { flex: 1; min-height: 0; overflow: hidden; }
+.mw .h { height: 25px; display: flex; align-items: flex-end; gap: 6px; padding: 0 8px 4px; color: var(--text-2); } .mw .h .stripe { margin-bottom: 2px; }
+.mw .r { position: relative; height: 22px; display: flex; align-items: center; gap: 7px; padding: 0 8px; border-radius: 3px; }
+.mw .r:hover, .mw .r.hover { background: var(--hover); } .mw .r[aria-selected=true] { background: var(--on); }
+.mw .r .name { flex: 1; min-width: 0; } .mw .r.dim .name { color: var(--text-2); } .mw .r.dim.hover .name { color: var(--text); }
+.mw .r .repo { width: 72px; flex: none; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mw .r .age { width: 26px; flex: none; text-align: right; color: var(--text-2); }
+.mw .st { width: 14px; flex: none; display: flex; justify-content: center; align-items: center; }
+.mw .detail { flex: none; border-top: 1px solid var(--line); padding: 8px 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+.mw .detail > div { display: flex; align-items: center; gap: 7px; min-width: 0; } .mw .detail b { min-width: 0; font-weight: 600; } .mw .detail .sub { font-size: 11px; }
+
+.mw .bar { height: 44px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 2px 0 6px; position: static; border: 0; background: none; }
+.mw .ident { display: flex; align-items: center; gap: 7px; height: 24px; font-size: 13px; min-width: 0; } .mw .ident b { font-weight: 500; }
+.mw .ask { display: flex; align-items: center; gap: 7px; min-width: 0; height: 24px; } .mw .ask .say { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.mw .ask .word { color: var(--m-orange); white-space: nowrap; }
+.mw .chip { height: 24px; flex: none; display: flex; align-items: center; gap: 7px; padding: 0 8px; border-radius: 4px; } .mw .chip:hover { background: var(--hover); }
+.mw .panes, .mw .column { flex: 1; min-width: 0; min-height: 0; display: flex; gap: 6px; } .mw .column { flex-direction: column; }
+.mw .pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: 5px; background: var(--terminal); box-shadow: inset 0 0 0 1px var(--line); }
+.mw .pane.focus { box-shadow: inset 0 0 0 1px var(--line-2); }
+.mw .tabs { height: 34px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 5px; }
+.mw .tab { height: 24px; display: flex; align-items: center; gap: 6px; padding: 0 8px; border-radius: 4px; color: var(--text-2); white-space: nowrap; position: relative; }
+.mw .tab:hover { background: var(--hover); } .mw .tab[aria-selected=true] { color: var(--text); }
+.mw .mac-terminal { background: none; }
+.mw :focus-visible { outline: 2px solid var(--text-2); }
+
+/* 1, outlines: selection and tab are quiet fills, groups are separated by space alone. */
+.v1 .st .icon { stroke-width: 1.2; }
+.v1 .tab[aria-selected=true] { background: var(--on); }
+
+/* 2, small marks: hairlines do the separating. */
+.v2 .st .icon { width: 9px; height: 9px; }
+.v2 .h { margin-top: 3px; height: 22px; } .v2 .h:not(:first-child) { border-top: 1px solid var(--line); }
+.v2 .r[aria-selected=true] { background: var(--hover); box-shadow: inset 0 0 0 1px var(--line-2); }
+.v2 .counts button { border: 1px solid transparent; } .v2 .counts [aria-pressed=true] { background: none; border-color: var(--line-2); }
+.v2 .tab[aria-selected=true] { box-shadow: inset 0 0 0 1px var(--line); } .v2 .focus .tab[aria-selected=true] { box-shadow: inset 0 0 0 1px var(--line-2); }
+.v2 .ask { padding: 0 8px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line); } .v2 .ask .word { color: var(--text); }
+
+/* 3, words: a bar at the edge of the row, the state written out at the right. */
+.v3 .edge { width: 3px; height: 14px; flex: none; border-radius: 1px; background: currentColor; } .v3 .edge.s-idle { visibility: hidden; }
+.v3 .r { gap: 8px; padding-left: 4px; } .v3 .r .edge { height: 16px; }
+.v3 .h { padding-left: 4px; } .v3 .h::after { content: ""; flex: 1; height: 1px; margin-bottom: 7px; background: var(--line); }
+.v3 .r .state { width: 60px; white-space: nowrap; flex: none; text-align: right; font-size: 11px; color: var(--text-2); }
+.v3 .r .state.s-waiting { color: var(--m-orange); } .v3 .r .state.s-failed { color: var(--m-red); }
+.v3 .counts { gap: 0; } .v3 .counts button { font-size: 11px; gap: 4px; padding: 0 4px; }
+.v3 .tab { padding-left: 5px; } .v3 .tab[aria-selected=true] { background: var(--on); } .v3 .tab .state { font-size: 11px; color: var(--text-2); }
+.v3 .ask .edge { height: 18px; } .v3 .detail .state { margin-left: auto; font-size: 11px; color: var(--text-2); }
+
+/* 4, agents: two letters say who, the way they are drawn says the state. */
+.v4 .s-idle, .v5 .s-idle { color: var(--text-2); }
+.v4 .st { width: 18px; } .v4 .ag { width: 18px; height: 14px; display: grid; place-items: center; font: 600 10px/14px ui-monospace, "SF Mono", Menlo, monospace; border-radius: 2px; }
+.v4 .ag.s-waiting { box-shadow: inset 0 0 0 1px currentColor; } .v4 .ag.s-failed { outline: 1px dashed currentColor; outline-offset: -1px; } .v4 .ag.s-unread { box-shadow: inset 0 -1.5px currentColor; border-radius: 0; }
+.v4 .h { height: 21px; margin: 2px 0; align-items: center; padding: 0 8px; border-radius: 3px; background: var(--hover); } .v4 .h .stripe { margin: 0; }
+.v4 .r { height: 22px; } .v4 .r[aria-selected=true] { box-shadow: inset 2px 0 var(--text-2); }
+.v4 .tab[aria-selected=true] { background: var(--hover); } .v4 .focus .tab[aria-selected=true] { background: var(--on); box-shadow: inset 0 -2px var(--text-2); border-radius: 4px 4px 0 0; }
+
+/* 5, characters: what a terminal could print, with small capitals for labels. */
+.v5 .ch { font: 600 13px/14px ui-monospace, "SF Mono", Menlo, monospace; position: relative; top: 1px; }
+.v5 .caps, .v5 .h, .v5 .ask .word { font: 500 10.5px/14px ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .05em; text-transform: uppercase; }
+.v5 .h { border-bottom: 1px dashed var(--line-2); height: 23px; padding-bottom: 3px; margin-bottom: 2px; }
+.v5 .r[aria-selected=true] { background: none; box-shadow: inset 0 0 0 1px var(--text-3); } .v5 .r, .v5 .tab, .v5 .chip, .v5 .tool, .v5 .find > button:first-child, .v5 .counts button { border-radius: 3px; }
+.v5 .counts [aria-pressed=true] { background: none; box-shadow: inset 0 0 0 1px var(--line-2); }
+.v5 .tab[aria-selected=true]::before { content: "["; } .v5 .tab[aria-selected=true]::after { content: "]"; } .v5 .tab::before, .v5 .tab::after { font: 13px/14px ui-monospace, "SF Mono", Menlo, monospace; color: var(--text-2); }
+.v5 .ask .say { font: 12px/15px ui-monospace, "SF Mono", Menlo, monospace; }
+
+/* The icon set under each drawing. */
+.mw.strip { height: auto; display: flex; flex-wrap: wrap; gap: 10px 0; padding: 14px 6px 12px; margin-top: 8px; border-radius: 5px; background: var(--frame); }
+.strip > div { flex: 1 1 76px; display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--text-2); white-space: nowrap; }
+.strip .big { height: 32px; display: grid; place-items: center; transform: scale(2.1); } .strip > .gap { flex: 0 0 1px; background: var(--line); }
