@@ -71,6 +71,25 @@ struct GitClientRemoveWorktreeTests {
     #expect(try Data(contentsOf: relocatedFile) == Data("x".utf8))
   }
 
+  /// The directory URL ends in "/", which rename(2) takes as "follow the link".
+  @Test func relocateWorktreeDirectoryMovesOnlyASymlinkItself() throws {
+    let fileManager = FileManager.default
+    let scratch = fileManager.temporaryDirectory
+      .appending(path: "wt-link-\(UUID().uuidString)", directoryHint: .isDirectory)
+    let targetURL = scratch.appending(path: "target", directoryHint: .isDirectory)
+    try fileManager.createDirectory(at: targetURL, withIntermediateDirectories: true)
+    defer { try? fileManager.removeItem(at: scratch) }
+    try fileManager.createSymbolicLink(
+      atPath: scratch.appending(path: "wt").path(percentEncoded: false),
+      withDestinationPath: targetURL.path(percentEncoded: false))
+
+    let relocated = try #require(
+      GitClient.relocateWorktreeDirectory(scratch.appending(path: "wt", directoryHint: .isDirectory)))
+    defer { try? fileManager.removeItem(at: relocated) }
+
+    #expect(fileManager.fileExists(atPath: targetURL.path(percentEncoded: false)))
+  }
+
   /// A worktree moved elsewhere with a symlink left at its old path: git resolves
   /// the link to the moved worktree, so the delete must refuse and touch nothing.
   @Test func removeWorktreeRefusesASymlinkedDirectory() async throws {
@@ -111,6 +130,37 @@ struct GitClientRemoveWorktreeTests {
     let entries = try Self.git(["-C", repoPath, "worktree", "list", "--porcelain"])
     #expect(entries.contains("branch refs/heads/wt\n"))
     #expect(entries.contains("\nlocked"))
+  }
+
+  /// A detached worktree is named after its folder, so a local branch with the
+  /// same name is unrelated and must survive the delete.
+  @Test func removeWorktreeKeepsABranchNamedLikeADetachedWorktree() async throws {
+    let scratch = FileManager.default.temporaryDirectory
+      .appending(path: "wt-detached-\(UUID().uuidString)", directoryHint: .isDirectory)
+    let repoURL = scratch.appending(path: "repo", directoryHint: .isDirectory)
+    let worktreeURL = scratch.appending(path: "wt", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: repoURL, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let repoPath = repoURL.path(percentEncoded: false)
+    let worktreePath = worktreeURL.path(percentEncoded: false)
+    let commit = [
+      "-C", repoPath, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m",
+    ]
+    try Self.git(["init", "-q", "-b", "main", repoPath])
+    try Self.git(commit + ["i"])
+    try Self.git(["-C", repoPath, "checkout", "-q", "-b", "wt"])
+    try Self.git(commit + ["only on wt"])
+    let branchTip = try Self.git(["-C", repoPath, "rev-parse", "refs/heads/wt"])
+    try Self.git(["-C", repoPath, "checkout", "-q", "main"])
+    try Self.git(["-C", repoPath, "worktree", "add", "-q", "--detach", worktreePath])
+
+    let client = GitClient(shell: .liveValue)
+    let worktree = try #require(try await client.worktrees(for: repoURL).first { $0.name == "wt" })
+    #expect(!worktree.isAttached)
+    _ = try await client.removeWorktree(worktree, deleteBranch: true)
+
+    #expect(!FileManager.default.fileExists(atPath: worktreePath))
+    #expect(try Self.git(["-C", repoPath, "for-each-ref", "--format=%(objectname)", "refs/heads/wt"]) == branchTip)
   }
 
   /// With the directory neither relocated nor removed by git, the delete failed

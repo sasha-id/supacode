@@ -1630,7 +1630,9 @@ struct GitClient {
       return nil
     }
     let destinationPath = trashURL.appending(path: worktreeURL.lastPathComponent).path(percentEncoded: false)
-    guard rename(worktreePath, destinationPath) == 0 else {
+    // `URL.path` drops the trailing slash, which would make rename(2) follow a
+    // symlink that appeared after `removeWorktree`'s check.
+    guard rename(worktreeURL.path, destinationPath) == 0 else {
       try? fileManager.removeItem(at: trashURL)
       return nil
     }
