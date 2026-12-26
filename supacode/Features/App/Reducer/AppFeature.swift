@@ -1341,14 +1341,14 @@ struct AppFeature {
 
       case .repositories(.deletionQuestion(.dismiss)),
         .repositories(.deletionQuestion(.presented(.delegate(.archive)))):
-        // One already being removed was confirmed before and resolves on its own.
-        let rows = state.repositories.sidebarItems
-        return resolveCommandAcks(ok: false, error: "Cancelled by user.", state: &state) { match in
-          if case .worktreeRemoved(let worktreeID) = match {
-            return rows[id: worktreeID]?.lifecycle.isTerminating != true
-          }
-          return false
-        }
+        // This runs before the question is gone.
+        let origin = state.repositories.deletionQuestion?.origin
+        return resolveDeletionAck(origin, error: "Cancelled by user.", state: &state)
+
+      case .repositories(.deletionRefused(let origin)):
+        return resolveDeletionAck(
+          origin, error: "The worktree can't be deleted right now: it is gone or busy, or another dialog is open.",
+          state: &state)
 
       case .repositories(.deleteWorktreeFailed(let message, let worktreeID)):
         return resolveCommandAcks(ok: false, error: message, state: &state) { match in

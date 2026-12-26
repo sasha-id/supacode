@@ -279,6 +279,8 @@ struct RepositoriesFeature {
     @Presents var remoteConnectionForm: RemoteConnectionFormFeature.State?
     @Presents var cloneRepositoryForm: CloneRepositoryFormFeature.State?
     @Presents var deletionQuestion: DeletionQuestionFeature.State?
+    /// Deletions whose script is running.
+    var deletionOrders: [Worktree.ID: DeletionOrder] = [:]
     @Presents var archiveQuestion: ArchiveQuestionFeature.State?
     @Presents var pullRequestQuestion: PullRequestQuestionFeature.State?
     @Presents var alert: AlertState<Alert>?
@@ -488,11 +490,14 @@ struct RepositoriesFeature {
     case archiveWorktreeApplied(Worktree.ID)
     case archiveWorktreeApplyFailed(Worktree.ID)
     case unarchiveWorktree(Worktree.ID)
-    case requestDeleteSidebarItems([DeleteWorktreeTarget])
-    /// `nil` losses mean the check failed or timed out.
-    case deleteSidebarItemConfirmed(Worktree.ID, Repository.ID, background: Bool = false)
+    /// `hasChanged` asks again after more turned out to be lost than was confirmed.
+    case requestDeleteSidebarItems([DeleteWorktreeTarget], origin: DeletionOrigin? = nil, hasChanged: Bool = false)
+    /// The question of a waiting command cannot be asked; `AppFeature` answers it.
+    case deletionRefused(DeletionOrigin)
+    case deleteSidebarItemConfirmed(
+      Worktree.ID, Repository.ID, background: Bool = false, order: DeletionOrder? = nil)
     case deleteScriptCompleted(worktreeID: Worktree.ID, exitCode: Int?, tabId: TabID?)
-    case deleteWorktreeApply(Worktree.ID, Repository.ID)
+    case deleteWorktreeApply(Worktree.ID, Repository.ID, DeletionOrder? = nil)
     case worktreeDeleted(
       Worktree.ID,
       repositoryID: Repository.ID,
@@ -1298,7 +1303,7 @@ struct RepositoriesFeature {
 
       case .requestArchiveWorktree, .requestArchiveWorktrees, .scriptCompleted, .archiveWorktreeConfirmed,
         .archiveScriptCompleted, .archiveWorktreeApply, .archiveWorktreeCommit, .archiveWorktreeApplied,
-        .archiveWorktreeApplyFailed, .unarchiveWorktree, .requestDeleteSidebarItems:
+        .archiveWorktreeApplyFailed, .unarchiveWorktree, .requestDeleteSidebarItems, .deletionRefused:
         // Real handling lives in `worktreeRemovalReducer` (combined below) so `body` stays under the
         // type-checker's complexity limit; the `.alert(.presented(.confirm…))` arms there are matched
         // here by the trailing `.alert` catch-all returning `.none`.

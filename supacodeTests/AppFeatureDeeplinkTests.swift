@@ -900,6 +900,7 @@ struct AppFeatureDeeplinkTests {
   @Test(.dependencies) func deleteWorktreeDeeplinkAsksTheDeletionQuestion() async {
     let worktree = makeWorktree()
     let store = makeStore(worktree: worktree)
+    store.dependencies.continuousClock = TestClock()
 
     await store.send(.deeplink(.worktree(id: worktree.id, action: .delete)))
     await store.receive(\.repositories.requestDeleteSidebarItems)

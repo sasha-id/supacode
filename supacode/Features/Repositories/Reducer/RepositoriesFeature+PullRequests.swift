@@ -206,7 +206,7 @@ extension RepositoriesFeature {
         }
         let branchSnapshot = state.inFlightPullRequestBranchSnapshotsByRepositoryID[repositoryID] ?? [:]
         var archiveWorktreeIDs: [Worktree.ID] = []
-        var deleteWorktreeIDs: [Worktree.ID] = []
+        var deletions: [DeletionOrder] = []
         var rowEffects: [Effect<Action>] = []
         // Queried-but-missing worktrees must still clear their row's pull request.
         let dispatchIDs = Set(branchSnapshot.keys).union(pullRequestsByWorktreeID.keys)
@@ -242,7 +242,8 @@ extension RepositoriesFeature {
             case .archive:
               archiveWorktreeIDs.append(worktreeID)
             case .delete:
-              deleteWorktreeIDs.append(worktreeID)
+              deletions.append(
+                DeletionOrder(worktree: worktree, mergedBranch: branchSnapshot[worktreeID] ?? worktree.name))
             case .ignore:
               break
             }
@@ -258,7 +259,7 @@ extension RepositoriesFeature {
           rowEffects
           + [detailEffect]
           + archiveWorktreeIDs.map { .send(.archiveWorktreeConfirmed($0, repositoryID)) }
-          + deleteWorktreeIDs.map { .send(.deleteSidebarItemConfirmed($0, repositoryID)) }
+          + deletions.map { .send(.deleteSidebarItemConfirmed($0.worktree.id, repositoryID, order: $0)) }
         guard !effects.isEmpty else {
           return .none
         }

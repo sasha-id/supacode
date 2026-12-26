@@ -163,34 +163,33 @@ struct GitClientRemoveWorktreeTests {
     #expect(try Self.git(["-C", repoPath, "for-each-ref", "--format=%(objectname)", "refs/heads/wt"]) == branchTip)
   }
 
-  /// The app can still show the old name when an agent has just switched branches.
-  @Test(arguments: ["wt", "spike"])
-  func removeWorktreeDeletesOnlyTheBranchCheckedOutThere(checkedOut: String) async throws {
+  /// Another worktree can be missing for a while, such as on a disk that is not mounted.
+  @Test func removeWorktreeLeavesOtherEntriesAlone() async throws {
     let scratch = FileManager.default.temporaryDirectory
-      .appending(path: "wt-switched-\(UUID().uuidString)", directoryHint: .isDirectory)
+      .appending(path: "wt-entries-\(UUID().uuidString)", directoryHint: .isDirectory)
     let repoURL = scratch.appending(path: "repo", directoryHint: .isDirectory)
     let worktreeURL = scratch.appending(path: "wt", directoryHint: .isDirectory)
+    let awayURL = scratch.appending(path: "away", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: repoURL, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: scratch) }
     let repoPath = repoURL.path(percentEncoded: false)
-    let worktreePath = worktreeURL.path(percentEncoded: false)
     try Self.git(["init", "-q", "-b", "main", repoPath])
     try Self.git([
       "-C", repoPath, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i",
     ])
-    try Self.git(["-C", repoPath, "branch", "spike"])
-    try Self.git(["-C", repoPath, "worktree", "add", "-q", "-b", "wt", worktreePath])
-    try Self.git(["-C", worktreePath, "checkout", "-q", checkedOut])
+    for url in [worktreeURL, awayURL] {
+      try Self.git(["-C", repoPath, "worktree", "add", "-q", url.path(percentEncoded: false)])
+    }
+    try FileManager.default.removeItem(at: awayURL)
 
     let worktree = Worktree(
-      id: WorktreeID(worktreePath), name: "wt", detail: "", workingDirectory: worktreeURL,
-      repositoryRootURL: repoURL)
+      id: WorktreeID(worktreeURL.path(percentEncoded: false)), name: "wt", detail: "",
+      workingDirectory: worktreeURL, repositoryRootURL: repoURL)
     _ = try await GitClient(shell: .liveValue).removeWorktree(worktree, deleteBranch: true)
 
-    #expect(!FileManager.default.fileExists(atPath: worktreePath))
-    let branches = try Self.git(["-C", repoPath, "for-each-ref", "--format=%(refname:short)", "refs/heads"])
-      .split(separator: "\n")
-    #expect(branches == (checkedOut == "wt" ? ["main", "spike"] : ["main", "spike", "wt"]))
+    let entries = try Self.git(["-C", repoPath, "worktree", "list", "--porcelain"])
+    #expect(entries.contains("branch refs/heads/away\n"))
+    #expect(!entries.contains("branch refs/heads/wt\n"))
   }
 
   /// With the directory neither relocated nor removed by git, the delete failed

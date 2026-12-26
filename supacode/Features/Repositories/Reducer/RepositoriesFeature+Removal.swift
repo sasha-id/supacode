@@ -357,6 +357,13 @@ extension RepositoriesFeature {
 }
 
 extension RepositoriesFeature.State {
+  /// The window shows one at a time, so a question would wait unseen behind it.
+  var isShowingDialog: Bool {
+    alert != nil || deletionQuestion != nil || archiveQuestion != nil || pullRequestQuestion != nil
+      || worktreeCreationPrompt != nil || repositoryCustomization != nil || worktreeCustomization != nil
+      || renameBranchPrompt != nil || remoteConnectionForm != nil || cloneRepositoryForm != nil
+  }
+
   /// `target` with what deleting it covers now, or `nil` once it is gone or busy.
   func checkedForDeletion(
     _ target: RepositoriesFeature.DeleteWorktreeTarget

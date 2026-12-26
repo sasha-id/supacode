@@ -20,15 +20,11 @@ struct DeletionQuestionView: View {
         .foregroundStyle(theme.text2)
         .accessibilityElement(children: .combine)
       } else if !facts.isEmpty {
-        KitFactList(facts)
+        ShortList { KitFactList(facts) }
       } else if store.items.count > 1 {
-        // Many rows scroll, so the buttons stay on the screen.
-        ScrollView { rows }
-          .kitScrollLine()
-          .frame(height: min(rowsHeight, metrics.scaled(380)))
-          .padding(.horizontal, -metrics.space2)
+        ShortList { rows }.padding(.horizontal, -metrics.space2)
       }
-      if let note = store.note {
+      ForEach([store.note, store.archiveNote].compactMap(\.self), id: \.self) { note in
         Text(note).foregroundStyle(theme.text2).fixedSize(horizontal: false, vertical: true)
       }
     }
@@ -44,13 +40,6 @@ struct DeletionQuestionView: View {
   }
 
   private var hasHeadings: Bool { store.harmless.count < store.items.count }
-
-  private var rowsHeight: CGFloat {
-    let headings = hasHeadings ? [store.losing, store.unchecked, store.harmless].count { !$0.isEmpty } : 0
-    return store.items.reduce(CGFloat(headings) * metrics.heading) { height, item in
-      height + (item.summary == nil ? metrics.row : metrics.tallRow)
-    }
-  }
 
   private var rows: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -83,5 +72,24 @@ struct DeletionQuestionView: View {
       .cancel { store.send(.cancelTapped) },
       .destructive(store.deleteTitle, isDisabled: !store.canDelete) { store.send(.deleteTapped) },
     ]
+  }
+}
+
+/// As high as its content, which scrolls once the buttons would leave the screen.
+private struct ShortList<Content: View>: View {
+  @Environment(\.kitMetrics) private var metrics
+  @State private var height: CGFloat = 0
+  @ViewBuilder let content: Content
+
+  var body: some View {
+    ScrollView {
+      content.onGeometryChange(for: CGFloat.self) {
+        $0.size.height
+      } action: {
+        height = $0
+      }
+    }
+    .kitScrollLine()
+    .frame(height: min(height, metrics.scaled(380)))
   }
 }

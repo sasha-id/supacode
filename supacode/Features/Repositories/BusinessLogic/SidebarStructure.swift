@@ -644,7 +644,7 @@ extension RepositoriesFeature.Action {
       .promptedWorktreeCreationChecked,
       .requestArchiveWorktree, .requestArchiveWorktrees,
       .archiveWorktreeConfirmed,
-      .requestDeleteSidebarItems, .deleteSidebarItemConfirmed,
+      .requestDeleteSidebarItems, .deletionRefused, .deleteSidebarItemConfirmed,
       .deleteWorktreeFailed,
       .requestDeleteRepository, .requestRemoveFailedRepository,
       .presentAlert,

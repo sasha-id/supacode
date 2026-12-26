@@ -94,9 +94,16 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, featureWorktree])
     var state = makeState(repositories: [repository])
     state.mergedWorktreeAction = .delete
+    state.inFlightPullRequestBranchSnapshotsByRepositoryID = [repository.id: [featureWorktree.id: "merged"]]
+    let orders = LockIsolated<[DeletionOrder]>([])
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
+    } withDependencies: {
+      $0.gitClient.deletionVerdict = { order in
+        orders.withValue { $0.append(order) }
+        return .otherBranch
+      }
     }
     // Exhaustivity is off because `deleteSidebarItemConfirmed` triggers
     // async git operations that require extensive dependency mocking.
@@ -114,6 +121,9 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
       )
     )
     await store.receive(\.deleteSidebarItemConfirmed)
+    await store.finish()
+    // The branch the pull request was asked for, whatever the worktree is called by now.
+    #expect(orders.value.map(\.mergedBranch) == ["merged"])
   }
 
   @Test(.dependencies) func repositoryPullRequestsLoadedRepositoryOverrideWinsOverGlobal() async {

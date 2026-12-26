@@ -74,9 +74,14 @@ extension AppFeature {
           return .none
         }
         state.pendingCommandAcks.remove(id: responseFD)
-        return sendSocketResponse(
-          clientFD: ack.responseFD, ok: false,
-          error: "Timed out waiting for the operation to complete.")
+        // Nobody waits for the answer to its question any more; one already given counts.
+        let question = state.repositories.deletionQuestion
+        let isAsking = question?.origin?.ackToken == token && question?.isConfirming == false
+        return .merge(
+          isAsking ? .send(.repositories(.deletionQuestion(.dismiss))) : .none,
+          sendSocketResponse(
+            clientFD: ack.responseFD, ok: false,
+            error: "Timed out waiting for the operation to complete."))
 
       case .deeplinkConfirmationTimedOut(let responseFD, let token):
         // Ignore a stale watchdog whose dialog was already resolved (and whose fd
@@ -1224,7 +1229,7 @@ extension AppFeature {
     guard bypassConfirmation else {
       // The one question every delete asks. While another dialog is open it would
       // not appear and the ack could only time out.
-      guard state.repositories.deletionQuestion == nil, state.repositories.alert == nil else {
+      guard !state.repositories.isShowingDialog, state.deeplinkInputConfirmation == nil else {
         state.alert = AlertState {
           TextState("Delete unavailable")
         } actions: {
@@ -1234,8 +1239,11 @@ extension AppFeature {
         }
         return .none
       }
+      // `awaitingCompletion` gives the command the next token.
+      let origin = DeletionOrigin(
+        background: background, ackToken: responseFD == nil ? nil : state.commandAckGeneration + 1)
       return awaitingCompletion(
-        .send(.repositories(.requestDeleteSidebarItems([target]))),
+        .send(.repositories(.requestDeleteSidebarItems([target], origin: origin))),
         match: .worktreeRemoved(worktreeID: worktreeID),
         responseFD: responseFD, timeoutSeconds: timeoutSeconds, state: &state)
     }
@@ -1462,6 +1470,14 @@ extension AppFeature {
     guard !matched.isEmpty else { return .none }
     for ack in matched { state.pendingCommandAcks.remove(id: ack.id) }
     return .merge(matched.map { drainAck($0, ok: succeeded, error: error, resourceID: resourceID) })
+  }
+
+  /// Answers the command behind a deletion question that will not lead to a deletion.
+  func resolveDeletionAck(_ origin: DeletionOrigin?, error: String, state: inout State) -> Effect<Action> {
+    guard let token = origin?.ackToken, let ack = state.pendingCommandAcks.first(where: { $0.token == token })
+    else { return .none }
+    state.pendingCommandAcks.remove(id: ack.id)
+    return drainAck(ack, ok: false, error: error)
   }
 
   /// Sends a response on a pending ack's fd and cancels its watchdog.

@@ -16,18 +16,19 @@ struct DeletionQuestionFeature {
     let target: RepositoriesFeature.DeleteWorktreeTarget
     let worktree: Worktree
     let title: String
-    /// Only where two worktrees of the question have the same title.
+    /// Only where two worktrees have the same title, or the question comes from outside the app.
     var repositoryName: String?
     let status: ActivityStatus
     /// The agents that deleting interrupts.
     let agents: [AgentStatus]
-    let otherTerminals: Int
+    let surfaces: Set<UUID>
     /// "#318", when it is open.
     let openPullRequest: String?
     let isArchived: Bool
     var check = Check.asking
 
     var id: Worktree.ID { target.worktreeID }
+    var otherTerminals: Int { surfaces.subtracting(agents.map(\.surfaceID)).count }
   }
 
   /// The main worktree cannot be deleted, which is all there is to say.
@@ -41,6 +42,7 @@ struct DeletionQuestionFeature {
     var items: [Item] = []
     var mainWorktree: MainWorktree?
     var isConfirming = false
+    var origin: DeletionOrigin?
     /// More would be lost than the question said when he answered it.
     var hasChanged = false
 
@@ -60,13 +62,14 @@ struct DeletionQuestionFeature {
 
   @CasePathable
   enum Delegate: Equatable {
-    case delete([RepositoriesFeature.DeleteWorktreeTarget])
+    case delete
     case archive([RepositoriesFeature.ArchiveWorktreeTarget])
   }
 
   private nonisolated enum CancelID: Hashable, Sendable { case check }
 
   private nonisolated static let checkTimeout: Duration = .seconds(2)
+  private nonisolated static let checksAtOnce = 4
 
   @Dependency(\.dismiss) private var dismiss
   @Dependency(\.continuousClock) private var clock
@@ -91,11 +94,11 @@ struct DeletionQuestionFeature {
           // An unknown loss was accepted as unknown.
           guard case .known(let shown) = state.items[index].check else { continue }
           let now = losses[state.items[index].id]
-          if let now, shown.covers(now) { continue }
+          if let now, shown.covers(now), shown.checkedOutBranch == now.checkedOutBranch { continue }
           state.items[index].check = now.map(Check.known) ?? .unknown
           state.hasChanged = true
         }
-        return state.hasChanged ? .none : .send(.delegate(.delete(state.items.map(\.target))))
+        return state.hasChanged ? .none : .send(.delegate(.delete))
 
       case .deleteTapped:
         guard state.canDelete else { return .none }
@@ -122,7 +125,7 @@ struct DeletionQuestionFeature {
     }
   }
 
-  /// Asks Git about every worktree at once and answers once, after two seconds at the latest.
+  /// Asks Git about every worktree and answers once, after two seconds at the latest.
   private func check(_ items: [Item], of all: [Item]) -> Effect<Action> {
     // Branches deleted together do not keep each other's commits.
     let deletedBranches = Dictionary(grouping: all.filter(\.target.deletesBranch), by: \.target.repositoryID)
@@ -135,9 +138,12 @@ struct DeletionQuestionFeature {
     }
     return .run { [clock] send in
       let losses = await withTaskGroup(of: (Worktree.ID, DeletionDetails?)?.self) { group in
-        for check in checks {
+        var waiting = checks[...]
+        func startNext() {
+          guard let check = waiting.popFirst() else { return }
           group.addTask { (check.id, try? await check.client.deletionDetails(check.worktree, check.branches)) }
         }
+        for _ in 0..<Self.checksAtOnce { startNext() }
         group.addTask {
           try? await clock.sleep(for: Self.checkTimeout)
           return nil
@@ -147,6 +153,7 @@ struct DeletionQuestionFeature {
         while open > 0, case .some(.some((let id, let details))) = await group.next() {
           losses[id] = details
           open -= 1
+          startNext()
         }
         group.cancelAll()
         return losses
@@ -159,7 +166,11 @@ struct DeletionQuestionFeature {
 
 extension DeletionQuestionFeature.State {
   /// The question about `targets`, all of them checked by `checkedForDeletion`.
-  init(targets: [RepositoriesFeature.DeleteWorktreeTarget], in state: RepositoriesFeature.State) {
+  init(
+    targets: [RepositoriesFeature.DeleteWorktreeTarget], in state: RepositoriesFeature.State,
+    origin: DeletionOrigin? = nil
+  ) {
+    self.origin = origin
     items = targets.compactMap { target in
       guard let worktree = target.worktree else { return nil }
       let row = state.sidebarItems[id: worktree.id]
@@ -173,13 +184,21 @@ extension DeletionQuestionFeature.State {
         title: worktree.name == "HEAD" ? worktree.workingDirectory.lastPathComponent : worktree.name,
         status: worktree.isMissing ? .missing : row?.activity.status ?? .idle,
         agents: agents,
-        otherTerminals: Set(row?.surfaceIDs ?? []).subtracting(agents.map(\.surfaceID)).count,
+        surfaces: Set(row?.surfaceIDs ?? []),
         openPullRequest: pullRequest.map { "\($0.numberSigil)\($0.number)" },
         isArchived: state.isWorktreeArchived(worktree.id))
     }
     let titles = items.map(\.title)
-    for index in items.indices where titles.count(where: { $0 == titles[index] }) > 1 {
+    for index in items.indices where origin != nil || titles.count(where: { $0 == titles[index] }) > 1 {
       items[index].repositoryName = state.repositoryName(for: items[index].target.repositoryID)
+    }
+  }
+
+  /// Whether agents or terminals run now that `shown` did not name.
+  func stopsMore(than shown: Self) -> Bool {
+    zip(items, shown.items).contains { now, before in
+      !now.surfaces.isSubset(of: before.surfaces)
+        || !Set(now.agents.map(\.id)).isSubset(of: before.agents.map(\.id))
     }
   }
 }
@@ -193,6 +212,8 @@ extension DeletionQuestionFeature.Item {
   }
 
   var losesWork: Bool { details.map { !$0.isEmpty } ?? false }
+
+  var isUnchecked: Bool { check == .unknown || (details?.hasUncheckedSubmodules == true && !losesWork) }
 
   /// Unknown details still say yes: only the branch that is checked out goes, but it may be this one.
   var deletesBranch: Bool {
@@ -213,6 +234,7 @@ extension DeletionQuestionFeature.Item {
             ? ".env" + (others > 0 ? " and \(others) more" : "")
             : details.ignored.count.counted("ignored file"))
       }
+      if details.hasUncheckedSubmodules { parts.append("submodules not checked") }
     }
     parts += DeletionLossesView.agentLines(agents).map(\.title)
     return parts.isEmpty ? nil : parts.joined(separator: ", ")
@@ -235,8 +257,8 @@ extension DeletionQuestionFeature.State {
   }
 
   var losing: [DeletionQuestionFeature.Item] { items.filter(\.losesWork) }
-  var unchecked: [DeletionQuestionFeature.Item] { items.filter { $0.check == .unknown } }
-  var harmless: [DeletionQuestionFeature.Item] { items.filter { $0.check != .unknown && !$0.losesWork } }
+  var unchecked: [DeletionQuestionFeature.Item] { items.filter(\.isUnchecked) }
+  var harmless: [DeletionQuestionFeature.Item] { items.filter { !$0.isUnchecked && !$0.losesWork } }
 
   var title: String {
     if let mainWorktree { return "\(mainWorktree.name) cannot be deleted" }
@@ -248,9 +270,14 @@ extension DeletionQuestionFeature.State {
       return "It is the folder of the repository itself. "
         + "You can remove \(mainWorktree.repositoryName) from Supacode; its files stay on disk."
     }
-    guard !isChecking else { return nil }
-    let text = items.count == 1 ? text(for: items[0]) : textForSeveral
-    return hasChanged ? "Something changed while this question was open. " + text : text
+    var sentences: [String] = []
+    if origin != nil, let item = items.first {
+      let host = item.worktree.host.map { " on \($0.displayAuthority)" } ?? ""
+      sentences.append("A link or a command asks for this, in \(item.repositoryName ?? "")\(host).")
+    }
+    if hasChanged { sentences.append("Something changed since you were asked.") }
+    if !isChecking { sentences.append(items.count == 1 ? text(for: items[0]) : textForSeveral) }
+    return sentences.isEmpty ? nil : sentences.joined(separator: " ")
   }
 
   private func text(for item: DeletionQuestionFeature.Item) -> String {
@@ -269,6 +296,9 @@ extension DeletionQuestionFeature.State {
     }
     if item.losesWork {
       return "This cannot be undone. These exist only in this worktree and will be lost:"
+    }
+    if item.isUnchecked {
+      return "This cannot be undone. The contents of its submodules were not checked and may be lost."
     }
     return item.deletesBranch ? nothingLost : Self.nothingChanged
   }
@@ -330,6 +360,13 @@ extension DeletionQuestionFeature.State {
         "\(item.otherTerminals.counted("open terminal")) \(item.otherTerminals == 1 ? "is" : "are") closed.")
     }
     return sentences
+  }
+
+  /// What the safe way out does, which is not nothing.
+  var archiveNote: String? {
+    guard offersArchive, !isChecking else { return nil }
+    return "Archive Instead keeps the folder and the branch"
+      + (items.allSatisfy(\.surfaces.isEmpty) ? "." : ", but closes the terminals and stops their agents.")
   }
 
   private var notesForSeveral: [String] {

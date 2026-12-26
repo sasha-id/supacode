@@ -330,7 +330,8 @@ extension RepositoriesFeature {
       case .archiveQuestion:
         return .none
 
-      case .requestDeleteSidebarItems(let targets):
+      case .requestDeleteSidebarItems(let targets, let origin, let hasChanged):
+        let refusal: Effect<Action> = origin.map { .send(.deletionRefused($0)) } ?? .none
         // Kind discriminator: folders skip the main-worktree guard
         // (their synthetic worktree IS main). Mixed kind selections
         // get rejected, the context menu already blocks mixed
@@ -364,7 +365,7 @@ extension RepositoriesFeature {
           if targets.count == 1, let mainWorktree = rejectedMainWorktrees.first, state.deletionQuestion == nil {
             state.deletionQuestion = DeletionQuestionFeature.State(mainWorktree: mainWorktree)
           }
-          return .none
+          return refusal
         }
         let count = validTargets.count
         if validKinds == [.folder] {
@@ -423,8 +424,14 @@ extension RepositoriesFeature {
           return .none
         }
         // The open question may already be this one: don't ask a second time.
-        guard state.deletionQuestion == nil, state.alert == nil else { return .none }
-        state.deletionQuestion = DeletionQuestionFeature.State(targets: validTargets, in: state)
+        guard !state.isShowingDialog else {
+          guard hasChanged else { return refusal }
+          let message = "Nothing was deleted: it holds more than when you confirmed. Delete it again to see what."
+          return .merge(validTargets.map { .send(.deleteWorktreeFailed(message, worktreeID: $0.worktreeID)) })
+        }
+        var question = DeletionQuestionFeature.State(targets: validTargets, in: state, origin: origin)
+        question.hasChanged = hasChanged
+        state.deletionQuestion = question
         return .send(.deletionQuestion(.presented(.checkLosses)))
 
       case .alert(.presented(.confirmDeleteSidebarItems(let targets, let disposition))):

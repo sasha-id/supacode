@@ -33,6 +33,10 @@ struct DeletionLossesView: View {
           ignored.count == 1 ? "1 ignored file or folder" : "\(ignored.count) ignored files and folders",
           mark: .icon(.file), detail: ignored.joined(by: ", "), isMonospaced: true))
     }
+    if details?.hasUncheckedSubmodules == true {
+      facts.append(
+        KitFact("Submodules", mark: .icon(.branch), detail: "Their contents were not checked and may be lost"))
+    }
     let lines = agentLines(agents)
     for (index, line) in lines.enumerated() {
       let terminals =

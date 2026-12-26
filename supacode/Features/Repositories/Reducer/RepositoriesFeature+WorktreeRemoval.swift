@@ -10,7 +10,7 @@ extension RepositoriesFeature {
   var worktreeRemovalReducer: some Reducer<State, Action> {
     Reduce { state, action in
       switch action {
-      case .deleteSidebarItemConfirmed(let worktreeID, let repositoryID, let background):
+      case .deleteSidebarItemConfirmed(let worktreeID, let repositoryID, let background, let order):
         guard let repository = state.repositories[id: repositoryID],
           let worktree = repository.worktrees[id: worktreeID]
         else {
@@ -70,6 +70,7 @@ extension RepositoriesFeature {
           else { return nil }
           return record.disposition
         }()
+        let order = order ?? DeletionOrder(worktree: worktree)
         // Orphan rows have no working dir to run a script in; skip the
         // script and apply the delete directly so the cleanup completes.
         if trimmed.isEmpty || worktree.isMissing {
@@ -90,8 +91,9 @@ extension RepositoriesFeature {
               )
             )
           }
-          return .send(.deleteWorktreeApply(worktreeID, repositoryID))
+          return .send(.deleteWorktreeApply(worktreeID, repositoryID, order))
         }
+        if folderIntent == nil { state.deletionOrders[worktreeID] = order }
         return .merge(
           state.setRowLifecycleEffect(worktree.id, .deletingScript),
           .send(
@@ -110,6 +112,7 @@ extension RepositoriesFeature {
           return .none
         }
         let resetLifecycle = state.setRowLifecycleEffect(worktreeID, .idle)
+        let order = state.deletionOrders.removeValue(forKey: worktreeID)
         // Route by recorded intent, not live classification: a
         // `git init` mid-script would otherwise flip the check and
         // lose folder intent. Kind divergence is treated as an
@@ -153,7 +156,7 @@ extension RepositoriesFeature {
               )
             }
           } else if let repositoryID = state.repositoryID(containing: worktreeID) {
-            followupEffect = .send(.deleteWorktreeApply(worktreeID, repositoryID))
+            followupEffect = .send(.deleteWorktreeApply(worktreeID, repositoryID, order))
           } else if state.removingRepositoryIDs[RepositoryID(worktreeID.rawValue)]?.disposition.isFolder
             == true
           {
@@ -169,12 +172,10 @@ extension RepositoriesFeature {
             repositoriesLogger.warning(
               "Delete script succeeded but repository not found for worktree \(worktreeID)"
             )
-            state.alert = messageAlert(
-              title: "Delete failed",
-              message: "The delete script completed successfully, but the worktree could not be found."
-                + " It may have been removed."
-            )
-            followupEffect = .none
+            followupEffect = .send(
+              .deleteWorktreeFailed(
+                "The delete script completed successfully, but the worktree could not be found."
+                  + " It may have been removed.", worktreeID: worktreeID))
           }
         case nil:
           // User closed the script tab.
@@ -192,18 +193,16 @@ extension RepositoriesFeature {
         }
         return .merge(resetLifecycle, followupEffect)
 
-      case .deleteWorktreeApply(let worktreeID, let repositoryID):
+      case .deleteWorktreeApply(let worktreeID, let repositoryID, let order):
         guard let repository = state.repositories[id: repositoryID],
           let worktree = repository.worktrees[id: worktreeID]
         else {
           repositoriesLogger.warning(
             "deleteWorktreeApply: worktree \(worktreeID) not found in repository \(repositoryID)"
           )
-          state.alert = messageAlert(
-            title: "Delete failed",
-            message: "The worktree could not be found. It may have already been removed."
-          )
-          return .none
+          return .send(
+            .deleteWorktreeFailed(
+              "The worktree could not be found. It may have already been removed.", worktreeID: worktreeID))
         }
         let selectionWasRemoved = state.selectedWorktreeID == worktree.id
         let nextSelection =
@@ -211,18 +210,27 @@ extension RepositoriesFeature {
           ? state.nextWorktreeID(afterRemoving: worktree, in: repository)
           : nil
         @Shared(.settingsFile) var settingsFile
-        let deleteBranchOnDeleteWorktree = settingsFile.global.deleteBranchOnDeleteWorktree
+        var order = order ?? DeletionOrder(worktree: worktree)
+        order.deletesBranch = order.deletesBranch && settingsFile.global.deleteBranchOnDeleteWorktree
         // Host-aware: a remote worktree is removed via `git worktree remove`
         // over ssh on the host, not against the local checkout.
         let deleteClient = gitClient(for: worktree)
         return .merge(
           state.setRowLifecycleEffect(worktree.id, .deleting),
-          .run { send in
+          .run { [order, uuid] send in
             do {
-              _ = try await deleteClient.removeWorktree(
-                worktree,
-                deleteBranchOnDeleteWorktree
-              )
+              let verdict = try await deleteClient.deletionVerdict(order)
+              guard case .proceed(let checked, let deletesBranch, let keptBranch) = verdict else {
+                await send(.sidebarItems(.element(id: worktree.id, action: .lifecycleChanged(.idle))))
+                if verdict == .moreLosses {
+                  let target = DeleteWorktreeTarget(worktreeID: worktree.id, repositoryID: repository.id)
+                  await send(.requestDeleteSidebarItems([target], origin: order.origin, hasChanged: true))
+                } else {
+                  repositoriesLogger.info("Kept \(worktree.id): the merged branch is not checked out there any more.")
+                }
+                return
+              }
+              _ = try await deleteClient.removeWorktree(checked, deletesBranch)
               await send(
                 .worktreeDeleted(
                   worktree.id,
@@ -231,6 +239,13 @@ extension RepositoriesFeature {
                   nextSelection: nextSelection
                 )
               )
+              if let keptBranch {
+                await send(
+                  .showMessage(
+                    SidebarMessage(
+                      id: uuid(), kind: .success, title: "Deleted the worktree", subject: keptBranch,
+                      detail: "Its local branch stays, because it is not as it was when deleting began.")))
+              }
             } catch {
               await send(.deleteWorktreeFailed(error.localizedDescription, worktreeID: worktree.id))
             }
@@ -617,13 +632,25 @@ extension RepositoriesFeature {
           }
           .cancellable(id: CancelID.persistRoots, cancelInFlight: true)
         )
-      case .deletionQuestion(.presented(.delegate(.delete(let targets)))):
+      case .deletionQuestion(.presented(.delegate(.delete))):
+        guard let question = state.deletionQuestion else { return .none }
         state.deletionQuestion = nil
-        // The branch or the setting changed under the open question: ask about what is there now.
-        guard targets.compactMap(state.checkedForDeletion) == targets else {
-          return .send(.requestDeleteSidebarItems(targets))
+        let targets = question.items.map(\.target)
+        let now = DeletionQuestionFeature.State(
+          targets: targets.compactMap(state.checkedForDeletion), in: state, origin: question.origin)
+        // The branch, the setting or what runs there changed under the open question.
+        guard now.items.map(\.target) == targets, !now.stopsMore(than: question) else {
+          return .send(.requestDeleteSidebarItems(targets, origin: question.origin, hasChanged: true))
         }
-        return .merge(targets.map { .send(.deleteSidebarItemConfirmed($0.worktreeID, $0.repositoryID)) })
+        return .merge(
+          question.items.map { item in
+            .send(
+              .deleteSidebarItemConfirmed(
+                item.id, item.target.repositoryID, background: question.origin?.background ?? false,
+                order: DeletionOrder(
+                  worktree: item.worktree, deletesBranch: item.target.deletesBranch, confirmed: item.details,
+                  origin: question.origin)))
+          })
 
       case .deletionQuestion(.presented(.delegate(.archive(let targets)))):
         state.deletionQuestion = nil

@@ -182,7 +182,7 @@ struct DeletionQuestionTests {
     #expect(removals.value == 0)
     #expect(store.state.deletionQuestion?.items[0].details?.changedFiles.count == 2)
     #expect(
-      store.state.deletionQuestion?.text?.hasPrefix("Something changed while this question was open.") == true)
+      store.state.deletionQuestion?.text?.hasPrefix("Something changed since you were asked.") == true)
     #expect(store.state.deletionQuestion?.canDelete == true)
 
     // Less than what he accepted is no news.
@@ -220,6 +220,107 @@ struct DeletionQuestionTests {
     await store.receive(\.deletionQuestion.lossesChecked)
     #expect(store.state.deletionQuestion?.note == "The local branch stays.")
     #expect(removals.value == 0)
+  }
+
+  /// The gate found more after the question was answered, such as work a delete script made.
+  @Test(.dependencies) func asksAgainWhenTheGateFindsMore() async {
+    let removals = LockIsolated(0)
+    let orders = LockIsolated<[DeletionOrder]>([])
+    let store = makeStore(
+      ["login-fix"], removals: removals,
+      verdict: { order in
+        orders.withValue { $0.append(order) }
+        return .moreLosses
+      })
+    let origin = DeletionOrigin(background: true, ackToken: 7)
+    await store.send(.requestDeleteSidebarItems([target("login-fix")], origin: origin))
+    await store.receive(\.deletionQuestion.lossesChecked)
+    await store.send(.deletionQuestion(.presented(.deleteTapped)))
+    await store.receive(\.deletionQuestion.delegate.delete)
+    await store.receive(\.requestDeleteSidebarItems)
+    await store.receive(\.deletionQuestion.lossesChecked)
+    #expect(removals.value == 0)
+    #expect(store.state.deletionQuestion?.hasChanged == true)
+    #expect(store.state.deletionQuestion?.origin == origin)
+    #expect(orders.value.map(\.confirmed) == [DeletionDetails(checkedOutBranch: "login-fix")])
+    await store.finish()
+  }
+
+  @Test(.dependencies) func aMergedBranchThatIsNotCheckedOutKeepsTheWorktree() async {
+    let removals = LockIsolated(0)
+    let store = makeStore(["login-fix"], removals: removals, verdict: { _ in .otherBranch })
+    await store.send(
+      .deleteSidebarItemConfirmed(
+        worktree("login-fix").id, "/tmp/losses-repo",
+        order: DeletionOrder(worktree: worktree("login-fix"), mergedBranch: "login-fix")))
+    await store.finish()
+    #expect(removals.value == 0)
+    #expect(store.state.sidebarItems[id: worktree("login-fix").id]?.lifecycle == .idle)
+    #expect(store.state.alert == nil)
+  }
+
+  @Test(.dependencies) func saysWhenTheBranchStays() async {
+    let store = makeStore(
+      ["login-fix"], verdict: { .proceed($0.worktree, deletesBranch: false, keptBranch: "login-fix") })
+    await store.send(.deleteSidebarItemConfirmed(worktree("login-fix").id, "/tmp/losses-repo"))
+    await store.receive(\.worktreeDeleted)
+    await store.receive(\.showMessage)
+    #expect(store.state.messages.first?.subject == "login-fix")
+    #expect(store.state.messages.first?.detail?.hasPrefix("Its local branch stays") == true)
+    await store.skipInFlightEffects(strict: false)
+  }
+
+  @Test(.dependencies) func asksAgainWhenAnAgentStartedMeanwhile() async {
+    let removals = LockIsolated(0)
+    let store = makeStore(["login-fix"], removals: removals)
+    await ask(store, ["login-fix"])
+    let agent = AgentStatus(agent: .codex, surfaceID: UUID(), state: ActivityState(.working))
+    await store.send(
+      .sidebarItems(
+        .element(
+          id: worktree("login-fix").id,
+          action: .agentSnapshotChanged(.init(statuses: [agent], isWorking: true)))))
+    await store.send(.deletionQuestion(.presented(.deleteTapped)))
+    await store.receive(\.requestDeleteSidebarItems)
+    await store.receive(\.deletionQuestion.lossesChecked)
+    #expect(removals.value == 0)
+    #expect(store.state.deletionQuestion?.items.first?.agents == [agent])
+    await store.finish()
+  }
+
+  @Test(.dependencies) func checksFourWorktreesAtATime() async {
+    let started = LockIsolated(0)
+    let names = ["a", "b", "c", "d", "e", "f"]
+    let store = makeStore(names) { [clock] worktree, _ in
+      started.withValue { $0 += 1 }
+      try await clock.sleep(for: .milliseconds(500))
+      return DeletionDetails(checkedOutBranch: worktree.name)
+    }
+    await store.send(.requestDeleteSidebarItems(names.map(target)))
+    await store.receive(\.deletionQuestion.checkLosses)
+    await clock.advance(by: .milliseconds(100))
+    #expect(started.value == 4)
+    await clock.advance(by: .milliseconds(400))
+    await clock.advance(by: .milliseconds(500))
+    await store.receive(\.deletionQuestion.lossesChecked)
+    #expect(started.value == 6)
+    #expect(store.state.deletionQuestion?.harmless.count == 6)
+  }
+
+  @Test func namesWhereALinkOrCommandWantsToDelete() {
+    var question = question(about: item("login-fix", isMissing: false))
+    question.origin = DeletionOrigin()
+    question.items[0].repositoryName = "atlas-web"
+    #expect(question.text == "A link or a command asks for this, in atlas-web.")
+  }
+
+  @Test func uncheckedSubmodulesAreNeverNothing() {
+    var question = question(about: item("login-fix", isMissing: false))
+    question.items[0].check = .known(DeletionDetails(checkedOutBranch: "login-fix", hasUncheckedSubmodules: true))
+    #expect(
+      question.text == "This cannot be undone. The contents of its submodules were not checked and may be lost.")
+    #expect(question.deleteTitle == "Delete Anyway")
+    #expect(question.archiveNote == "Archive Instead keeps the folder and the branch.")
   }
 
   @Test(.dependencies) func archiveInsteadDeletesNothing() async {
@@ -372,7 +473,7 @@ struct DeletionQuestionTests {
     return DeletionQuestionFeature.Item(
       target: .init(
         worktreeID: worktree.id, repositoryID: "/tmp/losses-repo", worktree: worktree, deletesBranch: true),
-      worktree: worktree, title: name, status: .missing, agents: [], otherTerminals: 0,
+      worktree: worktree, title: name, status: .missing, agents: [], surfaces: [],
       openPullRequest: nil, isArchived: false)
   }
 
@@ -386,6 +487,7 @@ struct DeletionQuestionTests {
     _ names: [String],
     main: Worktree? = nil,
     removals: LockIsolated<Int> = LockIsolated(0),
+    verdict: (@Sendable (DeletionOrder) async throws -> DeletionVerdict)? = nil,
     details: @escaping @Sendable (Worktree, [String]) async throws -> DeletionDetails = { worktree, _ in
       DeletionDetails(checkedOutBranch: worktree.name)
     }
@@ -396,11 +498,13 @@ struct DeletionQuestionTests {
         id: "/tmp/losses-repo", rootURL: Self.root, name: "repo",
         worktrees: IdentifiedArray(uniqueElements: (main.map { [$0] } ?? []) + names.map { worktree($0) }))
     ]
-    state.applyCacheRecomputes(.all)
+    state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
       $0.continuousClock = clock
+      $0.uuid = .incrementing
+      if let verdict { $0.gitClient.deletionVerdict = verdict }
       $0.date = .constant(Date(timeIntervalSince1970: 1_000_000))
       $0.gitClient.deletionDetails = details
       $0.gitClient.removeWorktree = { worktree, _ in
@@ -504,7 +608,9 @@ struct GitClientDeletionLossesTests {
       try await repo.git(["config", "submodule.lib.ignore", "all"], in: vendor)
       try repo.write("lib/README.md", in: vendor)
 
-      #expect(try await repo.details(vendor, deletedBranches: []).changedFiles == .init(["lib"]))
+      let details = try await repo.details(vendor, deletedBranches: [])
+      #expect(details.changedFiles == .init(["lib"]))
+      #expect(details.hasUncheckedSubmodules)
     }
   }
 
@@ -561,10 +667,145 @@ struct GitClientDeletionLossesTests {
       try await repo.git(["commit", "--allow-empty", "--allow-empty-message", "-m", ""], in: topic)
       for index in 1...9 { try await repo.commit("local \(index)", in: topic) }
 
-      let commits = try await repo.details(topic, deletedBranches: ["topic"]).unpushedCommits
+      let commits = try await GitClient().deletionDetails(of: topic, deletedBranches: ["topic"]).unpushedCommits
       #expect(commits.count == 10)
       #expect(commits.names.first == "local 9")
       #expect(commits.names.count == DeletionDetails.Names.limit)
+    }
+  }
+
+  // MARK: - The gate
+
+  @Test func gateLetsTheConfirmedDeletionThrough() async throws {
+    try await withRepository { repo in
+      let topic = try await repo.addWorktree("topic", ["-b", "topic"])
+      try await repo.commit("local", in: topic)
+      try repo.write("new.txt", in: topic)
+      let order = try await repo.order(topic)
+      #expect(
+        try await GitClient().deletionVerdict(for: order)
+          == .proceed(topic, deletesBranch: true, keptBranch: nil))
+    }
+  }
+
+  @Test func gateRefusesAReplacedFolder() async throws {
+    try await withRepository { repo in
+      let topic = try await repo.addWorktree("topic", ["-b", "topic"])
+      let other = try await repo.addWorktree("other", ["-b", "other"])
+      let order = try await repo.order(topic)
+      try FileManager.default.removeItem(at: topic.workingDirectory)
+      try FileManager.default.moveItem(at: other.workingDirectory, to: topic.workingDirectory)
+      await expectRefusal(of: order, naming: "is not this worktree")
+
+      try FileManager.default.removeItem(at: topic.workingDirectory)
+      try repo.write("notes.txt", in: topic)
+      await expectRefusal(of: order, naming: "is not this worktree")
+    }
+  }
+
+  @Test func gateRefusesAMissingFolderThatIsBack() async throws {
+    try await withRepository { repo in
+      let topic = try await repo.addWorktree("topic", ["-b", "topic"])
+      try FileManager.default.removeItem(at: topic.workingDirectory)
+      let order = try await repo.order(repo.worktree("topic", isMissing: true))
+      #expect(
+        try await GitClient().deletionVerdict(for: order)
+          == .proceed(order.worktree, deletesBranch: true, keptBranch: nil))
+      try repo.write("notes.txt", in: topic)
+      await expectRefusal(of: order, naming: "was missing")
+    }
+  }
+
+  @Test func gateRefusesAFolderHoldingAnotherWorktree() async throws {
+    try await withRepository { repo in
+      let topic = try await repo.addWorktree("topic", ["-b", "topic"])
+      let order = try await repo.order(topic)
+      let nested = try await repo.addWorktree("topic/.claude/worktrees/agent", ["-b", "agent"])
+      for order in [order, DeletionOrder(worktree: topic)] {
+        await expectRefusal(of: order, naming: "/topic/.claude/worktrees/agent lies inside")
+      }
+      // A folder that only starts with the same name is no part of it.
+      try FileManager.default.removeItem(at: nested.workingDirectory)
+      try FileManager.default.removeItem(at: topic.workingDirectory.appending(path: ".claude"))
+      _ = try await repo.addWorktree("topic-2", ["-b", "topic-2"])
+      #expect(
+        try await GitClient().deletionVerdict(for: order)
+          == .proceed(topic, deletesBranch: true, keptBranch: nil))
+    }
+  }
+
+  @Test func gateKeepsABranchWhoseTipMoved() async throws {
+    try await withRepository { repo in
+      let topic = try await repo.addWorktree("topic", ["-b", "topic"])
+      let order = try await repo.order(topic)
+      try await repo.commit("made by the script", in: topic)
+      #expect(
+        try await GitClient().deletionVerdict(for: order)
+          == .proceed(topic, deletesBranch: false, keptBranch: "topic"))
+
+      _ = try await GitClient().removeWorktree(topic, deleteBranch: false)
+      let left = try await repo.details(repo.worktree("topic", isMissing: true), deletedBranches: ["topic"])
+      #expect(left.unpushedCommits.names == ["made by the script"])
+    }
+  }
+
+  @Test func gateAsksAgainForACommitNoBranchKeeps() async throws {
+    try await withRepository { repo in
+      let probe = try await repo.addWorktree("probe", ["--detach"], isAttached: false)
+      let order = try await repo.order(probe)
+      try await repo.commit("made by the script", in: probe)
+      #expect(try await GitClient().deletionVerdict(for: order) == .moreLosses)
+    }
+  }
+
+  /// The question shows eight names, and the number stays the same.
+  @Test func gateAsksAgainWhenTheNinthFileIsAnother() async throws {
+    try await withRepository { repo in
+      let topic = try await repo.addWorktree("topic", ["-b", "topic"])
+      for index in 1...9 { try repo.write("file\(index)", in: topic) }
+      let order = try await repo.order(topic)
+      try FileManager.default.removeItem(at: topic.workingDirectory.appending(path: "file9"))
+      try repo.write("file9-other", in: topic)
+      #expect(try await GitClient().deletionVerdict(for: order) == .moreLosses)
+    }
+  }
+
+  @Test func gateKeepsABranchThatIsNotCheckedOut() async throws {
+    try await withRepository { repo in
+      let topic = try await repo.addWorktree("topic", ["-b", "topic"])
+      try await repo.git(["checkout", "-b", "spike"], in: topic)
+      // Nobody was asked, so nobody knows yet that the branch stays.
+      #expect(
+        try await GitClient().deletionVerdict(for: DeletionOrder(worktree: topic))
+          == .proceed(topic, deletesBranch: false, keptBranch: "topic"))
+      #expect(
+        try await GitClient().deletionVerdict(for: DeletionOrder(worktree: topic, mergedBranch: "topic"))
+          == .otherBranch)
+      try await repo.git(["checkout", "topic"], in: topic)
+      #expect(
+        try await GitClient().deletionVerdict(for: DeletionOrder(worktree: topic, mergedBranch: "topic"))
+          == .proceed(topic, deletesBranch: true, keptBranch: nil))
+    }
+  }
+
+  @Test func gateAcceptsAFolderItsScriptRemoved() async throws {
+    try await withRepository { repo in
+      let topic = try await repo.addWorktree("topic", ["-b", "topic"])
+      let order = try await repo.order(topic)
+      try FileManager.default.removeItem(at: topic.workingDirectory)
+      #expect(
+        try await GitClient().deletionVerdict(for: order)
+          == .proceed(repo.worktree("topic", isMissing: true), deletesBranch: true, keptBranch: nil))
+    }
+  }
+
+  private func expectRefusal(of order: DeletionOrder, naming reason: String) async {
+    do {
+      let verdict = try await GitClient().deletionVerdict(for: order)
+      Issue.record("Not refused: \(verdict)")
+    } catch {
+      #expect(error.localizedDescription.hasPrefix("Nothing was deleted: "))
+      #expect(error.localizedDescription.contains(reason))
     }
   }
 
@@ -616,8 +857,21 @@ private struct LossesRepository {
     try "changed\n".write(to: url, atomically: true, encoding: .utf8)
   }
 
+  /// Without the commit ids, which differ on every run.
   func details(_ worktree: Worktree, deletedBranches: [String]) async throws -> DeletionDetails {
-    try await GitClient().deletionDetails(of: worktree, deletedBranches: deletedBranches)
+    var details = try await GitClient().deletionDetails(of: worktree, deletedBranches: deletedBranches)
+    #expect(details.commit?.count == 40)
+    details.commit = nil
+    details.unpushedCommits = .init(details.unpushedCommits.names)
+    return details
+  }
+
+  /// The deletion as the question confirms it now, with the branch.
+  func order(_ worktree: Worktree) async throws -> DeletionOrder {
+    let branches = worktree.isAttached ? [worktree.name] : []
+    return DeletionOrder(
+      worktree: worktree,
+      confirmed: try await GitClient().deletionDetails(of: worktree, deletedBranches: branches))
   }
 
   func git(_ arguments: [String], in worktree: Worktree) async throws {

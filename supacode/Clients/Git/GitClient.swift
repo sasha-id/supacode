@@ -42,6 +42,7 @@ enum GitOperation: String {
 enum GitClientError: LocalizedError {
   case commandFailed(command: String, message: String)
   case symlinkedWorktree(path: String)
+  case deletionRefused(String)
 
   var errorDescription: String? {
     switch self {
@@ -52,6 +53,8 @@ enum GitClientError: LocalizedError {
       return "Git command failed: \(command)\n\(message)"
     case .symlinkedWorktree(let path):
       return "Nothing was deleted: \(path) is a symbolic link to another folder. Remove the link, then try again."
+    case .deletionRefused(let reason):
+      return "Nothing was deleted: \(reason)"
     }
   }
 }
@@ -85,20 +88,20 @@ nonisolated struct SupacodeWorktreeLockMetadata: Codable, Sendable, Equatable {
 
 /// What deleting one worktree destroys.
 nonisolated struct DeletionDetails: Equatable, Sendable {
-  /// The first names of a list, and how long it is.
+  /// Everything on a list, and the first of it in words.
   nonisolated struct Names: Equatable, Sendable {
     static let limit = 8
 
     let names: [String]
-    let count: Int
+    /// Whole paths or commit ids: what decides whether something is new.
+    let ids: Set<String>
+    var count: Int { ids.count }
 
-    init(_ all: [String] = []) {
-      names = Array(all.prefix(Self.limit))
-      count = all.count
-    }
+    init(_ all: [String] = []) { self.init(ids: all, names: all) }
 
-    func covers(_ other: Self) -> Bool {
-      other.count <= count && Set(other.names).isSubset(of: names)
+    init(ids: [String], names: [String]) {
+      self.names = Array(names.prefix(Self.limit))
+      self.ids = Set(ids)
     }
   }
 
@@ -111,14 +114,46 @@ nonisolated struct DeletionDetails: Equatable, Sendable {
   var checkedOutBranch: String?
   /// The local branch or tag that keeps the commits when they are not all on a remote.
   var commitsKeptOn: String?
+  /// What HEAD is, or the branch where the folder is missing.
+  var commit: String?
+  /// Submodules are repositories of their own, whose contents are not looked at.
+  var hasUncheckedSubmodules = false
 
   var isEmpty: Bool { changedFiles.count + unpushedCommits.count + ignored.count == 0 }
 
   /// Whether someone who accepted these losses accepted `other` too.
   func covers(_ other: Self) -> Bool {
-    checkedOutBranch == other.checkedOutBranch && changedFiles.covers(other.changedFiles)
-      && unpushedCommits.covers(other.unpushedCommits) && ignored.covers(other.ignored)
+    other.changedFiles.ids.isSubset(of: changedFiles.ids)
+      && other.unpushedCommits.ids.isSubset(of: unpushedCommits.ids)
+      && other.ignored.ids.isSubset(of: ignored.ids)
+      && (hasUncheckedSubmodules || !other.hasUncheckedSubmodules)
   }
+}
+
+/// Who asked from outside the app.
+nonisolated struct DeletionOrigin: Equatable, Sendable {
+  var background = false
+  /// The waiting command's, `nil` for a link.
+  var ackToken: Int?
+}
+
+/// One deletion as it was ordered. A script can run before it is carried out.
+nonisolated struct DeletionOrder: Equatable, Sendable {
+  let worktree: Worktree
+  var deletesBranch = true
+  /// `nil` where nobody was asked, or the answer was given without knowing the losses.
+  var confirmed: DeletionDetails?
+  /// Set by the automatic delete after a merge, which is about this branch only.
+  var mergedBranch: String?
+  var origin: DeletionOrigin?
+}
+
+nonisolated enum DeletionVerdict: Equatable, Sendable {
+  /// `keptBranch` stays although it was to go, because it is not what was confirmed.
+  case proceed(Worktree, deletesBranch: Bool, keptBranch: String?)
+  case moreLosses
+  /// The merged branch is not the one checked out any more.
+  case otherBranch
 }
 
 struct GitClient {
@@ -1274,11 +1309,16 @@ struct GitClient {
   ) async throws -> DeletionDetails {
     var details = DeletionDetails()
     let tip: String
+    let root = ["--no-optional-locks", "-C", worktree.repositoryRootURL.path(percentEncoded: false)]
     if worktree.isMissing, worktree.isAttached {
-      // Only the branch is left. Without one the check below fails, as it should.
+      // Only the branch is left.
       details.checkedOutBranch = worktree.name
-      tip = "refs/heads/\(worktree.name)"
+      tip = try await branchTip(of: worktree)
     } else {
+      // One that is not initialised has a "-" in front.
+      async let submodules = try? runGit(
+        operation: .deletionLosses,
+        arguments: ["-C", worktree.workingDirectory.path(percentEncoded: false), "submodule", "status"])
       let status = try await runGit(
         operation: .deletionLosses,
         arguments: [
@@ -1302,23 +1342,30 @@ struct GitClient {
       let ignored = snapshot.ignoredPrefixes.sorted()
       let isSecret = { (path: String) in path.split(separator: "/").last?.hasPrefix(".env") == true }
       details.ignored = .init(ignored.filter(isSecret) + ignored.filter { !isSecret($0) })
+      details.hasUncheckedSubmodules =
+        await submodules?.split(separator: "\n").contains { !$0.hasPrefix("-") } ?? true
     }
-    let output = try await runGit(
+    details.commit = tip
+    let range =
+      [tip, "--not"] + deletedBranches.map { "--exclude=\($0)" } + ["--branches", "--remotes", "--tags", "--"]
+    let commits = try await runGit(operation: .deletionLosses, arguments: root + ["rev-list"] + range)
+      .split(separator: "\n").map(String.init)
+    if commits.isEmpty {
+      details.commitsKeptOn = try await localRefKeeping(tip, of: worktree, deletedBranches: deletedBranches)
+      return details
+    }
+    let shown = try await runGit(
       operation: .deletionLosses,
-      arguments: [
-        "--no-optional-locks", "-C", worktree.repositoryRootURL.path(percentEncoded: false),
-        "log", "--no-show-signature", "--no-color", "--format=%h%x09%s", tip, "--not",
-      ] + deletedBranches.map { "--exclude=\($0)" } + ["--branches", "--remotes", "--tags", "--"]
+      arguments: root + [
+        "log", "--no-show-signature", "--no-color", "--max-count=\(DeletionDetails.Names.limit)", "--format=%h%x09%s",
+      ] + range
     )
     // By bytes: a subject may hold characters Swift counts as line ends.
-    let subjects = output.utf8.split(separator: UInt8(ascii: "\n")).map { line in
+    let subjects = shown.utf8.split(separator: UInt8(ascii: "\n")).map { line in
       let fields = String(Substring(line)).split(separator: "\t", maxSplits: 1)
       return String(fields.last ?? "")
     }
-    details.unpushedCommits = .init(subjects)
-    if subjects.isEmpty {
-      details.commitsKeptOn = try await localRefKeeping(tip, of: worktree, deletedBranches: deletedBranches)
-    }
+    details.unpushedCommits = .init(ids: commits, names: subjects)
     return details
   }
 
@@ -1342,6 +1389,89 @@ struct GitClient {
     }
     return ref.hasPrefix("refs/tags/")
       ? "the tag \(ref.dropFirst("refs/tags/".count))" : String(ref.dropFirst("refs/heads/".count))
+  }
+
+  /// The last look before a deletion is carried out, whoever ordered it: the folder is
+  /// still that worktree, and nothing goes with it that was not confirmed.
+  nonisolated func deletionVerdict(for order: DeletionOrder) async throws -> DeletionVerdict {
+    var worktree = order.worktree
+    let path = RepositoryLocation.normalizedRemotePath(worktree.workingDirectory.path(percentEncoded: false))
+    if let nested = try await worktreeInside(worktree) {
+      throw GitClientError.deletionRefused("the worktree \(nested) lies inside \(path). Delete that one first.")
+    }
+    // On a host, `git worktree remove` checks the folder against its registration itself.
+    if let folder = worktree.localWorkingDirectory {
+      let exists = (try? FileManager.default.attributesOfItem(atPath: path)) != nil
+      if worktree.isMissing {
+        guard !exists else {
+          throw GitClientError.deletionRefused("\(path) was missing, but there is something again.")
+        }
+      } else if exists {
+        guard let entry = await adminEntry(forWorktreeAt: folder, repoRoot: worktree.repositoryRootURL),
+          let actual = Self.adminDirectory(forWorktreeAt: folder),
+          Self.canonicalPath(of: actual) == Self.canonicalPath(of: entry.adminDirectory)
+        else {
+          throw GitClientError.deletionRefused("\(path) is not this worktree of the repository any more.")
+        }
+      } else {
+        // Its delete script may have removed it already.
+        worktree = Worktree(
+          location: worktree.location, kind: worktree.kind, name: worktree.name, detail: worktree.detail,
+          isMissing: true, isAttached: worktree.isAttached)
+      }
+    }
+
+    let (branch, commit) = await head(of: worktree)
+    if let mergedBranch = order.mergedBranch, branch != mergedBranch { return .otherBranch }
+    if worktree.isMissing, commit == nil { return .proceed(worktree, deletesBranch: false, keptBranch: nil) }
+    let wantsBranch = order.deletesBranch && worktree.isAttached
+    var deletesBranch = wantsBranch && branch == worktree.name
+    if let confirmed = order.confirmed {
+      deletesBranch = deletesBranch && confirmed.checkedOutBranch == branch && confirmed.commit == commit
+      let deletedBranches = deletesBranch ? [worktree.name] : []
+      guard let now = try? await deletionDetails(of: worktree, deletedBranches: deletedBranches),
+        now.commit == commit, confirmed.covers(now)
+      else { return .moreLosses }
+    }
+    // The question already said so when another branch was checked out.
+    let wasToGo = wantsBranch && (order.confirmed.map { $0.checkedOutBranch == worktree.name } ?? true)
+    return .proceed(
+      worktree, deletesBranch: deletesBranch,
+      keptBranch: wasToGo && !deletesBranch && commit != nil ? worktree.name : nil)
+  }
+
+  /// The branch and commit in the folder; where it is missing, its branch.
+  nonisolated private func head(of worktree: Worktree) async -> (branch: String?, commit: String?) {
+    if worktree.isMissing {
+      return worktree.isAttached ? (worktree.name, try? await branchTip(of: worktree)) : (nil, nil)
+    }
+    let folder = ["-C", worktree.workingDirectory.path(percentEncoded: false)]
+    let ref = try? await runGit(operation: .deletionLosses, arguments: folder + ["symbolic-ref", "HEAD"])
+    let commit = try? await runGit(operation: .deletionLosses, arguments: folder + ["rev-parse", "HEAD"])
+    return (ref?.replacing(/^refs\/heads\//, with: ""), commit)
+  }
+
+  nonisolated private func branchTip(of worktree: Worktree) async throws -> String {
+    let root = worktree.repositoryRootURL.path(percentEncoded: false)
+    return try await runGit(
+      operation: .deletionLosses,
+      arguments: ["-C", root, "rev-parse", "--verify", "refs/heads/\(worktree.name)"])
+  }
+
+  /// Another worktree of the repository that would go with the folder of this one.
+  nonisolated private func worktreeInside(_ worktree: Worktree) async throws -> String? {
+    let canonical = { (path: String) in
+      worktree.host == nil ? Self.canonicalPath(of: URL(filePath: path)) : path
+    }
+    let folder = canonical(
+      RepositoryLocation.normalizedRemotePath(worktree.workingDirectory.path(percentEncoded: false)))
+    let list = try await runWorktreeList(repositoryRootURL: worktree.repositoryRootURL)
+    return list.split(separator: "\n\n").lazy
+      .map { $0.split(separator: "\n") }
+      // The folder of a prunable one is gone.
+      .filter { entry in !entry.contains { $0.hasPrefix("prunable") } }
+      .compactMap { $0.first.map { String($0.dropFirst("worktree ".count)) } }
+      .first { canonical($0).hasPrefix(folder + "/") }
   }
 
   // Mutations pin the C locale so a lock-contention failure classifies by its
@@ -1479,7 +1609,7 @@ struct GitClient {
     // `worktreePath` feeds the git command, which runs over `shell` (ssh for a
     // remote worktree), so it's the display path for either kind. Trailing slash
     // stripped: once the directory is relocated below, git rejects `<path>/` as
-    // "not a working tree", stranding an entry the prune skipped (still locked).
+    // "not a working tree", stranding the entry.
     var worktreePath = RepositoryLocation.normalizedRemotePath(
       worktree.workingDirectory.standardizedFileURL.path(percentEncoded: false))
     // A worktree directory replaced by a symlink: unlocking, relocating and
@@ -1489,13 +1619,6 @@ struct GitClient {
       attributes[.type] as? FileAttributeType == .typeSymbolicLink
     {
       throw GitClientError.symlinkedWorktree(path: worktreePath)
-    }
-    // Asked while the folder still exists: only the branch checked out there goes with it.
-    var deletesBranch = deleteBranch && worktree.isAttached && !worktree.name.isEmpty
-    if deletesBranch, !worktree.isMissing {
-      let head = try? await runGit(
-        operation: .symbolicHeadRef, arguments: ["-C", worktreePath, "symbolic-ref", "HEAD"])
-      deletesBranch = head?.trimmingCharacters(in: .whitespacesAndNewlines) == "refs/heads/\(worktree.name)"
     }
     // The lock release / relocate / trash steps are *local* filesystem work, so
     // they run only when a local URL exists. A remote worktree's
@@ -1507,21 +1630,13 @@ struct GitClient {
       await releaseSupacodeLock(forWorktreeAt: localWorktreeURL, repoRoot: worktree.repositoryRootURL)
       relocatedURL = Self.relocateWorktreeDirectory(localWorktreeURL)
       // Git resolves a worktree whose directory is gone only by the exact path it registered.
-      if worktree.isMissing,
-        let entry = await adminEntry(forWorktreeAt: localWorktreeURL, repoRoot: worktree.repositoryRootURL)
-      {
+      if let entry = await adminEntry(forWorktreeAt: localWorktreeURL, repoRoot: worktree.repositoryRootURL) {
         worktreePath = RepositoryLocation.normalizedRemotePath(
           entry.worktreeDirectory.path(percentEncoded: false))
       }
     } else {
       relocatedURL = nil
     }
-    // Prune is silent on still-locked entries; the --force --force
-    // remove below is the actual guarantee.
-    _ = try? await runGit(
-      operation: .worktreePrune,
-      arguments: ["-C", rootPath, "worktree", "prune", "--expire=now"]
-    )
     do {
       try await runGitWorktreeRemove(rootPath: rootPath, worktreePath: worktreePath)
     } catch {
@@ -1537,7 +1652,7 @@ struct GitClient {
         throw error
       }
     }
-    if deletesBranch {
+    if deleteBranch, worktree.isAttached, !worktree.name.isEmpty {
       // Don't leak the relocated trash dir below if the branch lookup throws.
       let names = (try? await localBranchNames(for: worktree.repositoryRootURL)) ?? []
       if names.contains(worktree.name.lowercased()) {
@@ -1808,8 +1923,10 @@ struct GitClient {
   }
 
   nonisolated private static func canonicalPath(of url: URL) -> String {
-    normalizingExistingAncestor(of: url.standardizedFileURL) { $0.resolvingSymlinksInPath() }
-      .path(percentEncoded: false)
+    // Whether a URL ends in a slash depends on how it was made.
+    RepositoryLocation.normalizedRemotePath(
+      normalizingExistingAncestor(of: url.standardizedFileURL) { $0.resolvingSymlinksInPath() }
+        .path(percentEncoded: false))
   }
 
   nonisolated static func relocateWorktreeDirectory(_ worktreeURL: URL) -> URL? {

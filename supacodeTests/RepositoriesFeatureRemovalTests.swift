@@ -95,7 +95,9 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     }
 
-    await store.send(.deleteSidebarItemConfirmed(featureWorktree.id, repository.id))
+    await store.send(.deleteSidebarItemConfirmed(featureWorktree.id, repository.id)) {
+      $0.deletionOrders[featureWorktree.id] = DeletionOrder(worktree: featureWorktree)
+    }
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .deletingScript
       $0.reconcileSidebarForTesting()
@@ -302,7 +304,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     }
 
     let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Delete failed")
+      TextState("Unable to delete worktree")
     } actions: {
       ButtonState(role: .cancel) {
         TextState("OK")
@@ -314,13 +316,12 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
       )
     }
 
-    await store.send(.deleteScriptCompleted(worktreeID: "/tmp/repo/gone", exitCode: 0, tabId: nil)) {
-      $0.alert = expectedAlert
-    }
+    await store.send(.deleteScriptCompleted(worktreeID: "/tmp/repo/gone", exitCode: 0, tabId: nil))
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: "/tmp/repo/gone"]?.lifecycle = .idle
       $0.applyPostReduceCacheRecomputes()
     }
+    await store.receive(\.deleteWorktreeFailed) { $0.alert = expectedAlert }
   }
 
   @Test func deleteSidebarItemConfirmedNoopsWhenAlreadyArchiving() async {
