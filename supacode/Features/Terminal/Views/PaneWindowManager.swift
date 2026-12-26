@@ -314,8 +314,8 @@ final class PaneWindowManager {
         .layout.panes[id: key.paneID]?.selectedTab?.content.id,
       let surface = ContentRuntime.liveValue.renderer(for: contentID) as? GhosttySurfaceView
     else { return }
-    // Coming back to the window, the keyboard is still in its find bar.
-    guard !FindTextField.isEditing(for: surface) else { return }
+    // Coming back to the window, the keyboard is still in its text field.
+    guard surface.mayTakeKeyboard(isLate: true) else { return }
     surface.requestFocus()
   }
 

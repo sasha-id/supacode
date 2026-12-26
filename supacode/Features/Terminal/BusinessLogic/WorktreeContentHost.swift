@@ -794,16 +794,14 @@ final class WorktreeContentHost {
       pendingFocusClaim = true
       return
     }
-    claimFocus(surface, contentID: contentID)
+    claimFocus(surface, contentID: contentID, isLate: false)
   }
 
   /// Makes the focused surface first responder and reconciles every surface's
   /// focus flag, so only the focused pane shows a cursor.
-  private func claimFocus(_ surface: GhosttySurfaceView, contentID: UUID) {
+  private func claimFocus(_ surface: GhosttySurfaceView, contentID: UUID, isLate: Bool) {
     pendingFocusClaim = false
-    // A click into this surface's own find bar focuses its pane too; the field
-    // keeps the keyboard then.
-    if surface.window?.firstResponder !== surface, !FindTextField.isEditing(for: surface) {
+    if surface.window?.firstResponder !== surface, surface.mayTakeKeyboard(isLate: isLate) {
       surface.requestFocus()
     }
     if let pending = pendingFocusText {
@@ -841,7 +839,7 @@ final class WorktreeContentHost {
       let surface = liveSurface(contentID),
       surface.window?.isKeyWindow == true
     else { return false }
-    claimFocus(surface, contentID: contentID)
+    claimFocus(surface, contentID: contentID, isLate: true)
     return true
   }
 

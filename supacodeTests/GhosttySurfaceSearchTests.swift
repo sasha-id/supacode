@@ -354,7 +354,7 @@ struct GhosttySurfaceSearchTests {
     terminal.addSubview(view)
     defer { window.contentView = nil }
     await wait(in: window) { window.firstResponder is NSTextView }
-    #expect(FindTextField.isEditing(for: view))
+    #expect(!view.mayTakeKeyboard(isLate: false))
     #expect(focusChanges == [true])
 
     let paneID = PaneID()
@@ -372,6 +372,6 @@ struct GhosttySurfaceSearchTests {
     host.layout = { layout }
     host.focusSelectedTab()
     await settle()
-    #expect(FindTextField.isEditing(for: view))
+    #expect(!view.mayTakeKeyboard(isLate: false))
   }
 }
