@@ -210,8 +210,10 @@ final class LayoutAXContainerView: NSView {
     panesLabel
   }
 
+  /// The terminals in pane order, then the rest of the hosted tree: tab strips, their buttons, ending lines.
   override func accessibilityChildren() -> [Any]? {
-    panes
+    guard let hostingView else { return panes }
+    return (panes as [Any]) + NSAccessibility.unignoredChildren(from: [hostingView])
   }
 }
 
@@ -393,7 +395,7 @@ struct PaneStripView: View {
             contentID: tab.content.id, runtime: runtime,
             unavailable: store.wakeFailedTabs.contains(tab.id)
               ? UnavailableTabView(tab: tab, isPaneFocused: isFocused, store: store) : nil,
-            isDimmed: isDimmed, unfocusedOverlay: unfocusedOverlay)
+            isDimmed: isDimmed, unfocusedOverlay: unfocusedOverlay, isListedByContainer: context == .embedded)
         } else {
           Color.clear
         }
@@ -453,10 +455,13 @@ struct PaneRendererView: View {
   var unavailable: UnavailableTabView?
   var isDimmed = false
   var unfocusedOverlay = UnfocusedSplitOverlay()
+  /// `LayoutAXContainerView` already names this terminal to assistive technology.
+  var isListedByContainer = false
 
   var body: some View {
     if let renderer = runtime.renderer(for: contentID) {
       ContentHostView(contentID: contentID, runtime: runtime, renderer: renderer)
+        .accessibilityHidden(isListedByContainer)
         .overlay {
           if isDimmed, let fill = unfocusedOverlay.fill, unfocusedOverlay.opacity > 0 {
             fill.opacity(unfocusedOverlay.opacity).allowsHitTesting(false)

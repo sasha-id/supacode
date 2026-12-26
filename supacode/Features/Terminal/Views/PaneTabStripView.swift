@@ -795,6 +795,12 @@ private struct PaneTabOverflowButton: View {
   @Environment(\.kitMetrics) private var metrics
   @State private var isPresented = false
 
+  /// A popover centers on its anchor: as wide as the list and ending with the button, it keeps the list in the window.
+  private var listAnchor: CGRect {
+    let listWidth = metrics.scaled(PaneTabList.width)
+    return CGRect(x: width - listWidth, y: 0, width: listWidth, height: metrics.control)
+  }
+
   var body: some View {
     if pane.tabs.count > 1, scroll.contentWidth > room {
       let outOfView = scroll.outOfView
@@ -822,7 +828,7 @@ private struct PaneTabOverflowButton: View {
       }
       .help("Show all tabs")
       .accessibilityLabel(isAll ? "All tabs" : overflow.text("more"))
-      .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+      .popover(isPresented: $isPresented, attachmentAnchor: .rect(.rect(listAnchor)), arrowEdge: .bottom) {
         PaneTabList(pane: pane, outOfView: outOfView, store: store, runtime: runtime) { tabID in
           isPresented = false
           store.send(.selectTab(id: tabID))
@@ -837,6 +843,8 @@ private struct PaneTabOverflowButton: View {
 
 /// All tabs of a pane, the ones out of view first.
 private struct PaneTabList: View {
+  static let width: CGFloat = 380
+
   let pane: Pane
   let outOfView: Set<TabID>
   let store: StoreOf<LayoutFeature>
@@ -869,7 +877,7 @@ private struct PaneTabList: View {
       }
     }
     .padding(metrics.space1)
-    .frame(width: metrics.scaled(380))
+    .frame(width: metrics.scaled(Self.width))
     .frame(maxHeight: metrics.scaled(560))
     .focusable()
     .focusEffectDisabled()
