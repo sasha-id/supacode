@@ -3,45 +3,48 @@ import Foundation
 import SupacodeSettingsShared
 
 /// Shared preamble for forge-backed user actions: resolve the repository's
-/// forge, check its CLI, and surface one vocabulary-correct alert on failure.
+/// forge, check its CLI, and surface one vocabulary-correct message on failure.
 nonisolated enum ForgeDispatch {
+  /// `id` names the worktree, so that the message leads there.
+  @MainActor
+  static func failure(_ title: String, _ detail: String, id: SidebarMessage.ID) -> RepositoriesFeature.Action {
+    .showMessage(.failure(title, id: id, detail: detail, action: id.worktreeID.map { .showWorktree($0) }))
+  }
+
   @MainActor
   static func resolve(
     registry: ForgeRegistry,
-    repoRoot: URL,
-    repoHost: RemoteHost?,
+    worktree: Worktree,
     send: Send<RepositoriesFeature.Action>,
+    id: SidebarMessage.ID,
     unavailableAction: String
   ) async -> (ForgeClient, ForgeCapabilities)? {
     guard
-      let forgeID = await registry.resolveForgeID(repoRoot, repoHost),
+      let forgeID = await registry.resolveForgeID(worktree.repositoryRootURL, worktree.host),
       let forge = registry.client(forgeID),
       let capabilities = registry.capabilities(forgeID)
     else {
       await send(
-        .presentAlert(
-          title: "No git forge configured",
-          message: "Supacode could not resolve a git forge for this repository. "
-            + "Check the repository's forge setting and that the forge is enabled in Git Forges settings."
-        )
-      )
+        failure(
+          "No git forge configured",
+          "Supacode could not resolve a git forge for this repository. "
+            + "Check the repository's forge setting and that the forge is enabled in Git Forges settings.", id: id))
       return nil
     }
     let vocabulary = capabilities.vocabulary
     guard await forge.isAvailable() else {
       await send(
-        .presentAlert(
-          title: "\(vocabulary.destinationName) CLI not found",
-          message: "Install `\(vocabulary.cliName)` to \(unavailableAction)."
-        )
-      )
+        failure(
+          "\(vocabulary.destinationName) CLI not found",
+          "Install `\(vocabulary.cliName)` to \(unavailableAction).", id: id))
       return nil
     }
     return (forge, capabilities)
   }
 
-  /// Copy strings that differ between the two CI actions.
+  /// What differs between the two CI actions.
   struct FailingRunCopy {
+    let id: SidebarMessage.ID
     let inProgressToast: String
     let noFailingRunMessage: String
   }
@@ -53,8 +56,8 @@ nonisolated enum ForgeDispatch {
   }
 
   /// Shared preamble for the CI actions: `knownRunID`, else the latest failing run, nil after
-  /// presenting the relevant alert, or a thrown fetch error for the caller's
-  /// own failure alert.
+  /// the relevant message, or a thrown fetch error for the caller's
+  /// own failure message.
   @MainActor
   static func resolveFailingRun(
     forge: ForgeClient,
@@ -64,37 +67,24 @@ nonisolated enum ForgeDispatch {
     send: Send<RepositoriesFeature.Action>
   ) async throws -> Int? {
     if let knownRunID = target.knownRunID {
-      await send(.showMessage(.progress(copy.inProgressToast)))
+      await send(.showMessage(.progress(copy.inProgressToast, id: copy.id)))
       return knownRunID
     }
     guard !target.branchName.isEmpty else {
       await send(
-        .presentAlert(
-          title: "Branch name unavailable",
-          message: "Supacode could not determine the pull request branch."
-        )
-      )
+        failure("Branch name unavailable", "Supacode could not determine the pull request branch.", id: copy.id))
       return nil
     }
-    await send(.showMessage(.progress(copy.inProgressToast)))
+    await send(.showMessage(.progress(copy.inProgressToast, id: copy.id)))
     guard let run = try await forge.latestRun(worktreeRoot, target.branchName) else {
-      await send(.dismissMessage(SidebarMessage.operationID))
       await send(
-        .presentAlert(
-          title: "No workflow runs found",
-          message: "Supacode could not find any workflow runs for this branch."
-        )
-      )
+        failure(
+          "No workflow runs found",
+          "Supacode could not find any workflow runs for this branch.", id: copy.id))
       return nil
     }
     guard run.conclusion?.lowercased() == "failure" else {
-      await send(.dismissMessage(SidebarMessage.operationID))
-      await send(
-        .presentAlert(
-          title: "No failing workflow run",
-          message: copy.noFailingRunMessage
-        )
-      )
+      await send(failure("No failing workflow run", copy.noFailingRunMessage, id: copy.id))
       return nil
     }
     return run.databaseId

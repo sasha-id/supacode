@@ -227,16 +227,14 @@ struct ArchiveQuestionTests: RepositoriesFeatureTestSupport {
       state.archivesToAnnounce = [worktree("owl").id]
     }
     await store.send(.archiveScriptCompleted(worktreeID: worktree("owl").id, exitCode: 1, tabId: nil))
-    #expect(store.state.messages.isEmpty)
-    let failure = store.state.alert
-    #expect(failure != nil)
+    let failure = store.state.messages
+    #expect(failure.map(\.kind) == [.failure])
 
-    // Nor is a later one from outside, and the failure stays to be read.
+    // Nor is a later one from outside. That takes the failure away.
     await store.receive(\.sidebarItems)
     await store.send(.archiveWorktreeConfirmed(worktree("owl").id, RepositoryID(Self.root)))
     await store.receive(\.archiveWorktreeApplied)
     #expect(store.state.messages.isEmpty)
-    #expect(store.state.alert == failure)
     await store.skipInFlightEffects(strict: false)
   }
 

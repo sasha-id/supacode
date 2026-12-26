@@ -437,6 +437,8 @@ struct AppFeatureRunScriptTests {
       )
     ) {
       AppFeature()
+    } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
     }
     store.exhaustivity = .off
     #expect(store.state.repositories.sidebarItems[id: worktree.id]?.runningScripts.isEmpty == true)
@@ -452,7 +454,6 @@ struct AppFeatureRunScriptTests {
       )
     )
     await store.receive(\.repositories.showMessage)
-    #expect(store.state.repositories.alert == nil)
     #expect(store.state.repositories.messages.map(\.title) == ["Run failed"])
   }
 

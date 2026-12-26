@@ -228,6 +228,10 @@ struct SidebarItemFeature {
 
       case .terminalProjectionChanged(let projection):
         let hadRunningProgram = state.hasRunningProgram
+        let isRunAgain =
+          state.failure?.scriptID.map {
+            state.runningScripts[id: $0] == nil && projection.runningScripts[id: $0] != nil
+          } ?? false
         if !state.hasTerminalProjection { state.hasTerminalProjection = true }
         if state.surfaceIDs != projection.surfaceIDs { state.surfaceIDs = projection.surfaceIDs }
         if state.isProgressBusy != projection.isProgressBusy {
@@ -250,7 +254,7 @@ struct SidebarItemFeature {
           @Dependency(\.date) var date
           state.programSince = state.hasRunningProgram ? date.now : nil
         }
-        return .none
+        return isRunAgain ? .send(.failureChanged(nil)) : .none
 
       case .failureChanged(let failure):
         guard state.failure != failure else { return .none }

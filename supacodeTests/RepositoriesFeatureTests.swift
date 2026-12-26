@@ -1201,6 +1201,8 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
 
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
+    } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
     }
 
     // No seeded `runningScripts`: the message must fire even when the row
@@ -1212,14 +1214,18 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
         exitCode: 1,
         tabId: nil
       )
-    )
-    var message = SidebarMessage.failure("Run failed", id: definition.id)
-    message.subject = "in feature"
-    message.action = .showTab(worktree.id, nil)
+    ) {
+      $0.sidebarItems[id: worktree.id]?.failure = RowFailure(
+        title: "Run failed", since: Date(timeIntervalSince1970: 0), scriptID: definition.id)
+      $0.applyPostReduceCacheRecomputes()
+    }
+    let message = SidebarMessage.failure(
+      "Run failed", id: .init("script \(definition.id.uuidString)", worktree.id), subject: "in feature (repo)",
+      action: .showTab(worktree.id, nil))
     await store.receive(\.showMessage) { $0.messages = [message] }
   }
 
-  @Test(.dependencies) func scriptCompletedWithSuccessDoesNotShowAlert() async {
+  @Test(.dependencies) func scriptCompletedWithSuccessShowsNoMessage() async {
     let repoRoot = "/tmp/repo"
     let worktree = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
     let repository = makeRepository(id: repoRoot, worktrees: [worktree])
@@ -1244,10 +1250,10 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     )
     // The row keeps its entry: removal arrives via the terminal projection.
     #expect(store.state.sidebarItems[id: worktree.id]?.runningScripts[id: definition.id] != nil)
-    #expect(store.state.alert == nil)
+    #expect(store.state.messages.isEmpty)
   }
 
-  @Test(.dependencies) func scriptCompletedWithNilExitCodeDoesNotShowAlert() async {
+  @Test(.dependencies) func scriptCompletedWithNilExitCodeShowsNoMessage() async {
     let repoRoot = "/tmp/repo"
     let worktree = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
     let repository = makeRepository(id: repoRoot, worktrees: [worktree])
@@ -1270,7 +1276,7 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
         tabId: nil
       )
     )
-    #expect(store.state.alert == nil)
+    #expect(store.state.messages.isEmpty)
   }
 
   @Test func runningScriptColorsReturnsTintForWorktreeOutsideSelectedRepo() {
@@ -1337,7 +1343,7 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
       )
     )
     #expect(store.state.sidebarItems[id: worktree.id]?.runningScripts.count == 2)
-    #expect(store.state.alert == nil)
+    #expect(store.state.messages.isEmpty)
   }
 
   @Test(.dependencies) func showingAFailedScriptSelectsWorktreeAndTab() async {
@@ -1354,6 +1360,8 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
 
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
+    } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
     }
     store.exhaustivity = .off
 
@@ -1367,7 +1375,8 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     )
     await store.receive(\.showMessage)
 
-    await store.send(.messageActionTapped(definition.id))
+    let messageID = SidebarMessage.ID("script \(definition.id.uuidString)", worktree.id)
+    await store.send(.messageActionTapped(messageID))
     await store.receive(\.dismissMessage)
     await store.receive(\.selectWorktree)
     await store.receive(\.delegate.selectTerminalTab)
@@ -1978,7 +1987,7 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     await store.finish()
   }
 
-  @Test func progressMessageCancelsAPendingSuccessAutoDismiss() async {
+  @Test func progressMessageLeavesTheSuccessBeforeItAlone() async {
     var state = makeState(repositories: [])
     state.reconcileSidebarForTesting()
     let clock = TestClock()
@@ -1992,10 +2001,11 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
       $0.messages = [.success("Pull request merged")]
     }
     await store.send(.showMessage(.progress("Closing pull request…"))) {
-      $0.messages = [.progress("Closing pull request…")]
+      $0.messages = [.success("Pull request merged"), .progress("Closing pull request…")]
     }
-    // A progress message schedules no auto-dismiss and cancels the success timer, so it never self-dismisses.
+    // Only the success leaves by itself.
     await clock.advance(by: .seconds(5))
+    await store.receive(\.dismissMessage) { $0.messages = [.progress("Closing pull request…")] }
     #expect(store.state.messages == [.progress("Closing pull request…")])
     await store.finish()
   }
@@ -3200,10 +3210,10 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     await store.finish()
   }
 
-  @Test func openRepositoriesUnderGateShowsBannerNotInvalidAlertForGitRepo() async throws {
+  @Test func openRepositoriesUnderGateShowsBannerNotInvalidMessageForGitRepo() async throws {
     // Adding a real git repo while blocked must surface the banner and keep the
     // repo (as a blocked warning row), not the misleading "couldn't read this
-    // folder" alert.
+    // folder" message.
     let licenseError = ShellClientError(
       command: "wt root", stdout: "", stderr: "sudo xcodebuild -license", exitCode: 69)
     let tempDir = FileManager.default.temporaryDirectory
@@ -3228,7 +3238,7 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     await store.skipReceivedActions()
     #expect(store.state.gitEnvironmentError == .xcodeLicenseNotAccepted)
     #expect(store.state.repositoryRoots == [standardizedURL])
-    #expect(store.state.alert == nil)
+    #expect(store.state.messages.isEmpty)
   }
 
   @Test func openRepositoriesAddsPlainFolderEvenWhileGitBlocked() async throws {
@@ -3279,7 +3289,7 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     #expect(Array(store.state.repositories) == [folderRepo])
     #expect(store.state.repositoryRoots == [standardizedURL])
     #expect(store.state.isInitialLoadComplete)
-    #expect(store.state.alert == nil)
+    #expect(store.state.messages.isEmpty)
   }
 
   @Test func archivedWorktreeSurvivesBlockedGitLoad() async {

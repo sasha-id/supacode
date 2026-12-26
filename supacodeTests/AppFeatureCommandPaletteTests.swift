@@ -31,19 +31,11 @@ struct AppFeatureCommandPaletteTests {
       AppFeature()
     }
 
-    let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Unable to create worktree")
-    } actions: {
-      ButtonState(role: .cancel) {
-        TextState("OK")
-      }
-    } message: {
-      TextState("Open a repository to create a worktree.")
-    }
-
     await store.send(.commandPalette(.delegate(.run(.newWorktree))))
     await store.receive(\.repositories.createRandomWorktree) {
-      $0.repositories.alert = expectedAlert
+      $0.repositories.messages = [
+        .failure("Unable to create worktree", detail: "Open a repository to create a worktree.")
+      ]
     }
   }
 

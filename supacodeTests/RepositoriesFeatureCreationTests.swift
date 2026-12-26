@@ -14,23 +14,15 @@ import Testing
 @MainActor
 @Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 1_000))))
 struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
-  @Test func createRandomWorktreeWithoutRepositoriesShowsAlert() async {
+  @Test func createRandomWorktreeWithoutRepositoriesShowsAMessage() async {
     let store = TestStore(initialState: RepositoriesFeature.State()) {
       RepositoriesFeature()
     }
 
-    let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Unable to create worktree")
-    } actions: {
-      ButtonState(role: .cancel) {
-        TextState("OK")
-      }
-    } message: {
-      TextState("Open a repository to create a worktree.")
-    }
-
     await store.send(.createRandomWorktree) {
-      $0.alert = expectedAlert
+      $0.messages = [
+        .failure("Unable to create worktree", detail: "Open a repository to create a worktree.")
+      ]
     }
   }
 
@@ -627,7 +619,6 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       )
     )
     await store.receive(\.createRandomWorktreeFailed)
-    #expect(store.state.alert == nil)
     #expect(store.state.messages.map(\.detail) == [expectedDetail])
     #expect(store.state.pendingWorktrees.isEmpty)
     await store.finish()
@@ -847,7 +838,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     #expect(store.state.sidebarItems[id: createdWorktree.id]?.lifecycle == .pending)
     #expect(store.state.sidebarItems[id: createdWorktree.id]?.shouldFocusTerminal == true)
     #expect(store.state.repositories[id: repository.id]?.worktrees[id: createdWorktree.id] != nil)
-    #expect(store.state.alert == nil)
+    #expect(store.state.messages.isEmpty)
   }
 
   @Test(.dependencies) func createWorktreeWithSupaignoreFiltersCopyAndSkipsWtCopy() async {
@@ -910,7 +901,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     #expect(wtFlags.value?.untracked == false)
     #expect(copiedPlan.value == plan)
     #expect(rawCountCalled.value == false)
-    #expect(store.state.alert == nil)
+    #expect(store.state.messages.isEmpty)
   }
 
   @Test(.dependencies) func createWorktreeWithoutSupaignoreDelegatesCopyToWt() async {
@@ -1163,7 +1154,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     #expect(wtFlags.value?.ignored == false)
     #expect(wtFlags.value?.untracked == false)
     #expect(copyCalled.value == false)
-    #expect(store.state.alert == nil)
+    #expect(store.state.messages.isEmpty)
   }
 
   @Test(.dependencies) func supaignoreCopyAndUpstreamFailuresCoalesceIntoOneMessage() async {
@@ -1388,7 +1379,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     await store.receive(\.createRandomWorktreeSucceeded)
     await store.finish()
 
-    #expect(store.state.alert == nil)
+    #expect(store.state.messages.isEmpty)
   }
 
   @Test(.dependencies) func createWorktreeSkipsFetchForLocalRef() async {
@@ -1530,7 +1521,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     await store.finish()
 
     #expect(fetchCalled.value == false)
-    #expect(store.state.alert == nil)
+    #expect(store.state.messages.isEmpty)
   }
 
   @Test(.dependencies) func createRandomWorktreeUsesRepositoryWorktreeBaseDirectoryOverride() async {
@@ -1738,7 +1729,6 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     #expect(!didRemove.value)
     #expect(store.state.pendingWorktrees.isEmpty)
     #expect(store.state.selection == nil)
-    #expect(store.state.alert == nil)
     #expect(store.state.messages.map(\.detail) == [expectedDetail])
     #expect(store.state.repositories[id: repository.id]?.worktrees[id: mainWorktree.id] != nil)
   }
@@ -2518,7 +2508,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       )
     )
     await store.finish()
-    #expect(store.state.alert == nil)
+    #expect(store.state.messages.isEmpty)
     #expect(store.state.cancelledPendingWorktrees.isEmpty)
     #expect(store.state.pendingWorktrees.isEmpty)
     #expect(removedWorktreeID.value == nil)
@@ -2557,12 +2547,12 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     await store.send(
       .createRandomWorktreeSucceeded(createdWorktree, repositoryID: repository.id, pendingID: pendingID)
     )
-    await store.receive(\.presentAlert)
+    await store.receive(\.showMessage)
     await store.receive(\.repositoriesLoaded)
     await store.finish()
 
     #expect(!didRemove.value)
-    #expect(store.state.alert?.title == TextState("Cancelled worktree kept"))
+    #expect(store.state.messages.last?.title == "Cancelled worktree kept")
     #expect(store.state.repositories[id: repository.id]?.worktrees[id: createdWorktree.id] != nil)
   }
 
@@ -3080,15 +3070,9 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     }
 
     await store.send(.createRandomWorktreeInRepository(folderRepo.id)) {
-      $0.alert = AlertState {
-        TextState("Unable to create worktree")
-      } actions: {
-        ButtonState(role: .cancel) {
-          TextState("OK")
-        }
-      } message: {
-        TextState("Worktrees are only supported for git repositories.")
-      }
+      $0.messages = [
+        .failure("Unable to create worktree", detail: "Worktrees are only supported for git repositories.")
+      ]
     }
   }
 }

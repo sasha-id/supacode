@@ -302,12 +302,14 @@ extension RepositoriesFeature {
           return openURLEffect(url)
         }
         // A remote repo has no local checkout for `gh` to query (gh-over-ssh is out of scope).
+        let messageID = Self.pullRequestCheckID(worktreeID)
         guard repository.host == nil else {
-          return .send(.showMessage(.failure("Pull requests aren't available for remote repositories.")))
+          return .send(
+            .showMessage(.failure("Pull requests aren't available for remote repositories.", id: messageID)))
         }
         // Gate on availability, not the settings toggle, so a fetch can't hang on an unusable integration.
         guard state.githubIntegrationAvailability == .available else {
-          return .send(.showMessage(.failure("Git forge integration is unavailable.")))
+          return .send(.showMessage(.failure("Git forge integration is unavailable.", id: messageID)))
         }
         guard state.inFlightPullRequestOpenFetchWorktreeIDs.insert(worktreeID).inserted else {
           return .none
@@ -317,7 +319,7 @@ extension RepositoriesFeature {
         let branch = worktree.name
         let forgeRegistry = forgeRegistry
         return .merge(
-          .send(.showMessage(.progress("Checking for pull request…"))),
+          .send(.showMessage(.progress("Checking for pull request…", id: messageID))),
           .run { send in
             guard
               let forgeID = await forgeRegistry.resolveForgeID(repositoryRootURL, repositoryHost),
@@ -355,18 +357,20 @@ extension RepositoriesFeature {
         guard state.githubIntegrationAvailability == .available,
           state.worktree(for: worktreeID)?.name == branch
         else {
-          return .send(.dismissMessage(SidebarMessage.operationID))
+          return .send(.dismissMessage(Self.pullRequestCheckID(worktreeID).running))
         }
+        let messageID = Self.pullRequestCheckID(worktreeID)
         guard let pullRequest, let url = URL(string: pullRequest.url) else {
-          return .send(.showMessage(.failure("No pull request found for this worktree.")))
+          return .send(.showMessage(.failure("No pull request found for this worktree.", id: messageID)))
         }
+        state.messages.remove(id: messageID)
         return .merge(
           state.updateWorktreePullRequestEffect(
             worktreeID: worktreeID,
             pullRequest: pullRequest,
             branchAtQueryTime: branch
           ),
-          .send(.dismissMessage(SidebarMessage.operationID)),
+          .send(.dismissMessage(messageID.running)),
           openURLEffect(url)
         )
 
@@ -376,7 +380,7 @@ extension RepositoriesFeature {
           hasRemote
           ? "Couldn't check for pull requests."
           : "No supported git forge found for this repository."
-        return .send(.showMessage(.failure(message)))
+        return .send(.showMessage(.failure(message, id: Self.pullRequestCheckID(worktreeID))))
 
       case .pullRequestQuestion(.presented(.confirmTapped)):
         guard let question = state.pullRequestQuestion else { return .none }
@@ -400,14 +404,14 @@ extension RepositoriesFeature {
           let pullRequest = row.pullRequest
         else {
           return .send(
-            .presentAlert(
-              title: "Pull request not available",
-              message: "Supacode could not find a pull request for this worktree."
-            )
+            .showMessage(
+              .failure(
+                "Pull request not available",
+                detail: "Supacode could not find a pull request for this worktree."
+              ))
           )
         }
         let repoRoot = worktree.repositoryRootURL
-        let repoHost = worktree.host
         let worktreeRoot = worktree.workingDirectory
         let branchName = pullRequest.headRefName ?? worktree.name
         let failingLinks = (pullRequest.statusCheckRollup?.checks ?? []).filter { $0.checkState == .failure }
@@ -419,10 +423,11 @@ extension RepositoriesFeature {
         case .openOnGithub:
           guard let url = URL(string: pullRequest.url) else {
             return .send(
-              .presentAlert(
-                title: "Invalid pull request URL",
-                message: "Supacode could not open the pull request URL."
-              )
+              .showMessage(
+                .failure(
+                  "Invalid pull request URL",
+                  detail: "Supacode could not open the pull request URL."
+                ))
             )
           }
           return .run { @MainActor _ in
@@ -432,10 +437,11 @@ extension RepositoriesFeature {
         case .copyFailingJobURL:
           guard let failingCheckDetailsURL, !failingCheckDetailsURL.isEmpty else {
             return .send(
-              .presentAlert(
-                title: "Failing check not found",
-                message: "Supacode could not find a failing check URL."
-              )
+              .showMessage(
+                .failure(
+                  "Failing check not found",
+                  detail: "Supacode could not find a failing check URL."
+                ))
             )
           }
           return .run { send in
@@ -449,10 +455,11 @@ extension RepositoriesFeature {
         case .openFailingCheckDetails:
           guard let failingCheckDetailsURL, let url = URL(string: failingCheckDetailsURL) else {
             return .send(
-              .presentAlert(
-                title: "Failing check not found",
-                message: "Supacode could not find a failing check with details."
-              )
+              .showMessage(
+                .failure(
+                  "Failing check not found",
+                  detail: "Supacode could not find a failing check with details."
+                ))
             )
           }
           return .run { @MainActor _ in
@@ -461,29 +468,25 @@ extension RepositoriesFeature {
 
         case .markReadyForReview:
           let forgeRegistry = forgeRegistry
+          let messageID = SidebarMessage.ID("ready", worktreeID)
           return .run { send in
             guard
               let (forge, _) = await ForgeDispatch.resolve(
                 registry: forgeRegistry,
-                repoRoot: repoRoot,
-                repoHost: repoHost,
+                worktree: worktree,
                 send: send,
+                id: messageID,
                 unavailableAction: "mark a pull request as ready"
               )
             else { return }
-            await send(.showMessage(.progress("Marking PR ready…")))
+            await send(.showMessage(.progress("Marking PR ready…", id: messageID)))
             do {
               try await forge.markPullRequestReady(worktreeRoot, pullRequest.project, pullRequest.number)
-              await send(.showMessage(.success("Pull request marked ready")))
+              await send(.showMessage(.success("Pull request marked ready", id: messageID)))
               await send(.delayedPullRequestRefresh(worktreeID))
             } catch {
-              await send(.dismissMessage(SidebarMessage.operationID))
               await send(
-                .presentAlert(
-                  title: "Failed to mark pull request ready",
-                  message: error.localizedDescription
-                )
-              )
+                ForgeDispatch.failure("Failed to mark pull request ready", error.localizedDescription, id: messageID))
             }
           }
 
@@ -503,13 +506,14 @@ extension RepositoriesFeature {
 
         case .copyCiFailureLogs:
           let forgeRegistry = forgeRegistry
+          let messageID = SidebarMessage.ID("copy logs", worktreeID)
           return .run { send in
             guard
               let (forge, _) = await ForgeDispatch.resolve(
                 registry: forgeRegistry,
-                repoRoot: repoRoot,
-                repoHost: repoHost,
+                worktree: worktree,
                 send: send,
+                id: messageID,
                 unavailableAction: "copy CI failure logs"
               )
             else { return }
@@ -520,6 +524,7 @@ extension RepositoriesFeature {
                   worktreeRoot: worktreeRoot,
                   target: (branchName, failedRunID),
                   copy: ForgeDispatch.FailingRunCopy(
+                    id: messageID,
                     inProgressToast: "Fetching CI logs…",
                     noFailingRunMessage: "Supacode could not find a failing workflow run to copy logs from."
                   ),
@@ -534,40 +539,32 @@ extension RepositoriesFeature {
                   failedLogs
                 }
               guard !logs.isEmpty else {
-                await send(.dismissMessage(SidebarMessage.operationID))
                 await send(
-                  .presentAlert(
-                    title: "No CI logs available",
-                    message: "The workflow run failed but produced no logs."
-                  )
-                )
+                  ForgeDispatch.failure(
+                    "No CI logs available", "The workflow run failed but produced no logs.", id: messageID))
                 return
               }
               await MainActor.run {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(logs, forType: .string)
               }
-              await send(.showMessage(.success("CI failure logs copied")))
+              await send(.showMessage(.success("CI failure logs copied", id: messageID)))
             } catch {
-              await send(.dismissMessage(SidebarMessage.operationID))
               await send(
-                .presentAlert(
-                  title: "Failed to copy CI failure logs",
-                  message: error.localizedDescription
-                )
-              )
+                ForgeDispatch.failure("Failed to copy CI failure logs", error.localizedDescription, id: messageID))
             }
           }
 
         case .rerunFailedJobs:
           let forgeRegistry = forgeRegistry
+          let messageID = SidebarMessage.ID("rerun", worktreeID)
           return .run { send in
             guard
               let (forge, _) = await ForgeDispatch.resolve(
                 registry: forgeRegistry,
-                repoRoot: repoRoot,
-                repoHost: repoHost,
+                worktree: worktree,
                 send: send,
+                id: messageID,
                 unavailableAction: "re-run failed jobs"
               )
             else { return }
@@ -578,6 +575,7 @@ extension RepositoriesFeature {
                   worktreeRoot: worktreeRoot,
                   target: (branchName, failedRunID),
                   copy: ForgeDispatch.FailingRunCopy(
+                    id: messageID,
                     inProgressToast: "Re-running failed jobs…",
                     noFailingRunMessage: "Supacode could not find a failing workflow run to re-run."
                   ),
@@ -585,16 +583,11 @@ extension RepositoriesFeature {
                 )
               else { return }
               try await forge.rerunFailedJobs(worktreeRoot, runID)
-              await send(.showMessage(.success("Failed jobs re-run started")))
+              await send(.showMessage(.success("Failed jobs re-run started", id: messageID)))
               await send(.delayedPullRequestRefresh(worktreeID))
             } catch {
-              await send(.dismissMessage(SidebarMessage.operationID))
               await send(
-                .presentAlert(
-                  title: "Failed to re-run failed jobs",
-                  message: error.localizedDescription
-                )
-              )
+                ForgeDispatch.failure("Failed to re-run failed jobs", error.localizedDescription, id: messageID))
             }
           }
         }
@@ -721,6 +714,7 @@ extension RepositoriesFeature {
 
       case .setStatusFilter(let filter):
         state.statusFilter = filter
+        state.sidebarPane = .worktrees
         return .none
 
       case .setInstalledOpenActions(let installed):
@@ -753,8 +747,15 @@ extension RepositoriesFeature {
     }
   }
 
+  private static func pullRequestCheckID(_ worktreeID: Worktree.ID) -> SidebarMessage.ID {
+    .init("check pull request", worktreeID)
+  }
+
   /// Cancels in-flight open-fetches so a late result can't re-cache or open after teardown.
   private static func cancelPullRequestOpenFetches(_ state: inout State) -> [Effect<Action>] {
+    for id in state.inFlightPullRequestOpenFetchWorktreeIDs {
+      state.messages.remove(id: pullRequestCheckID(id).running)
+    }
     let cancels = state.inFlightPullRequestOpenFetchWorktreeIDs.map {
       Effect<Action>.cancel(id: CancelID.pullRequestOpenFetch($0))
     }
@@ -774,7 +775,8 @@ extension RepositoriesFeature {
     let target = ArchiveWorktreeTarget(worktreeID: worktree.id, repositoryID: repositoryID)
     guard let work = ArchiveQuestionFeature.State(targets: [target], in: state).busy.first?.summary else { return nil }
     return SidebarMessage(
-      id: uuid(), kind: .failure, title: "\(DeeplinkQuestion.oneLine(worktree.name)) was merged",
+      id: .init(action == .delete ? "delete" : "archive", worktree.id), kind: .failure,
+      title: "\(DeeplinkQuestion.oneLine(worktree.name)) was merged",
       detail: "Not \(action == .delete ? "deleted" : "archived"), \(work)",
       action: action == .delete
         ? .delete(.init(worktreeID: worktree.id, repositoryID: repositoryID))
@@ -915,17 +917,18 @@ extension RepositoriesFeature {
     let pullRequest = question.pullRequest
     let isMerge = question.kind == .merge
     let repoRoot = worktree.repositoryRootURL
+    let messageID = SidebarMessage.ID(isMerge ? "merge" : "close", worktree.id)
     return .run { send in
       guard
         let (forge, _) = await ForgeDispatch.resolve(
           registry: forgeRegistry,
-          repoRoot: repoRoot,
-          repoHost: worktree.host,
+          worktree: worktree,
           send: send,
+          id: messageID,
           unavailableAction: isMerge ? "merge a pull request" : "close a pull request"
         )
       else { return }
-      await send(.showMessage(.progress(isMerge ? "Merging pull request…" : "Closing pull request…")))
+      await send(.showMessage(.progress(isMerge ? "Merging pull request…" : "Closing pull request…", id: messageID)))
       do {
         let root = worktree.workingDirectory
         if isMerge {
@@ -935,7 +938,7 @@ extension RepositoriesFeature {
         } else {
           try await forge.closePullRequest(root, pullRequest.project, pullRequest.number)
         }
-        await send(.showMessage(.success(isMerge ? "Pull request merged" : "Pull request closed")))
+        await send(.showMessage(.success(isMerge ? "Pull request merged" : "Pull request closed", id: messageID)))
         // Consequence of an explicit action, so it refreshes even when
         // background refresh is off.
         await send(
@@ -943,13 +946,10 @@ extension RepositoriesFeature {
             .repositoryPullRequestRefresh(repositoryRootURL: repoRoot, worktreeIDs: worktreeIDs, trigger: .manual)))
         await send(.delayedPullRequestRefresh(worktree.id))
       } catch {
-        await send(.dismissMessage(SidebarMessage.operationID))
         await send(
-          .presentAlert(
-            title: isMerge ? "Failed to merge pull request" : "Failed to close pull request",
-            message: error.localizedDescription
-          )
-        )
+          ForgeDispatch.failure(
+            "\(pullRequest.numberSigil)\(pullRequest.number) was not \(isMerge ? "merged" : "closed")",
+            error.localizedDescription, id: messageID))
       }
     }
   }

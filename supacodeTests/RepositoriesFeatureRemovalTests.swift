@@ -40,7 +40,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     #expect(store.state.deletionQuestion?.mainWorktree == nil)
   }
 
-  @Test(.dependencies) func deleteScriptFailureWithTabIdShowsViewTerminalButton() async {
+  @Test(.dependencies) func deleteScriptFailureWithTabIdOffersItsTab() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let featureWorktree = makeWorktree(
@@ -62,14 +62,15 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
       $0.sidebarItems[id: featureWorktree.id]?.failure = RowFailure(
         title: "Delete script failed", tabID: tabId, since: Date(timeIntervalSince1970: 0),
         retry: .delete)
-      $0.alert = expectedScriptFailureAlert(
-        kind: .delete,
-        exitMessage: "Script failed (exit code 1).",
-        worktreeID: featureWorktree.id,
-        tabId: tabId,
-        repoName: "repo",
-        worktreeName: "feature"
-      )
+      $0.messages = [
+        expectedScriptFailure(
+          kind: .delete,
+          exitMessage: "Script failed (exit code 1).",
+          worktreeID: featureWorktree.id,
+          tabId: tabId,
+          worktreeName: "feature"
+        )
+      ]
     }
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
@@ -160,7 +161,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     }
   }
 
-  @Test(.dependencies) func deleteScriptCompletedFailureShowsAlert() async {
+  @Test(.dependencies) func deleteScriptCompletedFailureShowsAMessage() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let featureWorktree = makeWorktree(
@@ -181,13 +182,14 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
       $0.sidebarItems[id: featureWorktree.id]?.failure = RowFailure(
         title: "Delete script failed", tabID: nil, since: Date(timeIntervalSince1970: 0),
         retry: .delete)
-      $0.alert = expectedScriptFailureAlert(
-        kind: .delete,
-        exitMessage: "Script exited with code 7.",
-        worktreeID: featureWorktree.id,
-        repoName: "repo",
-        worktreeName: "feature"
-      )
+      $0.messages = [
+        expectedScriptFailure(
+          kind: .delete,
+          exitMessage: "Script exited with code 7.",
+          worktreeID: featureWorktree.id,
+          worktreeName: "feature"
+        )
+      ]
     }
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
@@ -217,7 +219,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
       $0.applyPostReduceCacheRecomputes()
     }
-    #expect(store.state.alert == nil)
+    #expect(store.state.messages.isEmpty)
   }
 
   @Test func deleteScriptCompletedIgnoredWhenNotDeleting() async {
@@ -286,7 +288,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     }
   }
 
-  @Test(.dependencies) func deleteScriptCompletedSuccessButWorktreeGoneShowsAlert() async {
+  @Test(.dependencies) func deleteScriptCompletedSuccessButWorktreeGoneShowsAMessage() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
@@ -315,25 +317,17 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     }
 
-    let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Unable to delete worktree")
-    } actions: {
-      ButtonState(role: .cancel) {
-        TextState("OK")
-      }
-    } message: {
-      TextState(
-        "The delete script completed successfully, but the worktree could not be found."
-          + " It may have been removed."
-      )
-    }
+    let expected = SidebarMessage.failure(
+      "Unable to delete worktree", id: .init("delete", "/tmp/repo/gone"),
+      detail: "The delete script completed successfully, but the worktree could not be found."
+        + " It may have been removed.")
 
     await store.send(.deleteScriptCompleted(worktreeID: "/tmp/repo/gone", exitCode: 0, tabId: nil))
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: "/tmp/repo/gone"]?.lifecycle = .idle
       $0.applyPostReduceCacheRecomputes()
     }
-    await store.receive(\.deleteWorktreeFailed) { $0.alert = expectedAlert }
+    await store.receive(\.deleteWorktreeFailed) { $0.messages = [expected] }
   }
 
   @Test func deleteSidebarItemConfirmedNoopsWhenAlreadyArchiving() async {
@@ -425,7 +419,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     }
     await store.finish()
     #expect((store.state.sidebarItems[id: featureWorktree.id]?.lifecycle ?? .idle) == .idle)
-    #expect(store.state.alert != nil)
+    #expect(!store.state.messages.isEmpty)
   }
 
   @Test func worktreeDeletedPrunesStateAndSendsDelegates() async {
@@ -926,8 +920,8 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
   }
 
   @Test func deleteWorktreeScriptFailureForFolderClearsRemovingState() async {
-    // Script failure during folder deletion surfaces the standard
-    // alert AND rolls back `removingRepositoryIDs` so the sidebar
+    // Script failure during folder deletion shows a
+    // message AND rolls back `removingRepositoryIDs` so the sidebar
     // row returns to its normal enabled state. The folder must stay
     // in `state.repositories` — nothing is removed.
     let folderRoot = "/tmp/\(UUID().uuidString)-folder"
@@ -965,9 +959,9 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
       .deleteScriptCompleted(worktreeID: folderWorktree.id, exitCode: 2, tabId: nil)
     )
     await store.skipReceivedActions()
-    // Alert is shown for the failure; batch drains without firing a
+    // A message is shown for the failure; batch drains without firing a
     // `.repositoriesRemoved` because there were no successes.
-    #expect(store.state.alert != nil)
+    #expect(!store.state.messages.isEmpty)
     #expect(store.state.removingRepositoryIDs[folderRepo.id] == nil)
     #expect((store.state.sidebarItems[id: folderWorktree.id]?.lifecycle ?? .idle) == .idle)
     #expect(store.state.repositories.count == 1)
@@ -1020,8 +1014,8 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     )
     await store.skipReceivedActions()
     // Kind flip aborts the removal; the folder stays in state and
-    // the alert explains the decision.
-    #expect(store.state.alert != nil)
+    // the message explains the decision.
+    #expect(!store.state.messages.isEmpty)
     #expect(store.state.removingRepositoryIDs[flippedRepo.id] == nil)
     #expect(store.state.repositories.count == 1)
   }
@@ -1129,12 +1123,12 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     #expect(!FileManager.default.fileExists(atPath: standardized.path(percentEncoded: false)))
   }
 
-  @Test func folderTrashFailureSurfacesAlertAndKeepsRepo() async {
+  @Test func folderTrashFailureShowsAMessageAndKeepsRepo() async {
     // F2: `folderRemovalEffect` used to always dispatch
     // `succeeded: true` on `FileManager.trashItem` failure, silently
     // making the folder disappear from Supacode even though its
     // on-disk contents stayed put. Fix dispatches `succeeded: false`
-    // AND surfaces a "Delete from disk failed" alert so the user
+    // AND shows a "Delete from disk failed" message so the user
     // knows what happened.
     let missingRoot = "/tmp/supacode-missing-\(UUID().uuidString)"
     let missingURL = URL(fileURLWithPath: missingRoot)
@@ -1175,7 +1169,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     )
     await store.skipReceivedActions()
 
-    #expect(store.state.alert != nil, "trash failure must surface an alert")
+    #expect(!store.state.messages.isEmpty, "trash failure must show a message")
     #expect(
       store.state.repositories.contains(where: { $0.id == folderRepo.id }),
       "folder must remain in state when trash fails"
@@ -1199,12 +1193,11 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     #expect(store.state.activeRemovalBatches.isEmpty)
   }
 
-  @Test func bulkFolderTrashFailuresCoalesceIntoSingleAlert() async {
+  @Test func bulkFolderTrashFailuresCoalesceIntoOneMessage() async {
     // C3 regression: parallel per-target `FileManager.trashItem`
-    // failures used to each fire `.presentAlert` and clobber
-    // `state.alert` in a last-write-wins race. The batch aggregator
+    // failures used to clobber each other. The batch aggregator
     // now collects per-target `failureMessage`s and surfaces one
-    // consolidated alert naming every failed folder when the batch
+    // message naming every failed folder when the batch
     // drains.
     let rootA = "/tmp/missing-trash-\(UUID().uuidString)-a"
     let rootB = "/tmp/missing-trash-\(UUID().uuidString)-b"
@@ -1254,93 +1247,18 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     )
     await store.skipReceivedActions()
 
-    // Both folders stay (trash failed), and the alert mentions BOTH
+    // Both folders stay (trash failed), and the message names BOTH
     // folder names — not just the last one.
     #expect(store.state.repositories.count == 2)
     #expect(store.state.activeRemovalBatches.isEmpty)
     #expect(store.state.removingRepositoryIDs.isEmpty)
-    guard let alert = store.state.alert else {
-      Issue.record("Expected consolidated trash-failure alert")
-      return
-    }
-    let titleText = String(describing: alert.title)
-    let messageText = String(describing: alert.message ?? TextState(""))
+    #expect(store.state.messages.count == 1)
+    let titleText = store.state.messages.first?.title ?? ""
+    let messageText = store.state.messages.first?.detail ?? ""
     #expect(titleText.contains("Delete from disk failed"))
     #expect(
       messageText.contains(folderA.name) && messageText.contains(folderB.name),
-      "consolidated alert must name every failed folder (both \(folderA.name) and \(folderB.name))"
-    )
-  }
-
-  @Test func deleteSidebarItemConfirmedDoesNotClobberTerminalAlert() async {
-    // Pass-3 F1 regression: `.deleteSidebarItemConfirmed` used to
-    // unconditionally clear `state.alert`. The alert-confirm path
-    // already clears the alert at `.confirmDeleteSidebarItems`
-    // entry, so the only effect of the second clear was to wipe
-    // unrelated alerts dispatched programmatically (e.g., the
-    // consolidated trash-failure alert set by the batch aggregator
-    // just before the auto-delete sweep fires
-    // `.deleteSidebarItemConfirmed` for an expired archived git
-    // worktree).
-    let gitRoot = "/tmp/alert-clobber-\(UUID().uuidString)-repo"
-    let gitURL = URL(fileURLWithPath: gitRoot)
-    let worktree = Worktree(
-      id: WorktreeID("\(gitRoot)/wt-1"),
-      name: "wt-1",
-      detail: "",
-      workingDirectory: URL(fileURLWithPath: "\(gitRoot)/wt-1"),
-      repositoryRootURL: gitURL
-    )
-    let mainWorktree = Worktree(
-      id: WorktreeID(gitRoot),
-      name: "repo",
-      detail: "",
-      workingDirectory: gitURL,
-      repositoryRootURL: gitURL
-    )
-    let gitRepo = Repository(
-      id: RepositoryID(gitRoot), rootURL: gitURL, name: "repo",
-      worktrees: IdentifiedArray(uniqueElements: [mainWorktree, worktree]),
-      isGitRepository: true
-    )
-
-    let sentinelAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Do not wipe me")
-    } actions: {
-      ButtonState(role: .cancel) { TextState("OK") }
-    } message: {
-      TextState("Terminal failure alert from the aggregator.")
-    }
-    var state = RepositoriesFeature.State()
-    state.repositories = [gitRepo]
-    state.repositoryRoots = [gitURL]
-    state.isInitialLoadComplete = true
-    state.alert = sentinelAlert
-
-    state.reconcileSidebarForTesting()
-    let store = TestStore(initialState: state) {
-      RepositoriesFeature()
-    } withDependencies: {
-      $0.uuid = .incrementing
-      $0.repositoryPersistence.loadRoots = { [gitRoot] }
-      $0.repositoryPersistence.saveRoots = { _ in }
-      $0.repositoryPersistence.pruneRepositoryConfigs = { _ in }
-      $0.gitClient.isGitRepository = { _ in true }
-      $0.gitClient.worktrees = { _ in [] }
-      $0.gitClient.removeWorktree = { _, _ in
-        URL(fileURLWithPath: "\(gitRoot)/wt-1")
-      }
-    }
-    store.exhaustivity = .off(showSkippedAssertions: false)
-
-    // Programmatic `.deleteSidebarItemConfirmed` — the code path
-    // that `.autoDeleteExpiredArchivedWorktrees` uses.
-    await store.send(.deleteSidebarItemConfirmed(worktree.id, gitRepo.id))
-    await store.skipReceivedActions()
-
-    #expect(
-      store.state.alert == sentinelAlert,
-      "terminal alerts must survive a programmatic .deleteSidebarItemConfirmed"
+      "the one message must name every failed folder (both \(folderA.name) and \(folderB.name))"
     )
   }
 

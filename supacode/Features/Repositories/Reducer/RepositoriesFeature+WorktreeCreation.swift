@@ -7,7 +7,6 @@ import SwiftUI
 private nonisolated let worktreeCreationProgressLineLimit = 200
 private nonisolated let worktreeCreationProgressUpdateStride = 20
 /// For a creation whose id carries no UUID.
-private nonisolated let fallbackCreationMessageID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3))
 
 nonisolated struct WorktreeCreationProgressUpdateThrottle {
   private let stride: Int
@@ -61,7 +60,7 @@ extension RepositoriesFeature {
           } else {
             message = "Unable to resolve a repository for the new worktree."
           }
-          state.alert = messageAlert(title: "Unable to create worktree", message: message)
+          state.show(.failure("Unable to create worktree", detail: message))
           return .none
         }
         return .send(.createRandomWorktreeInRepository(repositoryID))
@@ -73,29 +72,32 @@ extension RepositoriesFeature {
         let cancelAck: Effect<Action> =
           pendingID.map { .send(.cliWorktreeAckCancelled(pendingID: $0)) } ?? .none
         guard let repository = state.repositories[id: repositoryID] else {
-          state.alert = messageAlert(
-            title: "Unable to create worktree",
-            message: "Unable to resolve a repository for the new worktree."
-          )
+          state.show(
+            .failure(
+              "Unable to create worktree",
+              detail: "Unable to resolve a repository for the new worktree."
+            ))
           return cancelAck
         }
         // Worktree creation needs a git repository. Folder-kind entries
         // surface the same menu / hotkey / deeplink path, so reject
-        // them up front with a clear alert instead of letting the
+        // them up front with a clear message instead of letting the
         // request fall into `gitClient.createWorktreeStream` and fail
         // with a raw subprocess error.
         if !repository.isGitRepository {
-          state.alert = messageAlert(
-            title: "Unable to create worktree",
-            message: "Worktrees are only supported for git repositories."
-          )
+          state.show(
+            .failure(
+              "Unable to create worktree",
+              detail: "Worktrees are only supported for git repositories."
+            ))
           return cancelAck
         }
         if state.removingRepositoryIDs[repository.id] != nil {
-          state.alert = messageAlert(
-            title: "Unable to create worktree",
-            message: "This repository is being removed."
-          )
+          state.show(
+            .failure(
+              "Unable to create worktree",
+              detail: "This repository is being removed."
+            ))
           return cancelAck
         }
         @Shared(.settingsFile) var settingsFile
@@ -572,19 +574,21 @@ extension RepositoriesFeature {
         let pin
       ):
         guard let repository = state.repositories[id: repositoryID] else {
-          state.alert = messageAlert(
-            title: "Unable to create worktree",
-            message: "Unable to resolve a repository for the new worktree."
-          )
+          state.show(
+            .failure(
+              "Unable to create worktree",
+              detail: "Unable to resolve a repository for the new worktree."
+            ))
           return .none
         }
         // Guard against folder-kind entries arriving here via deeplink / palette paths that bypass
         // `.createRandomWorktreeInRepository`.
         if !repository.isGitRepository {
-          state.alert = messageAlert(
-            title: "Unable to create worktree",
-            message: "Worktrees are only supported for git repositories."
-          )
+          state.show(
+            .failure(
+              "Unable to create worktree",
+              detail: "Worktrees are only supported for git repositories."
+            ))
           return .none
         }
         // Honor a deeplink-supplied pending id so a CLI completion ack can
@@ -614,18 +618,19 @@ extension RepositoriesFeature {
               upstream: upstream,
               fetchOrigin: fetchOrigin,
               placement: placement
-            )
-            .map {
-              Self.remoteCreationResult($0, pendingID: pendingID, selection: selection, repositoryID: repositoryID)
+            ) {
+              .createRandomWorktreeFailed(
+                title: $0, message: $1, pendingID: pendingID, previousSelection: selection, repositoryID: repositoryID)
             },
             .send(.worktreeCreationSettled(pendingID))
           )
         }
         if state.removingRepositoryIDs[repository.id] != nil {
-          state.alert = messageAlert(
-            title: "Unable to create worktree",
-            message: "This repository is being removed."
-          )
+          state.show(
+            .failure(
+              "Unable to create worktree",
+              detail: "This repository is being removed."
+            ))
           return .none
         }
         let previousSelection = state.selectedWorktreeID
@@ -1137,19 +1142,7 @@ extension RepositoriesFeature {
 
   /// One message per creation, so that a new try replaces it.
   nonisolated static func creationMessageID(_ pendingID: Worktree.ID) -> SidebarMessage.ID {
-    UUID(uuidString: String(pendingID.rawValue.dropFirst(WorktreeID.pendingPrefix.count))) ?? fallbackCreationMessageID
-  }
-
-  /// A failed remote creation reports an alert; it becomes the result of the creation `pendingID` stands for.
-  private nonisolated static func remoteCreationResult(
-    _ action: Action, pendingID: Worktree.ID, selection: Worktree.ID?, repositoryID: Repository.ID
-  ) -> Action {
-    // It also warns after a worktree was created.
-    guard case .presentAlert(let title, let message) = action, !title.hasPrefix("Worktree created") else {
-      return action
-    }
-    return .createRandomWorktreeFailed(
-      title: title, message: message, pendingID: pendingID, previousSelection: selection, repositoryID: repositoryID)
+    .init("create", pendingID)
   }
 
   /// The one check of what the sheet, the command line or a link asks for, before any git runs.
@@ -1271,10 +1264,11 @@ extension RepositoriesFeature {
         let losesCommits = keepsBranch ? false : try await cleanupClient.branchHasOwnCommits(worktree)
         guard !losesCommits else {
           await send(
-            .presentAlert(
-              title: "Cancelled worktree kept",
-              message: "\(worktree.name) already has its own commits. Delete it in the sidebar if you don't need them."
-            )
+            .showMessage(
+              .failure(
+                "Cancelled worktree kept", id: .init("clean up", worktree.id),
+                detail: "\(worktree.name) already has its own commits. Delete it in the sidebar if you don't need them."
+              ))
           )
           await send(.reloadRepositories(animated: false))
           return
@@ -1283,10 +1277,11 @@ extension RepositoriesFeature {
       } catch {
         repositoriesLogger.error("Cancelled worktree \(worktree.name) survived cleanup: \(error.localizedDescription)")
         await send(
-          .presentAlert(
-            title: "Unable to clean up cancelled worktree",
-            message: error.localizedDescription
-          )
+          .showMessage(
+            .failure(
+              "Unable to clean up cancelled worktree", id: .init("clean up", worktree.id),
+              detail: error.localizedDescription
+            ))
         )
       }
       await send(.reloadRepositories(animated: false))

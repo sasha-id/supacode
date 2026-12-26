@@ -448,18 +448,14 @@ struct AppFeatureDefaultEditorTests {
     }
 
     // Finder can't reach a remote path, so both routes reject the open, but a
-    // hotkey / deeplink still gets an explanatory alert instead of silence.
-    let expectedAlert = AlertState<AppFeature.Alert> {
-      TextState("Can't reveal remote worktree")
-    } actions: {
-      ButtonState(role: .cancel, action: .dismiss) {
-        TextState("OK")
-      }
-    } message: {
-      TextState("Reveal in Finder isn't available for remote SSH worktrees.")
-    }
+    // hotkey / deeplink still gets an explanatory message instead of silence.
     await store.send(.openWorktree(.finder))
-    await store.receive(\.openWorktreeFailed) { $0.alert = expectedAlert }
+    await store.receive(\.openWorktreeFailed) {
+      $0.repositories.messages = [
+        .failure(
+          "Can't reveal remote worktree", detail: "Reveal in Finder isn't available for remote SSH worktrees.")
+      ]
+    }
     await store.send(.revealInFinder)
     await store.receive(\.openWorktreeFailed)
     await store.finish()

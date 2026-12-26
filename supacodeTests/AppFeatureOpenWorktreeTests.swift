@@ -89,20 +89,12 @@ struct AppFeatureOpenWorktreeTests {
     await store.finish()
   }
 
-  @Test(.dependencies) func openWorktreeFailedSetsAlert() async {
+  @Test(.dependencies) func openWorktreeFailedShowsAMessage() async {
     let (store, _) = makeStore()
 
     let error = OpenActionError(title: "Failed", message: "App not found.")
     await store.send(.openWorktreeFailed(error)) {
-      $0.alert = AlertState {
-        TextState("Failed")
-      } actions: {
-        ButtonState(role: .cancel, action: .dismiss) {
-          TextState("OK")
-        }
-      } message: {
-        TextState("App not found.")
-      }
+      $0.repositories.messages = [.failure("Failed", detail: "App not found.")]
     }
     await store.finish()
   }
@@ -127,7 +119,7 @@ struct AppFeatureOpenWorktreeTests {
     )
 
     await store.send(.revealInFinder)
-    await store.receive(\.openWorktreeFailed) { $0.alert = Self.openFailureAlert(expectedError) }
+    await store.receive(\.openWorktreeFailed) { $0.repositories.messages = [Self.openFailure(expectedError)] }
     #expect(context.openedActions.value.isEmpty)
     await store.finish()
   }
@@ -176,7 +168,7 @@ struct AppFeatureOpenWorktreeTests {
     )
 
     await store.send(.openWorktree(.vscode))
-    await store.receive(\.openWorktreeFailed) { $0.alert = Self.openFailureAlert(expectedError) }
+    await store.receive(\.openWorktreeFailed) { $0.repositories.messages = [Self.openFailure(expectedError)] }
     #expect(context.openedActions.value.isEmpty)
     await store.finish()
   }
@@ -190,7 +182,7 @@ struct AppFeatureOpenWorktreeTests {
     )
 
     await store.send(.openWorktree(.intellij))
-    await store.receive(\.openWorktreeFailed) { $0.alert = Self.openFailureAlert(expectedError) }
+    await store.receive(\.openWorktreeFailed) { $0.repositories.messages = [Self.openFailure(expectedError)] }
     #expect(context.openedActions.value.isEmpty)
     await store.finish()
   }
@@ -215,7 +207,7 @@ struct AppFeatureOpenWorktreeTests {
 
     await store.send(.repositories(.contextMenuOpenWorktree(worktree.id, .intellij)))
     await store.receive(\.repositories.delegate.openWorktreeInApp)
-    await store.receive(\.openWorktreeFailed) { $0.alert = Self.openFailureAlert(expectedError) }
+    await store.receive(\.openWorktreeFailed) { $0.repositories.messages = [Self.openFailure(expectedError)] }
     #expect(context.openedActions.value.isEmpty)
     await store.finish()
   }
@@ -230,7 +222,7 @@ struct AppFeatureOpenWorktreeTests {
 
     await store.send(.repositories(.contextMenuOpenWorktree(worktree.id, .editor)))
     await store.receive(\.repositories.delegate.openWorktreeInApp)
-    await store.receive(\.openWorktreeFailed) { $0.alert = Self.openFailureAlert(expectedError) }
+    await store.receive(\.openWorktreeFailed) { $0.repositories.messages = [Self.openFailure(expectedError)] }
     #expect(context.openedActions.value.isEmpty)
     #expect(context.terminalCommands.value.isEmpty)
     await store.finish()
@@ -320,16 +312,8 @@ struct AppFeatureOpenWorktreeTests {
     )
   }
 
-  private static func openFailureAlert(_ error: OpenActionError) -> AlertState<AppFeature.Alert> {
-    AlertState {
-      TextState(error.title)
-    } actions: {
-      ButtonState(role: .cancel, action: .dismiss) {
-        TextState("OK")
-      }
-    } message: {
-      TextState(error.message)
-    }
+  private static func openFailure(_ error: OpenActionError) -> SidebarMessage {
+    .failure(error.title, detail: error.message)
   }
 
   private func makeRepositoriesState(worktree: Worktree) -> RepositoriesFeature.State {

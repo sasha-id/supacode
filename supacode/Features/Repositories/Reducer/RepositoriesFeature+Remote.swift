@@ -440,7 +440,8 @@ extension RepositoriesFeature {
     baseRefSource: WorktreeCreationBaseRefSource,
     upstream: WorktreeUpstreamPreference,
     fetchOrigin: Bool,
-    placement: WorktreePlacementOverride?
+    placement: WorktreePlacementOverride?,
+    failed: @escaping @Sendable (_ title: String, _ message: String) -> Action
   ) -> Effect<Action> {
     // swiftlint:enable function_parameter_count
     guard let host = repository.host else { return .none }
@@ -457,9 +458,9 @@ extension RepositoriesFeature {
         let generated = await MainActor.run { WorktreeNameGenerator.nextName(excluding: existing) }
         guard let generated else {
           await send(
-            .presentAlert(
-              title: "No available worktree names",
-              message: "All default adjective-animal names are already in use. "
+            failed(
+              "No available worktree names",
+              "All default adjective-animal names are already in use. "
                 + "Delete a worktree or rename a branch, then try again."
             )
           )
@@ -470,9 +471,8 @@ extension RepositoriesFeature {
         let trimmed = explicit.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
           await send(
-            .presentAlert(
-              title: "Branch name invalid",
-              message: "Enter a branch name to create a worktree."
+            failed(
+              "Branch name invalid", "Enter a branch name to create a worktree."
             )
           )
           return
@@ -488,7 +488,7 @@ extension RepositoriesFeature {
         parentDirectory = try await Self.remoteWorktreeParentDirectory(
           host: host, repoRoot: repoRoot, placementPath: placement?.path)
       } catch {
-        await send(.presentAlert(title: "Unable to create worktree", message: error.localizedDescription))
+        await send(failed("Unable to create worktree", error.localizedDescription))
         return
       }
       let leaf = Self.remoteWorktreeLeaf(nameOverride: placement?.name, branchName: name)
@@ -503,23 +503,23 @@ extension RepositoriesFeature {
         do {
           guard try await client.upstreamBranchExists(upstreamRef, for: repoRoot) else {
             await send(
-              .presentAlert(
-                title: "Upstream branch not found",
-                message: "'\(upstreamRef)' isn't a local or remote-tracking branch in this repository."
+              failed(
+                "Upstream branch not found",
+                "'\(upstreamRef)' isn't a local or remote-tracking branch in this repository."
               )
             )
             return
           }
         } catch {
           await send(
-            .presentAlert(title: "Unable to create worktree", message: error.localizedDescription))
+            failed("Unable to create worktree", error.localizedDescription))
           return
         }
       }
       do {
         try await client.createGitWorktree(in: repoRoot, name: name, baseRef: baseRef, worktreePath: worktreePath)
         // The worktree exists either way; a failed tracking update surfaces as
-        // an alert instead of failing the creation.
+        // a message instead of failing the creation.
         do {
           switch upstream {
           case .automatic:
@@ -531,11 +531,14 @@ extension RepositoriesFeature {
           }
         } catch {
           await send(
-            .presentAlert(title: "Worktree created, upstream not updated", message: error.localizedDescription))
+            .showMessage(
+              .failure(
+                "Worktree created, upstream not updated", id: .init("set upstream", name),
+                detail: error.localizedDescription)))
         }
         await send(.loadPersistedRepositories)
       } catch {
-        await send(.presentAlert(title: "Unable to create worktree", message: error.localizedDescription))
+        await send(failed("Unable to create worktree", error.localizedDescription))
       }
     }
   }

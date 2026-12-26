@@ -34,7 +34,8 @@ struct ContentView: View {
       .toolbar(removing: leftSidebarVisibility == .detailOnly ? nil : .sidebarToggle)
       .background(theme.frame)
     } detail: {
-      WorktreeDetailView(store: store, terminalManager: terminalManager)
+      WorktreeDetailView(
+        store: store, terminalManager: terminalManager, sidebarVisibility: $leftSidebarVisibility)
     }
     .navigationSplitViewStyle(.automatic)
     .disabled(!repositoriesStore.isInitialLoadComplete)
@@ -49,16 +50,15 @@ struct ContentView: View {
       case .failure:
         store.send(
           .repositories(
-            .presentAlert(
-              title: "Unable to open folders",
-              message: "Supacode could not read the selected folders."
-            )
+            .showMessage(
+              .failure(
+                "Unable to open folders",
+                detail: "Supacode could not read the selected folders."
+              ))
           )
         )
       }
     }
-    .alert($repositoriesStore.scope(state: \.alert, action: \.alert))
-    .alert($store.scope(state: \.alert, action: \.alert))
     // An unanswered alert must not hold up a logout or shutdown.
     .dialogPreventsAppTermination(false)
     .sheet(

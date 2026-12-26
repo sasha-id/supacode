@@ -1982,7 +1982,7 @@ struct SidebarStructureTests {
     }
   }
 
-  // MARK: - Alert confirmations.
+  // MARK: - Delete confirmations.
 
   @Test func deleteConfirmationsInvalidateEveryRowDerivedCache() {
     // Both confirm handlers seed `removingRepositoryIDs` and call `syncSidebar`,
@@ -1995,10 +1995,8 @@ struct SidebarStructureTests {
     #expect(confirmItems.cacheInvalidations == .allSidebar)
     #expect(confirmRepository.cacheInvalidations == .allSidebar)
 
-    // The answers themselves only clear the question and forward.
-    let dismiss = RepositoriesFeature.Action.alert(.dismiss)
+    // The answer itself only clears the question and forwards.
     let remove = RepositoriesFeature.Action.removalQuestion(.presented(.remove))
-    #expect(dismiss.cacheInvalidations.isEmpty)
     #expect(remove.cacheInvalidations.isEmpty)
   }
 

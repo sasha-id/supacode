@@ -9,6 +9,7 @@ import SwiftUI
 struct WorktreeDetailView: View {
   @Bindable var store: StoreOf<AppFeature>
   let terminalManager: WorktreeTerminalManager
+  @Binding var sidebarVisibility: NavigationSplitViewVisibility
   // Captured here and re-injected past the terminal stack's hosting boundary,
   // which environment objects do not cross.
   @Environment(GhosttyShortcutManager.self) private var ghosttyShortcuts
@@ -74,7 +75,8 @@ struct WorktreeDetailView: View {
         repositories: repositories,
         inspectorPane: inspectorPane,
         inspectorPresented: inspectorPresented,
-        room: toolbarRoom
+        room: toolbarRoom,
+        sidebarVisibility: $sidebarVisibility
       )
     }
     return WorktreeDetailFocusedActions(

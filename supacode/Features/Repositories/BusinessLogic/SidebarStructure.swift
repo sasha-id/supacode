@@ -464,16 +464,19 @@ extension RepositoriesFeature.State {
 
   private mutating func recomputeStatusCountsIfChanged() {
     var all = StatusCounts()
+    var failed: Set<Worktree.ID> = []
     var byRepository: [Repository.ID: RepositoryStatusCounts] = [:]
     for item in listedSidebarItems() {
       let status = item.activity.status
       all.add(status)
+      if status == .failed { failed.insert(item.id) }
       byRepository[item.repositoryID, default: .init()].all.add(status)
       for prefix in SidebarBranchNesting.ancestorPrefixes(of: item.branchName) {
         byRepository[item.repositoryID]?.byBranchPrefix[prefix, default: .init()].add(status)
       }
     }
     if all != statusCounts { statusCounts = all }
+    if failed != failedRowIDs { failedRowIDs = failed }
     if byRepository != statusCountsByRepositoryID { statusCountsByRepositoryID = byRepository }
   }
 
@@ -751,13 +754,6 @@ extension RepositoriesFeature.Action {
     // cache projects (the context menu gates archive / delete / rename on it).
     case .confirmDeleteSidebarItems, .confirmDeleteRepository:
       return .allSidebar
-    // The alert arms only clear `state.alert` and forward an action;
-    // the forwarded action declares its own invalidations. Listed one by one so a
-    // new alert that mutates a row cannot default into this bucket.
-    case .alert(.presented(.viewTerminalTab)),
-      .alert(.dismiss):
-      return []
-
     // Everything else is UI / effects / transient state, no cache touched.
     case .task, .setOpenPanelPresented,
       .agentStatus,
@@ -781,7 +777,6 @@ extension RepositoriesFeature.Action {
       .requestDeleteSidebarItems, .deletionRefused, .deleteSidebarItemConfirmed,
       .deleteWorktreeFailed,
       .requestDeleteRepository, .requestRemoveFailedRepository, .removalQuestion,
-      .presentAlert,
       .refreshGithubIntegrationAvailability,
       .githubIntegrationAvailabilityUpdated,
       .repositoryPullRequestRefreshCompleted,
