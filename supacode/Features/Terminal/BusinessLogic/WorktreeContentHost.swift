@@ -827,6 +827,35 @@ final class WorktreeContentHost {
     deliver(text, submit: submit, to: surface)
   }
 
+  /// `tab send`: types into the tab's terminal and presses Return. Only
+  /// `focusing` selects the tab. A hibernated tab is woken but not typed into:
+  /// nothing tells when its session is restored, and text sent before that
+  /// loses bracketed paste, so each line of it would be submitted on its own.
+  func sendInput(_ input: String, toTab tabID: TabID, focusing: Bool) -> TerminalClient.InputDelivery {
+    guard let surfaceID = tab(withID: tabID)?.content.id.rawValue else { return .noTerminal }
+    let wasDormant = isDormantSurface(surfaceID)
+    sendLayoutAction(.wakeTab(id: tabID))
+    let surface = liveSurface(surfaceID)
+    if focusing {
+      sendLayoutAction(.selectTab(id: tabID))
+      if let surface {
+        surface.requestFocus()
+      } else {
+        focusSelectedTab()
+      }
+    }
+    guard !wasDormant else { return .waking }
+    guard let surface else { return .noTerminal }
+    guard surface.bridge.state.readOnly != GHOSTTY_READONLY_ON else { return .readOnly }
+    guard surface.hasRunningProgram else { return .programEnded }
+    // Input still held from this tab's wake goes first.
+    if pendingFocusText?.surfaceID == surfaceID {
+      deliverPendingInput(to: surface)
+    }
+    surface.submitText(input)
+    return .delivered
+  }
+
   private func deliverPendingInput(to surface: GhosttySurfaceView) {
     let inputs = pendingFocusText?.inputs ?? []
     pendingFocusText = nil

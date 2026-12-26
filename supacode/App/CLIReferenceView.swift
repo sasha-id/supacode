@@ -125,6 +125,10 @@ struct CLIReferenceView: View {
         "Set the persistent title override; an empty title clears it. Script tabs are locked."
     ),
     .init(
+      command: "supacode tab send [-w <id>] -t <id> -i <text> [--background]",
+      description: "Type text into a tab's terminal and press Return."
+    ),
+    .init(
       command: "supacode tab move [-w <id>] [-t <id>] -d l|r|u|d",
       description: "Move a tab into a new split in the given direction."
     ),

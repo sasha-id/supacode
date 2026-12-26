@@ -146,16 +146,28 @@ supacode pane window [-w <id>] [-p <token>]                         # Toggle a p
 
 ### Tab
 
-`-t` defaults to the focused tab.
+`-t` defaults to the focused tab, except for `tab send`, which requires it.
 
 ```
 supacode tab list [-w <id>] [-f]                                    # List tab UUIDs in worktree (-f = focused only).
 supacode tab focus [-w <id>] [-t <id>]                              # Focus tab.
 supacode tab new [-w <id>] [-i <cmd>] [-n <uuid>] [--title <title>] [-p <pane-token>] [--background]  # Create tab in a pane (prints UUID to stdout).
 supacode tab rename [-w <id>] [-t <id>] --title <title>             # Rename tab (empty title clears override; script tabs are locked).
+supacode tab send [-w <id>] -t <id> -i <text> [--background]        # Type text into a tab's terminal and press Return: a shell command, or a prompt for an agent already running there.
 supacode tab move [-w <id>] [-t <id>] -d l|r|u|d [--background]     # Move a tab into a new split.
 supacode tab close [-w <id>] [-t <id>] [--background]               # Close tab.
 ```
+
+To hand another agent a task, name its worktree and tab and keep the user's
+focus: `supacode tab send -w <id> -t <id> -i "Run the tests" --background`.
+
+Text with several lines arrives as one message only in programs that accept
+pasted text as a block (agents, zsh, fish); elsewhere every line is run on its
+own.
+
+`tab send` fails rather than dropping input. A hibernated tab is woken and the
+command reports that it is waking: run it again. A read-only tab (a finished
+script), a tab whose program has ended and a tab with no terminal are errors.
 
 ### Surface (deprecated)
 
@@ -219,7 +231,7 @@ With `--title` / `--color`, omitted update flags preserve existing values;
 Pass `--background` when acting on behalf of a user working elsewhere: it
 leaves the sidebar selection and keyboard focus untouched, and new panes and
 tabs stay in the background instead of becoming active. It is accepted by every
-action that would otherwise focus its target (`tab new`, `tab move`,
+action that would otherwise focus its target (`tab new`, `tab send`, `tab move`,
 `pane split`, `pane close`, `repo worktree-new`, `worktree run`/`stop`/
 `archive`/`unarchive`/`delete`/`pin`/`unpin`, and `tab close`); the `focus`,
 `zoom`, `equalize`, and `window` commands do not accept it.
@@ -234,12 +246,12 @@ For those two the flag governs only the script tab they may open.
 |------|-------|---------|-------------|
 | `--worktree` | `-w` | `worktree`/`surface`: `$SUPACODE_WORKTREE_ID`; pane/tab: focused worktree | Worktree ID. Required by `worktree archive` and `delete`. |
 | `--pane` | `-p` | focused pane | Pane token: a pane, tab, or content UUID. `pane focus` has no default: pass `-p` or `-d`. |
-| `--tab` | `-t` | `tab`: focused tab; `surface`: `$SUPACODE_TAB_ID` | Tab UUID. |
+| `--tab` | `-t` | `tab`: focused tab; `surface`: `$SUPACODE_TAB_ID` | Tab UUID. Required by `tab send`. |
 | `--script` | `-c` | - | Script UUID (for `worktree run`/`stop`). |
 | `--title` | - | - | Tab title for `tab new`/`rename`, or sidebar title for `worktree appearance`; an empty string clears it for `rename` and `appearance` (rejected by `tab new`). |
 | `--color` | - | - | Sidebar tint override; pass `none` to clear. |
 | `--repo` | `-r` | `$SUPACODE_REPO_ID` | Repository ID. |
-| `--input` | `-i` | - | Command to run in the terminal. |
+| `--input` | `-i` | - | Command to run in a new terminal, or the text `tab send` types into an existing one. |
 | `--direction` | `-d` | `horizontal` | Split direction (`h`/`v`) for splits; neighbor direction (`l`/`r`/`u`/`d`) for `pane focus` and `tab move`. |
 | `--id` | `-n` | random | UUID for a new tab. |
 | `--focused` | `-f` | - | Print only the focused item in `list` commands. |
