@@ -114,9 +114,7 @@ struct ActivityStatusTests {
     #expect(chrome.activity == .idle)
     chrome.progress = TerminalTabProgressDisplay(style: .indeterminate)
     #expect(chrome.activity.status == .working)
-    chrome.agentActivity = state(.waiting, 5)
+    chrome.agent = AgentStatus(agent: .claude, surfaceID: UUID(), state: state(.waiting, 5))
     #expect(chrome.activity == state(.waiting, 5))
-    chrome.setPresentation(active: false, selected: false)
-    #expect(chrome.presentedActivity == .idle)
   }
 }
