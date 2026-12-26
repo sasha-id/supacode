@@ -94,7 +94,7 @@ struct RemoteConnectionFormView: View {
   }
 
   private func pick(_ alias: String) {
-    store.send(.set(\.server, alias))
+    $store.server.wrappedValue = alias
   }
 }
 
