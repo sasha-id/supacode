@@ -484,7 +484,8 @@ struct GitClient {
         "-C",
         path,
         "for-each-ref",
-        "--format=%(refname:short)",
+        // Not `:short`, which prints `heads/<name>` when a tag has the same name.
+        "--format=%(refname:lstrip=2)",
         "refs/heads",
       ]
     )
@@ -1375,19 +1376,17 @@ struct GitClient {
     return worktree.workingDirectory
   }
 
-  /// Deletes a branch only while it still sits on `baseRef`'s commit, so no commit is lost.
-  nonisolated func deleteBranch(_ name: String, ifAt baseRef: String, for repoRoot: URL) async throws {
-    let rootPath = repoRoot.path(percentEncoded: false)
-    let commit = try await runGit(
-      operation: .branchDelete,
-      arguments: ["-C", rootPath, "rev-parse", "--verify", "\(baseRef.isEmpty ? "HEAD" : baseRef)^{commit}"]
-    ).trimmingCharacters(in: .whitespacesAndNewlines)
-    // `update-ref` skips its check when the expected value is empty.
-    guard !commit.isEmpty else { return }
-    _ = try await runGit(
-      operation: .branchDelete,
-      arguments: ["-C", rootPath, "update-ref", "--no-deref", "-d", "refs/heads/\(name)", commit]
+  /// Whether deleting the worktree's branch would lose commits no other ref holds.
+  nonisolated func branchHasOwnCommits(_ worktree: Worktree) async throws -> Bool {
+    let output = try await runGit(
+      operation: .branchNames,
+      arguments: [
+        "-C", worktree.repositoryRootURL.path(percentEncoded: false),
+        "rev-list", "--max-count=1", "refs/heads/\(worktree.name)",
+        "--not", "--exclude=\(worktree.name)", "--branches", "--remotes", "--tags",
+      ]
     )
+    return !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
   nonisolated private func parseShortstat(_ output: String) -> (added: Int, removed: Int) {
@@ -1633,7 +1632,7 @@ struct GitClient {
     return entries.first { Self.canonicalPath(of: $0.worktreeDirectory) == target }
   }
 
-  nonisolated static func canonicalPath(of url: URL) -> String {
+  nonisolated private static func canonicalPath(of url: URL) -> String {
     normalizingExistingAncestor(of: url.standardizedFileURL) { $0.resolvingSymlinksInPath() }
       .path(percentEncoded: false)
   }

@@ -1521,13 +1521,13 @@ struct AppFeature {
       case .deeplinkInputConfirmation:
         return .none
 
-      case .repositories(.createRandomWorktreeSucceeded(let worktree, _, let pendingID, _)):
+      case .repositories(.createRandomWorktreeSucceeded(let worktree, _, let pendingID)):
         // Bind this creation's ack (matched by its pending id) to the real
         // worktree id so its first tab resolves it.
         bindWorktreeNewAck(pendingID: pendingID, to: worktree.id, state: &state)
         return .none
 
-      case .repositories(.createRandomWorktreeFailed(_, let message, let pendingID, _, _, _)):
+      case .repositories(.createRandomWorktreeFailed(_, let message, let pendingID, _, _)):
         return resolveCommandAcks(ok: false, error: message, state: &state) { match in
           if case .worktreeNew(let ackPendingID, _) = match { return ackPendingID == pendingID }
           return false

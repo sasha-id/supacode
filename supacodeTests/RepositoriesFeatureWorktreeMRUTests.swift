@@ -111,21 +111,6 @@ struct RepositoriesFeatureWorktreeMRUTests {
     #expect(state.worktreeMRU == [wtB.id])
   }
 
-  @Test func cleanupWorktreeState_dropsWorktreeFromMRU() {
-    let wt1 = makeWorktree(id: "/tmp/repo-a/wt-1", name: "wt-1", repoRoot: "/tmp/repo-a")
-    let wt2 = makeWorktree(id: "/tmp/repo-a/wt-2", name: "wt-2", repoRoot: "/tmp/repo-a")
-    let repo = makeRepository(rootPath: "/tmp/repo-a", name: "A", worktrees: [wt1, wt2])
-    var state = RepositoriesFeature.State(reconciledRepositories: [repo])
-    state.setSingleWorktreeSelection(wt1.id)
-    state.setSingleWorktreeSelection(wt2.id)
-    #expect(state.worktreeMRU == [wt2.id, wt1.id])
-
-    _ = state.cleanupWorktreeState(wt1.id, repositoryID: repo.id)
-
-    // A reused Worktree.ID must not linger and re-rank a fresh worktree at the same path.
-    #expect(state.worktreeMRU == [wt2.id])
-  }
-
   @Test func recordWorktreeMRU_skipsPendingCreationIDs() {
     var state = RepositoriesFeature.State(reconciledRepositories: [])
     // A pending creation selection must not leave a ghost id in the MRU.

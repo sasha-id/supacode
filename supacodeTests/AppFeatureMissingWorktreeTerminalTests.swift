@@ -18,16 +18,6 @@ struct AppFeatureMissingWorktreeTerminalTests {
     isMissing: true
   )
 
-  @Test(.dependencies) func newShellsAreRefused() async {
-    let (store, sent) = makeStore()
-
-    await store.send(.newTerminal)
-    await store.send(.splitTerminal(.right))
-    await store.finish()
-
-    #expect(sent.value.isEmpty)
-  }
-
   @Test(.dependencies) func openTabsStayReachable() async {
     let (store, sent) = makeStore()
 

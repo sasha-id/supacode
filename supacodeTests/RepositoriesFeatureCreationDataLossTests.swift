@@ -169,60 +169,7 @@ struct RepositoriesFeatureCreationDataLossTests {
     return output.trimmingCharacters(in: .whitespacesAndNewlines) == "refs/heads/\(name)"
   }
 
-  @Test(.dependencies) func successfulCreationIsKept() async throws {
-    let sandbox = try await Sandbox()
-    defer { sandbox.cleanup() }
-    useSandboxBase(sandbox)
-    let store = makeStore(
-      sandbox: sandbox,
-      worktrees: [makeWorktree(at: sandbox.repoURL, branch: "main", sandbox: sandbox)]
-    )
-
-    await store.send(
-      .createWorktreeInRepository(
-        repositoryID: RepositoryID(sandbox.repoURL.path(percentEncoded: false)),
-        nameSource: .explicit("feature"),
-        baseRefSource: .repositorySetting,
-        fetchOrigin: false
-      )
-    )
-    await store.receive(\.createRandomWorktreeSucceeded, timeout: .seconds(60))
-    await store.finish(timeout: .seconds(60))
-
-    let created = sandbox.baseDirectory.appending(path: "feature/.git")
-    #expect(FileManager.default.fileExists(atPath: created.path(percentEncoded: false)))
-    #expect(try await branchExists("feature", in: sandbox))
-  }
-
-  @Test(.dependencies) func cancelledCreationIsRemoved() async throws {
-    let sandbox = try await Sandbox()
-    defer { sandbox.cleanup() }
-    useSandboxBase(sandbox)
-    let store = makeStore(
-      sandbox: sandbox,
-      worktrees: [makeWorktree(at: sandbox.repoURL, branch: "main", sandbox: sandbox)]
-    )
-    let pendingID = WorktreeID("\(WorktreeID.pendingPrefix)creation-cancel")
-
-    await store.send(
-      .createWorktreeInRepository(
-        repositoryID: RepositoryID(sandbox.repoURL.path(percentEncoded: false)),
-        nameSource: .explicit("feature"),
-        baseRefSource: .repositorySetting,
-        fetchOrigin: false,
-        pendingID: pendingID
-      )
-    )
-    await store.send(.cancelPendingWorktree(pendingID))
-    await store.receive(\.createRandomWorktreeSucceeded, timeout: .seconds(60))
-    await store.finish(timeout: .seconds(60))
-
-    let created = sandbox.baseDirectory.appending(path: "feature", directoryHint: .isDirectory)
-    #expect(!FileManager.default.fileExists(atPath: created.path(percentEncoded: false)))
-    #expect(try await !branchExists("feature", in: sandbox))
-  }
-
-  @Test(.dependencies) func failureAfterWorktreeAddIsCleanedUp() async throws {
+  @Test(.dependencies) func failureAfterWorktreeAddKeepsWhatGitCreated() async throws {
     let sandbox = try await Sandbox()
     defer { sandbox.cleanup() }
     useSandboxBase(sandbox)
@@ -245,14 +192,16 @@ struct RepositoriesFeatureCreationDataLossTests {
       )
     )
     await store.receive(\.createRandomWorktreeFailed, timeout: .seconds(60))
+    await store.receive(\.repositoriesLoaded, timeout: .seconds(60))
     await store.finish(timeout: .seconds(60))
 
     let created = sandbox.baseDirectory.appending(path: "feature", directoryHint: .isDirectory)
-    #expect(!FileManager.default.fileExists(atPath: created.path(percentEncoded: false)))
-    #expect(try await !branchExists("feature", in: sandbox))
+    #expect(FileManager.default.fileExists(atPath: created.path(percentEncoded: false)))
+    #expect(store.state.repositories.first?.worktrees.contains { $0.name == "feature" } == true)
+    #expect(try await branchExists("feature", in: sandbox))
   }
 
-  @Test(.dependencies) func failureOnOccupiedFolderKeepsItAndDropsTheStrayBranch() async throws {
+  @Test(.dependencies) func failureOnOccupiedFolderKeepsIt() async throws {
     let sandbox = try await Sandbox()
     defer { sandbox.cleanup() }
     useSandboxBase(sandbox)
@@ -277,28 +226,24 @@ struct RepositoriesFeatureCreationDataLossTests {
     await store.finish(timeout: .seconds(60))
 
     #expect(FileManager.default.fileExists(atPath: keep.path(percentEncoded: false)))
-    #expect(try await !branchExists("feature", in: sandbox))
   }
 
-  @Test(.dependencies) func strayBranchCleanupKeepsABranchThatMoved() async throws {
+  @Test(.dependencies) func ownCommitsAreOnlyThoseNoOtherRefHolds() async throws {
     let sandbox = try await Sandbox()
     defer { sandbox.cleanup() }
     let repoPath = sandbox.repoURL.path(percentEncoded: false)
-    try await Sandbox.git(["-C", repoPath, "checkout", "-b", "advanced"])
+    let worktree = makeWorktree(at: sandbox.repoURL, branch: "feature", sandbox: sandbox)
+    try await Sandbox.git(["-C", repoPath, "checkout", "-b", "feature"])
+    #expect(try await !GitClient().branchHasOwnCommits(worktree))
     try await Sandbox.git(["-C", repoPath, "commit", "--allow-empty", "-m", "work"])
-    try await Sandbox.git(["-C", repoPath, "checkout", "main"])
-
-    await #expect(throws: (any Error).self) {
-      try await GitClient().deleteBranch("advanced", ifAt: "main", for: sandbox.repoURL)
-    }
-    #expect(try await branchExists("advanced", in: sandbox))
+    #expect(try await GitClient().branchHasOwnCommits(worktree))
   }
 
-  @Test(.dependencies) func cancelKeepsAnExistingWorktreeHandedBackByWt() async throws {
+  @Test(.dependencies) func aBranchHiddenByATagIsNeverHandedToACancel() async throws {
     let sandbox = try await Sandbox()
     defer { sandbox.cleanup() }
     useSandboxBase(sandbox)
-    // A tag of the same name hides the branch from the name check, so `wt` returns its worktree.
+    // A tag of the same name once hid the branch from the name check, so `wt` returned its worktree.
     let existing = sandbox.root.appending(path: "existing", directoryHint: .isDirectory)
     let repoPath = sandbox.repoURL.path(percentEncoded: false)
     try await Sandbox.git([
@@ -323,7 +268,7 @@ struct RepositoriesFeatureCreationDataLossTests {
       )
     )
     await store.send(.cancelPendingWorktree(pendingID))
-    await store.receive(\.createRandomWorktreeSucceeded, timeout: .seconds(60))
+    await store.receive(\.createRandomWorktreeFailed, timeout: .seconds(60))
     await store.finish(timeout: .seconds(60))
 
     #expect(FileManager.default.fileExists(atPath: uncommitted.path(percentEncoded: false)))
@@ -362,6 +307,6 @@ struct RepositoriesFeatureCreationDataLossTests {
     await store.finish(timeout: .seconds(60))
 
     #expect(started.value == ["feature"])
-    #expect(store.state.cancelRequestedPendingIDs.isEmpty)
+    #expect(store.state.cancelledPendingWorktrees.isEmpty)
   }
 }

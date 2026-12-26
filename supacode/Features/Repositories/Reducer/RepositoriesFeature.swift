@@ -124,12 +124,10 @@ struct RepositoriesFeature {
     var pendingWorktrees: [PendingWorktree] = []
     /// Creations cancelled while their git work was still in flight, consumed
     /// by the success / failure terminal so a materialized worktree is deleted
-    /// instead of adopted. Never pruned early: the creation effect can't be
-    /// cancelled, so its terminal always fires and must see the flag even if
-    /// the repository was removed meanwhile.
-    var cancelRequestedPendingIDs: Set<Worktree.ID> = []
-    /// Rows of cancelled creations whose `wt` may still land, keeping their names taken
-    /// until the terminal action so a same-name retry can't adopt the doomed worktree.
+    /// instead of adopted. Their names stay taken meanwhile: `wt` would hand a
+    /// same-name retry the worktree this cancel then deletes. Never pruned
+    /// early: the creation effect can't be cancelled, so its terminal always
+    /// fires and must see the entry even if the repository was removed meanwhile.
     var cancelledPendingWorktrees: [Worktree.ID: PendingWorktree] = [:]
     /// Where a materialized pending id resolved to, so stale UI snapshots (an
     /// open context menu, the menu bar, a CLI-held id) keep working across the
@@ -483,18 +481,15 @@ struct RepositoriesFeature {
     case createRandomWorktreeSucceeded(
       Worktree,
       repositoryID: Repository.ID,
-      pendingID: Worktree.ID,
-      /// False when `wt` handed back a worktree that already existed.
-      isNewlyCreated: Bool
+      pendingID: Worktree.ID
     )
-    /// `cleanupTarget` is set only once git announced the new worktree; without it nothing is removed.
+    /// Never deletes anything: whatever git created before failing stays.
     case createRandomWorktreeFailed(
       title: String,
       message: String,
       pendingID: Worktree.ID,
       previousSelection: Worktree.ID?,
-      repositoryID: Repository.ID,
-      cleanupTarget: WorktreeCreationCleanupTarget?
+      repositoryID: Repository.ID
     )
     /// A worktree's creation flow settled: its first tab is hosted, or the
     /// initial-tab bootstrap failed and it rests tab-less (a valid empty state).
@@ -2031,7 +2026,7 @@ struct RepositoriesFeature {
         let createWorktreeStream = gitClient.createWorktreeStream
         let isValidBranchName = gitClient.isValidBranchName
         return .run { [existingNames] send in
-          var cleanupTarget: WorktreeCreationCleanupTarget?
+          var didStartCreation = false
           var progress = WorktreeCreationProgress(
             stage: .loadingLocalBranches,
             worktreeName: initialWorktreeName
@@ -2071,8 +2066,7 @@ struct RepositoriesFeature {
                     message: message,
                     pendingID: pendingID,
                     previousSelection: previousSelection,
-                    repositoryID: repository.id,
-                    cleanupTarget: nil
+                    repositoryID: repository.id
                   )
                 )
                 return
@@ -2087,8 +2081,7 @@ struct RepositoriesFeature {
                     message: "Enter a branch name to create a worktree.",
                     pendingID: pendingID,
                     previousSelection: previousSelection,
-                    repositoryID: repository.id,
-                    cleanupTarget: nil
+                    repositoryID: repository.id
                   )
                 )
                 return
@@ -2100,8 +2093,7 @@ struct RepositoriesFeature {
                     message: "Branch names can't contain spaces.",
                     pendingID: pendingID,
                     previousSelection: previousSelection,
-                    repositoryID: repository.id,
-                    cleanupTarget: nil
+                    repositoryID: repository.id
                   )
                 )
                 return
@@ -2113,8 +2105,7 @@ struct RepositoriesFeature {
                     message: "Enter a valid git branch name and try again.",
                     pendingID: pendingID,
                     previousSelection: previousSelection,
-                    repositoryID: repository.id,
-                    cleanupTarget: nil
+                    repositoryID: repository.id
                   )
                 )
                 return
@@ -2126,8 +2117,7 @@ struct RepositoriesFeature {
                     message: "Choose a different branch name and try again.",
                     pendingID: pendingID,
                     previousSelection: previousSelection,
-                    repositoryID: repository.id,
-                    cleanupTarget: nil
+                    repositoryID: repository.id
                   )
                 )
                 return
@@ -2143,8 +2133,7 @@ struct RepositoriesFeature {
                   message: nameError,
                   pendingID: pendingID,
                   previousSelection: previousSelection,
-                  repositoryID: repository.id,
-                  cleanupTarget: nil
+                  repositoryID: repository.id
                 )
               )
               return
@@ -2241,8 +2230,7 @@ struct RepositoriesFeature {
                     message: message,
                     pendingID: pendingID,
                     previousSelection: previousSelection,
-                    repositoryID: repository.id,
-                    cleanupTarget: nil
+                    repositoryID: repository.id
                   )
                 )
               }
@@ -2334,6 +2322,7 @@ struct RepositoriesFeature {
                 progress: progress
               )
             )
+            didStartCreation = true
             let stream = createWorktreeStream(
               name,
               repository.rootURL,
@@ -2347,22 +2336,6 @@ struct RepositoriesFeature {
               switch event {
               case .outputLine(let outputLine):
                 let line = outputLine.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                // Git's own `worktree add -b` announcement (stderr, `LC_ALL=C`): from here on the
-                // branch and folder are this creation's.
-                if outputLine.source == .stderr, line == "Preparing worktree (new branch '\(name)')" {
-                  cleanupTarget = WorktreeCreationCleanupTarget(
-                    branchName: name,
-                    directory: worktreeDirectoryURL
-                      ?? SupacodePaths.previewWorktreeDirectory(
-                        defaultBaseDirectory: worktreeBaseDirectory,
-                        repositoryRootURL: repository.rootURL,
-                        nameOverride: nil,
-                        pathOverride: nil,
-                        branchName: name
-                      ),
-                    baseRef: resolvedBaseRef
-                  )
-                }
                 guard !line.isEmpty else {
                   continue
                 }
@@ -2422,8 +2395,7 @@ struct RepositoriesFeature {
                   .createRandomWorktreeSucceeded(
                     newWorktree,
                     repositoryID: repository.id,
-                    pendingID: pendingID,
-                    isNewlyCreated: cleanupTarget != nil
+                    pendingID: pendingID
                   )
                 )
                 // Coalesce copy + upstream advisories into one alert; a second
@@ -2461,16 +2433,21 @@ struct RepositoriesFeature {
                 )
               )
             }
+            let keptNotice =
+              "\n\nNothing was deleted. If Git already created the worktree, it was kept and you can delete it "
+              + "in the sidebar. Its new branch may remain too."
             await send(
               .createRandomWorktreeFailed(
                 title: "Unable to create worktree",
-                message: error.localizedDescription,
+                message: error.localizedDescription + (didStartCreation ? keptNotice : ""),
                 pendingID: pendingID,
                 previousSelection: previousSelection,
-                repositoryID: repository.id,
-                cleanupTarget: cleanupTarget
+                repositoryID: repository.id
               )
             )
+            if didStartCreation {
+              await send(.reloadRepositories(animated: true))
+            }
           }
         }
       default:
@@ -4465,17 +4442,10 @@ struct RepositoriesFeature {
       case .createRandomWorktreeSucceeded(
         let worktree,
         let repositoryID,
-        let pendingID,
-        let isNewlyCreated
+        let pendingID
       ):
-        state.cancelledPendingWorktrees.removeValue(forKey: pendingID)
-        if state.cancelRequestedPendingIDs.remove(pendingID) != nil {
-          // A worktree that predates this creation is not the cancel's to delete.
-          guard isNewlyCreated else { return .send(.reloadRepositories(animated: false)) }
-          return .run { send in
-            await deleteCancelledCreation(worktree, send: send)
-            await send(.reloadRepositories(animated: false))
-          }
+        if state.cancelledPendingWorktrees.removeValue(forKey: pendingID) != nil {
+          return deleteCancelledCreation(worktree)
         }
         analyticsClient.capture("worktree_created", nil)
         // Capture the pending row's cargo (customization, pin intent, background
@@ -4543,22 +4513,17 @@ struct RepositoriesFeature {
         let message,
         let pendingID,
         let previousSelection,
-        let repositoryID,
-        let cleanupTarget
+        _
       ):
         let previousSelectedWorktree = state.worktree(for: previousSelection)
         // A cancelled creation failing is the expected outcome, not an error
-        // worth alerting; the cleanup below still runs.
-        let wasCancelled = state.cancelRequestedPendingIDs.remove(pendingID) != nil
-        state.cancelledPendingWorktrees.removeValue(forKey: pendingID)
+        // worth alerting.
+        let wasCancelled = state.cancelledPendingWorktrees.removeValue(forKey: pendingID) != nil
         state.removePendingWorktree(pendingID)
         // A roster reload can have resolved this pending just before the
-        // failure; the cleanup below may delete the directory, so the mapping
-        // must not retarget onto the doomed worktree.
+        // failure; the failed id must not retarget onto what git left behind.
         state.resolvedPendingWorktrees.removeValue(forKey: pendingID)
         state.restoreSelection(previousSelection, pendingID: pendingID)
-        let didRemoveWorktree =
-          cleanupTarget.map { state.cleanupFailedWorktree(repositoryID: repositoryID, target: $0) } ?? false
         if !wasCancelled {
           state.alert = messageAlert(title: title, message: message)
         }
@@ -4569,21 +4534,7 @@ struct RepositoriesFeature {
           selectedWorktreeID: state.selectedWorktreeID,
           selectedWorktree: selectedWorktree,
         )
-        var effects: [Effect<Action>] = []
-        if didRemoveWorktree {
-          effects.append(.send(.delegate(.repositoriesChanged(state.repositories))))
-        }
-        if selectionChanged {
-          effects.append(.send(.delegate(.selectedWorktreeChanged(selectedWorktree))))
-        }
-        // Sidebar-state mutations in `cleanupWorktreeState` already
-        // went through `$sidebar.withLock`, so no per-slice save
-        // effects are needed here.
-        if let cleanupTarget {
-          effects.append(
-            reapFailedCreation(cleanupTarget, repositoryID: repositoryID, wasCancelled: wasCancelled))
-        }
-        return .merge(effects)
+        return selectionChanged ? .send(.delegate(.selectedWorktreeChanged(selectedWorktree))) : .none
 
       case .worktreeCreationSettled(let id):
         guard state.sidebarItems[id: id]?.lifecycle == .pending else { return .none }
@@ -5259,64 +5210,44 @@ struct RepositoriesFeature {
 
   /// Cancelled mid-flight but the add ran to completion: delete the
   /// materialized worktree (branch included) instead of adopting it.
-  private func deleteCancelledCreation(_ worktree: Worktree, send: Send<Action>) async {
-    do {
-      _ = try await gitClient(for: worktree).removeWorktree(worktree, true)
-    } catch {
-      await send(
-        .presentAlert(
-          title: "Unable to clean up cancelled worktree",
-          message: error.localizedDescription
-        )
-      )
-    }
-    // `removeWorktree` swallows most git failures internally; verify the
-    // directory is gone so a failed cleanup surfaces instead of being
-    // silently re-adopted by the reload below. Cancellable creations are
-    // local-only, so the filesystem check is authoritative.
-    let path = worktree.workingDirectory.path(percentEncoded: false)
-    if FileManager.default.fileExists(atPath: path) {
-      repositoriesLogger.error("Cancelled worktree \(worktree.name) survived cleanup at \(path).")
-      await send(
-        .presentAlert(
-          title: "Unable to clean up cancelled worktree",
-          message: "\(worktree.name) could not be removed and will reappear in the sidebar. Delete it manually."
-        )
-      )
-    }
-  }
-
-  /// Removes only what git registered as this creation's branch at its directory;
-  /// anything else at that path is left alone.
-  private func reapFailedCreation(
-    _ target: WorktreeCreationCleanupTarget,
-    repositoryID: Repository.ID,
-    wasCancelled: Bool
-  ) -> Effect<Action> {
-    let rootURL = URL(fileURLWithPath: repositoryID.rawValue).standardizedFileURL
+  private func deleteCancelledCreation(_ worktree: Worktree) -> Effect<Action> {
+    let cleanupClient = gitClient(for: worktree)
     return .run { send in
       do {
-        let registered = try await gitClient.worktrees(rootURL)
-        let targetPath = GitClient.canonicalPath(of: target.directory)
-        let created = registered.first {
-          $0.isAttached && $0.name == target.branchName
-            && GitClient.canonicalPath(of: $0.workingDirectory) == targetPath
+        guard try await !cleanupClient.branchHasOwnCommits(worktree) else {
+          await send(
+            .presentAlert(
+              title: "Cancelled worktree kept",
+              message: "\(worktree.name) already has its own commits. Delete it in the sidebar if you don't need them."
+            )
+          )
+          await send(.reloadRepositories(animated: false))
+          return
         }
-        if let created, wasCancelled {
-          // A cancelled creation must not fail silently (its alert was suppressed);
-          // the verified delete surfaces a surviving directory.
-          await deleteCancelledCreation(created, send: send)
-        } else if let created {
-          _ = try await gitClient.removeWorktree(created, true)
-        } else if !registered.contains(where: { $0.name.lowercased() == target.branchName.lowercased() }) {
-          // `git worktree add -b` leaves the new branch behind when the add itself fails.
-          try await gitClient.deleteBranch(target.branchName, target.baseRef, rootURL)
-        }
+        _ = try await cleanupClient.removeWorktree(worktree, true)
       } catch {
-        repositoriesLogger.warning(
-          "Cleanup after failed creation of \(target.branchName) stopped: \(error.localizedDescription)")
+        await send(
+          .presentAlert(
+            title: "Unable to clean up cancelled worktree",
+            message: error.localizedDescription
+          )
+        )
       }
-      await send(.reloadRepositories(animated: !wasCancelled))
+      // `removeWorktree` swallows most git failures internally; verify the
+      // directory is gone so a failed cleanup surfaces instead of being
+      // silently re-adopted by the reload below. Cancellable creations are
+      // local-only, so the filesystem check is authoritative.
+      let path = worktree.workingDirectory.path(percentEncoded: false)
+      if FileManager.default.fileExists(atPath: path) {
+        repositoriesLogger.error("Cancelled worktree \(worktree.name) survived cleanup at \(path).")
+        await send(
+          .presentAlert(
+            title: "Unable to clean up cancelled worktree",
+            message: "\(worktree.name) could not be removed and will reappear in the sidebar. Delete it manually."
+          )
+        )
+      }
+      await send(.reloadRepositories(animated: false))
     }
   }
 
@@ -5331,7 +5262,7 @@ struct RepositoriesFeature {
       // Double-cancels are benign; anything else means a stale snapshot
       // dispatched after the creation settled, which must not turn into a
       // silent intent drop.
-      if !state.cancelRequestedPendingIDs.contains(worktreeID) {
+      if state.cancelledPendingWorktrees[worktreeID] == nil {
         repositoriesLogger.warning(
           "Ignoring cancel for unresolvable pending worktree \(worktreeID); the creation may have finished."
         )
@@ -5341,7 +5272,6 @@ struct RepositoriesFeature {
     analyticsClient.capture("worktree_creation_cancelled", nil)
     // The git work may be past the point of no return; flag the id so the
     // creation's terminal action cleans up instead of adopting the result.
-    state.cancelRequestedPendingIDs.insert(worktreeID)
     state.cancelledPendingWorktrees[worktreeID] = pending
     let previousSelection = state.selectedWorktreeID
     let previousSelectedWorktree = state.worktree(for: previousSelection)
@@ -6370,32 +6300,6 @@ extension RepositoriesFeature.State {
     // a freshly created worktree at the same path as recently used.
     worktreeMRU.removeAll { $0 == worktreeID }
     return true
-  }
-
-  /// Drops the row a roster reload may already have adopted for a failed creation.
-  mutating func cleanupFailedWorktree(
-    repositoryID: Repository.ID,
-    target: WorktreeCreationCleanupTarget
-  ) -> Bool {
-    let worktreeID = WorktreeID(target.directory.standardizedFileURL.path(percentEncoded: false))
-    guard repositories[id: repositoryID]?.worktrees[id: worktreeID]?.name == target.branchName else { return false }
-    return cleanupWorktreeState(worktreeID, repositoryID: repositoryID)
-  }
-
-  @discardableResult
-  mutating func cleanupWorktreeState(
-    _ worktreeID: Worktree.ID,
-    repositoryID: Repository.ID
-  ) -> Bool {
-    let didRemoveWorktree = removeWorktree(worktreeID, repositoryID: repositoryID)
-    pendingWorktrees.removeAll { $0.id == worktreeID }
-    // Drop the worktree from every bucket in its section. The worktree is going
-    // away entirely so the current bucket doesn't matter.
-    _ = $sidebar.withLock { sidebar in
-      sidebar.removeAnywhere(worktree: worktreeID, in: repositoryID)
-    }
-    RepositoriesFeature.syncSidebar(&self)
-    return didRemoveWorktree
   }
 
   /// Effect that clears a folder worktree row's lifecycle if it's still

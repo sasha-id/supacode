@@ -567,8 +567,7 @@ struct WorktreeCreationPromptParentTests {
       .createRandomWorktreeSucceeded(
         createdWorktree,
         repositoryID: repoID,
-        pendingID: pendingID,
-        isNewlyCreated: true
+        pendingID: pendingID
       )
     ) {
       $0.pendingWorktrees.removeAll()

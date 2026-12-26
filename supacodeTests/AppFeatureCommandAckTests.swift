@@ -145,7 +145,7 @@ struct AppFeatureCommandAckTests {
     // a sibling creation in the same repo (different pending id) is untouched.
     await store.send(
       .repositories(
-        .createRandomWorktreeSucceeded(created, repositoryID: "/tmp/repo", pendingID: pendingID, isNewlyCreated: true)))
+        .createRandomWorktreeSucceeded(created, repositoryID: "/tmp/repo", pendingID: pendingID)))
     #expect(store.state.pendingCommandAcks[id: writeFD] != nil)
 
     await store.send(.terminalEvent(.tabCreated(worktreeID: created.id)))
@@ -355,7 +355,7 @@ struct AppFeatureCommandAckTests {
     await store.send(.repositories(.cancelPendingWorktree(pendingID)))
     await store.send(
       .repositories(
-        .createRandomWorktreeSucceeded(created, repositoryID: "/tmp/repo", pendingID: pendingID, isNewlyCreated: true)))
+        .createRandomWorktreeSucceeded(created, repositoryID: "/tmp/repo", pendingID: pendingID)))
     await store.finish()
 
     // The ack drained as cancelled instead of waiting on the watchdog.
@@ -383,7 +383,7 @@ struct AppFeatureCommandAckTests {
       .repositories(
         .createRandomWorktreeFailed(
           title: "Failed", message: "boom", pendingID: pendingID,
-          previousSelection: nil, repositoryID: "/tmp/repo", cleanupTarget: nil)))
+          previousSelection: nil, repositoryID: "/tmp/repo")))
     await store.finish()
 
     #expect(store.state.pendingCommandAcks.isEmpty)

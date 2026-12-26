@@ -1,13 +1,6 @@
 import Foundation
 import SupacodeSettingsShared
 
-/// The branch and directory git announced for a creation; all a failure or a cancel may remove.
-nonisolated struct WorktreeCreationCleanupTarget: Equatable, Sendable {
-  let branchName: String
-  let directory: URL
-  let baseRef: String
-}
-
 struct PendingWorktree: Identifiable, Hashable {
   /// Sidebar customization that travels with the in-flight creation. Reconcile
   /// reads this when materializing the pending row so a user-typed title /
