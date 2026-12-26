@@ -145,10 +145,10 @@ struct LayoutFeature {
     /// A deferred wake finished provisioning the tab's content; the live
     /// surface replaces the placeholder and the stored snapshot refreshes.
     case wakeCompleted(tab: TabID)
-    /// The content's last reported title, handed back before the content
-    /// leaves the runtime; the chrome that carried it dies with it, and the
-    /// layout's own title is what the tab falls back to afterwards.
-    case titleCommitted(id: ContentID, title: String)
+    /// The content's last live state and reported title, handed back before the
+    /// content leaves the runtime; both die with it, and the layout's own copy
+    /// is what the tab falls back to afterwards.
+    case contentCommitted(ContentSnapshot, title: String?)
   }
 
   /// What `focusPane` aims at. One payload instead of two `focusPane`
@@ -247,7 +247,7 @@ struct LayoutFeature {
     case .newTab, .splitPane, .closeTab, .closePane, .selectTab, .renameTab, .focusPane,
       .moveTab, .moveTabToSplit, .moveTabToSpanningSplit, .enterWindowMode, .exitWindowMode,
       .equalizePanes, .toggleZoom, .hibernateTab, .wakeTab, .runtime(.killConfirmed),
-      .runtime(.wakeCompleted), .runtime(.titleCommitted), .contentRequestedClose, .contentRequestedNewTab,
+      .runtime(.wakeCompleted), .runtime(.contentCommitted), .contentRequestedClose, .contentRequestedNewTab,
       .contentRequestedSplit, .contentRequestedFocus, .contentRequestedFocusSplit,
       .contentRequestedToggleZoom, .contentRequestedResize, .contentRequestedGotoTab,
       .contentRequestedMoveTab, .alert:
@@ -1133,13 +1133,16 @@ extension LayoutFeature {
         break
       }
       landWokenSnapshot(&state, tabID: tabID, content: content)
-    case .titleCommitted(let contentID, let title):
-      guard let located = state.layout.tab(containingContent: contentID) else { break }
+    case .contentCommitted(let snapshot, let title):
+      guard let located = state.layout.tab(containingContent: snapshot.id) else { break }
+      var tab = located.tab
+      tab.content = snapshot
       // A script tab owns its title; shell reports must not overwrite it.
-      guard !located.tab.isLocked, located.tab.title != title else { break }
-      var pane = located.pane
-      pane.tabs[id: located.tab.id]?.title = title
-      state.layout.panes[id: pane.id] = pane
+      if !tab.isLocked, let title, !title.isEmpty {
+        tab.title = title
+      }
+      guard tab != located.tab else { break }
+      state.layout.panes[id: located.pane.id]?.tabs[id: tab.id] = tab
     }
     return .none
   }

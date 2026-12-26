@@ -25,7 +25,7 @@ struct AppFeatureLifecycleTelemetryTests {
         events.withValue { $0.append(event) }
       }
       // Deactivation snapshots the terminal layouts on the way out.
-      $0[TerminalClient.self].saveLayoutsWithAgents = { _ in }
+      $0[TerminalClient.self].markLayoutsDirty = { _ in }
     }
     // Activation / deactivation fan out to refresh work this suite doesn't assert on.
     store.exhaustivity = .off
@@ -63,7 +63,7 @@ struct AppFeatureLifecycleTelemetryTests {
         events.withValue { $0.append(event) }
       }
       // Deactivation snapshots the terminal layouts on the way out.
-      $0[TerminalClient.self].saveLayoutsWithAgents = { _ in }
+      $0[TerminalClient.self].markLayoutsDirty = { _ in }
     }
     // Activation / deactivation fan out to refresh work this suite doesn't assert on.
     store.exhaustivity = .off
@@ -101,7 +101,7 @@ struct AppFeatureLifecycleTelemetryTests {
         events.withValue { $0.append(event) }
       }
       // Deactivation snapshots the terminal layouts on the way out.
-      $0[TerminalClient.self].saveLayoutsWithAgents = { _ in }
+      $0[TerminalClient.self].markLayoutsDirty = { _ in }
     }
     // Activation / deactivation fan out to refresh work this suite doesn't assert on.
     store.exhaustivity = .off

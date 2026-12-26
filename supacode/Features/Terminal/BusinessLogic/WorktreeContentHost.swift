@@ -28,10 +28,9 @@ final class WorktreeContentHost {
   /// Routes a topology mutation into the worktree's `LayoutFeature`.
   @ObservationIgnored var sendLayoutAction: (LayoutFeature.Action) -> Void = { _ in }
   @ObservationIgnored var onNotificationReceived: ((UUID, String, String, Bool) -> Void)?
-  /// A content reported a new title. Nothing in TCA moved — the title lives on
-  /// the content's chrome — so this exists only to re-arm the persistence
-  /// debounce, which pulls the title back at snapshot time.
-  @ObservationIgnored var onReportedTitleChanged: (() -> Void)?
+  /// A live terminal changed directory. The path lives on the surface, so this
+  /// exists only to queue a save, which reads it back at snapshot time.
+  @ObservationIgnored var onWorkingDirectoryChanged: (() -> Void)?
   @ObservationIgnored var onNotificationIndicatorChanged: (() -> Void)?
   @ObservationIgnored var onFocusChanged: ((UUID) -> Void)?
   @ObservationIgnored var onFocusedSurfaceColorChanged: (() -> Void)?
@@ -164,10 +163,6 @@ final class WorktreeContentHost {
   /// Every content id in the layout, live or hibernated.
   var allSurfaceIDs: [UUID] {
     layout()?.allContentIDs.map(\.rawValue) ?? []
-  }
-
-  var hasAnySurface: Bool {
-    !(layout()?.panes.isEmpty ?? true)
   }
 
   /// A content is known while its tab exists, live or hibernated.
@@ -561,11 +556,11 @@ final class WorktreeContentHost {
   /// times a second, so it lands on the content's observable chrome — only the
   /// one tab label re-renders — and never as a layout action. The lock is
   /// resolved at display and snapshot time, so a script tab's title survives
-  /// its shell's reports.
+  /// its shell's reports. It queues no save: agents animate titles
+  /// constantly, and the next real change, deactivation or quit stores it.
   func updateReportedTitle(for contentID: ContentID, title: String) {
     guard let chrome = terminalChrome(for: contentID), chrome.reportedTitle != title else { return }
     chrome.reportedTitle = title
-    onReportedTitleChanged?()
   }
 
   func emitTaskStatusIfChanged() {

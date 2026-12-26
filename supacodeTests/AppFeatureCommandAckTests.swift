@@ -576,12 +576,10 @@ struct AppFeatureCommandAckTests {
   @Test(.dependencies) func surfaceCloseSocketDeeplinkResolvesOnSurfacesClosed() async {
     let worktree = makeWorktree()
     let surfaceID = UUID()
-    // `.surfacesClosed` fans out to the agent-presence persist effect (a
-    // debounced clock sleep), so drive it with an immediate clock and stub the
-    // save so `store.finish()` isn't left with an in-flight effect.
+    // `.surfacesClosed` fans out to the agent-presence persist effect.
     let store = makeStore(worktree: worktree, tabExists: true) {
       $0.continuousClock = ImmediateClock()
-      $0.terminalClient.saveLayoutsWithAgents = { _ in }
+      $0.terminalClient.markLayoutsDirty = { _ in }
     }
     let (readFD, writeFD) = makePipe()
     defer { close(readFD) }

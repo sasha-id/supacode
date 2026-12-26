@@ -98,6 +98,10 @@ struct LayoutFeatureTests {
 
   private static let seedState = TerminalContentState(workingDirectory: "/tmp/layout-feature")
 
+  private static func seedSnapshot(_ contentID: ContentID) -> ContentSnapshot {
+    ContentSnapshot(id: contentID, state: .terminal(seedState))
+  }
+
   private static func spec(
     tabID: TabID? = nil,
     contentID: ContentID? = nil,
@@ -1533,7 +1537,7 @@ struct LayoutFeatureTests {
     #expect(harness.store.state.layout.isConsistent)
   }
 
-  @Test func titleCommittedUpdatesTitleNotCustomTitle() async {
+  @Test func contentCommittedUpdatesTitleNotCustomTitle() async {
     let harness = await makeHarness()
     let paneID = harness.paneID
     await harness.store.send(.renameTab(id: harness.tabID, title: "Custom")) {
@@ -1541,17 +1545,17 @@ struct LayoutFeatureTests {
     }
     // The commit is what survives the content leaving the runtime, so it lands
     // on the layout's own title, never on the user's override.
-    await harness.store.send(.runtime(.titleCommitted(id: harness.contentID, title: "zsh"))) {
+    await harness.store.send(.runtime(.contentCommitted(Self.seedSnapshot(harness.contentID), title: "zsh"))) {
       $0.layout.panes[id: paneID]?.tabs[id: harness.tabID]?.title = "zsh"
     }
     #expect(harness.store.state.layout.panes[id: paneID]?.tabs[id: harness.tabID]?.customTitle == "Custom")
     #expect(harness.store.state.layout.isConsistent)
   }
 
-  @Test func titleCommittedWithTheSameTitleIsANoOp() async {
+  @Test func contentCommittedWithNothingNewIsANoOp() async {
     let harness = await makeHarness()
     // The bootstrap tab is titled "One"; an identical commit must not write.
-    await harness.store.send(.runtime(.titleCommitted(id: harness.contentID, title: "One")))
+    await harness.store.send(.runtime(.contentCommitted(Self.seedSnapshot(harness.contentID), title: "One")))
     #expect(harness.store.state.layout.isConsistent)
   }
 
@@ -1959,7 +1963,11 @@ struct LayoutFeatureTests {
     locked.panes[id: paneID]?.tabs[id: harness.tabID]?.isLocked = true
     let bundle = makeStore(layout: locked)
     await bundle.store.send(.renameTab(id: harness.tabID, title: "Rejected"))
-    await bundle.store.send(.runtime(.titleCommitted(id: harness.contentID, title: "Shell Report")))
+    let moved = ContentSnapshot(
+      id: harness.contentID, state: .terminal(TerminalContentState(workingDirectory: "/moved")))
+    await bundle.store.send(.runtime(.contentCommitted(moved, title: "Shell Report"))) {
+      $0.layout.panes[id: paneID]?.tabs[id: harness.tabID]?.content = moved
+    }
     #expect(bundle.store.state.layout.panes[id: paneID]?.tabs[id: harness.tabID]?.customTitle == "Custom")
     #expect(bundle.store.state.layout.panes[id: paneID]?.tabs[id: harness.tabID]?.title == "One")
   }

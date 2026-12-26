@@ -64,6 +64,8 @@ struct ContentView: View {
     }
     .alert($repositoriesStore.scope(state: \.alert, action: \.alert))
     .alert($store.scope(state: \.alert, action: \.alert))
+    // An unanswered alert must not hold up a logout or shutdown.
+    .dialogPreventsAppTermination(false)
     .sheet(
       item: $store.scope(state: \.deeplinkInputConfirmation, action: \.deeplinkInputConfirmation)
     ) { confirmationStore in

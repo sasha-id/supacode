@@ -47,6 +47,25 @@ final class SupacodeAppDelegate: NSObject, NSApplicationDelegate {
   var globalHotkeyMonitor: GlobalHotkeyMonitor?
   private var bufferedDeeplinkURLs: [URL] = []
 
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    terminateReply(to: NSAppleEventManager.shared().currentAppleEvent)
+  }
+
+  /// A quit from the Dock or the app switcher arrives as a bare quit event and
+  /// takes the same path as Cmd-Q. Logout, restart and shutdown stamp a reason
+  /// on theirs and must never wait for an answer; no event at all is our own
+  /// `terminate`, already confirmed.
+  func terminateReply(to event: NSAppleEventDescriptor?) -> NSApplication.TerminateReply {
+    // AERegistry.h calls the reason a parameter; loginwindow sends an attribute.
+    let reason = AEKeyword(kAEQuitReason)
+    guard let appStore, let event,
+      event.eventClass == AEEventClass(kCoreEventClass), event.eventID == AEEventID(kAEQuitApplication),
+      event.attributeDescriptor(forKeyword: reason) == nil, event.paramDescriptor(forKeyword: reason) == nil
+    else { return .terminateNow }
+    appStore.send(.requestQuit)
+    return .terminateCancel
+  }
+
   func applicationWillTerminate(_ notification: Notification) {
     PersistenceQueue.shared.flush()
     // Release the global Carbon registration explicitly rather than leaning on
@@ -325,8 +344,8 @@ struct SupacodeApp: App {
         reapOrphanSessions: { knownSurfaceIDs in
           await terminalManager.reapOrphanSessions(knownSurfaceIDs: knownSurfaceIDs)
         },
-        saveLayoutsWithAgents: { agentsBySurface in
-          terminalManager.saveAllLayoutSnapshots(agentsBySurface: agentsBySurface)
+        markLayoutsDirty: { surfaceIDs in
+          terminalManager.markLayoutsDirty(surfaceIDs: surfaceIDs)
         }
       )
       values.worktreeInfoWatcher = WorktreeInfoWatcherClient(
