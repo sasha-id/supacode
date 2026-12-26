@@ -65,8 +65,10 @@
         }
         KitHeading(repository: "atlas-web", color: .blue, count: 24, isExpanded: $isOn)
         ForEach(Self.names, id: \.self) { name in
-          KitRow(.name(name, tail: Self.tails[name]), mark: .status(.working), age: "now", isNested: true)
+          KitRow(.name(name, tail: Self.tails[name]), mark: .status(.working), age: "now", level: 1)
         }
+        KitRow(.name("two-levels-down"), mark: .status(.idle), age: "2d", level: 2)
+        KitRow(.text("ledger-api"), mark: .stripe(.orange))
         KitRow(.name("docs/getting-started"), mark: .status(.finished), age: "4d", isDimmed: true, isFocused: true)
       }
     }
@@ -79,7 +81,8 @@
         }
         HStack {
           KitLineCounts(added: 412, removed: 96)
-          KitPullRequestNumber(318)
+          KitPullRequestNumber(318, sigil: "#")
+          KitPullRequestNumber(27, sigil: "!")
         }
         ScrollView {
           VStack(alignment: .leading, spacing: 0) {
@@ -102,6 +105,7 @@
         HStack(spacing: 8) {
           KitToolButton(.bell, label: "Notifications", key: "⌥⌘N", count: 5, isOn: true) {}
           KitToolButton(.gear, label: "Settings", key: "⌘,") {}
+          KitToolMenu(.more, label: "More") { Button("Reveal in Finder") {} }
           Button {
           } label: {
             KitLineCounts(added: 31, removed: 9)

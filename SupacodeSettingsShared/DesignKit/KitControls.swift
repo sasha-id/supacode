@@ -231,6 +231,36 @@ public struct KitToolButton: View {
   }
 }
 
+/// A `KitToolButton` that opens a native menu. `label` is what VoiceOver reads, and the tooltip without `help`.
+public struct KitToolMenu<Items: View>: View {
+  @Environment(\.kitMetrics) private var metrics
+  private let icon: KitIcon.Name
+  private let label: String
+  private let help: String?
+  private let items: Items
+
+  public init(_ icon: KitIcon.Name, label: String, help: String? = nil, @ViewBuilder items: () -> Items) {
+    self.icon = icon
+    self.label = label
+    self.help = help
+    self.items = items()
+  }
+
+  public var body: some View {
+    Menu {
+      items
+    } label: {
+      KitIcon(icon).frame(width: metrics.toolWidth)
+    }
+    .menuStyle(.button)
+    .menuIndicator(.hidden)
+    .buttonStyle(KitChipButtonStyle(isOn: false, height: 24, padding: 0, radius: KitMetrics.controlRadius))
+    .fixedSize()
+    .help(help ?? label)
+    .accessibilityLabel(label)
+  }
+}
+
 public nonisolated enum KitFieldSize: Sendable {
   /// Inside a list row, to rename in place.
   case row
