@@ -10,9 +10,9 @@ nonisolated struct FileSearch: Equatable, Sendable {
   /// How many match, shown or not.
   let count: Int
 
-  /// Matches the name, or the whole path once the query has a slash.
+  /// Matches the name, or the whole path once the query has a slash. `nil` when cancelled.
   @concurrent
-  static func run(_ query: String, changed: [String], files: [String]) async -> FileSearch {
+  static func run(_ query: String, changed: [String], files: [String]) async -> FileSearch? {
     let searchesPath = query.contains("/")
     func matches(_ path: String) -> Bool {
       let text =
@@ -20,7 +20,16 @@ nonisolated struct FileSearch: Equatable, Sendable {
       return text.localizedCaseInsensitiveContains(query)
     }
     let known = Set(changed)
-    let found = changed.filter(matches) + files.filter { !known.contains($0) && matches($0) }
-    return FileSearch(paths: Array(found.prefix(limit)), count: found.count)
+    var paths: [String] = []
+    var count = 0
+    for (list, isChanged) in [(changed, true), (files, false)] {
+      for path in list {
+        guard !Task.isCancelled else { return nil }
+        guard isChanged || !known.contains(path), matches(path) else { continue }
+        count += 1
+        if paths.count < limit { paths.append(path) }
+      }
+    }
+    return FileSearch(paths: paths, count: count)
   }
 }

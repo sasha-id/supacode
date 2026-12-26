@@ -138,7 +138,9 @@ struct RepositoriesFeatureFileExplorerTests {
     await store.receive(\.fileExplorer.delegate.openDiff)
     await store.receive(
       \.delegate,
-      .openDiff(worktree, title: "Diff: a.ts", input: "git -C '/tmp/repo-a/' diff HEAD -- 'src/a.ts'"))
+      .openDiff(
+        worktree, title: "Diff: a.ts",
+        input: "git --literal-pathspecs -C '/tmp/repo-a/' diff HEAD -- 'src/a.ts'"))
   }
 
   @Test func paneClosedMeansNoForwardingAtAll() async {

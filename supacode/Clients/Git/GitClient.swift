@@ -1220,7 +1220,7 @@ struct GitClient {
   nonisolated func fileStatus(at worktreeURL: URL) async -> GitStatusSnapshot? {
     let path = worktreeURL.path(percentEncoded: false)
     guard
-      let output = try? await runGit(
+      let output = try? await runGitData(
         operation: .fileStatus,
         arguments: [
           "-C", path, "--no-optional-locks", "status", "--porcelain=v2", "-z",

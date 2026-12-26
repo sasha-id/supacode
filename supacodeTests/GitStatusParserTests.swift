@@ -3,6 +3,10 @@ import Testing
 
 @testable import supacode
 
+extension GitStatusSnapshot {
+  nonisolated static func parse(porcelainV2 output: String) -> Self { parse(porcelainV2: Data(output.utf8)) }
+}
+
 @MainActor
 struct GitStatusParserTests {
   // MARK: - Porcelain v2 record builders
@@ -94,6 +98,17 @@ struct GitStatusParserTests {
   @Test func pathWithSpacesIsPreserved() {
     let snapshot = GitStatusSnapshot.parse(porcelainV2: Self.stream([Self.ordinary(".M", "my notes.txt")]))
     #expect(snapshot.statuses["my notes.txt"]?.worktree == .modified)
+  }
+
+  @Test func namesKeepTheirWhitespace() {
+    let snapshot = GitStatusSnapshot.parse(
+      porcelainV2: Self.stream(["?  lead.txt", Self.ordinary(".M", "trail\r\n"), "? \n"]))
+    #expect(Set(snapshot.statuses.keys) == [" lead.txt", "trail\r\n", "\n"])
+  }
+
+  @Test func undecodableNamesAreLeftOut() {
+    let output = Data("? a".utf8) + [0xFF, 0] + Data("2 ".utf8) + [0xFF, 0] + Data("? origin\0? b.txt\0".utf8)
+    #expect(Set(GitStatusSnapshot.parse(porcelainV2: output).statuses.keys) == ["b.txt"])
   }
 
   @Test func trailingNulProducesNoPhantomEntry() {

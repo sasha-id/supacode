@@ -7,8 +7,10 @@ struct FileExplorerOutlineActions {
   var toggleDirectory: (String) -> Void
   var select: (String?) -> Void
   var focusChanged: (Bool) -> Void
-  /// Open the diff of a changed file.
-  var showChanges: (String) -> Void
+  /// Give the keyboard to the focused terminal of the selected worktree.
+  var focusTerminal: () -> Void
+  /// Open the diff of a changed file in a new tab; false when it cannot.
+  var showChanges: (String) -> Bool
   /// Primary open (double-click): runs the open-file script, else the system app. Distinct
   /// from `openFile`, which targets a chosen editor.
   var activateFile: (URL) -> Void
@@ -156,8 +158,6 @@ struct FileExplorerOutlineView: NSViewRepresentable {
 
     fileprivate weak var outlineView: FileExplorerNSOutlineView?
     let scrollLine = KitScrollLineView()
-    /// Who had the keyboard before the list took it by itself.
-    private weak var previousResponder: NSResponder?
     private var wantsFocus = false
     private var keyMonitor: Any?
     private(set) var tree: FileExplorerFeature.TreeState?
@@ -198,21 +198,15 @@ struct FileExplorerOutlineView: NSViewRepresentable {
       }
       let previous = self.tree
       let listChanged = flatPaths != view.flatPaths
-      let ignoredChanged =
-        showsIgnored != view.showsIgnored || previous?.gitStatus.ignoredPrefixes != tree.gitStatus.ignoredPrefixes
+      let ignoredShownChanged = showsIgnored != view.showsIgnored
       self.tree = tree
       flatPaths = view.flatPaths
       outlineView.isFlat = isFlat
       showsIgnored = view.showsIgnored
-      let treeChanged =
-        previous?.directories != tree.directories
-        || previous?.expanded != tree.expanded
-        || ignoredChanged
-        // Deletions add/remove tombstone rows, which only `refreshItems` builds,
-        // so a status-only tick that changes them still needs a structural pass.
-        || Self.deletedPaths(previous?.gitStatus) != Self.deletedPaths(tree.gitStatus)
+      // A flat list never pays for comparing the tree: this runs on every arrow key.
       let structureChanged =
-        lookChanged || listChanged || previous?.root != tree.root || (!isFlat && treeChanged)
+        lookChanged || listChanged || previous?.root != tree.root
+        || (!isFlat && (ignoredShownChanged || Self.rowsDiffer(previous, tree)))
       // A background re-list (the 5s sweep) reloads/expands/selects rows; those
       // must never yank first responder away from wherever the user is working,
       // e.g. a terminal surface.
@@ -241,7 +235,6 @@ struct FileExplorerOutlineView: NSViewRepresentable {
     fileprivate func takeFocusIfWanted() {
       guard wantsFocus, let outlineView, let window = outlineView.window else { return }
       wantsFocus = false
-      if window.firstResponder is GhosttySurfaceView { previousResponder = window.firstResponder }
       guard window.makeFirstResponder(outlineView) else { return }
       selectFirstRowIfNone()
     }
@@ -256,8 +249,17 @@ struct FileExplorerOutlineView: NSViewRepresentable {
         let responder = window.firstResponder as? NSView, responder.isDescendant(of: area),
         !(responder is GhosttySurfaceView)
       else { return }
-      let target = (previousResponder as? NSView).flatMap { $0.window === window ? $0 : nil }
-      window.makeFirstResponder(target)
+      // Without a terminal the keyboard is nobody's.
+      window.makeFirstResponder(nil)
+      actions?.focusTerminal()
+    }
+
+    /// The new tab takes the keyboard by itself, but not from a list that holds it.
+    private func showChanges(_ path: String) {
+      guard actions?.showChanges(path) == true, let outlineView,
+        outlineView.window?.firstResponder === outlineView
+      else { return }
+      outlineView.window?.makeFirstResponder(nil)
     }
 
     private func selectFirstRowIfNone() {
@@ -414,6 +416,17 @@ struct FileExplorerOutlineView: NSViewRepresentable {
       isApplyingState = false
     }
 
+    private static func rowsDiffer(
+      _ previous: FileExplorerFeature.TreeState?, _ tree: FileExplorerFeature.TreeState
+    ) -> Bool {
+      previous?.directories != tree.directories
+        || previous?.expanded != tree.expanded
+        || previous?.gitStatus.ignoredPrefixes != tree.gitStatus.ignoredPrefixes
+        // Deletions add/remove tombstone rows, which only `refreshItems` builds,
+        // so a status-only tick that changes them still needs a structural pass.
+        || deletedPaths(previous?.gitStatus) != deletedPaths(tree.gitStatus)
+    }
+
     /// Paths whose file is gone from disk (a staged or worktree deletion), which
     /// drive tombstone rows.
     private static func deletedPaths(_ snapshot: GitStatusSnapshot?) -> Set<String> {
@@ -477,7 +490,7 @@ struct FileExplorerOutlineView: NSViewRepresentable {
       if entry.isDirectory {
         actions?.toggleDirectory(item.path)
       } else if hasChanges(item.path) {
-        actions?.showChanges(item.path)
+        showChanges(item.path)
       } else if let url = url(for: item.path) {
         actions?.activateFile(url)
       }
@@ -588,7 +601,7 @@ struct FileExplorerOutlineView: NSViewRepresentable {
         if let url = url(for: item.path) { copyToPasteboard(url.path(percentEncoded: false)) }
         return true
       case (_, 51, [.command]):  // Cmd+Delete: move the file or folder to the Trash.
-        if isTombstone(item.path) { NSSound.beep() } else { actions?.trash(item.path) }
+        if isTombstone(item.path) || isNestedRepository(item.path) { NSSound.beep() } else { actions?.trash(item.path) }
         return true
       case (_, 51, [.command, .shift]):  // Shift+Cmd+Delete: discard a tracked change.
         return discardSelected(item, matching: .restore)
@@ -622,7 +635,7 @@ struct FileExplorerOutlineView: NSViewRepresentable {
 
     @objc private func contextMenuShowChanges(_ sender: NSMenuItem) {
       guard let path = sender.representedObject as? String else { return }
-      actions?.showChanges(path)
+      showChanges(path)
     }
 
     @objc private func contextMenuOpen(_ sender: NSMenuItem) {
@@ -996,9 +1009,12 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
         representing: path, keyEquivalent: "r", modifiers: [.command, .option]
       )
     )
-    menu.addItem(
-      makeItem("Rename", action: #selector(contextMenuRename(_:)), symbolName: "pencil", representing: path)
-    )
+    let isNestedRepository = isNestedRepository(path)
+    if !isNestedRepository {
+      menu.addItem(
+        makeItem("Rename", action: #selector(contextMenuRename(_:)), symbolName: "pencil", representing: path)
+      )
+    }
     menu.addItem(.separator())
     menu.addItem(
       makeItem(
@@ -1028,7 +1044,7 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
       )
     )
     // A tombstone's file is already gone, so trashing it can only error.
-    if !isTombstone(path) {
+    if !isTombstone(path), !isNestedRepository {
       menu.addItem(.separator())
       menu.addItem(
         makeItem(
@@ -1078,6 +1094,12 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
     let name = (path as NSString).lastPathComponent
     let listed = tree?.directories[parent]?.listing?.entries.contains { $0.name == name } ?? false
     return !listed
+  }
+
+  /// A submodule or another repository inside this one: a single row in a flat
+  /// list, but a whole folder on disk, so it is neither renamed nor trashed there.
+  private func isNestedRepository(_ path: String) -> Bool {
+    isFlat && url(for: path).map(FileExplorerClient.isDirectory(at:)) == true
   }
 
   /// New Folder and New File, both creating in `directory` and starting an

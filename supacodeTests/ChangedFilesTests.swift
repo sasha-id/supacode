@@ -158,9 +158,70 @@ struct ChangedFilesTests {
   @Test func searchMatchesFoldersWithASlashAndStopsAtTheLimit() async {
     let files = (0..<(FileSearch.limit + 5)).map { "src/file\($0).ts" }
     let all = await FileSearch.run("SRC/FILE", changed: [], files: files)
-    #expect(all.count == files.count)
-    #expect(all.paths.count == FileSearch.limit)
-    #expect(await FileSearch.run("src", changed: [], files: files).count == 0)
+    #expect(all?.count == files.count)
+    #expect(all?.paths == Array(files.prefix(FileSearch.limit)))
+    #expect(await FileSearch.run("src", changed: [], files: files)?.count == 0)
+  }
+
+  @Test func supersededSearchStops() async {
+    let task = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return await FileSearch.run("a", changed: [], files: ["a"])
+    }
+    #expect(await task.value == nil)
+  }
+
+  @Test func lateSearchAnswersAreDropped() async {
+    let store = await openedStore(["a.ts": Self.modified], files: ["b.ts"])
+    await store.send(.queryChanged("b"))
+    await store.receive(\.searchCompleted)
+    let search = store.state.search
+    let root = Self.worktree.workingDirectory
+    let other = URL(filePath: "/tmp/other", directoryHint: .isDirectory)
+    let late = FileSearch(paths: ["late.ts"], count: 1)
+    await store.send(.searchCompleted(root: root, query: "old", late))
+    await store.send(.searchCompleted(root: other, query: "b", late))
+    await store.send(.allFilesLoaded(root: other, ["late.ts"]))
+    #expect(store.state.search == search)
+    #expect(store.state.allFiles == nil)
+    await close(store)
+  }
+
+  @Test func searchReadsTheFilesAgainOnceAfterAChange() async {
+    let store = await openedStore(["a.ts": Self.modified], files: ["b.ts"])
+    let reads = LockIsolated(0)
+    store.dependencies[FileExplorerClient.self].allFiles = { _ in
+      reads.withValue { $0 += 1 }
+      return ["b.ts", "b2.ts"]
+    }
+    await store.send(.listPicked(.all))
+    await store.send(.queryChanged("b"))
+    await store.receive(\.allFilesLoaded)
+    #expect(reads.value == 1)
+
+    let changed = GitStatusSnapshot(statuses: ["b2.ts": Self.untracked])
+    let root = Self.worktree.workingDirectory
+    await store.send(.gitStatusLoaded(worktreeID: Self.worktree.id, root: root, changed))
+    // What was found stays on screen meanwhile.
+    #expect(store.state.allFiles == ["b.ts", "b2.ts"])
+    await store.receive(\.allFilesLoaded)
+    await store.send(.gitStatusLoaded(worktreeID: Self.worktree.id, root: root, changed))
+    await store.skipReceivedActions()
+    #expect(reads.value == 2)
+    await close(store)
+  }
+
+  @Test func aMovedWorktreeStartsWithoutTheSearch() async {
+    let store = await openedStore(["a.ts": Self.modified])
+    await store.send(.queryChanged("a"))
+    await store.receive(\.searchCompleted)
+    let moved = Worktree(
+      id: Self.worktree.id, name: "wt", detail: "main",
+      workingDirectory: URL(filePath: "/tmp/moved", directoryHint: .isDirectory),
+      repositoryRootURL: URL(filePath: "/tmp/moved", directoryHint: .isDirectory))
+    await store.send(.contextChanged(.init(worktree: moved), isVisible: true))
+    #expect(store.state.query.isEmpty && store.state.search == nil)
+    await close(store)
   }
 
   // MARK: - The diff
@@ -168,14 +229,20 @@ struct ChangedFilesTests {
   @Test func diffQuotesPath() {
     #expect(
       DiffCommand.input(path: "it's a.ts", isUntracked: false, root: "/tmp/my wt/")
-        == #"git -C '/tmp/my wt/' diff HEAD -- 'it'\''s a.ts'"#)
-    #expect(DiffCommand.input(path: "a\u{3}\nrm x", isUntracked: false, root: "/tmp/wt/") == nil)
+        == #"git --literal-pathspecs -C '/tmp/my wt/' diff HEAD -- 'it'\''s a.ts'"#)
+  }
+
+  /// A terminal runs control characters as keys, and fish reads a quoted backslash differently.
+  @Test(arguments: ["a\u{3}\nrm x", #"a\'; rm x"#])
+  func diffRefusesWhatAShellCouldRead(_ unsafe: String) {
+    #expect(DiffCommand.input(path: unsafe, isUntracked: false, root: "/tmp/wt/") == nil)
+    #expect(DiffCommand.input(path: "a.ts", isUntracked: true, root: "/tmp/\(unsafe)/") == nil)
   }
 
   @Test func untrackedDiff() {
     #expect(
       DiffCommand.input(path: "new.ts", isUntracked: true, root: "/tmp/wt/")
-        == "git -C '/tmp/wt/' diff --no-index -- /dev/null 'new.ts'")
+        == "git --literal-pathspecs -C '/tmp/wt/' diff --no-index -- /dev/null 'new.ts'")
   }
 
   @Test func showingChangesOpensATab() async {
@@ -184,7 +251,8 @@ struct ChangedFilesTests {
     await store.receive(
       \.delegate,
       .openDiff(
-        Self.worktree, title: "Diff: TileStore.ts", input: "git -C '/tmp/wt/' diff HEAD -- 'src/TileStore.ts'"))
+        Self.worktree, title: "Diff: TileStore.ts",
+        input: "git --literal-pathspecs -C '/tmp/wt/' diff HEAD -- 'src/TileStore.ts'"))
     await store.send(.showChangesRequested(path: "clean.ts"))
     await close(store)
   }

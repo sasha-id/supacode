@@ -168,30 +168,31 @@ extension GitChangeKind {
 extension GitStatusSnapshot {
   /// Parses `git status --porcelain=v2 -z` output into a snapshot. A `2`
   /// (rename) record spans a second NUL token for its original path, so the
-  /// loop advances past it rather than treating it as a fresh record.
-  nonisolated static func parse(porcelainV2 output: String) -> GitStatusSnapshot {
+  /// loop advances past it rather than treating it as a fresh record. A name that
+  /// is not UTF-8 is left out: altered, it could stand for another file.
+  nonisolated static func parse(porcelainV2 output: Data) -> GitStatusSnapshot {
     var statuses: [String: GitFileStatus] = [:]
     var ignoredPrefixes: Set<String> = []
-    let records = output.split(separator: "\0", omittingEmptySubsequences: false)
+    let records = output.split(separator: 0)
     var index = 0
     while index < records.count {
-      let record = records[index]
-      index += 1
-      guard let first = record.first else { continue }
-      switch first {
+      let bytes = records[index]
+      // A rename is followed by its original path.
+      index += bytes.first == UInt8(ascii: "2") ? 2 : 1
+      guard let text = String(validating: bytes, as: UTF8.self) else { continue }
+      let record = Substring(text)
+      switch record.utf8.first.map(UnicodeScalar.init) {
       case "1":
         parseOrdinary(record, into: &statuses)
       case "2":
         parseRenamed(record, into: &statuses)
-        // Consume the paired original-path token.
-        index += 1
       case "u":
         parseUnmerged(record, into: &statuses)
       case "?":
-        let path = normalizedPath(record.dropFirst(2))
+        let path = normalizedPath(Substring(record.utf8.dropFirst(2)))
         statuses[path, default: GitFileStatus()].isUntracked = true
       case "!":
-        ignoredPrefixes.insert(normalizedPath(record.dropFirst(2)))
+        ignoredPrefixes.insert(normalizedPath(Substring(record.utf8.dropFirst(2))))
       default:
         break
       }

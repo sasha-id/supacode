@@ -15,6 +15,7 @@ struct WorktreeFilesInspectorView: View {
   let onOpenFile: (URL, OpenWorktreeAction?) -> Void
   /// Primary open of an unchanged file: runs the open-file script or the system default app.
   let onActivateFile: (URL) -> Void
+  let onFocusTerminal: () -> Void
 
   var body: some View {
     if let context = store.context {
@@ -32,7 +33,8 @@ struct WorktreeFilesInspectorView: View {
             fileOpenActions: fileOpenActions,
             resolvedOpenAction: resolvedOpenAction,
             onOpenFile: onOpenFile,
-            onActivateFile: onActivateFile
+            onActivateFile: onActivateFile,
+            onFocusTerminal: onFocusTerminal
           )
           if store.tracksChanges {
             FilesFooter(store: store)
@@ -149,6 +151,7 @@ private struct FilesListContent: View {
   let resolvedOpenAction: OpenWorktreeAction?
   let onOpenFile: (URL, OpenWorktreeAction?) -> Void
   let onActivateFile: (URL) -> Void
+  let onFocusTerminal: () -> Void
   @State private var quickLookURL: URL?
   @Environment(OpenActionIconStore.self) private var iconStore: OpenActionIconStore?
   @Shared(.settingsFile) private var settingsFile
@@ -175,7 +178,11 @@ private struct FilesListContent: View {
             toggleDirectory: { store.send(.directoryToggled($0)) },
             select: { store.send(.rowSelected($0)) },
             focusChanged: { store.send(.listFocusChanged($0)) },
-            showChanges: { store.send(.showChangesRequested(path: $0)) },
+            focusTerminal: onFocusTerminal,
+            showChanges: {
+              store.send(.showChangesRequested(path: $0))
+              return store.alert == nil
+            },
             activateFile: onActivateFile,
             openFile: onOpenFile,
             showMore: { store.send(.showMoreTapped(directory: $0)) },

@@ -42,7 +42,11 @@ struct WorktreeStatusInspectorContainer: View {
           fileOpenActions: fileOpenActions,
           resolvedOpenAction: resolvedOpenAction,
           onOpenFile: onOpenFile,
-          onActivateFile: onActivateFile
+          onActivateFile: onActivateFile,
+          onFocusTerminal: { [terminalManager, repositoriesStore] in
+            guard let selected = repositoriesStore.selectedWorktreeID else { return }
+            terminalManager.hostIfExists(for: selected)?.focusSelectedTab()
+          }
         )
       }
     }

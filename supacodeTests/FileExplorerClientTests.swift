@@ -1,4 +1,5 @@
 import Foundation
+import SupacodeSettingsShared
 import Testing
 
 @testable import supacode
@@ -73,12 +74,36 @@ struct FileExplorerClientTests {
     try git(["-C", path, "add", "."])
     try Data("*.log".utf8).write(to: dir.appending(path: ".gitignore"))
     try touch("src/new.ts", in: dir)
+    try touch(" lead", in: dir)
+    try touch("zz trail\r\n", in: dir)
     try touch("debug.log", in: dir)
 
     let files = await FileExplorerClient.liveValue.allFiles(dir)
 
-    #expect(Set(files) == [".gitignore", "src/new.ts", "src/tracked ä.ts"])
-    #expect(files.count == 3)
+    #expect(Set(files) == [" lead", ".gitignore", "src/new.ts", "src/tracked ä.ts", "zz trail\r\n"])
+    #expect(files.count == 5)
+  }
+
+  /// A submodule is one entry in a flat list but a folder on disk; a link to a folder is not.
+  @Test func onlyRealFoldersCountAsDirectories() throws {
+    let dir = try makeTempDir()
+    defer { try? fileManager.removeItem(at: dir) }
+    try makeDir("module", in: dir)
+    try touch("file", in: dir)
+    let link = dir.appending(path: "link", directoryHint: .notDirectory)
+    try fileManager.createSymbolicLink(at: link, withDestinationURL: dir.appending(path: "module"))
+    #expect(FileExplorerClient.isDirectory(at: dir.appending(path: "module")))
+    #expect(!FileExplorerClient.isDirectory(at: dir.appending(path: "file")))
+    #expect(!FileExplorerClient.isDirectory(at: link))
+    #expect(!FileExplorerClient.isDirectory(at: dir.appending(path: "gone")))
+  }
+
+  @Test(.timeLimit(.minutes(1))) func cancellingARawReadEndsTheProcess() async {
+    let task = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return try await ShellClient.live.runData(URL(filePath: "/bin/sleep"), ["600"], nil)
+    }
+    await #expect(throws: ShellClientError.self) { try await task.value }
   }
 
   @Test func capsEntriesAndReportsTotalCount() throws {

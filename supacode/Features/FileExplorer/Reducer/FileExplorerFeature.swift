@@ -216,8 +216,8 @@ struct FileExplorerFeature {
     case rowSelected(String?)
     case listPicked(FileList)
     case queryChanged(String)
-    case allFilesLoaded([String])
-    case searchCompleted(FileSearch)
+    case allFilesLoaded(root: URL, [String])
+    case searchCompleted(root: URL, query: String, FileSearch)
     case ignoredToggled
     case listFocusRequested
     case listFocusChanged(Bool)
@@ -341,11 +341,13 @@ struct FileExplorerFeature {
         state.query = query
         return searchEffect(&state)
 
-      case .allFilesLoaded(let files):
+      case .allFilesLoaded(let root, let files):
+        guard state.activeTree?.root == root, !state.query.isEmpty else { return .none }
         state.allFiles = files
         return searchEffect(&state)
 
-      case .searchCompleted(let search):
+      case .searchCompleted(let root, let query, let search):
+        guard state.activeTree?.root == root, state.query == query else { return .none }
         state.search = search
         if let id = state.activeWorktreeID, state.selectedPath.map(search.paths.contains) != true {
           state.trees[id]?.selectedPath = search.paths.first
@@ -425,7 +427,9 @@ struct FileExplorerFeature {
         tree.gitStatus = snapshot
         tree.hasGitStatus = true
         state.trees[worktreeID] = tree
-        return worktreeID == state.activeWorktreeID && state.search != nil ? searchEffect(&state) : .none
+        guard worktreeID == state.activeWorktreeID, !state.query.isEmpty else { return .none }
+        // Every file action shows up here as well.
+        return searchEffect(&state, rereadsFiles: true)
 
       case .stageToggled(let path):
         return handleStageToggled(&state, path: path)
@@ -492,18 +496,20 @@ struct FileExplorerFeature {
     state.isVisible = isVisible
 
     guard isVisible, let context, let root = context.root else {
-      return wasRunningSweep ? .cancel(id: CancelID.sweep) : .none
+      guard wasRunningSweep else { return .none }
+      return .merge([CancelID.sweep, CancelID.search, CancelID.allFiles].map { .cancel(id: $0) })
     }
 
     let worktreeID = context.worktree.id
     var effects: [Effect<Action>] = []
     if !wasVisible { state.list = .changed }
     state.listWantsFocus = !wasVisible
-    if !wasVisible || worktreeID != previousWorktreeID {
+    let isNewTree = state.trees[worktreeID]?.root != root
+    if !wasVisible || isNewTree || worktreeID != previousWorktreeID {
       state.query = ""
       effects.append(searchEffect(&state))
     }
-    if state.trees[worktreeID]?.root != root {
+    if isNewTree {
       // New tree, or the worktree moved on disk: start from a fresh root.
       var tree = TreeState(root: root)
       tree.directories[TreeState.rootPath] = .initialLoading
@@ -638,7 +644,8 @@ struct FileExplorerFeature {
   }
 
   /// Finds `query` again, in the list on show; without a query it clears the search.
-  private func searchEffect(_ state: inout State) -> Effect<Action> {
+  /// `rereadsFiles` once the files changed; what is known stays until the new answer.
+  private func searchEffect(_ state: inout State, rereadsFiles: Bool = false) -> Effect<Action> {
     guard !state.query.isEmpty, let tree = state.activeTree else {
       state.search = nil
       state.allFiles = nil
@@ -646,17 +653,23 @@ struct FileExplorerFeature {
     }
     let query = state.query
     let changed = tree.gitStatus.changedPaths
-    let files = state.list == .all ? state.allFiles : []
+    let files = state.list == .all ? state.allFiles ?? [] : []
+    let root = tree.root
     let search = Effect<Action>.run { send in
-      await send(.searchCompleted(FileSearch.run(query, changed: changed, files: files ?? [])))
+      guard let search = await FileSearch.run(query, changed: changed, files: files) else { return }
+      await send(.searchCompleted(root: root, query: query, search))
     }
     .cancellable(id: CancelID.search, cancelInFlight: true)
-    guard files == nil else { return search }
-    state.allFiles = []
+    if state.list == .changed, rereadsFiles {
+      state.allFiles = nil
+      return .merge(search, .cancel(id: CancelID.allFiles))
+    }
+    guard state.list == .all, rereadsFiles || state.allFiles == nil else { return search }
+    state.allFiles = files
     return .merge(
       search,
-      .run { [root = tree.root] send in
-        await send(.allFilesLoaded(fileExplorerClient.allFiles(root)))
+      .run { send in
+        await send(.allFilesLoaded(root: root, fileExplorerClient.allFiles(root)))
       }
       .cancellable(id: CancelID.allFiles, cancelInFlight: true)
     )
@@ -672,7 +685,7 @@ struct FileExplorerFeature {
       path: path, isUntracked: status.isOnlyUntracked, root: tree.root.path(percentEncoded: false))
     guard let input else {
       state.alert = Self.mutationFailureAlert(
-        FileMutationError(message: "The file's name contains characters a terminal would run as keys."))
+        FileMutationError(message: "The path contains characters that are not safe to type into a terminal."))
       return .none
     }
     let name = (path as NSString).lastPathComponent

@@ -78,8 +78,11 @@ extension FileExplorerClient: DependencyKey {
           "git", "-C", root.path(percentEncoded: false), "--no-optional-locks",
           "ls-files", "--cached", "--others", "--exclude-standard", "--deduplicate", "-z",
         ]
-        let output = try await ShellClient.live.run(URL(filePath: "/usr/bin/env"), arguments, nil).stdout
-        return output.split(separator: "\0").map(String.init)
+        let output = try await ShellClient.live.runData(URL(filePath: "/usr/bin/env"), arguments, nil)
+        return output.split(separator: 0).compactMap { bytes in
+          // A nested repository ends in a slash. A name that is not UTF-8 is left out, never altered.
+          String(validating: bytes.last == UInt8(ascii: "/") ? bytes.dropLast() : bytes, as: UTF8.self)
+        }
       } catch {
         logger.warning("Listing all files failed: \(error.localizedDescription)")
         return []
@@ -359,7 +362,7 @@ extension FileExplorerClient {
   /// A real directory, not a symlink to one: `fileExists(isDirectory:)` follows
   /// links, which would make a merge recurse into (and a move drain) whatever
   /// the link points at, so resolve the flags without traversing.
-  private nonisolated static func isDirectory(at url: URL) -> Bool {
+  nonisolated static func isDirectory(at url: URL) -> Bool {
     let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
     return (values?.isDirectory ?? false) && !(values?.isSymbolicLink ?? false)
   }
