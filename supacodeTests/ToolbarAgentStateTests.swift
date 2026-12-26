@@ -137,6 +137,16 @@ struct ToolbarAgentStateTests {
     #expect(ToolbarAge.text(since: start, now: start.addingTimeInterval(seconds)) == expected)
   }
 
+  @Test func aQuestionIsReadableOrGone() {
+    #expect(ReadableOrGone.width(of: 200, in: nil, least: 80) == 200)
+    #expect(ReadableOrGone.width(of: 200, in: 300, least: 80) == 200)
+    #expect(ReadableOrGone.width(of: 200, in: 80, least: 80) == 80)
+    #expect(ReadableOrGone.width(of: 200, in: 79, least: 80) == 0)
+    // A short one is whole, or gone as well.
+    #expect(ReadableOrGone.width(of: 50, in: 50, least: 80) == 50)
+    #expect(ReadableOrGone.width(of: 50, in: 40, least: 80) == 0)
+  }
+
   @Test func folderHasNoBranch() {
     let worktree = makeWorktree(id: "/tmp/recipes", name: "recipes", root: "/tmp/recipes")
     let row = makeRow(id: "/tmp/recipes", name: "recipes", repositoryID: "/tmp/recipes", kind: .folder)

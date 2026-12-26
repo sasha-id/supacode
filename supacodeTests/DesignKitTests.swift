@@ -45,6 +45,11 @@ struct DesignKitTests {
     #expect(light == .system(.light))
   }
 
+  @Test func rowsStartAsDrawnBelowTheirHeadings() {
+    #expect([0, 1, 2, 3].map(KitMetrics().rowIndent(level:)) == [8, 21, 35, 49])
+    #expect([0, 1, 2].map(KitMetrics(scale: 1.5).rowIndent(level:)) == [12, 32, 53])
+  }
+
   // MARK: - Names. Every character is 6 points wide.
 
   @Test func neighboursKeepWhatTellsThemApart() {

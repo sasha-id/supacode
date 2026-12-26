@@ -121,6 +121,29 @@ private struct ToolbarAgentStateContent: View {
   }
 }
 
+/// Cuts its text only as long as a readable part is left; below that it takes no room.
+struct ReadableOrGone: Layout {
+  /// About twelve letters.
+  let least: CGFloat
+
+  static func width(of full: CGFloat, in room: CGFloat?, least: CGFloat) -> CGFloat {
+    guard let room, room < full else { return full }
+    return room >= least ? room : 0
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard let full = subviews.first?.sizeThatFits(.unspecified) else { return .zero }
+    return CGSize(width: Self.width(of: full.width, in: proposal.width, least: least), height: full.height)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    // Gone is out of the toolbar's clipped part, where VoiceOver still finds it.
+    let start = bounds.width > 0 ? bounds.minX : bounds.minX - 10_000
+    subviews.first?.place(
+      at: CGPoint(x: start, y: bounds.minY), proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+  }
+}
+
 private struct ToolbarAgentStateLabel: View {
   @Environment(\.kitTheme) private var theme
   @Environment(\.kitMetrics) private var metrics
@@ -134,7 +157,9 @@ private struct ToolbarAgentStateLabel: View {
       Text(status.title).foregroundStyle(color(for: status)).fixedSize()
       if let since = state.activity.since { ToolbarAge(since: since) }
       if showsQuestion, let question = state.question {
-        Text(question).foregroundStyle(theme.text2).lineLimit(1)
+        ReadableOrGone(least: metrics.scaled(80)) {
+          Text(question).foregroundStyle(theme.text2).lineLimit(1)
+        }
       }
     }
     .kitFont(.body)

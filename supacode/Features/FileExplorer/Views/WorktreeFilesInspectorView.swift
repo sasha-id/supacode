@@ -68,7 +68,7 @@ private struct FilesHeader: View {
         .help("Show only changed files, or all files")
       }
       Spacer(minLength: metrics.space2)
-      Menu {
+      KitToolMenu(.more, label: "More") {
         Toggle(
           "Show Ignored Files",
           isOn: Binding(get: { store.showsIgnored }, set: { _ in store.send(.ignoredToggled) })
@@ -79,15 +79,7 @@ private struct FilesHeader: View {
           guard let root = store.context?.root else { return }
           NSWorkspace.shared.activateFileViewerSelecting([root])
         }
-      } label: {
-        KitIcon(.more)
       }
-      .menuStyle(.button)
-      .menuIndicator(.hidden)
-      .buttonStyle(KitChipButtonStyle())
-      .fixedSize()
-      .help("More")
-      .accessibilityLabel("More")
       InspectorCloseButton()
     }
     .padding(.horizontal, metrics.scaled(6))

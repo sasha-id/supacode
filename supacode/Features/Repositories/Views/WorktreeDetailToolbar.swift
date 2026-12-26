@@ -62,14 +62,15 @@ extension WorktreeDetailView {
     }
 
     private func tools(for row: SelectedWorktreeSlice) -> ToolbarTools {
-      ToolbarTools(
+      let pullRequest = WorktreeDetailView.inspectorPullRequest(selectedWorktree: selectedWorktree, selectedRow: row)
+      return ToolbarTools(
         worktreeID: row.id,
         repositoryName: repositories.repositoryName(for: row.repositoryID) ?? row.name,
         isRemote: selectedWorktree?.host != nil,
         isActive: hasActiveWorktree && row.lifecycle == .idle && selectedWorktree != nil,
         showsChanges: !row.isFolder && !row.lifecycle.isTerminating,
-        pullRequestNumber: WorktreeDetailView.inspectorPullRequest(
-          selectedWorktree: selectedWorktree, selectedRow: row)?.number,
+        pullRequestNumber: pullRequest?.number,
+        numberSigil: pullRequest?.numberSigil ?? "#",
         // Off the projected slice, so an agent on the focused row does not publish the toolbar again.
         runningScripts: row.runningScripts,
         pane: inspectorPresented ? inspectorPane : nil

@@ -14,6 +14,7 @@ struct ToolbarTools: Equatable {
   /// False for a folder, and while the worktree is archived or deleted.
   let showsChanges: Bool
   let pullRequestNumber: Int?
+  let numberSigil: String
   let runningScripts: IdentifiedArrayOf<SidebarItemFeature.State.RunningScript>
   /// The pane that is open.
   let pane: WorktreeInspectorPane?
@@ -34,7 +35,8 @@ struct WorktreeToolbarTrailingView: View {
       if fit.showsButtons, tools.showsChanges {
         ToolbarChangesButton(
           repositoriesStore: repositoriesStore, worktreeID: tools.worktreeID,
-          pullRequestNumber: tools.pullRequestNumber, showsLineCounts: fit.showsLineCounts, isOn: tools.pane == .git)
+          pullRequestNumber: tools.pullRequestNumber, numberSigil: tools.numberSigil,
+          showsLineCounts: fit.showsLineCounts, isOn: tools.pane == .git)
       }
       ToolbarAttentionButton(repositoriesStore: repositoriesStore)
       if !fit.showsButtons, tools.isActive || tools.showsChanges {
@@ -161,12 +163,12 @@ private struct ToolbarMoreMenu: View {
   var body: some View {
     let scripts = ToolbarScripts(store: store, tools: tools)
     let overrides = settingsFile.global.shortcutOverrides
-    Menu {
+    KitToolMenu(.more, label: "Run, Files and pull request") {
       if tools.showsChanges {
         Button {
           repositoriesStore.send(.toggleInspectorPane(.git))
         } label: {
-          Label(tools.pullRequestNumber.map { "Pull Request #\($0)" } ?? "Pull Request", kitIcon: .pull)
+          Label(tools.pullRequestNumber.map { "Pull Request \(tools.numberSigil)\($0)" } ?? "Pull Request", kitIcon: .pull)
         }
         .appKeyboardShortcut(AppShortcuts.togglePullRequestInspector.effective(from: overrides))
       }
@@ -181,15 +183,7 @@ private struct ToolbarMoreMenu: View {
         .disabled(tools.isRemote && tools.pane != .files)
         .help(tools.isRemote ? ToolbarFilesButton.remoteReason : "Files")
       }
-    } label: {
-      KitIcon(.more)
     }
-    .menuStyle(.button)
-    .menuIndicator(.hidden)
-    .buttonStyle(KitChipButtonStyle())
-    .fixedSize()
-    .help("Run, Files and pull request")
-    .accessibilityLabel("Run, Files and pull request")
     // AppKit keeps the menu, and with it old names and items that are off, until the view is a new one.
     .id(
       Identity(
