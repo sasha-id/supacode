@@ -1,0 +1,19 @@
+/* The page around the drawings. */
+.approve { margin: 0; background: var(--page); color: var(--ink); font: 14px/20px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
+.approve { --page: #15151d; --ink: #cdd1e3; --ink-2: #9b9eaf; --rule: #35354a; --fill: #232331; }
+[data-theme=light] .approve { --page: #e4e4ea; --ink: #2b2b3d; --ink-2: #565667; --rule: #c3c3d0; --fill: #f7f7fb; }
+.approve button, .approve textarea, .approve input { font: inherit; color: inherit; } .approve > :not(.drawing) button { cursor: pointer; }
+.approve .page-bar { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 32px; background: var(--page); border-bottom: 1px solid var(--rule); }
+.approve .page-bar b { font-size: 15px; } .approve .page-bar nav { display: flex; gap: 2px; margin-right: auto; } .approve .page-bar nav a { padding: 3px 9px; border-radius: 4px; color: var(--ink-2); text-decoration: none; } .approve .page-bar nav a:hover { background: var(--fill); color: var(--ink); }
+.approve .pb { height: 28px; padding: 0 11px; border: 1px solid var(--rule); border-radius: 4px; background: var(--fill); white-space: nowrap; } .approve .pb:hover { border-color: var(--ink-2); } .approve .pb[aria-pressed=true] { background: var(--ink); color: var(--page); border-color: var(--ink); }
+.approve .progress { color: var(--ink-2); white-space: nowrap; }
+.approve main { max-width: 1504px; margin: 0 auto; padding: 24px 32px 80px; } .approve main > p { max-width: 90ch; margin: 0; color: var(--ink-2); }
+.approve .screen-group > header { display: flex; align-items: center; gap: 12px; margin-top: 48px; padding-bottom: 10px; border-bottom: 1px solid var(--rule); scroll-margin-top: 60px; } .approve .screen-group h2 { margin: 0 auto 0 0; font-size: 20px; line-height: 28px; font-weight: 600; }
+.approve .screen { padding: 26px 0 30px; border-bottom: 1px solid var(--rule); scroll-margin-top: 50px; } .approve .screen h3 { margin: 0 0 10px; font-size: 16px; line-height: 22px; font-weight: 600; display: flex; gap: 10px; align-items: baseline; } .approve .screen h3 small { font-size: 13px; font-weight: 400; color: var(--ink-2); }
+.approve .shots { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 18px 20px; } .approve figure { margin: 0; min-width: 0; } .approve figcaption { margin-top: 6px; color: var(--ink-2); font-size: 13px; }
+.approve .thumb-box { display: block; position: relative; padding: 0; border: 0; background: none; text-align: left; overflow: hidden; border-radius: 6px; max-width: 100%; } .approve .thumb-box > .drawing { transform-origin: 0 0; pointer-events: none; } .approve .thumb-box:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+.approve .facts { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 4px 10px; max-width: 110ch; margin: 14px 0 0; } .approve dt { color: var(--ink-2); } .approve dd { margin: 0; }
+.approve .answer { display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; max-width: 900px; } .approve .answer textarea { flex: 1; min-height: 28px; height: 28px; padding: 3px 9px; border: 1px solid var(--rule); border-radius: 4px; background: var(--fill); resize: vertical; box-sizing: border-box; }
+.approve .missing { padding: 40px; border: 1px dashed var(--rule); border-radius: 6px; color: var(--ink-2); }
+.approve dialog { width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: var(--page); color: inherit; } .approve dialog[open] { display: flex; flex-direction: column; }
+.approve dialog > header { display: flex; align-items: center; gap: 12px; flex: none; padding: 8px 16px; border-bottom: 1px solid var(--rule); } .approve dialog > header span { color: var(--ink-2); margin-right: auto; } .approve .stage { flex: 1; min-height: 0; overflow: auto; display: grid; place-items: safe center; padding: 16px; }
