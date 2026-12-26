@@ -189,6 +189,46 @@ struct GitClientWorktreeDiscoveryTests {
     #expect(byID[WorktreeID(missingPath)]?.isMissing == true)
   }
 
+  /// Reading these as "no worktrees" would let the sidebar drop saved pins.
+  @Test(arguments: [
+    "",
+    "command not found: git",
+    "worktree /repo\nHEAD abc\nbranch refs/heads/main\n\nHEAD def\nbranch refs/heads/feature",
+  ])
+  func outputThatIsNotAListingThrows(output: String) async {
+    let client = Self.client(listing: output)
+
+    await #expect(throws: GitClientError.self) {
+      _ = try await client.worktrees(for: URL(filePath: "/repo"))
+    }
+    await #expect(throws: GitClientError.self) {
+      _ = try await client.gitWorktrees(for: URL(filePath: "/repo"))
+    }
+  }
+
+  @Test func bareOnlyListingIsEmpty() async throws {
+    let client = Self.client(listing: "worktree /repo.git\nbare")
+
+    #expect(try await client.worktrees(for: URL(filePath: "/repo.git")).isEmpty)
+    #expect(try await client.gitWorktrees(for: URL(filePath: "/repo.git")).isEmpty)
+  }
+
+  /// A remote login shell can print a banner before the listing.
+  @Test func bannerBeforeTheListingIsIgnored() async throws {
+    let client = Self.client(listing: "Welcome\n\nto devbox\n\nworktree /repo\nHEAD abc\nbranch refs/heads/main")
+
+    #expect(try await client.gitWorktrees(for: URL(filePath: "/repo")).map(\.name) == ["main"])
+  }
+
+  private static func client(listing: String) -> GitClient {
+    GitClient(
+      shell: ShellClient(
+        run: { _, _, _ in ShellOutput(stdout: listing, stderr: "", exitCode: 0) },
+        runLoginImpl: { _, _, _, _ in ShellOutput(stdout: "", stderr: "", exitCode: 0) }
+      )
+    )
+  }
+
   @Test func repoRootFallsBackToLoginShellWhenDirectExecutionCannotResolveGit() async throws {
     let recorder = GitWorktreeDiscoveryRecorder()
     let shell = ShellClient(

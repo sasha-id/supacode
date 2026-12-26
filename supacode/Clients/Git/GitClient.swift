@@ -121,7 +121,7 @@ struct GitClient {
     let output = try await runWorktreeList(repositoryRootURL: repositoryRootURL)
     let fileManager = FileManager.default
     var worktreeEntries: [WorktreeSortEntry] = []
-    for (index, entry) in Self.parseWorktreeEntries(output).enumerated() {
+    for (index, entry) in try Self.parseWorktreeEntries(output).enumerated() {
       let path = try await canonicalWorktreePath(entry.path)
       let worktreeURL = Self.listedWorktreeURL(path: path)
       // Orphan signal: working dir is gone (lock state checked separately when reconciling).
@@ -190,14 +190,14 @@ struct GitClient {
   nonisolated func gitWorktrees(for repoRoot: URL) async throws -> [Worktree] {
     let repositoryRootURL = repoRoot.standardizedFileURL
     let output = try await runWorktreeList(repositoryRootURL: repositoryRootURL)
-    return Self.parseWorktreePorcelain(output, repositoryRootURL: repositoryRootURL)
+    return try Self.parseWorktreePorcelain(output, repositoryRootURL: repositoryRootURL)
   }
 
   nonisolated static func parseWorktreePorcelain(
     _ output: String,
     repositoryRootURL: URL
-  ) -> [Worktree] {
-    parseWorktreeEntries(output).map { entry in
+  ) throws -> [Worktree] {
+    try parseWorktreeEntries(output).map { entry in
       let worktreeURL = URL(fileURLWithPath: entry.path).standardizedFileURL
       return Worktree(
         location: .local(workingDirectory: worktreeURL, repositoryRoot: repositoryRootURL),
@@ -214,24 +214,34 @@ struct GitClient {
   /// Parse `git worktree list --porcelain`: blank-line-separated blocks of
   /// `worktree <path>` / `HEAD <sha>` / `branch refs/heads/<name>` (or
   /// `detached`, a nil branch); a `bare` block for the bare root is skipped.
-  nonisolated private static func parseWorktreeEntries(_ output: String) -> [(path: String, branch: String?)] {
-    output.components(separatedBy: "\n\n").compactMap { block in
+  /// Throws unless the output is a listing, which always has at least one entry.
+  /// Only text before the first entry, a login shell's banner, is ignored.
+  nonisolated private static func parseWorktreeEntries(_ output: String) throws -> [(path: String, branch: String?)] {
+    let invalidListing = GitClientError.commandFailed(
+      command: "git worktree list --porcelain", message: "Unexpected output")
+    var hasEntry = false
+    let entries = try output.components(separatedBy: "\n\n").compactMap { block -> (path: String, branch: String?)? in
+      let lines = block.split(separator: "\n")
       var path: String?
       var branch: String?
-      for line in block.split(separator: "\n") {
+      for line in lines {
         if line.hasPrefix("worktree ") {
           path = String(line.dropFirst("worktree ".count))
         } else if line.hasPrefix("branch ") {
           let ref = String(line.dropFirst("branch ".count))
           let headsPrefix = "refs/heads/"
           branch = ref.hasPrefix(headsPrefix) ? String(ref.dropFirst(headsPrefix.count)) : ref
-        } else if line == "bare" {
-          return nil
         }
       }
-      guard let path, !path.isEmpty else { return nil }
-      return (path, branch)
+      guard let path, !path.isEmpty else {
+        if hasEntry, !lines.isEmpty { throw invalidListing }
+        return nil
+      }
+      hasEntry = true
+      return lines.contains("bare") ? nil : (path, branch)
     }
+    guard hasEntry else { throw invalidListing }
+    return entries
   }
 
   /// Create a worktree via standard `git worktree add` (for remote repos where
