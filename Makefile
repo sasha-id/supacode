@@ -22,9 +22,8 @@ TUIST_RELEASE_GENERATION_STAMP := $(TUIST_GENERATION_STAMP_DIR)/development-rele
 # or removed test file must trigger a regen or it would silently run in no bundle.
 # Depend on the list of names, rewritten only when it changes: an edited test must
 # not regenerate the project and wipe DerivedData.
-TEST_SOURCES := $(sort $(wildcard supacodeTests/*.swift))
 TEST_SOURCES_LIST := $(CURRENT_MAKEFILE_DIR)/.build/.tuist-test-sources
-$(shell mkdir -p "$(dir $(TEST_SOURCES_LIST))"; echo "$(TEST_SOURCES)" | cmp -s - "$(TEST_SOURCES_LIST)" || echo "$(TEST_SOURCES)" > "$(TEST_SOURCES_LIST)")
+$(shell mkdir -p "$(dir $(TEST_SOURCES_LIST))"; names="$$(find supacodeTests -name '*.swift' | LC_ALL=C sort)"; echo "$$names" | cmp -s - "$(TEST_SOURCES_LIST)" || echo "$$names" > "$(TEST_SOURCES_LIST)")
 TUIST_GENERATION_INPUTS := Project.swift Workspace.swift Tuist.swift Tuist/Package.swift $(wildcard Tuist/Package.resolved) $(PROJECT_CONFIG_PATH) mise.toml scripts/build-ghostty.sh scripts/build-zmx.sh $(TEST_SOURCES_LIST)
 TUIST_GENERATE_CACHE_PROFILE ?= development
 TUIST_CACHE_CONFIGURATION ?= Debug
