@@ -4,36 +4,7 @@ import OrderedCollections
 import SupacodeSettingsShared
 import SwiftUI
 
-private nonisolated let deletionLossesTimeout: Duration = .seconds(2)
-
 extension RepositoriesFeature {
-  /// Counts what deleting `targets` loses, racing a timeout so the dialog always opens.
-  func loadDeletionLosses(of targets: [DeleteWorktreeTarget]) -> Effect<Action> {
-    let checks = Dictionary(grouping: targets, by: \.repositoryID).values.compactMap { targets in
-      let worktrees = targets.compactMap(\.worktree)
-      let branches = targets.filter(\.deletesBranch).compactMap(\.worktree?.name)
-      return worktrees.first.map { (client: gitClient(for: $0), worktrees: worktrees, branches: branches) }
-    }
-    return .merge(
-      .run { send in
-        var losses = WorktreeDeletionLosses()
-        for check in checks {
-          let found = try await check.client.deletionLosses(check.worktrees, check.branches)
-          losses.changedFiles += found.changedFiles
-          losses.unpushedCommits += found.unpushedCommits
-        }
-        await send(.deletionLossesLoaded(targets, losses))
-      } catch: { _, send in
-        await send(.deletionLossesLoaded(targets, nil))
-      },
-      .run { [clock] send in
-        try await clock.sleep(for: deletionLossesTimeout)
-        await send(.deletionLossesLoaded(targets, nil))
-      }
-    )
-    .cancellable(id: CancelID.deletionLosses, cancelInFlight: true)
-  }
-
   /// Delete / remove worktree + repository handlers, split from `worktreeArchiveReducer` so each
   /// `Reduce` closure stays well under the type-checker's complexity limit.
   var worktreeRemovalReducer: some Reducer<State, Action> {
@@ -646,6 +617,18 @@ extension RepositoriesFeature {
           }
           .cancellable(id: CancelID.persistRoots, cancelInFlight: true)
         )
+      case .deletionQuestion(.presented(.delegate(.delete(let targets)))):
+        state.deletionQuestion = nil
+        // The branch or the setting changed under the open question: ask about what is there now.
+        guard targets.compactMap(state.checkedForDeletion) == targets else {
+          return .send(.requestDeleteSidebarItems(targets))
+        }
+        return .merge(targets.map { .send(.deleteSidebarItemConfirmed($0.worktreeID, $0.repositoryID)) })
+
+      case .deletionQuestion(.presented(.delegate(.archive(let targets)))):
+        state.deletionQuestion = nil
+        return .merge(targets.map { .send(.archiveWorktreeConfirmed($0.worktreeID, $0.repositoryID)) })
+
       case .deletionQuestion:
         return .none
 

@@ -89,8 +89,8 @@ struct GitClientDependency: Sendable {
   /// Uncommitted status of a worktree for the files inspector. `nil` on a probe
   /// failure (caller keeps its last-good snapshot); an empty snapshot is clean.
   var fileStatus: @Sendable (URL) async -> GitStatusSnapshot?
-  /// What deleting worktrees of one repository loses; throws when unknown.
-  var deletionLosses: @Sendable (_ worktrees: [Worktree], _ branches: [String]) async throws -> WorktreeDeletionLosses
+  /// What deleting a worktree loses when these branches of its repository go too; throws when unknown.
+  var deletionDetails: @Sendable (_ worktree: Worktree, _ deletedBranches: [String]) async throws -> DeletionDetails
   var stageFile: @Sendable (_ path: String, _ root: URL) async throws -> Void
   var unstageFile: @Sendable (_ path: String, _ root: URL) async throws -> Void
   /// Discards a path's uncommitted changes: `git restore` for a tracked file,
@@ -286,7 +286,7 @@ extension GitClientDependency: DependencyKey {
       branchName: { await GitClient(shell: shell).symbolicHeadBranch(at: $0) },
       lineChanges: { await GitClient(shell: shell).lineChanges(at: $0) },
       fileStatus: { await GitClient(shell: shell).fileStatus(at: $0) },
-      deletionLosses: { try await GitClient(shell: shell).deletionLosses(of: $0, branches: $1) },
+      deletionDetails: { try await GitClient(shell: shell).deletionDetails(of: $0, deletedBranches: $1) },
       stageFile: { path, root in try await GitClient(shell: shell).stageFile(path, in: root) },
       unstageFile: { path, root in try await GitClient(shell: shell).unstageFile(path, in: root) },
       discardFile: { path, root, tracked in
@@ -329,7 +329,7 @@ extension GitClientDependency: DependencyKey {
     // No git status probe by default: fixtures with fake `/tmp/...` paths get a
     // no-op (nil) so the reducer never decorates. Status tests override this.
     value.fileStatus = { _ in nil }
-    value.deletionLosses = { _, _ in WorktreeDeletionLosses() }
+    value.deletionDetails = { worktree, _ in DeletionDetails(checkedOutBranch: worktree.name) }
     // `liveValue` shells out to real `git clone`; a no-op default keeps an
     // unstubbed test from cloning over the network. Clone tests override this.
     value.cloneStream = { _, _, _, _ in

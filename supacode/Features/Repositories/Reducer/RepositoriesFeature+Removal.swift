@@ -306,60 +306,6 @@ extension RepositoriesFeature {
     }
   }
 
-  func confirmationAlertForWorktreeDeletion(
-    _ targets: [DeleteWorktreeTarget],
-    losses: WorktreeDeletionLosses?,
-    state: State
-  ) -> AlertState<Alert> {
-    let worktrees = targets.compactMap(\.worktree)
-    let count = worktrees.count
-    // A HEAD detached while the app runs renames the row to "HEAD".
-    let titles = worktrees.map { $0.name == "HEAD" ? $0.workingDirectory.lastPathComponent : $0.name }
-    let names = zip(titles, targets).map { title, target in
-      titles.count(where: { $0 == title }) == 1
-        ? title : "\(title) (\(state.repositoryName(for: target.repositoryID) ?? ""))"
-    }
-    var sentences = count == 1 ? [] : [names.joined(separator: ", ") + "."]
-    if let losses {
-      let lost = [(losses.changedFiles, "changed file"), (losses.unpushedCommits, "unpushed commit")]
-        .filter { $0.0 > 0 }
-        .map { "\($0.0) \($0.1)\($0.0 == 1 ? "" : "s")" }
-      if !lost.isEmpty { sentences.append(lost.joined(separator: " and ") + " will be lost.") }
-    } else {
-      sentences.append("Changes could not be checked and may be lost.")
-    }
-    let allMissing = worktrees.allSatisfy(\.isMissing)
-    let entries =
-      allMissing
-      ? (count == 1 ? "the orphan worktree entry" : "\(count) orphan worktree entries")
-      : (count == 1 ? "the worktree directory" : "\(count) worktree directories")
-    let branches =
-      switch (targets.count(where: \.deletesBranch), count) {
-      case (0, _): worktrees.contains(where: \.isAttached) ? " but keeps the local branch\(count == 1 ? "" : "es")" : ""
-      case (_, 1): " and its local branch"
-      case (let branchCount, _): " and \(branchCount) local branch\(branchCount == 1 ? "" : "es")"
-      }
-    let terminals = allMissing ? " and closes any open terminals" : ""
-    sentences.append("This deletes \(entries)\(branches)\(terminals).")
-    if !allMissing { sentences.append("Ignored files such as .env are deleted too.") }
-
-    return AlertState {
-      TextState(count == 1 ? "Delete \(names[0])?" : "Delete \(count) worktrees?")
-    } actions: {
-      ButtonState(
-        role: .destructive,
-        action: .confirmDeleteSidebarItems(targets, disposition: .gitWorktreeDelete)
-      ) {
-        TextState(count == 1 ? "Delete worktree" : "Delete \(count) worktrees")
-      }
-      ButtonState(role: .cancel) {
-        TextState("Cancel")
-      }
-    } message: {
-      TextState(sentences.joined(separator: " "))
-    }
-  }
-
   func confirmationAlertForRepositoryRemoval(
     repositoryID: Repository.ID,
     state: State

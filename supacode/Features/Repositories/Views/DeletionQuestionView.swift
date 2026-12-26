@@ -3,9 +3,76 @@ import SupacodeSettingsShared
 import SwiftUI
 
 struct DeletionQuestionView: View {
+  /// More rows than this scroll, so the buttons stay on the screen.
+  private static let visibleRows = 10
+
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
   let store: StoreOf<DeletionQuestionFeature>
 
   var body: some View {
-    KitDialog("", actions: [.cancel { store.send(.cancelTapped) }])
+    KitDialog(
+      store.title, text: store.text, width: single?.losesWork == true ? 460 : 420, actions: Self.actions(store)
+    ) {
+      if store.isChecking {
+        HStack(spacing: metrics.space2) {
+          KitStatusMark(.working)
+          Text("Looking for work that would be lost…")
+        }
+        .foregroundStyle(theme.text2)
+        .accessibilityElement(children: .combine)
+      } else if let single {
+        // The text of a missing folder already names its commits.
+        DeletionLossesView(
+          details: single.worktree.isMissing ? nil : single.details, agents: single.agents,
+          otherTerminals: single.otherTerminals)
+      } else if store.items.count > Self.visibleRows {
+        ScrollView { rows }
+          .kitScrollLine()
+          .frame(height: metrics.scaled(380))
+          .padding(.horizontal, -metrics.space2)
+      } else if !store.items.isEmpty {
+        rows.padding(.horizontal, -metrics.space2)
+      }
+      if let note = store.note {
+        Text(note).foregroundStyle(theme.text2).fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+
+  private var single: DeletionQuestionFeature.Item? { store.items.count == 1 ? store.items[0] : nil }
+
+  private var rows: some View {
+    let hasHeadings = store.harmless.count < store.items.count
+    return VStack(alignment: .leading, spacing: 0) {
+      group("Will be lost", store.losing, hasHeading: hasHeadings)
+      group("Could not be checked", store.unchecked, hasHeading: hasHeadings)
+      group("Nothing to lose", store.harmless, hasHeading: hasHeadings)
+    }
+  }
+
+  @ViewBuilder
+  private func group(_ title: String, _ items: [DeletionQuestionFeature.Item], hasHeading: Bool) -> some View {
+    if !items.isEmpty {
+      if hasHeading { KitHeading(title, count: items.count, isOpaque: false) }
+      ForEach(items) { item in
+        let summary = item.summary
+        KitRow(.name(item.title), mark: .status(item.status), subtitle: summary, repository: item.repositoryName)
+          .help([item.title, summary].compactMap(\.self).joined(separator: "\n"))
+      }
+    }
+  }
+
+  static func actions(_ store: StoreOf<DeletionQuestionFeature>) -> [KitDialogAction] {
+    guard store.mainWorktree == nil else {
+      return [.cancel("OK", isDefault: true) { store.send(.cancelTapped) }]
+    }
+    let archive = KitDialogAction.other("Archive Instead", isDisabled: store.isConfirming) {
+      store.send(.archiveTapped)
+    }
+    return (store.offersArchive ? [archive] : []) + [
+      .cancel { store.send(.cancelTapped) },
+      .destructive(store.deleteTitle, isDisabled: !store.canDelete) { store.send(.deleteTapped) },
+    ]
   }
 }

@@ -83,7 +83,43 @@ nonisolated struct SupacodeWorktreeLockMetadata: Codable, Sendable, Equatable {
   let createdAt: Int64?
 }
 
-/// What deleting a set of worktrees destroys.
+/// What deleting one worktree destroys.
+nonisolated struct DeletionDetails: Equatable, Sendable {
+  /// The first names of a list, and how long it is.
+  nonisolated struct Names: Equatable, Sendable {
+    static let limit = 8
+
+    let names: [String]
+    let count: Int
+
+    init(_ all: [String] = []) {
+      names = Array(all.prefix(Self.limit))
+      count = all.count
+    }
+
+    func covers(_ other: Self) -> Bool {
+      other.count <= count && Set(other.names).isSubset(of: names)
+    }
+  }
+
+  var changedFiles = Names()
+  /// Their subjects, for commits no other branch, remote or tag holds.
+  var unpushedCommits = Names()
+  /// Files Git ignores; a folder ignored as a whole is one name.
+  var ignored = Names()
+  /// `nil` while HEAD is detached. Deleting takes a branch only when it is this one.
+  var checkedOutBranch: String?
+
+  var isEmpty: Bool { changedFiles.count + unpushedCommits.count + ignored.count == 0 }
+
+  /// Whether someone who accepted these losses accepted `other` too.
+  func covers(_ other: Self) -> Bool {
+    checkedOutBranch == other.checkedOutBranch && changedFiles.covers(other.changedFiles)
+      && unpushedCommits.covers(other.unpushedCommits) && ignored.covers(other.ignored)
+  }
+}
+
+/// The payload of `deletionLossesLoaded`, which nothing sends any more. Goes with that action.
 nonisolated struct WorktreeDeletionLosses: Equatable, Sendable {
   var changedFiles = 0
   var unpushedCommits = 0
@@ -1234,45 +1270,57 @@ struct GitClient {
     return GitStatusSnapshot.parse(porcelainV2: output)
   }
 
-  /// Counts what deleting `worktrees` of one repository and `branches` with them
-  /// loses. Branches deleted together don't keep each other's commits. Throws
-  /// rather than undercounting.
-  nonisolated func deletionLosses(
-    of worktrees: [Worktree], branches: [String]
-  ) async throws -> WorktreeDeletionLosses {
-    guard let rootPath = worktrees.first?.repositoryRootURL.path(percentEncoded: false) else { return .init() }
-    var losses = WorktreeDeletionLosses()
-    var tips = branches.map { "refs/heads/\($0)" }
-    try await withThrowingTaskGroup(of: String.self) { group in
-      // An attached orphan has only its branch left; a detached one fails below.
-      for worktree in worktrees where !(worktree.isMissing && worktree.isAttached) {
-        group.addTask {
-          try await runGit(
-            operation: .deletionLosses,
-            arguments: [
-              "--no-optional-locks", "-C", worktree.workingDirectory.path(percentEncoded: false),
-              "status", "--porcelain=v2", "--branch", "-z",
-              "--untracked-files=all", "--ignore-submodules=none", "--no-renames",
-            ]
-          )
-        }
+  /// Names what deleting `worktree` loses when `deletedBranches` of its repository go
+  /// at the same time: they don't keep each other's commits. Throws rather than
+  /// leaving something out.
+  nonisolated func deletionDetails(
+    of worktree: Worktree, deletedBranches: [String]
+  ) async throws -> DeletionDetails {
+    var details = DeletionDetails()
+    let tip: String
+    if worktree.isMissing, worktree.isAttached {
+      // Only the branch is left. Without one the check below fails, as it should.
+      details.checkedOutBranch = worktree.name
+      tip = "refs/heads/\(worktree.name)"
+    } else {
+      let status = try await runGit(
+        operation: .deletionLosses,
+        arguments: [
+          "--no-optional-locks", "-C", worktree.workingDirectory.path(percentEncoded: false),
+          "status", "--porcelain=v2", "--branch", "-z",
+          "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none", "--no-renames",
+        ]
+      )
+      let headers = status.split(separator: "\0", maxSplits: 2)
+      let oid = "# branch.oid "
+      let head = "# branch.head "
+      guard headers.count >= 2, headers[0].hasPrefix(oid), headers[1].hasPrefix(head) else {
+        throw GitClientError.commandFailed(command: "git status", message: "No branch in the output")
       }
-      for try await status in group {
-        losses.changedFiles += GitStatusSnapshot.parse(porcelainV2: status).statuses.count
-        // The first record is "# branch.oid <HEAD commit>".
-        tips.append(String(status.prefix { $0 != "\0" }.dropFirst("# branch.oid ".count)))
-      }
+      tip = String(headers[0].dropFirst(oid.count))
+      let branch = String(headers[1].dropFirst(head.count))
+      details.checkedOutBranch = branch == "(detached)" ? nil : branch
+      let snapshot = GitStatusSnapshot.parse(porcelainV2: status)
+      details.changedFiles = .init(snapshot.statuses.keys.sorted())
+      // Secrets are what nobody can build again, so they are named first.
+      let ignored = snapshot.ignoredPrefixes.sorted()
+      let isSecret = { (path: String) in path.split(separator: "/").last?.hasPrefix(".env") == true }
+      details.ignored = .init(ignored.filter(isSecret) + ignored.filter { !isSecret($0) })
     }
     let output = try await runGit(
       operation: .deletionLosses,
-      arguments: ["--no-optional-locks", "-C", rootPath, "rev-list", "--count"]
-        + tips + ["--not"] + branches.map { "--exclude=\($0)" } + ["--branches", "--remotes", "--tags"]
+      arguments: [
+        "--no-optional-locks", "-C", worktree.repositoryRootURL.path(percentEncoded: false),
+        "log", "--no-show-signature", "--no-color", "--format=%h%x09%s", tip, "--not",
+      ] + deletedBranches.map { "--exclude=\($0)" } + ["--branches", "--remotes", "--tags", "--"]
     )
-    guard let count = Int(output) else {
-      throw GitClientError.commandFailed(command: "git rev-list --count", message: output)
+    // By bytes: a subject may hold characters Swift counts as line ends.
+    let subjects = output.utf8.split(separator: UInt8(ascii: "\n")).map { line in
+      let fields = String(Substring(line)).split(separator: "\t", maxSplits: 1)
+      return String(fields.last ?? "")
     }
-    losses.unpushedCommits = count
-    return losses
+    details.unpushedCommits = .init(subjects)
+    return details
   }
 
   // Mutations pin the C locale so a lock-contention failure classifies by its
@@ -1421,6 +1469,13 @@ struct GitClient {
     {
       throw GitClientError.symlinkedWorktree(path: worktreePath)
     }
+    // Asked while the folder still exists: only the branch checked out there goes with it.
+    var deletesBranch = deleteBranch && worktree.isAttached && !worktree.name.isEmpty
+    if deletesBranch, !worktree.isMissing {
+      let head = try? await runGit(
+        operation: .symbolicHeadRef, arguments: ["-C", worktreePath, "symbolic-ref", "HEAD"])
+      deletesBranch = head?.trimmingCharacters(in: .whitespacesAndNewlines) == "refs/heads/\(worktree.name)"
+    }
     // The lock release / relocate / trash steps are *local* filesystem work, so
     // they run only when a local URL exists. A remote worktree's
     // `localWorkingDirectory` is nil, so a coincidental local path at the same
@@ -1461,7 +1516,7 @@ struct GitClient {
         throw error
       }
     }
-    if deleteBranch, worktree.isAttached, !worktree.name.isEmpty {
+    if deletesBranch {
       // Don't leak the relocated trash dir below if the branch lookup throws.
       let names = (try? await localBranchNames(for: worktree.repositoryRootURL)) ?? []
       if names.contains(worktree.name.lowercased()) {
