@@ -155,6 +155,14 @@ struct WorktreeCreationPromptFeature {
       branchAvailability = availability
     }
 
+    /// Replaces the name from outside the field; `checkBranch` then looks it up like a typed one.
+    mutating func setBranchName(_ name: String) {
+      guard branchName != name else { return }
+      branchName = name
+      branchAvailability = nil
+      if problem?.field == .name { problem = nil }
+    }
+
     mutating func suggestName(excluding taken: Set<String>) {
       suggestedName = WorktreeNameGenerator.suggestion(excluding: taken.union(branches?.names ?? [])) ?? ""
     }

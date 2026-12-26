@@ -115,7 +115,7 @@ struct SidebarMessageTests {
   // MARK: - Agent question.
 
   @Test func questionNeedsWaitingAndSameTab() {
-    let waiting = agent(.waiting)
+    let waiting = agent(.waiting, since: 1)
     let older = notification(waiting.surfaceID, "Which branch?", at: 1)
     let newer = notification(waiting.surfaceID, " Overwrite the file? ", at: 2)
 
@@ -124,6 +124,17 @@ struct SidebarMessageTests {
     #expect(AgentQuestion.text(for: waiting, in: [notification(waiting.surfaceID, "  ", at: 3)]) == nil)
     let working = AgentStatus(agent: .claude, surfaceID: waiting.surfaceID, state: ActivityState(.working))
     #expect(AgentQuestion.text(for: working, in: [newer]) == nil)
+  }
+
+  @Test func questionBelongsToThePresentWait() {
+    let waiting = agent(.waiting, since: 100)
+    let id = waiting.surfaceID
+    let restored = AgentStatus(agent: .claude, surfaceID: id, state: ActivityState(.waiting))
+
+    #expect(AgentQuestion.text(for: waiting, in: [notification(id, "All done", at: 60)]) == nil)
+    #expect(AgentQuestion.text(for: waiting, in: [notification(id, "Message first", at: 99.8)]) == "Message first")
+    #expect(AgentQuestion.text(for: waiting, in: [notification(id, "State first", at: 100.5)]) == "State first")
+    #expect(AgentQuestion.text(for: restored, in: [notification(id, "No start", at: 100)]) == nil)
   }
 
   // MARK: - Helpers.
@@ -139,8 +150,9 @@ struct SidebarMessageTests {
     }
   }
 
-  private func agent(_ status: ActivityStatus) -> AgentStatus {
-    AgentStatus(agent: .claude, surfaceID: UUID(), state: ActivityState(status))
+  private func agent(_ status: ActivityStatus, since seconds: Double? = nil) -> AgentStatus {
+    let since = seconds.map { Date(timeIntervalSince1970: $0) }
+    return AgentStatus(agent: .claude, surfaceID: UUID(), state: ActivityState(status, since: since))
   }
 
   private func notification(_ surfaceID: UUID, _ body: String, at seconds: Double) -> WorktreeTerminalNotification {

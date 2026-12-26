@@ -70,13 +70,14 @@ struct SidebarCommands: Commands {
         .disabled(toggleNotificationsPaneAction?.isEnabled != true)
       }
       Section {
-        Picker("Sort Sidebar Sections", selection: Binding($sectionSort)) {
+        Picker("Sort Repositories", selection: Binding($sectionSort)) {
           ForEach(SidebarSectionSort.allCases) { mode in
             Text(mode.menuTitle).tag(mode)
           }
         }
-        .help("Order sidebar folders and repositories")
-        Toggle("Nest Worktrees by Branch", isOn: Binding($nestWorktreesByBranch))
+        .help("Order repositories and folders in the sidebar")
+        Toggle("Group Worktrees by Prefix", isOn: Binding($nestWorktreesByBranch))
+          .help("Put worktrees whose names start the same, such as feature/, below one heading")
       }
     }
   }

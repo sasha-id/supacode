@@ -67,7 +67,7 @@ extension RepositoriesFeature {
         return .send(.createRandomWorktreeInRepository(repositoryID))
 
       case .createRandomWorktreeInRepository(
-        let repositoryID, let upstream, let pendingID, let background, let pin):
+        let repositoryID, let branchName, let upstream, let pendingID, let background, let pin):
         // Drain a parked CLI ack when a guard rejects, so it can't only time out.
         let cancelAck: Effect<Action> =
           pendingID.map { .send(.cliWorktreeAckCancelled(pendingID: $0)) } ?? .none
@@ -104,7 +104,7 @@ extension RepositoriesFeature {
             .send(
               .createWorktreeInRepository(
                 repositoryID: repository.id,
-                nameSource: .random,
+                nameSource: branchName.map { .explicit($0) } ?? .random,
                 baseRefSource: .repositorySetting,
                 upstream: upstream,
                 fetchOrigin: settingsFile.global.fetchOriginBeforeWorktreeCreation,
@@ -127,14 +127,17 @@ extension RepositoriesFeature {
         // Parked even without an ack id, so a URL-scheme caller's opt-out still
         // reaches the create the prompt eventually dispatches.
         state.parkedWorktreeRequests[repository.id] = .init(
-          pendingID: pendingID, background: background, pin: pin, upstream: upstream)
+          pendingID: pendingID, background: background, pin: pin, upstream: upstream, branchName: branchName)
         if state.worktreeCreationPrompt?.repositoryID == repository.id {
           // Already open: what was typed stays, and only an explicit choice replaces a pick.
           if upstream != .automatic { state.worktreeCreationPrompt?.selectedUpstream = upstream }
+          if let branchName { state.worktreeCreationPrompt?.setBranchName(branchName) }
         } else {
           state.worktreeCreationPrompt = makePrompt(for: repository, state: state)
         }
-        return .merge(supersededAckEffects + [loadPromptData(for: repository)])
+        let checkEffect: Effect<Action> =
+          branchName == nil ? .none : .send(.worktreeCreationPrompt(.presented(.checkBranch)))
+        return .merge(supersededAckEffects + [loadPromptData(for: repository), checkEffect])
 
       case .promptedWorktreeCreationDataLoaded(let repositoryID, let automaticBaseRef, _, let remoteNames, _):
         guard state.worktreeCreationPrompt?.repositoryID == repositoryID else { return .none }
@@ -1141,6 +1144,7 @@ extension RepositoriesFeature {
       repositoryName: state.worktreeCreationTitle(of: repository),
       hostAlias: repository.host?.alias,
       repositories: state.worktreeCreationChoices,
+      branchName: state.parkedWorktreeRequests[repository.id]?.branchName ?? "",
       selectedBaseRef: repositorySettings.worktreeBaseRef,
       // Seed a parked CLI / deeplink upstream so the flag survives the prompt.
       selectedUpstream: state.parkedWorktreeRequests[repository.id]?.upstream ?? .automatic,

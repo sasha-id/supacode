@@ -1,4 +1,5 @@
 import ComposableArchitecture
+import DependenciesTestSupport
 import Foundation
 import IdentifiedCollections
 import Testing
@@ -649,6 +650,22 @@ struct WorktreeCreationPromptParentTests {
     let name = store.state.pendingWorktrees.first?.progress.worktreeName
     #expect(name != nil && name != "swift-otter")
     await store.receive(\.createRandomWorktreeFailed)
+    await store.finish()
+  }
+
+  @Test(.dependencies, arguments: [true, false]) func aNameFromThePaletteIsCheckedLikeATypedOne(isOpen: Bool) async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.promptForWorktreeCreation = true }
+    var state = makeStateWithPrompt(branchName: "old")
+    if !isOpen { state.worktreeCreationPrompt = nil }
+    let store = makeFailingStore(state)
+    store.dependencies.continuousClock = ImmediateClock()
+    store.dependencies.gitClient.branchAvailability = { _, _ in .reusable }
+
+    await store.send(.createRandomWorktreeInRepository(repoID, branchName: "feature/x"))
+    #expect(store.state.worktreeCreationPrompt?.branchName == "feature/x")
+    await store.receive(\.worktreeCreationPrompt.branchAvailabilityLoaded)
+    #expect(store.state.worktreeCreationPrompt?.step == .openExistingBranch)
     await store.finish()
   }
 
