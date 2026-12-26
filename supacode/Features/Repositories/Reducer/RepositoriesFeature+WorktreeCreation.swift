@@ -1092,7 +1092,7 @@ extension RepositoriesFeature {
                   await send(
                     .showMessage(
                       SidebarMessage(
-                        id: Self.creationMessageID(pendingID),
+                        id: Self.creationMessageID(newWorktree.id),
                         kind: .failure,
                         title: title,
                         detail: warnings.joined(separator: "\n\n"),
@@ -1140,9 +1140,9 @@ extension RepositoriesFeature {
     }
   }
 
-  /// One message per creation, so that a new try replaces it.
-  nonisolated static func creationMessageID(_ pendingID: Worktree.ID) -> SidebarMessage.ID {
-    .init("create", pendingID)
+  /// One message per creation, so that a new try replaces it. Once it is made, `worktreeID` is its real one.
+  nonisolated static func creationMessageID(_ worktreeID: Worktree.ID) -> SidebarMessage.ID {
+    .init("create", worktreeID)
   }
 
   /// The one check of what the sheet, the command line or a link asks for, before any git runs.

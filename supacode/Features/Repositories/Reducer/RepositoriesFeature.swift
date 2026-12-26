@@ -731,6 +731,7 @@ struct RepositoriesFeature {
   @Dependency(\.date.now) var now
   @Dependency(\.uuid) var uuid
   @Dependency(URLOpenerClient.self) var urlOpener
+  @Dependency(TerminalClient.self) var terminalClient
 
   /// Host-aware git client: the SSH flavor for a remote worktree (so branch /
   /// diff lookups run on the host), the injected local client otherwise.

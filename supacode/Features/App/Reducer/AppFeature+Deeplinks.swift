@@ -60,7 +60,7 @@ extension AppFeature {
         return .concatenate(
           command.effect,
           sendSocketResponse(
-            clientFD: responseFD, ok: command.error == nil, error: command.error))
+            clientFD: responseFD, ok: command.failure == nil, error: command.failure.map { $0.detail ?? $0.title }))
 
       case .commandAckTimedOut(let responseFD, let token):
         // Ignore a stale watchdog whose ack was already resolved (and whose fd
@@ -127,8 +127,9 @@ extension AppFeature {
         } else if let pendingFD {
           responseEffect = sendSocketResponse(
             clientFD: pendingFD,
-            ok: command.error == nil,
-            error: command.error)
+            ok: command.failure == nil,
+            error: command.failure.map { $0.detail ?? $0.title },
+            untold: command.failure)
         } else {
           responseEffect = .none
         }
@@ -373,7 +374,7 @@ extension AppFeature {
       && state.repositories.pendingWorktree(for: worktreeID) != nil
     guard state.repositories.worktree(for: worktreeID) != nil || isPendingPinToggle else {
       deeplinkLogger.warning("Worktree not found: \(rawWorktreeID)")
-      state.repositories.show(worktreeNotFoundFailure())
+      state.repositories.show(worktreeNotFoundFailure(worktreeID))
       return .none
     }
     // Folders expose the worktree deeplink surface only for the
@@ -456,7 +457,7 @@ extension AppFeature {
       // Tell it so the CLI socket response surfaces a real error instead of silent ok=true.
       state.repositories.show(
         .failure(
-          "Working directory missing",
+          "Working directory missing", id: .init("Working directory missing", worktreeID),
           detail: "\(worktree.name) has no working directory on disk. Restore it or delete the worktree."))
       return .none
     }
@@ -467,7 +468,7 @@ extension AppFeature {
       // Resolve against the target worktree rather than the selection: a background
       // dispatch never selects, and `.runScript` reads the selected worktree.
       guard let worktree = state.repositories.worktree(for: worktreeID) else {
-        state.repositories.show(worktreeNotFoundFailure())
+        state.repositories.show(worktreeNotFoundFailure(worktreeID))
         return .none
       }
       guard let definition = mergedScripts(in: worktree).primaryScript else {
@@ -482,7 +483,7 @@ extension AppFeature {
         }
         state.repositories.show(
           .failure(
-            "No run script",
+            "No run script", id: .init("No run script", worktreeID),
             detail: "\(worktree.name) has no run script configured. Add one in Settings first."
           ))
         return .none
@@ -876,13 +877,13 @@ extension AppFeature {
   ) -> Effect<Action> {
     // Read scripts from storage so cross-worktree deeplinks are selection-agnostic.
     guard let worktree = state.repositories.worktree(for: worktreeID) else {
-      state.repositories.show(worktreeNotFoundFailure())
+      state.repositories.show(worktreeNotFoundFailure(worktreeID))
       return .none
     }
     guard let definition = resolveScript(scriptID: scriptID, in: worktree) else {
       state.repositories.show(
         .failure(
-          "Script not found",
+          "Script not found", id: .init("Script not found \(scriptID.uuidString)", worktreeID),
           detail: "No script matching the deeplink could be found. It may have been removed."
         ))
       return .none
@@ -891,7 +892,7 @@ extension AppFeature {
     guard !trimmed.isEmpty else {
       state.repositories.show(
         .failure(
-          "Script has no command",
+          "Script has no command", id: .init("Script has no command \(scriptID.uuidString)", worktreeID),
           detail: "\"\(definition.displayName)\" has an empty command. Configure it in Settings first."
         ))
       return .none
@@ -899,7 +900,7 @@ extension AppFeature {
     guard state.repositories.sidebarItems[id: worktreeID]?.runningScripts[id: scriptID] == nil else {
       state.repositories.show(
         .failure(
-          "Script already running",
+          "Script already running", id: .init("Script already running \(scriptID.uuidString)", worktreeID),
           detail: "\"\(definition.displayName)\" is already running in this worktree."
         ))
       return .none
@@ -950,13 +951,13 @@ extension AppFeature {
   ) -> Effect<Action> {
     // Read scripts from storage so cross-worktree deeplinks are selection-agnostic.
     guard let worktree = state.repositories.worktree(for: worktreeID) else {
-      state.repositories.show(worktreeNotFoundFailure())
+      state.repositories.show(worktreeNotFoundFailure(worktreeID))
       return .none
     }
     guard let definition = resolveScript(scriptID: scriptID, in: worktree) else {
       state.repositories.show(
         .failure(
-          "Script not found",
+          "Script not found", id: .init("Script not found \(scriptID.uuidString)", worktreeID),
           detail: "No script matching the deeplink could be found. It may have been removed."
         ))
       return .none
@@ -965,7 +966,7 @@ extension AppFeature {
     guard runningScripts[id: scriptID] != nil else {
       state.repositories.show(
         .failure(
-          "Script not running",
+          "Script not running", id: .init("Script not running \(scriptID.uuidString)", worktreeID),
           detail: "\"\(definition.displayName)\" is not currently running in this worktree."
         ))
       return .none
@@ -1026,9 +1027,10 @@ extension AppFeature {
     return "export SUPACODE_FILE_PATH=\(quotedPath); \(script)"
   }
 
-  private func worktreeNotFoundFailure() -> SidebarMessage {
+  private func worktreeNotFoundFailure(_ worktreeID: Worktree.ID?) -> SidebarMessage {
     .failure(
-      "Worktree not found", detail: "No worktree matching the deeplink could be found. It may have been removed.")
+      "Worktree not found", id: .init("Worktree not found", worktreeID?.rawValue),
+      detail: "No worktree matching the deeplink could be found. It may have been removed.")
   }
 
   private func blankTabTitleFailure(message: String) -> SidebarMessage {
@@ -1253,7 +1255,7 @@ extension AppFeature {
     guard let worktree = state.repositories.worktree(for: worktreeID) else {
       deeplinkLogger.warning("Worktree \(worktreeID) vanished before terminal command could be dispatched.")
       // Tell it so the CLI socket response surfaces a real error instead of silent ok=true.
-      state.repositories.show(worktreeNotFoundFailure())
+      state.repositories.show(worktreeNotFoundFailure(worktreeID))
       return .none
     }
     let cmd = command(worktree)
@@ -1267,14 +1269,14 @@ extension AppFeature {
     responseFD: Int32?,
     state: inout State,
     operation: (inout State) -> Effect<Action>
-  ) -> (effect: Effect<Action>, error: String?) {
+  ) -> (effect: Effect<Action>, failure: SidebarMessage?) {
     guard responseFD != nil else { return (operation(&state), nil) }
     let shown = state.repositories.messages
     state.repositories.messages = []
     let effect = operation(&state)
     let failure = state.repositories.messages.last
     state.repositories.messages = shown
-    return (effect, failure.map { $0.detail ?? $0.title })
+    return (effect, failure)
   }
 
   /// Sends a socket response on the given FD and closes it.
@@ -1283,12 +1285,15 @@ extension AppFeature {
     ok succeeded: Bool,
     error: String? = nil,
     resourceID: String? = nil,
-    told messageID: SidebarMessage.ID? = nil
+    told messageID: SidebarMessage.ID? = nil,
+    untold failure: SidebarMessage? = nil
   ) -> Effect<Action> {
     .run { send in
       let isAnswered = AgentHookSocketServer.sendCommandResponse(
         clientFD: clientFD, ok: succeeded, error: error, resourceID: resourceID)
       if isAnswered, let messageID { await send(.repositories(.dismissMessage(messageID))) }
+      // The caller is gone, so the app tells it.
+      if !isAnswered, let failure { await send(.repositories(.showMessage(failure))) }
     }
   }
 
@@ -1467,7 +1472,8 @@ extension AppFeature {
   ) -> Effect<Action> {
     if waitsAsLink(link, responseFD: responseFD, state: &state) { return .none }
     guard let question = deeplinkQuestion(for: link, state: state) else {
-      state.repositories.show(worktreeNotFoundFailure())
+      let worktreeID: Worktree.ID? = if case .worktree(let id, _, _) = link { id } else { nil }
+      state.repositories.show(worktreeNotFoundFailure(worktreeID))
       return .none
     }
     // Close any previously pending FD so the CLI does not hang.
