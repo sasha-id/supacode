@@ -53,23 +53,12 @@ struct AgentMenuTests {
     var repositories = makeState(nil).repositories
     #expect(repositories.questionMenuTitle == nil)
 
-    repositories.alert = question(.confirmArchiveWorktree(Self.worktreeID, "/tmp/repo"))
-    #expect(repositories.questionMenuTitle == "Archive “legend-panel”")
-
-    repositories.sidebarItems[id: Self.worktreeID]?.customTitle = "Legend\npanel"
-    #expect(repositories.questionMenuTitle == "Archive “Legend panel”")
-
-    let target = RepositoriesFeature.ArchiveWorktreeTarget(worktreeID: Self.worktreeID, repositoryID: "/tmp/repo")
-    repositories.alert = question(.confirmArchiveWorktrees([target, target, target]))
-    #expect(repositories.questionMenuTitle == "Archive 3 Worktrees")
-  }
-
-  private func question(_ action: RepositoriesFeature.Alert) -> AlertState<RepositoriesFeature.Alert> {
-    AlertState {
-      TextState("Archive?")
+    repositories.alert = AlertState {
+      TextState("Remove?")
     } actions: {
-      ButtonState(action: action) { TextState("Archive") }
+      ButtonState(action: .confirmDeleteRepository("/tmp/repo")) { TextState("Remove") }
     }
+    #expect(repositories.questionMenuTitle == "Confirm Action")
   }
 
   @Test func theBuildNamesItsVersionAndCommit() {

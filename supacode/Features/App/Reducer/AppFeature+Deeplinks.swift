@@ -1034,15 +1034,7 @@ extension AppFeature {
   /// deeplink must act on the script the file names today, not the one it named when
   /// the terminal opened.
   private func mergedScripts(in worktree: Worktree) -> [ScriptDefinition] {
-    let repositorySettings = RepositorySettingsKey(
-      rootURL: worktree.repositoryRootURL,
-      host: worktree.host
-    ).currentSettings()
-    @SharedReader(.settingsFile) var settingsFile
-    return .merged(
-      repo: repositorySettings.scripts,
-      global: settingsFile.global.globalScripts,
-    )
+    worktree.currentScripts
   }
 
   /// Resolves a script by ID across the worktree's repo scripts and the user's globals.
@@ -1688,8 +1680,8 @@ extension AppFeature {
       let running = row?.runningScripts.ids ?? []
       subject.stoppedScripts = mergedScripts(in: worktree).filter { $0.kind == .run && running.contains($0.id) }
     case .archive:
-      subject.archiveScript = worktree.currentScript(\.archiveScript)
-      subject.keptFor = state.repositories.autoDeleteArchivedWorktreesAfterDays
+      subject = state.repositories.archiveSubject(of: worktree)
+      return DeeplinkQuestion.text(for: action, subject: subject)
     case .tabSend(let tabID, _), .tabDestroy(let tabID):
       let id = TabID(rawValue: tabID)
       tabs = [layout?.pane(containingTab: id)?.tabs[id: id]].compactMap(\.self)
@@ -1706,12 +1698,9 @@ extension AppFeature {
       break
     }
     subject.tabs = tabs.map { $0.customTitle ?? $0.title }.filter { !$0.isEmpty }
-    let isArchive = action == .archive
-    subject.surfaces = isArchive ? Set(row?.surfaceIDs ?? []) : Set(tabs.map(\.content.id.rawValue))
-    subject.isScriptRunning = isArchive && row?.runningScripts.isEmpty == false
+    subject.surfaces = Set(tabs.map(\.content.id.rawValue))
     subject.agents = (row?.agentSnapshot.statuses ?? []).filter {
-      ($0.state.status.needsAttention || $0.state.status == .working)
-        && (isArchive || subject.surfaces.contains($0.surfaceID))
+      ($0.state.status.needsAttention || $0.state.status == .working) && subject.surfaces.contains($0.surfaceID)
     }
     return DeeplinkQuestion.text(for: action, subject: subject)
   }

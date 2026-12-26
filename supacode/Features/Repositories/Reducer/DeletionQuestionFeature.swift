@@ -382,17 +382,10 @@ extension DeletionQuestionFeature.State {
 
   /// The delete scripts, one of each repository.
   var scriptFacts: [KitFact] {
-    let withScript = Dictionary(grouping: items.filter { $0.deleteScript != nil }, by: \.target.repositoryID)
-    return items.compactMap { item in
-      guard let script = item.deleteScript, withScript[item.target.repositoryID]?.first?.id == item.id else {
-        return nil
-      }
-      let path = item.worktree.repositoryRootURL.path(percentEncoded: false)
-      let owner = withScript.count == 1 ? "" : " of \(DeeplinkQuestion.oneLine(path, limit: 1024))"
-      return KitFact(
-        "The delete script\(owner) runs first", mark: .icon(.terminal), detail: DeeplinkQuestion.visible(script),
-        isMonospaced: true)
+    let scripts = items.compactMap { item in
+      item.deleteScript.map { (worktree: item.worktree, command: $0) }
     }
+    return DeeplinkQuestion.scriptFacts("delete", scripts)
   }
 
   private var notesForSeveral: [String] {
@@ -436,10 +429,10 @@ extension DeletionQuestionFeature.State {
 
 nonisolated extension Int {
   /// "1 changed file", "3 changed files".
-  fileprivate func counted(_ noun: String) -> String { "\(self) \(noun)\(self == 1 ? "" : "s")" }
+  func counted(_ noun: String) -> String { "\(self) \(noun)\(self == 1 ? "" : "s")" }
 
   /// "three" up to twelve, then figures.
-  fileprivate var word: String {
+  var word: String {
     let words = [
       "no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
     ]

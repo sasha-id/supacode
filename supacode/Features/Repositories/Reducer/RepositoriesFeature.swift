@@ -278,6 +278,8 @@ struct RepositoriesFeature {
     /// Deletions whose script is running.
     var deletionOrders: [Worktree.ID: DeletionOrder] = [:]
     @Presents var archiveQuestion: ArchiveQuestionFeature.State?
+    /// Archived by hand here, so a message with Undo follows once it is done.
+    var archivesToAnnounce: Set<Worktree.ID> = []
     @Presents var pullRequestQuestion: PullRequestQuestionFeature.State?
     @Presents var alert: AlertState<Alert>?
 
@@ -653,6 +655,14 @@ struct RepositoriesFeature {
     let repositoryID: Repository.ID
     /// Since when it was archived, to undo unarchiving.
     var archivedAt: Date?
+    /// Where it stood before, to undo archiving.
+    var place: ArchivedFrom?
+  }
+
+  struct ArchivedFrom: Hashable {
+    let bucket: SidebarState.BucketID
+    let index: Int?
+    let hadTerminals: Bool
   }
 
   private struct ApplyRepositoriesResult {
@@ -660,8 +670,6 @@ struct RepositoriesFeature {
   }
 
   enum Alert: Hashable {
-    case confirmArchiveWorktree(Worktree.ID, Repository.ID)
-    case confirmArchiveWorktrees([ArchiveWorktreeTarget])
     case confirmDeleteSidebarItems([DeleteWorktreeTarget], disposition: DeleteDisposition)
     case confirmDeleteRepository(Repository.ID)
     case confirmRemoveFailedRepository(Repository.ID)
@@ -2657,12 +2665,6 @@ extension RepositoriesFeature.State {
   var confirmWorktreeAlert: RepositoriesFeature.Alert? {
     guard let alert else { return nil }
     for button in alert.buttons {
-      if case .confirmArchiveWorktree(let worktreeID, let repositoryID)? = button.action.action {
-        return .confirmArchiveWorktree(worktreeID, repositoryID)
-      }
-      if case .confirmArchiveWorktrees(let targets)? = button.action.action {
-        return .confirmArchiveWorktrees(targets)
-      }
       if case .confirmDeleteSidebarItems(let targets, let disposition)? = button.action.action {
         return .confirmDeleteSidebarItems(targets, disposition: disposition)
       }

@@ -651,7 +651,7 @@ extension RepositoriesFeature {
 
       case .deletionQuestion(.presented(.delegate(.archive(let targets)))):
         state.deletionQuestion = nil
-        return .merge(targets.map { .send(.archiveWorktreeConfirmed($0.worktreeID, $0.repositoryID)) })
+        return archive(targets, state: &state)
 
       case .deletionQuestion:
         return .none

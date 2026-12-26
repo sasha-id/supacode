@@ -1,3 +1,4 @@
+import Clocks
 import ComposableArchitecture
 import DependenciesTestSupport
 import Foundation
@@ -593,28 +594,15 @@ struct AppFeatureCommandPaletteTests {
       )
     ) {
       AppFeature()
+    } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 1_000_000))
+      $0.continuousClock = TestClock()
     }
-
-    let archivedDisplay = AppShortcuts.archivedWorktrees.display
-    let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Archive worktree?")
-    } actions: {
-      ButtonState(role: .destructive, action: .confirmArchiveWorktree(worktree.id, repository.id)) {
-        TextState("Archive worktree")
-      }
-      ButtonState(role: .cancel) {
-        TextState("Cancel")
-      }
-    } message: {
-      TextState(
-        "You can find \(worktree.name) later in Menu Bar > Worktrees > Archived Worktrees (\(archivedDisplay))."
-      )
-    }
+    store.exhaustivity = .off
 
     await store.send(.commandPalette(.delegate(.run(.archiveWorktree(worktree.id, repository.id)))))
-    await store.receive(\.repositories.requestArchiveWorktree) {
-      $0.repositories.alert = expectedAlert
-    }
+    await store.receive(\.repositories.requestArchiveWorktree)
+    await store.skipInFlightEffects(strict: false)
   }
 
   @Test(.dependencies) func renameBranchDispatchesRequest() async {

@@ -12,9 +12,9 @@ nonisolated struct DeeplinkQuestion: Equatable, Sendable {
     var agents: [AgentStatus] = []
     /// The terminals that close.
     var surfaces: Set<UUID> = []
-    var isScriptRunning = false
     /// The script that starts.
     var script: ScriptDefinition?
+    /// The scripts that are running and end.
     var stoppedScripts: [ScriptDefinition] = []
     /// Runs before the worktree is archived.
     var archiveScript: String?
@@ -82,14 +82,17 @@ extension DeeplinkQuestion {
       question.surfaces = Set(subject.stoppedScripts.map(\.id))
       return question
     case .archive:
-      let stopped = stopping(subject)
-      var sentences = [stopped ?? (subject.surfaces.isEmpty ? nil : "Its terminals close.")].compactMap(\.self)
-      let end = subject.keptFor.map { "\($0.stay), then the worktree is deleted" } ?? ""
-      sentences.append("Files and the branch stay\(end).")
+      var sentences = [stopping(subject), stoppingScripts(subject)].compactMap(\.self)
+      let stops = !sentences.isEmpty
+      // The terminal of a script goes without saying.
+      if !subject.agents.isEmpty || subject.surfaces.count > subject.stoppedScripts.count {
+        sentences.append("All its terminals close.")
+      }
+      sentences.append(filesStay(subject.keptFor))
       if subject.archiveScript != nil { sentences.append("But first this archive script runs:") }
       return DeeplinkQuestion(
         title: "Archive \(worktree)?", detail: sentences.joined(separator: " "),
-        button: stopped == nil ? "Archive" : "Stop and Archive", command: subject.archiveScript.map { visible($0) },
+        button: stops ? "Stop and Archive" : "Archive", command: subject.archiveScript.map { visible($0) },
         subject: subject)
     case .tabDestroy, .surfaceDestroy:
       let place = subject.tabs.isEmpty ? "" : "It is in \(worktree). "
@@ -147,7 +150,40 @@ extension DeeplinkQuestion {
   ) {
     self.init(
       title: title, detail: detail, button: button, command: command, isDestructive: isDestructive,
-      agents: Set(subject.agents.map(\.id)), surfaces: subject.surfaces)
+      agents: Set(subject.agents.map(\.id)),
+      surfaces: subject.surfaces.union(subject.stoppedScripts.map(\.id)))
+  }
+
+  /// `count` is the number of worktrees.
+  static func filesStay(_ period: AutoDeletePeriod?, count: Int = 1) -> String {
+    let deleted = count == 1 ? "the worktree is deleted" : "the worktrees are deleted"
+    return "Files and the branch stay" + (period.map { "\($0.stay), then \(deleted)." } ?? ".")
+  }
+
+  /// The scripts that run first, one of each repository. `kind` is "archive" or "delete".
+  static func scriptFacts(_ kind: String, _ scripts: [(worktree: Worktree, command: String)]) -> [KitFact] {
+    let owners = scripts.map { script in
+      let host = script.worktree.host.map { "\($0.displayAuthority):" } ?? ""
+      return host + oneLine(script.worktree.repositoryRootURL.path(percentEncoded: false), limit: 1024)
+    }
+    let isOnlyOne = Set(owners).count == 1
+    var seen: Set<String> = []
+    var facts: [KitFact] = []
+    for (owner, script) in zip(owners, scripts) where seen.insert(owner).inserted {
+      facts.append(
+        KitFact(
+          "The \(kind) script\(isOnlyOne ? "" : " of \(owner)") runs first", mark: .icon(.terminal),
+          detail: visible(script.command), isMonospaced: true))
+    }
+    return facts
+  }
+
+  private static func stoppingScripts(_ subject: Subject) -> String? {
+    let names = subject.stoppedScripts.map { "“\(oneLine($0.displayName))”" }
+    guard !names.isEmpty else { return nil }
+    return names.count == 1
+      ? "The script \(names[0]) is running in it and will be stopped."
+      : "The scripts \(names.joined(separator: ", ")) are running in it and will be stopped."
   }
 
   private static func starting(_ command: String, title: String, detail: String, button: String) -> Self {
@@ -160,9 +196,7 @@ extension DeeplinkQuestion {
 
   private static func stopping(_ subject: Subject) -> String? {
     let lines = DeletionLossesView.agentLines(subject.agents)
-    guard let line = lines.first else {
-      return subject.isScriptRunning ? "A script is running in it and will be stopped." : nil
-    }
+    guard let line = lines.first else { return nil }
     guard lines.count == 1, line.tabs == 1 else {
       return "\(subject.agents.count) agents are in it and will be stopped."
     }
@@ -211,9 +245,37 @@ extension Worktree {
     let command = settings[keyPath: script]
     return command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : command
   }
+
+  /// The scripts of the repository over the ones of all repositories, as their settings files have them now.
+  var currentScripts: [ScriptDefinition] {
+    let settings = RepositorySettingsKey(rootURL: repositoryRootURL, host: host).currentSettings()
+    @SharedReader(.settingsFile) var settingsFile
+    return .merged(repo: settings.scripts, global: settingsFile.global.globalScripts)
+  }
 }
 
 extension RepositoriesFeature.State {
+  /// What archiving `worktree` ends and starts now.
+  func archiveSubject(of worktree: Worktree) -> DeeplinkQuestion.Subject {
+    let row = sidebarItems[id: worktree.id]
+    var subject = DeeplinkQuestion.Subject(
+      // A HEAD detached while the app runs renames the row to "HEAD".
+      worktree: worktree.name == "HEAD" ? worktree.workingDirectory.lastPathComponent : worktree.name)
+    subject.surfaces = Set(row?.surfaceIDs ?? [])
+    subject.agents = (row?.agentSnapshot.statuses ?? []).filter {
+      $0.state.status.needsAttention || $0.state.status == .working
+    }
+    let running = row.map { Array($0.runningScripts) } ?? []
+    let scripts = running.isEmpty ? [] : worktree.currentScripts
+    subject.stoppedScripts = running.map { script in
+      scripts.first { $0.id == script.id }
+        ?? ScriptDefinition(id: script.id, kind: .custom, name: "removed from the settings")
+    }
+    subject.archiveScript = worktree.currentScript(\.archiveScript)
+    subject.keptFor = autoDeleteArchivedWorktreesAfterDays
+    return subject
+  }
+
   /// The name for a question from outside: with the path where another repository has the same name.
   func distinctRepositoryName(for id: Repository.ID) -> String? {
     guard let repository = repositories[id: id], let name = repositoryName(for: id) else { return nil }

@@ -87,7 +87,7 @@ struct DeeplinkInputConfirmationFeatureTests {
       (.surfaceSplit(tabID: id, surfaceID: id, direction: .horizontal, input: "ls", id: nil), Self.paneWords),
       (.tabSend(tabID: id, input: "ls"), ["Run a command in feature/tiles?", "Run Command"]),
       (.surface(tabID: id, surfaceID: id, input: "ls"), ["Run a command in feature/tiles?", "Run Command"]),
-      (.archive, ["Archive feature/tiles?", "Archive"]),
+      (.archive, ["Archive feature/tiles?", "Stop and Archive"]),
       (.stop, ["Stop the script Deploy preview?", "Stop Script"]),
       (.stopScript(scriptID: Self.script.id), ["Stop the script Deploy preview?", "Stop Script"]),
       (.tabDestroy(tabID: id), ["Close the tab “Marker flicker”?", "Close Tab"]),
@@ -109,23 +109,26 @@ struct DeeplinkInputConfirmationFeatureTests {
     let waiting = AgentStatus(agent: .codex, surfaceID: UUID(), state: ActivityState(.waiting))
     var subject = DeeplinkQuestion.Subject(worktree: "tiles", agents: [codex], surfaces: [Self.surface])
     let archive = DeeplinkQuestion.text(for: .archive, subject: subject)
-    #expect(archive?.detail == "Codex is working in it and will be stopped. Files and the branch stay.")
+    #expect(
+      archive?.detail == "Codex is working in it and will be stopped. "
+        + "All its terminals close. Files and the branch stay.")
     #expect(archive?.button == "Stop and Archive")
     subject.agents = [waiting]
     #expect(
       DeeplinkQuestion.text(for: .archive, subject: subject)?.detail
-        == "Codex needs you and will be stopped. Files and the branch stay.")
+        == "Codex needs you and will be stopped. All its terminals close. Files and the branch stay.")
     subject.agents = [codex, waiting]
     subject.tabs = ["a", "b", "c", "d"]
     #expect(
       DeeplinkQuestion.text(for: .paneDestroy(token: Self.surface), subject: subject)?.detail
         == "Its tabs “a”, “b”, “c” and 1 more close. 2 agents are in it and will be stopped.")
     subject.agents = []
-    subject.isScriptRunning = true
+    subject.stoppedScripts = [Self.script]
+    subject.surfaces = [Self.surface]
     #expect(
       DeeplinkQuestion.text(for: .archive, subject: subject)?.detail
-        == "A script is running in it and will be stopped. Files and the branch stay.")
-    subject.isScriptRunning = false
+        == "The script “Deploy preview” is running in it and will be stopped. Files and the branch stay.")
+    subject.stoppedScripts = []
     // Another program than an agent is not known here, so it is not called nothing.
     #expect(
       DeeplinkQuestion.text(for: .tabDestroy(tabID: Self.surface), subject: subject)?.detail

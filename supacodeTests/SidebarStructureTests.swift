@@ -1898,11 +1898,9 @@ struct SidebarStructureTests {
 
     // The remaining alert arms only clear the alert and forward.
     let dismiss = RepositoriesFeature.Action.alert(.dismiss)
-    let archive = RepositoriesFeature.Action.alert(
-      .presented(.confirmArchiveWorktree("/tmp/repo/wt", "/tmp/repo"))
-    )
+    let remove = RepositoriesFeature.Action.alert(.presented(.confirmRemoveFailedRepository("/tmp/repo")))
     #expect(dismiss.cacheInvalidations.isEmpty)
-    #expect(archive.cacheInvalidations.isEmpty)
+    #expect(remove.cacheInvalidations.isEmpty)
   }
 
   @Test func reconcileMirrorsAttachedAndWorkingDirectoryPathOntoTheLeaf() {
