@@ -105,14 +105,14 @@ struct WorktreeCreationSteps: Equatable {
   }
 
   /// "0:48".
-  static func clock(_ interval: TimeInterval) -> String {
+  nonisolated static func clock(_ interval: TimeInterval) -> String {
     let seconds = max(0, Int(interval))
     let rest = seconds % 60
     return "\(seconds / 60):\(rest < 10 ? "0" : "")\(rest)"
   }
 
   /// "47s", "2m 5s".
-  static func duration(_ interval: TimeInterval) -> String {
+  nonisolated static func duration(_ interval: TimeInterval) -> String {
     let seconds = max(0, Int(interval))
     return seconds < 60 ? "\(seconds)s" : "\(seconds / 60)m \(seconds % 60)s"
   }

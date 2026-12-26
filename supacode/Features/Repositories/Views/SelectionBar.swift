@@ -30,8 +30,9 @@ struct SelectionBarContent: Equatable {
     let folders = rows.filter(\.isFolder)
     let folderIDs = Set(folders.map(\.id))
     count = rows.count
-    isUnpin = rows.allSatisfy(\.isPinned)
-    pinTargets = rows.filter { $0.isPinned == isUnpin }.map(\.id)
+    let allPinned = rows.allSatisfy(\.isPinned)
+    isUnpin = allPinned
+    pinTargets = rows.filter { $0.isPinned == allPinned }.map(\.id)
     archiveTargets = slice.archiveTargets
     archiveAsks = slice.archiveTargets.contains { [.waiting, .working].contains(status($0.worktreeID)) }
     deleteTargets = slice.deleteTargets

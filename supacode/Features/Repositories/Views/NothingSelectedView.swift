@@ -268,7 +268,8 @@ struct DetailPageTitle: View {
       if store.state.isShowingArchivedWorktrees {
         KitIcon(.archive)
         Text("Archived worktrees").kitFont(.large, weight: .medium)
-        Text(store.state.archivedWorktreesByRepository().reduce(0) { $0 + $1.worktrees.count }, format: .number)
+        let count = store.state.archivedWorktreesByRepository().reduce(0) { $0 + $1.worktrees.count }
+        Text(count, format: .number.grouping(.never))
           .kitFont(.mono)
           .foregroundStyle(theme.text2)
       } else if store.selection == nil, !store.repositories.isEmpty {

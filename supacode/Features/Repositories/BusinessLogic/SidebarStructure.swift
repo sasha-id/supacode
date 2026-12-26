@@ -858,7 +858,7 @@ extension RepositoriesFeature.State {
     let archivedSet = archivedWorktreeIDSet
     var ids: [SidebarItemID] = []
     for repoID in orderedRepositoryIDs() {
-      guard let repository = repositories[id: repoID] else { continue }
+      guard repositories[id: repoID] != nil else { continue }
       for worktreeID in sidebar.sections[repoID]?.buckets[.pinned]?.items.keys ?? [] {
         if archivedSet.contains(worktreeID) { continue }
         ids.append(worktreeID)

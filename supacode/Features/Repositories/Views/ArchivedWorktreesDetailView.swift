@@ -343,17 +343,7 @@ private struct ArchiveRowView<MenuItems: View>: View {
       // Hidden and not removed: the menu must outlive the pointer leaving the row while it is open.
       HStack(spacing: metrics.scaled(2)) {
         KitButton("Unarchive", key: "↩", action: unarchive)
-        Menu {
-          menuItems
-        } label: {
-          KitIcon(.more)
-        }
-        .menuStyle(.button)
-        .menuIndicator(.hidden)
-        .buttonStyle(KitChipButtonStyle())
-        .fixedSize()
-        .help("More")
-        .accessibilityLabel("More")
+        KitToolMenu(.more, label: "More") { menuItems }
       }
       .padding(.trailing, metrics.scaled(3))
       .opacity(showsActions ? 1 : 0)
@@ -362,12 +352,12 @@ private struct ArchiveRowView<MenuItems: View>: View {
     .kitRowGround(isSelected: isSelected, isFocused: isFocused)
     .onHover { isHovered = $0 }
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(accessibilityLabel)
+    .accessibilityLabel(spokenText)
     .accessibilityAddTraits(isSelected ? .isSelected : [])
     .accessibilityAction(named: "Unarchive", unarchive)
   }
 
-  private var accessibilityLabel: String {
+  private var spokenText: String {
     let deletion = deletedIn.map { row.isBusy ? $0 : "deleted in: \($0)" }
     return [
       row.customTitle ?? row.name, row.repositoryName, row.isMerged ? "merged" : nil,
