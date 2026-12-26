@@ -8,10 +8,19 @@ on:
   push:
     branches:
       - main
+      - feature/**
+      - bugfix/**
+      - "!feature/ui-redesign" # Covered by its pull request.
+  # Dispatch on main to save the caches of another branch where every branch can read them.
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch to build
+        required: true
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:
@@ -24,6 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ inputs.ref }}
           submodules: recursive
       - uses: ./.github/actions/setup-macos
         with:
