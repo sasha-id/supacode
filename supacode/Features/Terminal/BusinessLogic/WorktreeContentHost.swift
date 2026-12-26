@@ -1144,13 +1144,13 @@ final class WorktreeContentHost {
     return ran
   }
 
-  /// The finished script as its settings file has it today. Reads the disk.
+  /// The finished script as its settings file has it today, nil when it is gone. Reads the disk.
   func scriptToRunAgain(in tabID: TabID) -> ScriptDefinition? {
     guard let ran = finishedScript(in: tabID) else { return nil }
     let settings = RepositorySettingsKey(rootURL: worktree.repositoryRootURL, host: worktree.host).currentSettings()
     @Shared(.settingsFile) var settingsFile: SettingsFile
     let scripts: [ScriptDefinition] = .merged(repo: settings.scripts, global: settingsFile.global.globalScripts)
-    return scripts.first { $0.id == ran.id } ?? ran
+    return scripts.first { $0.id == ran.id }
   }
 
   func blockingScriptEnvironment(for tabID: TabID) -> [String: String] {
@@ -1193,6 +1193,15 @@ final class WorktreeContentHost {
       let chrome = terminalChrome(for: tabID), chrome.ending == nil
     else { return }
     chrome.ending = .endedRightAway(exitCode: Int(exitCode))
+    forgetAgents(on: tabID)
+  }
+
+  /// Nothing runs in the tab any more, though it stays.
+  private func forgetAgents(on tabID: TabID) {
+    guard let surfaceID = tab(withID: tabID)?.content.id.rawValue else { return }
+    programStatuses.removeValue(forKey: surfaceID)
+    pendingAgentOSCNotifications.removeValue(forKey: surfaceID)?.cancel()
+    onSurfacesClosed?([surfaceID])
   }
 
   /// The SSH connection is gone and nothing tries to bring it back. Its session waits without a program, so typing
@@ -1260,6 +1269,7 @@ final class WorktreeContentHost {
     if let contentID = tab(withID: tabID)?.content.id.rawValue {
       liveSurface(contentID)?.enableReadOnly()
     }
+    forgetAgents(on: tabID)
     emitTaskStatusIfChanged()
     Task { @MainActor [weak self] in
       guard let self else {

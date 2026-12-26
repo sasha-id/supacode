@@ -100,11 +100,13 @@ struct PaneTabStrip: View {
   @State private var isAppendDropTargeted = false
 
   private var spacing: CGFloat { metrics.scaled(2) }
+  /// Room for the mark and the number: however narrow the pane, one tab shows.
+  private var minimumTab: CGFloat { metrics.scaled(48) }
 
   var body: some View {
     // Counts lose their words where the tabs need the room more.
     let isCompact = stripWidth.map { $0 < metrics.scaled(600) } ?? false
-    PaneTabStripLayout(spacing: spacing) {
+    PaneTabStripLayout(spacing: spacing, minimumTab: minimumTab) {
       tabsScroller
       PaneNewTabButton(contentID: pane.selectedTab?.content.id, store: store)
       HStack(spacing: spacing) {
@@ -150,14 +152,15 @@ struct PaneTabStrip: View {
     guard let stripWidth else { return .infinity }
     let splitButton = spacing + (isWindowed ? 0 : metrics.toolWidth)
     let zoomButton = isZoomed ? zoomButtonWidth + spacing : 0
-    return stripWidth - 2 * metrics.scaled(5) - metrics.toolWidth - spacing - splitButton - zoomButton
+    let room = stripWidth - 2 * metrics.scaled(5) - metrics.toolWidth - spacing - splitButton - zoomButton
+    return max(minimumTab, room)
   }
 
   private var tabsScroller: some View {
     ScrollViewReader { scrollReader in
       ScrollView(.horizontal) {
         PaneTabRowLayout(
-          room: tabRoom, visible: tabRoom - overflowButtonWidth - spacing, spacing: spacing,
+          room: tabRoom, visible: max(minimumTab, tabRoom - overflowButtonWidth - spacing), spacing: spacing,
           limits: metrics.scaled(176)...metrics.scaled(220)
         ) {
           ForEach(Array(pane.tabs.enumerated()), id: \.element.id) { index, tab in
@@ -240,6 +243,7 @@ struct PaneTabStrip: View {
 /// what the other two leave.
 private struct PaneTabStripLayout: Layout {
   let spacing: CGFloat
+  let minimumTab: CGFloat
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     proposal.replacingUnspecifiedDimensions()
@@ -249,14 +253,16 @@ private struct PaneTabStripLayout: Layout {
     guard subviews.count == 3 else { return }
     let button = subviews[1].sizeThatFits(.unspecified)
     let end = subviews[2].sizeThatFits(.unspecified)
-    let room = max(0, bounds.width - button.width - end.width - 2 * spacing)
+    let room = max(minimumTab, bounds.width - button.width - end.width - 2 * spacing)
     let tabs = min(room, subviews[0].sizeThatFits(.unspecified).width)
     subviews[0].place(
       at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
       proposal: ProposedViewSize(width: tabs, height: bounds.height))
     subviews[1].place(
       at: CGPoint(x: bounds.minX + tabs + spacing, y: bounds.midY), anchor: .leading, proposal: .unspecified)
-    subviews[2].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: .unspecified)
+    // Without room for everything the end runs out of the pane, its first button last.
+    let endStart = max(bounds.maxX - end.width, bounds.minX + tabs + button.width + 2 * spacing)
+    subviews[2].place(at: CGPoint(x: endStart, y: bounds.midY), anchor: .leading, proposal: .unspecified)
   }
 }
 
@@ -282,25 +288,23 @@ private struct PaneTabRowLayout: Layout {
   func updateCache(_ cache: inout TabWidths, subviews: Subviews) {}
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout TabWidths) -> CGSize {
-    let widths = widths(subviews, &cache)
-    return CGSize(
-      width: widths.reduce(0, +) + spacing * CGFloat(max(0, widths.count - 1)),
-      height: proposal.replacingUnspecifiedDimensions().height)
+    CGSize(width: row(subviews, &cache).width, height: proposal.replacingUnspecifiedDimensions().height)
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout TabWidths) {
     var left = bounds.minX
-    for (subview, width) in zip(subviews, widths(subviews, &cache)) {
+    let row = row(subviews, &cache)
+    for (subview, width) in zip(subviews, row.widths) {
       subview.place(
         at: CGPoint(x: left, y: bounds.midY), anchor: .leading,
         proposal: ProposedViewSize(width: width, height: bounds.height))
-      left += width + spacing
+      left += width + row.spacing
     }
   }
 
-  private func widths(_ subviews: Subviews, _ cache: inout TabWidths) -> [CGFloat] {
+  private func row(_ subviews: Subviews, _ cache: inout TabWidths) -> TabWidths.Row {
     let keys = subviews.map { $0[WidthKey.self] }
-    return cache.widths(for: keys, room: room, visible: visible, spacing: spacing, limits: limits) {
+    return cache.row(for: keys, room: room, visible: visible, spacing: spacing, limits: limits) {
       (subviews[$0].sizeThatFits(.unspecified).width - subviews[$0][TransientWidth.self]).rounded(.up)
     }
   }

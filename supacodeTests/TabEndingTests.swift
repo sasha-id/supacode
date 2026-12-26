@@ -110,6 +110,7 @@ struct TabEndingTests {
     #expect(harness.ending == .endedRightAway(exitCode: 127))
     #expect(harness.content.terminalChrome.status == .failed)
     #expect(!harness.content.isHibernatable)
+    #expect(!harness.content.isBusy)
 
     // Ghostty asks at every key.
     harness.view.bridge.onCloseRequest?(false)
@@ -131,9 +132,55 @@ struct TabEndingTests {
     }
     #expect(harness.ending == .connectionLost(since: now))
     #expect(harness.view.bridge.state.readOnly == GHOSTTY_READONLY_ON)
-    #expect(!harness.content.isBusy)
+    // The session on the host may live on, so closing asks.
+    #expect(harness.content.isBusy)
     harness.view.bridge.onCloseRequest?(false)
     #expect(harness.actions.value.isEmpty)
+  }
+
+  @Test(.dependencies) func aRemoteScriptThatEndedClosesWithoutAQuestion() throws {
+    let harness = try Harness(host: RemoteHost(alias: "devbox"), isLocked: true)
+    defer { harness.close() }
+    let script = ScriptDefinition(kind: .test, name: "Lint", command: "npm run lint")
+    harness.host.trackBlockingScript(kind: .script(script), tabID: harness.tabID, launchDirectory: nil)
+    let now = Date(timeIntervalSince1970: 100)
+    withDependencies {
+      $0.date = .constant(now)
+    } operation: {
+      harness.exit(255, after: 5_000)
+    }
+    #expect(harness.ending == .connectionLost(since: now))
+    #expect(!harness.content.isBusy)
+  }
+
+  @Test(.dependencies) func anEndedTerminalForgetsItsAgents() throws {
+    let harness = try Harness()
+    defer { harness.close() }
+    let closed = LockIsolated<[Set<UUID>]>([])
+    harness.host.onSurfacesClosed = { ids in closed.withValue { $0.append(ids) } }
+    harness.content.terminalChrome.agent = AgentStatus(
+      agent: .claude, surfaceID: harness.view.id, state: ActivityState(.waiting))
+    #expect(harness.content.terminalChrome.status == .waiting)
+    harness.exit(127, after: 100)
+    #expect(harness.content.terminalChrome.status == .failed)
+    #expect(closed.value == [[harness.view.id]])
+  }
+
+  @Test(.dependencies) func aLostConnectionShowsBeforeWhatTheAgentSaidLast() throws {
+    let harness = try Harness(host: RemoteHost(alias: "devbox"))
+    defer { harness.close() }
+    let closed = LockIsolated<[Set<UUID>]>([])
+    harness.host.onSurfacesClosed = { ids in closed.withValue { $0.append(ids) } }
+    harness.content.terminalChrome.agent = AgentStatus(
+      agent: .claude, surfaceID: harness.view.id, state: ActivityState(.waiting))
+    withDependencies {
+      $0.date = .constant(Date(timeIntervalSince1970: 100))
+    } operation: {
+      harness.loseConnection()
+    }
+    #expect(harness.content.terminalChrome.status == .failed)
+    // It may still work on the host.
+    #expect(closed.value.isEmpty)
   }
 
   @Test(.dependencies) func aLocalProgramCannotClaimALostConnection() throws {
@@ -277,6 +324,16 @@ struct TabEndingTests {
     #expect(harness.layout?.panes[id: pane.id]?.tabs.map(\.id) == [first])
 
     host.handleBlockingScriptCommandFinished(tabID: first, exitCode: 1)
+    // Deleted meanwhile: the old command does not run.
+    harness.manager.runScriptAgain(in: first, worktreeID: harness.worktree.id)
+    #expect(harness.layout?.panes[id: pane.id]?.tabs.map(\.id) == [first])
+    #expect(harness.store.withState { $0.repositories.messages.map(\.title) } == ["Script not found"])
+
+    var edited = script
+    edited.command = "false"
+    @Shared(.settingsFile) var settingsFile: SettingsFile
+    $settingsFile.withLock { $0.global.globalScripts = [edited] }
+    #expect(host.scriptToRunAgain(in: first)?.command == "false")
     harness.manager.runScriptAgain(in: first, worktreeID: harness.worktree.id)
 
     let tabs = try #require(harness.layout?.panes[id: pane.id]?.tabs)
