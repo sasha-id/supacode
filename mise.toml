@@ -1,7 +1,7 @@
 [tools]
 tuist = "4.203.1"
-# One per vendored build, which picks the version its own manifest asks for.
-zig = ["0.16.0", "0.17.0"]
+# Both vendored builds use it; each picks the version its own manifest asks for.
+zig = "0.17.0"
 swiftlint = "0.64.0"
 xcbeautify = "3.2.1"
 # swift-format pinned so `make format` is reproducible across contributors'

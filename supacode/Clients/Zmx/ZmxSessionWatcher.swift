@@ -16,7 +16,7 @@ protocol ZmxSessionWatching: AnyObject {
 }
 
 /// Watches one dormant zmx session for OSC signals its surface can no longer
-/// parse. A passive client that never sends `.Init` (no screen replay), it
+/// parse. A passive client that sends `.Tail`, not `.Init` (no screen replay), it
 /// feeds framed `.Output` to an OSC scanner and reconnects with bounded backoff.
 @MainActor
 final class ZmxSessionWatcher: ZmxSessionWatching {
@@ -235,6 +235,11 @@ final class ZmxSessionWatcher: ZmxSessionWatching {
     var buffer = [UInt8](repeating: 0, count: 4096)
     var deliveredFrame = false
     let startedAt = DispatchTime.now().uptimeNanoseconds
+    let subscribe = ZmxIPCFrameDecoder.request(tag: ZmxIPCTag.tail)
+    guard Darwin.write(socketFD, subscribe, subscribe.count) == subscribe.count else {
+      watcherLogger.warning("zmx watcher subscribe error on fd \(socketFD): errno \(errno)")
+      return .failed
+    }
     while !stopped.value {
       var pollFD = pollfd(fd: socketFD, events: Int16(POLLIN), revents: 0)
       // Clamp to at least 1ms so a degenerate hand-built Tuning can't make the
