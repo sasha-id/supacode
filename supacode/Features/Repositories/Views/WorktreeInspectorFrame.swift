@@ -88,7 +88,8 @@ extension WorktreeDetailView {
         ),
         onPullRequestAction: onPullRequestAction,
         onOpenFile: { store.send(.openFile($0, with: $1)) },
-        onActivateFile: { store.send(.openFileFromExplorer($0)) }
+        onActivateFile: { store.send(.openFileFromExplorer($0)) },
+        onOpenForgeSettings: { store.send(.settings(.setSelection(.forges))) }
       )
     }
   }
