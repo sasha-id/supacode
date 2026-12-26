@@ -443,10 +443,8 @@ extension RepositoriesFeature {
           state.setSingleWorktreeSelection(worktree.id, recordHistory: false)
         }
         state.insertWorktree(worktree, repositoryID: repositoryID)
-        if carried?.pinned == true {
-          state.$sidebar.withLock { sidebar in
-            sidebar.pin(worktree: worktree.id, in: repositoryID)
-          }
+        state.$sidebar.withLock { sidebar in
+          sidebar.placeCreated(worktree: worktree.id, in: repositoryID, isPinned: carried?.pinned == true)
         }
         Self.syncSidebar(&state)
         // Synchronous so the detail body never observes a brief `.idle` window

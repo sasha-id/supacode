@@ -2805,6 +2805,54 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     await store.finish()
   }
 
+  /// Of two creations at once, the finished one takes the place of its row and stays there after the reload.
+  @Test(.dependencies, arguments: [true, false])
+  func aFinishedCreationStaysAtTheTop(succeeds: Bool) async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let older = makeWorktree(id: "/tmp/repo/older", name: "older", repoRoot: repoRoot)
+    let made = makeWorktree(id: "/tmp/repo/swift-otter", name: "swift-otter", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, older])
+    let runningID: Worktree.ID = "pending:running"
+    let finishedID: Worktree.ID = "pending:finished"
+    var state = makeState(repositories: [repository])
+    state.$sidebar.withLock { $0.insert(worktree: older.id, in: repository.id, bucket: .unpinned) }
+    state.pendingWorktrees = [
+      PendingWorktree(
+        id: runningID,
+        repositoryID: repository.id,
+        progress: WorktreeCreationProgress(stage: .creatingWorktree, worktreeName: "calm-heron")
+      ),
+      PendingWorktree(
+        id: finishedID,
+        repositoryID: repository.id,
+        progress: WorktreeCreationProgress(stage: .creatingWorktree, worktreeName: "swift-otter")
+      ),
+    ]
+    if !succeeds { state.pendingWorktrees[1].failure = RowFailure(title: "Hook failed", since: .distantPast) }
+    state.reconcileSidebarForTesting()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.date.now = .distantPast
+      $0.gitClient.isBareRepository = { _ in false }
+      $0.gitClient.worktrees = { _ in [mainWorktree, older, made] }
+    }
+    store.exhaustivity = .off
+    let rows: [Worktree.ID] = [runningID, made.id, older.id]
+
+    if succeeds {
+      await store.send(.createRandomWorktreeSucceeded(made, repositoryID: repository.id, pendingID: finishedID))
+      #expect(store.state.sidebarGrouping.bucketsByRepository[repository.id]?[.unpinned] == rows)
+    }
+    await store.send(
+      .repositoriesLoaded(
+        [makeRepository(id: repoRoot, worktrees: [mainWorktree, older, made])], failures: [],
+        roots: [repository.rootURL], animated: false))
+    #expect(store.state.sidebarGrouping.bucketsByRepository[repository.id]?[.unpinned] == rows)
+    await store.finish()
+  }
+
   @Test func unnamedPendingsSurviveSiblingDiscovery() async {
     // A reload that discovers a sibling worktree must not prune unnamed rows:
     // no name means their own worktree can't be on disk yet, and dropping one
@@ -2879,6 +2927,9 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       $0.sidebarSelectedWorktreeIDs = [newWorktree.id]
       $0.worktreeMRU = [newWorktree.id]
       $0.repositories = [updatedRepository]
+      $0.$sidebar.withLock { sidebar in
+        sidebar.insert(worktree: newWorktree.id, in: repository.id, bucket: .unpinned)
+      }
       RepositoriesFeature.syncSidebar(&$0)
       $0.sidebarItems[id: newWorktree.id]?.lifecycle = .pending
       $0.applyPostReduceCacheRecomputes([.sidebarStructure, .selectedWorktreeSlice, .sidebarSelectionSlice])
@@ -2894,6 +2945,9 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     await store.receive(\.gitEnvironmentChanged)
     await store.receive(\.repositoriesLoaded) {
       $0.isInitialLoadComplete = true
+      $0.$sidebar.withLock { sidebar in
+        sidebar.insert(worktree: existingWorktree.id, in: repository.id, bucket: .unpinned)
+      }
       $0.reconcileSidebarForTesting()
     }
     await store.receive(\.openActionsResolved) {
@@ -2947,6 +3001,9 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       $0.sidebarSelectedWorktreeIDs = [newWorktree.id]
       $0.worktreeMRU = [newWorktree.id]
       $0.repositories = [updatedRepository]
+      $0.$sidebar.withLock { sidebar in
+        sidebar.insert(worktree: newWorktree.id, in: repository.id, bucket: .unpinned)
+      }
       RepositoriesFeature.syncSidebar(&$0)
       $0.sidebarItems[id: newWorktree.id]?.lifecycle = .pending
       $0.applyPostReduceCacheRecomputes([.sidebarStructure, .selectedWorktreeSlice, .sidebarSelectionSlice])
@@ -2961,6 +3018,9 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     await store.receive(\.gitEnvironmentChanged)
     await store.receive(\.repositoriesLoaded) {
       $0.isInitialLoadComplete = true
+      $0.$sidebar.withLock { sidebar in
+        sidebar.insert(worktree: mainWorktree.id, in: repository.id, bucket: .unpinned)
+      }
       $0.reconcileSidebarForTesting()
     }
     await store.receive(\.openActionsResolved) {

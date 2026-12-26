@@ -379,6 +379,16 @@ nonisolated extension SidebarState {
     insert(worktree: worktreeID, in: repositoryID, bucket: .pinned, item: carried, position: 0)
   }
 
+  /// Place a worktree the app just created where its creation row was: right below the rows still being created.
+  /// Without this, the next roster load files it at the end of `.unpinned` and its row jumps there.
+  mutating func placeCreated(worktree worktreeID: Worktree.ID, in repositoryID: Repository.ID, isPinned: Bool) {
+    if isPinned {
+      pin(worktree: worktreeID, in: repositoryID)
+    } else if currentBucket(of: worktreeID, in: repositoryID) == nil {
+      insert(worktree: worktreeID, in: repositoryID, bucket: .unpinned, position: 0)
+    }
+  }
+
   /// Unpin `worktreeID`: the mirror of `pin`, collapsing into a single
   /// `.unpinned` entry at the top. Prefers `.pinned` so a corrupted
   /// double-bucket pre-state surfaces the live pinned row's payload.

@@ -1924,8 +1924,8 @@ struct RepositoriesFeature {
     return (filtered, transfers)
   }
 
-  /// Write each transferred pending pin onto the bucketed Item for the matching
-  /// newly-discovered worktree, and record the pending → real id resolution.
+  /// Put each newly-discovered worktree in the place of its pending row, with its
+  /// pin, and record the pending → real id resolution.
   private func seedTransferForDiscoveredWorktree(
     transfers: [PendingWorktreeTransfer],
     repositories: [Repository],
@@ -1948,9 +1948,7 @@ struct RepositoriesFeature {
         resolvedIDs.append(
           (transfer.pendingID, .init(worktreeID: worktreeID, repositoryID: transfer.repositoryID))
         )
-        if transfer.pinned {
-          sidebar.pin(worktree: worktreeID, in: transfer.repositoryID)
-        }
+        sidebar.placeCreated(worktree: worktreeID, in: transfer.repositoryID, isPinned: transfer.pinned)
       }
     }
     for resolved in resolvedIDs {
