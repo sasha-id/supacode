@@ -53,8 +53,27 @@ extension PaneTabDragModel: Equatable {
   }
 }
 
-/// One pane's tab strip: fixed-width tabs, dividers, overflow fades, and the
-/// trailing accessories, with no background so the window tint shows through.
+/// Which tabs the strip cannot show, written by the tabs and read by the button
+/// at the end alone, so scrolling never re-evaluates the strip.
+@MainActor @Observable final class PaneTabScrollModel {
+  private(set) var outOfView: Set<TabID> = []
+  /// False when all tabs fit: then selecting a tab has nothing to scroll.
+  @ObservationIgnored var isScrollable = false
+
+  func setOutOfView(_ isOutOfView: Bool, _ tabID: TabID) {
+    guard outOfView.contains(tabID) != isOutOfView else { return }
+    if isOutOfView { outOfView.insert(tabID) } else { outOfView.remove(tabID) }
+  }
+}
+
+extension PaneTabScrollModel: Equatable {
+  nonisolated static func == (lhs: PaneTabScrollModel, rhs: PaneTabScrollModel) -> Bool {
+    lhs === rhs
+  }
+}
+
+/// One pane's tab strip: the tabs, "New Tab" right behind them, and at the end
+/// what is out of view and the split button.
 struct PaneTabStrip: View {
   let pane: Pane
   let isFocusedPane: Bool
@@ -67,34 +86,48 @@ struct PaneTabStrip: View {
   /// Shared drag source; mounts the split zones and drives their graying.
   var dragModel: PaneTabDragModel?
 
-  @Environment(\.controlActiveState) private var controlActiveState
-  @Environment(\.pixelLength) private var pixelLength
-  @State private var scrollOffset: CGFloat = 0
-  @State private var contentWidth: CGFloat = 0
-  @State private var containerWidth: CGFloat = 0
+  @Environment(\.kitMetrics) private var metrics
+  @State private var scroll = PaneTabScrollModel()
+  @State private var stripWidth: CGFloat?
+  @State private var zoomButtonWidth: CGFloat = 0
   @State private var isAppendDropTargeted = false
-  @State private var recenterTask: Task<Void, Never>?
 
-  private struct ScrollMetrics: Equatable {
-    let width: CGFloat
-    let offset: CGFloat
-  }
+  private var spacing: CGFloat { metrics.scaled(2) }
 
   var body: some View {
-    HStack(spacing: 0) {
+    // Counts lose their words where the tabs need the room more.
+    let isCompact = stripWidth.map { $0 < metrics.scaled(600) } ?? false
+    PaneTabStripLayout(spacing: spacing) {
       tabsScroller
-      Spacer(minLength: 0)
-      PaneTabStripAccessories(
-        pane: pane,
-        isZoomed: isZoomed,
-        isWindowed: isWindowed,
-        store: store,
-        runtime: runtime
-      )
+      PaneNewTabButton(contentID: pane.selectedTab?.content.id, store: store)
+      HStack(spacing: spacing) {
+        PaneTabOverflowButton(pane: pane, scroll: scroll, isCompact: isCompact, store: store, runtime: runtime)
+        if isZoomed {
+          PaneExitZoomButton(paneID: pane.id, isCompact: isCompact, store: store, runtime: runtime)
+            .onGeometryChange(for: CGFloat.self) {
+              $0.size.width
+            } action: {
+              zoomButtonWidth = $0
+            }
+        }
+        if !isWindowed {
+          // Keeps its place in the other panes, so moving between panes moves no tab.
+          PaneSplitButton(contentID: pane.selectedTab?.content.id, store: store, runtime: runtime)
+            .opacity(isFocusedPane ? 1 : 0)
+            .allowsHitTesting(isFocusedPane)
+            .accessibilityHidden(!isFocusedPane)
+        }
+      }
     }
-    .frame(height: TerminalTabBarMetrics.barHeight)
-    .saturation(controlActiveState == .inactive ? 0 : 1)
+    .padding(.horizontal, metrics.scaled(5))
+    .frame(height: metrics.tabStrip)
     .clipped()
+    .contentShape(.rect)
+    .onGeometryChange(for: CGFloat.self) {
+      $0.size.width
+    } action: {
+      stripWidth = $0
+    }
     .dropDestination(for: PaneTabDragPayload.self) { items, _ in
       // A drop on the strip body (past the tabs) appends to this pane.
       PaneTabDrag.performDrop(items, into: pane, at: pane.tabs.count, store: store, dragModel: dragModel)
@@ -103,154 +136,130 @@ struct PaneTabStrip: View {
     }
   }
 
+  /// The room the tabs have before anything is out of view.
+  private var tabRoom: CGFloat {
+    guard let stripWidth else { return .infinity }
+    let splitButton = spacing + (isWindowed ? 0 : metrics.toolWidth)
+    let zoomButton = isZoomed ? zoomButtonWidth + spacing : 0
+    return stripWidth - 2 * metrics.scaled(5) - metrics.toolWidth - spacing - splitButton - zoomButton
+  }
+
   private var tabsScroller: some View {
-    GeometryReader { geometryProxy in
-      ScrollViewReader { scrollReader in
-        ScrollView(.horizontal) {
-          tabsRow
-        }
-        .scrollIndicators(.never)
-        .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
-          ScrollMetrics(width: geometry.contentSize.width, offset: geometry.contentOffset.x)
-        } action: { _, metrics in
-          if scrollOffset != metrics.offset { scrollOffset = metrics.offset }
-          if contentWidth != metrics.width { contentWidth = metrics.width }
-        }
-        .onAppear {
-          containerWidth = geometryProxy.size.width
-          if let selectedID = pane.selectedTabID {
-            scrollReader.scrollTo(selectedID, anchor: .center)
+    ScrollViewReader { scrollReader in
+      ScrollView(.horizontal) {
+        PaneTabRowLayout(
+          room: tabRoom, spacing: spacing, limits: metrics.scaled(128)...metrics.scaled(220)
+        ) {
+          ForEach(Array(pane.tabs.enumerated()), id: \.element.id) { index, tab in
+            let isSelected = pane.selectedTabID == tab.id
+            PaneTabView(
+              tab: tab,
+              paneID: pane.id,
+              index: index,
+              isOnly: pane.tabs.count == 1,
+              isLast: index == pane.tabs.count - 1,
+              isSelected: isSelected,
+              isFilled: isSelected && isFocusedPane,
+              isLifecycleBusy: isSelected && isFocusedPane && isLifecycleBusy,
+              isWindowed: isWindowed,
+              store: store,
+              runtime: runtime,
+              services: services,
+              scroll: scroll,
+              dragModel: dragModel
+            )
+            .id(tab.id)
           }
         }
-        .onChange(of: geometryProxy.size.width) { _, newWidth in
-          containerWidth = newWidth
-        }
-        .onChange(of: pane.selectedTabID) { _, newTabID in
-          recenterTask?.cancel()
-          recenterTask = nil
-          if tabsOverflow, let tabID = newTabID {
-            withAnimation(
-              MotionPreference.reduceMotion
-                ? nil : .easeInOut(duration: TerminalTabBarMetrics.selectionAnimationDuration)
-            ) {
-              scrollReader.scrollTo(tabID, anchor: .center)
-            }
-          }
-        }
-        .onChange(of: pane.tabs.count) { _, _ in
-          // Re-center after the open/close animation settles, like the old bar.
-          recenterTask?.cancel()
-          guard tabsOverflow else { return }
-          recenterTask = Task { @MainActor in
-            do {
-              try await ContinuousClock().sleep(for: .seconds(TerminalTabBarMetrics.closeAnimationDuration))
-            } catch { return }
-            if let selectedID = pane.selectedTabID {
-              withAnimation(MotionPreference.reduceMotion ? nil : .default) {
-                scrollReader.scrollTo(selectedID)
-              }
-            }
-          }
-        }
-        .onDisappear {
-          recenterTask?.cancel()
-          recenterTask = nil
+        .frame(height: metrics.tabStrip)
+        .overlay(alignment: .trailing) {
+          if isAppendDropTargeted { PaneTabDropIndicator() }
         }
       }
-      .mask(overflowFadeMask)
-    }
-  }
-
-  private var tabsRow: some View {
-    HStack(alignment: .center, spacing: TerminalTabBarMetrics.tabSpacing) {
-      ForEach(Array(pane.tabs.enumerated()), id: \.element.id) { index, tab in
-        PaneTabView(
-          tab: tab,
-          pane: pane,
-          isSelected: pane.selectedTabID == tab.id,
-          isFocusedPane: isFocusedPane,
-          isLifecycleBusy: isLifecycleBusy,
-          tabIndex: index,
-          fixedWidth: effectiveTabWidth,
-          store: store,
-          runtime: runtime,
-          services: services,
-          dragModel: dragModel
-        )
-        .id(tab.id)
-        if index < pane.tabs.count - 1 {
-          TerminalTabDivider()
-        }
+      .scrollIndicators(.never)
+      .onScrollGeometryChange(for: Bool.self) { geometry in
+        geometry.contentSize.width > geometry.containerSize.width + 1
+      } action: { _, isScrollable in
+        scroll.isScrollable = isScrollable
       }
-    }
-    .frame(height: TerminalTabBarMetrics.barHeight)
-    .animation(
-      MotionPreference.reduceMotion
-        ? nil : .easeOut(duration: TerminalTabBarMetrics.closeAnimationDuration),
-      value: pane.tabs.ids
-    )
-    .overlay(alignment: .trailing) {
-      if isAppendDropTargeted {
-        PaneTabDropIndicator()
+      .onAppear { reveal(pane.selectedTabID, in: scrollReader) }
+      .onChange(of: pane.selectedTabID) { _, tabID in
+        guard scroll.isScrollable else { return }
+        reveal(tabID, in: scrollReader)
+      }
+      .onChange(of: pane.tabs.count) { _, _ in
+        // An opened or closed tab has its place only after this layout pass.
+        Task { @MainActor in
+          guard scroll.isScrollable else { return }
+          reveal(pane.selectedTabID, in: scrollReader)
+        }
       }
     }
   }
 
-  private var overflowFadeMask: some View {
-    HStack(spacing: 0) {
-      // Edge regions fade the tabs into transparency when the strip can
-      // scroll further in that direction; otherwise stay fully opaque so
-      // the first/last tab isn't clipped.
-      LinearGradient(
-        colors: [canScrollLeft ? .clear : .white, .white],
-        startPoint: .leading,
-        endPoint: .trailing
-      )
-      .frame(width: TerminalTabBarMetrics.overflowShadowWidth)
-      Color.white.frame(maxWidth: .infinity)
-      LinearGradient(
-        colors: [.white, canScrollRight ? .clear : .white],
-        startPoint: .leading,
-        endPoint: .trailing
-      )
-      .frame(width: TerminalTabBarMetrics.overflowShadowWidth)
+  /// Without an anchor a tab that already shows stays where it is.
+  private func reveal(_ tabID: TabID?, in scrollReader: ScrollViewProxy) {
+    guard let tabID else { return }
+    scrollReader.scrollTo(tabID)
+  }
+}
+
+/// Tabs, the button behind them, and the end pinned to the right. The tabs get
+/// what the other two leave.
+private struct PaneTabStripLayout: Layout {
+  let spacing: CGFloat
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    proposal.replacingUnspecifiedDimensions()
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    guard subviews.count == 3 else { return }
+    let button = subviews[1].sizeThatFits(.unspecified)
+    let end = subviews[2].sizeThatFits(.unspecified)
+    let room = max(0, bounds.width - button.width - end.width - 2 * spacing)
+    let tabs = min(room, subviews[0].sizeThatFits(.unspecified).width)
+    subviews[0].place(
+      at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
+      proposal: ProposedViewSize(width: tabs, height: bounds.height))
+    subviews[1].place(
+      at: CGPoint(x: bounds.minX + tabs + spacing, y: bounds.midY), anchor: .leading, proposal: .unspecified)
+    subviews[2].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: .unspecified)
+  }
+}
+
+/// The tabs themselves, each as wide as its title where there is room.
+private struct PaneTabRowLayout: Layout {
+  let room: CGFloat
+  let spacing: CGFloat
+  let limits: ClosedRange<CGFloat>
+
+  /// Width a tab uses only under the pointer; its title gives way for it.
+  struct TransientWidth: LayoutValueKey {
+    static let defaultValue: CGFloat = 0
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let widths = widths(subviews)
+    return CGSize(
+      width: widths.reduce(0, +) + spacing * CGFloat(max(0, widths.count - 1)),
+      height: proposal.replacingUnspecifiedDimensions().height)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    var left = bounds.minX
+    for (subview, width) in zip(subviews, widths(subviews)) {
+      subview.place(
+        at: CGPoint(x: left, y: bounds.midY), anchor: .leading,
+        proposal: ProposedViewSize(width: width, height: bounds.height))
+      left += width + spacing
     }
-    .animation(
-      MotionPreference.reduceMotion
-        ? nil : .easeInOut(duration: TerminalTabBarMetrics.fadeAnimationDuration),
-      value: canScrollLeft
-    )
-    .animation(
-      MotionPreference.reduceMotion
-        ? nil : .easeInOut(duration: TerminalTabBarMetrics.fadeAnimationDuration),
-      value: canScrollRight
-    )
   }
 
-  private var canScrollLeft: Bool {
-    scrollOffset > 1
-  }
-
-  private var canScrollRight: Bool {
-    contentWidth > containerWidth && scrollOffset < contentWidth - containerWidth - 1
-  }
-
-  /// Tabs shrink to their minimum before the strip has anything to scroll.
-  private var tabsOverflow: Bool {
-    effectiveTabWidth == TerminalTabBarMetrics.tabMinWidth
-  }
-
-  private var effectiveTabWidth: CGFloat? {
-    let count = pane.tabs.count
-    guard containerWidth > 0, count > 0 else { return nil }
-    // The row interleaves hairline dividers; exclude them or exactly-fitting
-    // tabs measure a few pixels over and show a phantom overflow fade.
-    let dividers = CGFloat(count - 1) * pixelLength
-    let perTab = (containerWidth - dividers) / CGFloat(count)
-    return min(
-      TerminalTabBarMetrics.tabMaxWidth,
-      max(TerminalTabBarMetrics.tabMinWidth, perTab)
-    )
+  private func widths(_ subviews: Subviews) -> [CGFloat] {
+    TabWidths.fit(
+      subviews.map { ($0.sizeThatFits(.unspecified).width - $0[TransientWidth.self]).rounded(.up) },
+      room: room, spacing: spacing, limits: limits)
   }
 }
 
@@ -335,15 +344,15 @@ enum PaneTabDrag {
   }
 }
 
-/// Accent capsule marking the insertion point of an in-flight tab drag.
+/// Marks the insertion point of an in-flight tab drag.
 private struct PaneTabDropIndicator: View {
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+
   var body: some View {
     Capsule()
-      .fill(TerminalTabBarColors.dropIndicator)
-      .frame(
-        width: TerminalTabBarMetrics.dropIndicatorWidth,
-        height: TerminalTabBarMetrics.dropIndicatorHeight
-      )
+      .fill(theme.text2)
+      .frame(width: 2, height: metrics.scaled(20))
       .allowsHitTesting(false)
   }
 }
@@ -354,39 +363,42 @@ private struct PaneTabDragPreview: View {
 
   var body: some View {
     Text(title)
-      .appFont(.callout)
+      .kitFont(.body)
       .lineLimit(1)
       .padding(.horizontal, 10)
       .padding(.vertical, 5)
-      .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+      .background(.regularMaterial, in: RoundedRectangle(cornerRadius: KitMetrics.popoverRadius))
   }
 }
 
-/// A single tab: the ported tab chrome (label, trailing slot, background,
-/// stripe, hover/press states, inline rename, middle-click close) plus drag
-/// between strips.
+/// A single tab: mark, number and title of the kit, plus selecting, closing,
+/// renaming and dragging. Takes values and not the pane, so selecting a tab
+/// re-evaluates the two tabs that changed.
 private struct PaneTabView: View {
   let tab: TabItem
-  let pane: Pane
+  let paneID: PaneID
+  let index: Int
+  let isOnly: Bool
+  let isLast: Bool
   let isSelected: Bool
-  let isFocusedPane: Bool
+  let isFilled: Bool
   let isLifecycleBusy: Bool
-  let tabIndex: Int
-  let fixedWidth: CGFloat?
+  let isWindowed: Bool
   let store: StoreOf<LayoutFeature>
   let runtime: ContentRuntime
   let services: PaneRenderServices?
+  let scroll: PaneTabScrollModel
   var dragModel: PaneTabDragModel?
 
+  @Shared(.settingsFile) private var settingsFile
   @State private var isHovering = false
-  @State private var isPressing = false
   @State private var editingTitle = ""
   @State private var initialEditingTitle = ""
   @State private var cancelOnExit = false
-  @State private var trailingButtonGestureActive = false
   @State private var isDropTargeted = false
   @FocusState private var isFieldFocused: Bool
   @Environment(CommandKeyObserver.self) private var commandKeyObserver
+  @Environment(\.kitMetrics) private var metrics
 
   private var isEditing: Bool {
     store.editingTabID == tab.id
@@ -396,134 +408,59 @@ private struct PaneTabView: View {
     // Content-owned observable chrome: reads register per-tab observation, so
     // an agent storm or progress tick re-renders only this tab.
     let chrome = runtime.content(for: tab.content.id)?.chrome
-    let isDormant = runtime.renderer(for: tab.content.id) == nil
-    let progressDisplay = chrome?.presentedProgress
-    // The tab owns its lock (a blocking script's whole life), so the marker
-    // shows while the script runs, not only once it parks.
-    let isLocked = tab.isLocked
-    // The trailing slot is a layout sibling, so it takes only the width it
-    // needs and gives the rest to the title.
-    HStack(spacing: TerminalTabBarMetrics.contentSpacing) {
-      PaneTabLabelView(
-        tab: tab,
-        title: displayTitle(chrome: chrome),
-        isSelected: isSelected,
-        isDormant: isDormant,
-        accessory: chrome?.accessory,
-        isShimmering: isShimmering(chrome: chrome, progressDisplay: progressDisplay)
-      )
-      .allowsHitTesting(false)
-      // The select button already carries the tab's label, so this would
-      // double-announce it.
-      .accessibilityHidden(true)
-
-      if hasTrailingContent(isLocked: isLocked) {
-        ZStack(alignment: .trailing) {
-          if isLocked {
-            PaneTabLockIndicator(suppress: suppressIdleIndicator)
-          } else {
-            PaneTabNotificationIndicator(
-              hasUnseenNotifications: hasUnseenNotifications,
-              suppress: suppressIdleIndicator
-            )
-          }
-          // At zero opacity it would still hold the slot open at the chord's width.
-          if isShowingHint, let shortcutHint {
-            PaneTabShortcutHintText(hint: shortcutHint)
-              .transition(.opacity)
-          }
-          TerminalTabTrailingButton(
-            title: "Close Tab",
-            systemImage: "xmark",
-            shortcut: AppShortcuts.closeTab,
-            isVisible: isHovering && !isShowingHint,
-            action: requestClose,
-            gestureActive: $trailingButtonGestureActive
-          )
-        }
-        .frame(minWidth: TerminalTabBarMetrics.closeButtonSize, maxHeight: TerminalTabBarMetrics.closeButtonSize)
-        .transition(.opacity)
+    let activity = activity(chrome)
+    let title = TabTitle.resolved(for: tab, chrome: chrome)
+    let closeWidth = metrics.smallIcon + metrics.scaled(6)
+    Button {
+      store.send(.selectTab(id: tab.id))
+    } label: {
+      KitTab(title, number: index + 1, status: activity.status, isSelected: isSelected, isPaneFocused: isFilled) {
+        // Room for the close button, which lies above this button.
+        if isHovering { Color.clear.frame(width: metrics.smallIcon, height: 1) }
       }
     }
-    .padding(.horizontal, TerminalTabBarMetrics.tabHorizontalPadding)
-    .animation(slotAnimation, value: isShowingHint)
-    .animation(slotAnimation, value: hasTrailingContent(isLocked: isLocked))
+    .buttonStyle(.plain)
+    .help(tooltip(title: title, activity: activity, chrome: chrome))
+    .accessibilityLabel(title)
+    .accessibilityValue(accessibilityValue(activity: activity, chrome: chrome))
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
+    .accessibilityAction(named: "Close Tab", requestClose)
+    .draggable(PaneTabDragPayload(tabID: tab.id.rawValue)) {
+      // The preview appears when the drag starts: capture the source so the
+      // split zones mount and gray out drops this tab can't take.
+      PaneTabDragPreview(title: title)
+        .onAppear { dragModel?.startDrag(from: tab.id) }
+        .onDisappear { endDragIfSource() }
+    }
+    // Catches a cancel the preview misses; a stale source would leave the
+    // zones over the terminal.
+    .onDragSessionUpdated { session in
+      switch session.phase {
+      case .ended, .dataTransferCompleted: endDragIfSource()
+      default: break
+      }
+    }
+    .overlay(alignment: .trailing) {
+      if isHovering {
+        PaneTabCloseButton(key: display(AppShortcuts.closeTab), action: requestClose)
+          .padding(.trailing, metrics.space2)
+      }
+    }
     .opacity(isEditing ? 0 : 1)
     .allowsHitTesting(!isEditing)
-    .frame(
-      minWidth: TerminalTabBarMetrics.tabMinWidth,
-      maxWidth: TerminalTabBarMetrics.tabMaxWidth,
-      minHeight: TerminalTabBarMetrics.tabHeight,
-      maxHeight: TerminalTabBarMetrics.tabHeight
-    )
-    .frame(width: fixedWidth)
-    // Behind the content so the whole tab selects, not just the label. The
-    // drag handle rides the same layer, so the trailing controls (which
-    // hit-test above it) can never start a drag.
-    .background {
-      Button {
-        store.send(.selectTab(id: tab.id))
-      } label: {
-        Color.clear.contentShape(.rect)
-      }
-      .buttonStyle(TerminalPressTrackingButtonStyle(isPressed: $isPressing))
-      .accessibilityLabel(displayTitle)
-      .accessibilityValue(progressDisplay?.accessibilityValue ?? "")
-      .allowsHitTesting(!isEditing)
-      .draggable(PaneTabDragPayload(tabID: tab.id.rawValue)) {
-        // The preview appears when the drag starts: capture the source so the
-        // split zones mount and gray out drops this tab can't take.
-        PaneTabDragPreview(title: displayTitle)
-          .onAppear { dragModel?.startDrag(from: tab.id) }
-          .onDisappear { endDragIfSource() }
-      }
-      // Catches a cancel the preview misses; a stale source would leave the
-      // zones over the terminal.
-      .onDragSessionUpdated { session in
-        switch session.phase {
-        case .ended, .dataTransferCompleted: endDragIfSource()
-        default: break
-        }
-      }
-    }
+    // A short title leaves too little room to type a longer one.
+    .frame(minWidth: isEditing ? metrics.scaled(160) : nil)
     .overlay {
-      if isEditing {
-        renameField
-      }
+      if isEditing { renameField }
     }
-    .opacity(contentOpacity)
-    .saturation(contentSaturation)
-    .background {
-      TerminalTabBackground(
-        isActive: isSelected,
-        isHovering: isHovering,
-        isPressing: isPressing,
-        isDragging: false
-      )
-    }
-    .animation(
-      MotionPreference.reduceMotion
-        ? nil : .easeInOut(duration: TerminalTabBarMetrics.hoverAnimationDuration),
-      value: TabInteractionKey(isHovering: isHovering, isSelected: isSelected, isPressing: isPressing)
-    )
-    .padding(.bottom, isSelected ? TerminalTabBarMetrics.activeTabBottomPadding : 0)
-    .offset(y: isSelected ? TerminalTabBarMetrics.activeTabOffset : 0)
-    .clipShape(.rect(cornerRadius: TerminalTabBarMetrics.tabCornerRadius))
-    // Stripe overlay sits AFTER `clipShape` with negative horizontal padding
-    // so the tint paints over adjacent dividers; clipping otherwise leaves a
-    // 1px gray notch at each side.
-    .overlay(alignment: .top) {
-      PaneTabStripe(
-        isSelected: isSelected,
-        isHovering: isHovering,
-        isPressing: isPressing,
-        tintColor: tab.tintColor,
-        progressDisplay: progressDisplay
-      )
-    }
+    .layoutValue(key: PaneTabRowLayout.TransientWidth.self, value: isHovering && !isEditing ? closeWidth : 0)
     .contentShape(.rect)
-    .onHover { hovering in
-      isHovering = hovering
+    .onHover { isHovering = $0 }
+    .onGeometryChange(for: Bool.self) { proxy in
+      proxy.bounds(of: .scrollView(axis: .horizontal))
+        .map { TabOverflow.isOutOfView(proxy.size, visible: $0) } ?? false
+    } action: {
+      scroll.setOutOfView($0, tab.id)
     }
     .simultaneousGesture(
       TapGesture(count: 2).onEnded {
@@ -532,8 +469,8 @@ private struct PaneTabView: View {
     )
     .onChange(of: isEditing) { _, editing in
       if editing {
-        editingTitle = displayTitle
-        initialEditingTitle = displayTitle
+        editingTitle = title
+        initialEditingTitle = title
         cancelOnExit = false
       } else if cancelOnExit {
         cancelOnExit = false
@@ -559,7 +496,6 @@ private struct PaneTabView: View {
       guard !cancelOnExit, editingTitle != initialEditingTitle else { return }
       store.send(.renameTab(id: tab.id, title: editingTitle))
     }
-    .zIndex(isSelected ? 2 : 0)
     .overlay {
       MiddleClickView(action: requestClose)
     }
@@ -570,7 +506,7 @@ private struct PaneTabView: View {
       }
     }
     .dropDestination(for: PaneTabDragPayload.self) { items, _ in
-      guard let index = pane.tabs.index(id: tab.id) else { return false }
+      guard let pane = store.layout.panes[id: paneID], let index = pane.tabs.index(id: tab.id) else { return false }
       return PaneTabDrag.performDrop(items, into: pane, at: index, store: store, dragModel: dragModel)
     } isTargeted: {
       isDropTargeted = $0
@@ -578,14 +514,44 @@ private struct PaneTabView: View {
     .contextMenu { contextMenuItems }
   }
 
-  /// Reads the content's reported title through its observable chrome, so an
-  /// agent rewriting its title invalidates this tab's label and nothing else.
-  private func displayTitle(chrome: (any TabChrome)?) -> String {
-    TabTitle.resolved(for: tab, chrome: chrome)
+  /// Work on the worktree itself shows on the tab you are in.
+  private func activity(_ chrome: (any TabChrome)?) -> ActivityState {
+    let own = chrome?.activity ?? .idle
+    return isLifecycleBusy ? .mostUrgent([own, ActivityState(.working)]) : own
   }
 
-  private var displayTitle: String {
-    TabTitle.resolved(for: tab, runtime: runtime)
+  /// Full title, agent and state, and the key. The last parts are read only
+  /// under the pointer, so they stay current without waking the tab.
+  private func tooltip(title: String, activity: ActivityState, chrome: (any TabChrome)?) -> String {
+    let state = activity.status.title
+    guard isHovering else { return "\(title)\n\(state)" }
+    let agent = chrome?.agentName
+    var lines = [title]
+    lines.append(
+      [agent, agent == nil ? state : state.lowercased(), activity.since.map(Self.age)]
+        .compactMap(\.self).joined(separator: ", "))
+    // Only the focused pane's tabs answer the number keys.
+    if store.layout.focusedPaneID == paneID, let key = commandKeyObserver.tabSelectionHint(atSlot: index) {
+      lines.append("Go to tab \(key)")
+    }
+    return lines.joined(separator: "\n")
+  }
+
+  private static func age(since start: Date) -> String {
+    let age = Duration.seconds(max(0, Date.now.timeIntervalSince(start)))
+    guard age >= .seconds(60) else { return "now" }
+    return age.formatted(
+      .units(
+        allowed: [.days, .hours, .minutes], width: .narrow, maximumUnitCount: 1,
+        fractionalPart: .hide(rounded: .down)))
+  }
+
+  private func accessibilityValue(activity: ActivityState, chrome: (any TabChrome)?) -> String {
+    var parts = ["Tab \(index + 1)", activity.status.title]
+    if case .determinate = chrome?.progress?.style, let progress = chrome?.progress {
+      parts.append(progress.accessibilityValue)
+    }
+    return parts.joined(separator: ", ")
   }
 
   /// Only the tab that started the drag ends it, so a late teardown cannot
@@ -595,80 +561,10 @@ private struct PaneTabView: View {
     dragModel?.reset()
   }
 
-  private var contentOpacity: Double {
-    if isSelected || isPressing {
-      return 1
-    }
-    return isHovering
-      ? TerminalTabBarMetrics.inactiveContentOpacityHover
-      : TerminalTabBarMetrics.inactiveContentOpacityIdle
-  }
-
-  private var contentSaturation: Double {
-    if isSelected || isPressing {
-      return 1
-    }
-    return isHovering
-      ? TerminalTabBarMetrics.inactiveContentSaturationHover
-      : TerminalTabBarMetrics.inactiveContentSaturationIdle
-  }
-
-  private struct TabInteractionKey: Hashable {
-    let isHovering: Bool
-    let isSelected: Bool
-    let isPressing: Bool
-  }
-
-  /// Progress and blocking-script activity shimmer like agent work; workspace
-  /// lifecycle work is represented on the focused pane's selected tab only.
-  private func isShimmering(
-    chrome: (any TabChrome)?,
-    progressDisplay: TerminalTabProgressDisplay?
-  ) -> Bool {
-    chrome?.presentedIsWorking == true
-      || progressDisplay != nil
-      || (isSelected && isFocusedPane && isLifecycleBusy)
-  }
-
-  private var shortcutHint: String? {
-    commandKeyObserver.tabSelectionHint(atSlot: tabIndex)
-  }
-
-  /// Whether anything can occupy the trailing slot; false collapses it so the
-  /// title gets the full width.
-  private func hasTrailingContent(isLocked: Bool) -> Bool {
-    isShowingHint || isLocked || isHovering || hasUnseenNotifications
-  }
-
-  private var suppressIdleIndicator: Bool {
-    isHovering || isShowingHint
-  }
-
-  private var hasUnseenNotifications: Bool {
-    services?.surfaceState(tab.content.id.rawValue)?.hasUnseenNotification == true
-  }
-
-  private var slotAnimation: Animation? {
-    MotionPreference.reduceMotion
-      ? nil : .easeInOut(duration: TerminalTabBarMetrics.fadeAnimationDuration)
-  }
-
-  /// True when the cmd-pressed hotkey hint should occupy the trailing slot.
-  /// Only the focused pane's tabs answer `goto_tab`, so only they hint. Hover
-  /// wins: the close button takes the slot regardless of ⌘.
-  private var isShowingHint: Bool {
-    isFocusedPane && commandKeyObserver.isPressed && shortcutHint != nil && !isHovering
-  }
-
   private var renameField: some View {
-    TextField("", text: $editingTitle)
-      .textFieldStyle(.plain)
-      .appFont(.caption)
+    KitTextField("Tab name", text: $editingTitle, size: .row)
       .focused($isFieldFocused)
-      .foregroundStyle(TerminalTabBarColors.activeText)
       .accessibilityLabel("Rename tab")
-      .padding(.horizontal, TerminalTabBarMetrics.tabHorizontalPadding)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
       .onSubmit { store.send(.endTabRename) }
       .onExitCommand {
         cancelOnExit = true
@@ -682,22 +578,43 @@ private struct PaneTabView: View {
 
   @ViewBuilder
   private var contextMenuItems: some View {
-    if !tab.isLocked {
-      Button("Rename Tab") { beginRename() }
-      Divider()
+    Button("Rename Tab…", action: beginRename)
+      .appKeyboardShortcut(effective(AppShortcuts.renameTab))
+      .disabled(tab.isLocked)
+    Divider()
+    Button("Split Right") { split(.right) }
+      .appKeyboardShortcut(effective(AppShortcuts.splitRight))
+      .disabled(isWindowed)
+    Button("Split Down") { split(.down) }
+      .appKeyboardShortcut(effective(AppShortcuts.splitDown))
+      .disabled(isWindowed)
+    Button(isWindowed ? "Return to Main Window" : "Move to New Window") {
+      store.send(isWindowed ? .exitWindowMode(paneID: paneID) : .enterWindowMode(paneID: paneID))
     }
+    .appKeyboardShortcut(effective(AppShortcuts.toggleWindowMode))
+    Divider()
     Button("Close Tab", action: requestClose)
+      .appKeyboardShortcut(effective(AppShortcuts.closeTab))
     Button("Close Other Tabs") {
       store.send(.contentRequestedClose(content: tab.content.id, scope: .otherTabs))
     }
-    .disabled(pane.tabs.count <= 1)
+    .disabled(isOnly)
     Button("Close Tabs to the Right") {
       store.send(.contentRequestedClose(content: tab.content.id, scope: .tabsToTheRight))
     }
-    .disabled(pane.tabs.last?.id == tab.id)
-    Button("Close All") {
-      store.send(.contentRequestedClose(content: tab.content.id, scope: .allTabs))
-    }
+    .disabled(isLast)
+  }
+
+  private func effective(_ shortcut: AppShortcut) -> AppShortcut? {
+    shortcut.effective(from: settingsFile.global.shortcutOverrides)
+  }
+
+  private func display(_ shortcut: AppShortcut) -> String? {
+    effective(shortcut)?.display
+  }
+
+  private func split(_ direction: SplitTree<PaneID>.NewDirection) {
+    store.send(.contentRequestedSplit(content: tab.content.id, direction: direction))
   }
 
   private func requestClose() {
@@ -712,386 +629,258 @@ private struct PaneTabView: View {
   }
 }
 
-/// The tab's leading content: dormant marker, content accessory, icon, and
-/// title.
-private struct PaneTabLabelView: View {
-  let tab: TabItem
-  let title: String
-  let isSelected: Bool
-  let isDormant: Bool
-  let accessory: AnyView?
-  let isShimmering: Bool
-
-  var body: some View {
-    HStack(spacing: TerminalTabBarMetrics.contentSpacing) {
-      if isDormant {
-        // Semibold compensates for the zzz glyph's thin strokes.
-        Image(systemName: "zzz")
-          .imageScale(.small)
-          .fontWeight(.semibold)
-          .foregroundStyle(.secondary)
-          .frame(
-            width: TerminalTabBarMetrics.closeButtonSize,
-            height: TerminalTabBarMetrics.closeButtonSize
-          )
-          .accessibilityLabel("Hibernated tab")
-          .help("Hibernated to save resources. Select to reconnect.")
-      }
-      if let accessory {
-        accessory
-      }
-      if let icon = tab.icon {
-        Image(systemName: icon)
-          .imageScale(.small)
-          .foregroundStyle(tab.tintColor?.color ?? TerminalTabBarColors.activeText)
-          .frame(
-            width: TerminalTabBarMetrics.closeButtonSize,
-            height: TerminalTabBarMetrics.closeButtonSize
-          )
-          .accessibilityHidden(true)
-      }
-      PaneTabTitleLabel(
-        title: title,
-        isSelected: isSelected,
-        isShimmering: isShimmering
-      )
-      .equatable()
-      Spacer(minLength: TerminalTabBarMetrics.contentTrailingSpacing)
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-  }
-}
-
-/// Equatable barrier around the shimmering title: a busy trigger that doesn't
-/// change the title / selection inputs skips this leaf, so the shimmer sweep
-/// keeps running uninterrupted instead of re-rendering per report.
-private struct PaneTabTitleLabel: View, Equatable {
-  let title: String
-  let isSelected: Bool
-  let isShimmering: Bool
-
-  var body: some View {
-    Text(title)
-      .appFont(.caption)
-      .fontWeight(isSelected ? .semibold : .regular)
-      .lineLimit(1)
-      .foregroundStyle(TerminalTabBarColors.activeText)
-      .shimmer(isActive: isShimmering)
-  }
-}
-
-private struct PaneTabShortcutHintText: View {
-  let hint: String
-
-  var body: some View {
-    Text(hint)
-      .appFont(.caption)
-      // Explicit `.regular` because the tab bar lacks the sidebar's
-      // List/vibrancy context, where the semantic caption would otherwise render
-      // heavier.
-      .fontWeight(.regular)
-      .foregroundStyle(.secondary)
-      .lineLimit(1)
-      .fixedSize()
-  }
-}
-
-/// `suppress` hides the dot while the trailing slot is held for something
-/// else (hover, shortcut hint).
-private struct PaneTabNotificationIndicator: View {
-  let hasUnseenNotifications: Bool
-  let suppress: Bool
-
-  var body: some View {
-    let isShowing = !suppress && hasUnseenNotifications
-    Circle()
-      .fill(.orange)
-      .frame(width: 6, height: 6)
-      .frame(width: TerminalTabBarMetrics.closeButtonSize, height: TerminalTabBarMetrics.closeButtonSize)
-      .accessibilityLabel("Unread notifications")
-      .opacity(isShowing ? 1 : 0)
-      .allowsHitTesting(false)
-      .animation(.easeInOut(duration: 0.2), value: isShowing)
-  }
-}
-
-/// Idle-slot marker for a completed blocking-script tab; mirrors the dot's
-/// hide-on-hover rules so the close button and ⌘ hint always win.
-private struct PaneTabLockIndicator: View {
-  let suppress: Bool
-
-  var body: some View {
-    Image(systemName: "lock.fill")
-      .font(.caption2)
-      .foregroundStyle(.secondary)
-      .frame(width: TerminalTabBarMetrics.closeButtonSize, height: TerminalTabBarMetrics.closeButtonSize)
-      .opacity(suppress ? 0 : 1)
-      .allowsHitTesting(false)
-      .accessibilityLabel("Locked tab")
-      .animation(.easeInOut(duration: 0.2), value: suppress)
-  }
-}
-
-/// Top-of-tab colored stripe carrying both the tint indicator and the OSC-9
-/// progress signal, painted over the adjacent dividers via `-pixelLength`
-/// horizontal padding so the active tab reads continuous across boundaries.
-///
-/// This stripe is the whole progress signal for the tab's surface: a line that
-/// changes colour where the eye already expects one, rather than a bar sweeping
-/// across the terminal content.
-private struct PaneTabStripe: View {
-  let isSelected: Bool
-  let isHovering: Bool
-  let isPressing: Bool
-  let tintColor: RepositoryColor?
-  let progressDisplay: TerminalTabProgressDisplay?
-
-  /// One phase of the breathing cycle, so a full pulse runs ~2.4s.
-  private static let pulseDuration: TimeInterval = 1.2
-  private static let pulseFloorOpacity: Double = 0.35
-
-  @Environment(\.pixelLength) private var pixelLength
-
-  var body: some View {
-    if isPulsing {
-      stripe.phaseAnimator([false, true]) { view, dimmed in
-        view.opacity(dimmed ? Self.pulseFloorOpacity : 1)
-      } animation: { _ in
-        .easeInOut(duration: Self.pulseDuration)
-      }
-    } else {
-      stripe
-    }
-  }
-
-  private var stripe: some View {
-    ZStack(alignment: .leading) {
-      Rectangle()
-        .fill(isDeterminate ? color.opacity(0.3) : color)
-      if case .determinate(let percent) = progressDisplay?.style {
-        // scaleEffect composites the fill (no relayout); the percent is
-        // bucketed upstream so agent ticks don't thrash layout.
-        Rectangle()
-          .fill(color)
-          .scaleEffect(x: CGFloat(max(0, min(percent, 100))) / 100, anchor: .leading)
-      }
-    }
-    .frame(maxWidth: .infinity)
-    .frame(height: TerminalTabBarMetrics.activeIndicatorHeight)
-    .padding(.horizontal, -pixelLength)
-    .opacity(stripeOpacity)
-    .allowsHitTesting(false)
-  }
-
-  /// Only the indeterminate form breathes: a determinate stripe already moves
-  /// as its fill grows, and a paused one is meant to sit still.
-  private var isPulsing: Bool {
-    guard case .indeterminate = progressDisplay?.style else { return false }
-    return !MotionPreference.reduceMotion
-  }
-
-  private var stripeOpacity: Double {
-    // The untinted fallback carries its own dimming via `.secondary`, so the
-    // active tab paints at full opacity regardless.
-    if isSelected {
-      return 1
-    }
-    // Inactive untinted tabs with no progress signal stay hidden.
-    guard tintColor != nil || progressDisplay != nil else { return 0 }
-    if isPressing { return 1 }
-    return isHovering
-      ? TerminalTabBarMetrics.inactiveContentOpacityHover
-      : TerminalTabBarMetrics.inactiveContentOpacityIdle
-  }
-
-  private var isDeterminate: Bool {
-    if case .determinate = progressDisplay?.style { return true }
-    return false
-  }
-
-  /// Progress states override the tab tint — a tinted tab painting its own
-  /// colour while working would read exactly like an idle one — and orange
-  /// carries the work everywhere except the error state. The untinted fallback
-  /// paints `.secondary` so the selected indicator stays visible without an
-  /// accent-color flash.
-  private var color: Color {
-    switch progressDisplay?.style {
-    case .error: .red
-    case .paused, .indeterminate, .determinate: .orange
-    case nil: tintColor?.color ?? .secondary
-    }
-  }
-}
-
-/// The strip's trailing accessories: the exit-zoom button (zoomed panes only)
-/// and the new-tab menu carrying the splits and the window-mode toggle.
-private struct PaneTabStripAccessories: View {
-  let pane: Pane
-  let isZoomed: Bool
-  let isWindowed: Bool
-  let store: StoreOf<LayoutFeature>
-  let runtime: ContentRuntime
-
-  var body: some View {
-    HStack(spacing: TerminalTabBarMetrics.contentTrailingSpacing) {
-      // Zoom is pane-level state, so its exit control belongs to the strip;
-      // tint it so the zoomed pane's escape hatch stands out.
-      if isZoomed {
-        PaneTabStripAccessoryButton(
-          title: "Exit Split Zoom",
-          systemImage: "arrow.down.right.and.arrow.up.left",
-          shortcut: AppShortcuts.toggleSplitZoom,
-          isProminent: true,
-          action: toggleZoom
-        )
-      }
-      PaneTabStripNewTabControl(
-        canSplit: !isWindowed && selectedLiveContentID != nil,
-        canZoom: canZoom,
-        isWindowed: isWindowed,
-        newTab: requestNewTab,
-        split: requestSplit,
-        equalizeSplits: equalizeSplits,
-        toggleZoom: toggleZoom,
-        toggleWindowMode: toggleWindowMode
-      )
-      .disabled(pane.selectedTab == nil)
-    }
-    .frame(height: TerminalTabBarMetrics.barHeight)
-    .padding(.trailing, 8)
-  }
-
-  private var canZoom: Bool {
-    !isWindowed && store.layout.tree.isSplit
-  }
-
-  private var selectedLiveContentID: ContentID? {
-    guard let contentID = pane.selectedTab?.content.id,
-      runtime.renderer(for: contentID) != nil
-    else { return nil }
-    return contentID
-  }
-
-  private func requestNewTab() {
-    guard let contentID = pane.selectedTab?.content.id else { return }
-    store.send(.contentRequestedNewTab(content: contentID))
-  }
-
-  private func requestSplit(_ direction: TerminalSplitMenuDirection) {
-    guard let contentID = selectedLiveContentID else { return }
-    store.send(.contentRequestedSplit(content: contentID, direction: direction.paneDirection))
-  }
-
-  private func toggleZoom() {
-    store.send(.toggleZoom(paneID: pane.id))
-  }
-
-  private func equalizeSplits() {
-    store.send(.equalizePanes)
-  }
-
-  private func toggleWindowMode() {
-    store.send(isWindowed ? .exitWindowMode(paneID: pane.id) : .enterWindowMode(paneID: pane.id))
-  }
-}
-
-/// The new-tab split control, mirroring the window toolbar's split buttons:
-/// the `+` opens a tab on click, the adjacent chevron opens the splits and
-/// window-mode menu on click, with no press-and-hold.
-private struct PaneTabStripNewTabControl: View {
-  let canSplit: Bool
-  let canZoom: Bool
-  let isWindowed: Bool
-  let newTab: () -> Void
-  let split: (TerminalSplitMenuDirection) -> Void
-  let equalizeSplits: () -> Void
-  let toggleZoom: () -> Void
-  let toggleWindowMode: () -> Void
-
-  @Shared(.settingsFile) private var settingsFile
-
-  var body: some View {
-    HStack(spacing: 0) {
-      PaneTabStripAccessoryButton(
-        title: "New Tab",
-        systemImage: "plus",
-        shortcut: AppShortcuts.newTerminalTab,
-        action: newTab
-      )
-      Menu {
-        ForEach(TerminalSplitMenuDirection.allCases, id: \.self) { direction in
-          Button(direction.title, systemImage: direction.systemImage) {
-            split(direction)
-          }
-          .appKeyboardShortcut(direction.appShortcut.effective(from: settingsFile.global.shortcutOverrides))
-          .disabled(!canSplit)
-        }
-        Divider()
-        Button("Equalize Splits", systemImage: "rectangle.split.2x1", action: equalizeSplits)
-          .appKeyboardShortcut(AppShortcuts.equalizeSplits.effective(from: settingsFile.global.shortcutOverrides))
-          .disabled(!canZoom)
-        Divider()
-        Button("Toggle Split Zoom", systemImage: "arrow.up.left.and.arrow.down.right", action: toggleZoom)
-          .appKeyboardShortcut(AppShortcuts.toggleSplitZoom.effective(from: settingsFile.global.shortcutOverrides))
-          .disabled(!canZoom)
-        Button(
-          isWindowed ? "Return to Main Window" : "Move to New Window",
-          systemImage: "macwindow.on.rectangle",
-          action: toggleWindowMode
-        )
-        .appKeyboardShortcut(AppShortcuts.toggleWindowMode.effective(from: settingsFile.global.shortcutOverrides))
-      } label: {
-        Image(systemName: "chevron.down")
-          .imageScale(.small)
-          .font(.caption2)
-          // Narrower than the `+` so the pair reads as one split control.
-          .frame(minWidth: 16, minHeight: TerminalTabBarMetrics.barHeight)
-          .contentShape(.rect)
-          .accessibilityLabel("Splits and Window Mode")
-      }
-      .menuStyle(.secondaryToolbar)
-      .help("Splits and Window Mode")
-    }
-  }
-}
-
-extension TerminalSplitMenuDirection {
-  fileprivate var paneDirection: SplitTree<PaneID>.NewDirection {
-    switch self {
-    case .right: .right
-    case .left: .left
-    case .down: .down
-    case .up: .top
-    }
-  }
-}
-
-private struct PaneTabStripAccessoryButton: View {
-  let title: String
-  let systemImage: String
-  let shortcut: AppShortcut
-  var isProminent = false
+/// Shown under the pointer, over the end of the title.
+private struct PaneTabCloseButton: View {
+  @Environment(\.kitTheme) private var theme
+  let key: String?
   let action: () -> Void
-
-  @Shared(.settingsFile) private var settingsFile
+  @State private var isHovering = false
 
   var body: some View {
-    let shortcut = shortcut.effective(from: settingsFile.global.shortcutOverrides)?.display
-
     Button(action: action) {
-      Label(title, systemImage: systemImage)
-        .labelStyle(.iconOnly)
-        .frame(minWidth: TerminalTabBarMetrics.barHeight, minHeight: TerminalTabBarMetrics.barHeight)
+      KitIcon(.close, size: 11)
+        .foregroundStyle(isHovering ? theme.text : theme.text2)
         .contentShape(.rect)
     }
     .buttonStyle(.plain)
-    .foregroundStyle(isProminent ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
-    .help(helpText(shortcut: shortcut))
+    .onHover { isHovering = $0 }
+    .help("Close Tab" + (key.map { " (\($0))" } ?? ""))
+    .accessibilityLabel("Close Tab")
+  }
+}
+
+private struct PaneNewTabButton: View {
+  let contentID: ContentID?
+  let store: StoreOf<LayoutFeature>
+
+  @Shared(.settingsFile) private var settingsFile
+
+  var body: some View {
+    KitToolButton(
+      .plus, label: "New Tab",
+      key: AppShortcuts.newTerminalTab.effective(from: settingsFile.global.shortcutOverrides)?.display
+    ) {
+      guard let contentID else { return }
+      store.send(.contentRequestedNewTab(content: contentID))
+    }
+    .disabled(contentID == nil)
+  }
+}
+
+private struct PaneSplitButton: View {
+  let contentID: ContentID?
+  let store: StoreOf<LayoutFeature>
+  let runtime: ContentRuntime
+
+  @Shared(.settingsFile) private var settingsFile
+
+  var body: some View {
+    KitToolButton(
+      .splitRight, label: "Split Right",
+      key: AppShortcuts.splitRight.effective(from: settingsFile.global.shortcutOverrides)?.display
+    ) {
+      guard let contentID else { return }
+      store.send(.contentRequestedSplit(content: contentID, direction: .right))
+    }
+    .disabled(contentID.map { runtime.renderer(for: $0) == nil } ?? true)
+  }
+}
+
+/// "6 more, 1 needs you": how many are not on screen, and what is urgent there.
+/// Compact, the marks stand without their words.
+private struct PaneHiddenCount: View {
+  let overflow: TabOverflow
+  let word: String
+  let isCompact: Bool
+
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+
+  var body: some View {
+    let isUrgent = overflow.waiting + overflow.failed > 0
+    Text("\(overflow.hidden) \(word)\(isUrgent ? "," : "")")
+    if overflow.waiting > 0 { urgent(.waiting, overflow.waitingText) }
+    if overflow.failed > 0 {
+      urgent(.failed, overflow.failedText)
+        .padding(.leading, overflow.waiting > 0 && !isCompact ? metrics.scaled(6) : 0)
+    }
   }
 
-  private func helpText(shortcut: String?) -> String {
-    guard let shortcut else { return title }
-    return "\(title) (\(shortcut))"
+  private func urgent(_ status: ActivityStatus, _ text: String) -> some View {
+    HStack(spacing: metrics.scaled(6)) {
+      KitStatusMark(status)
+      if !isCompact { Text(text).foregroundStyle(theme.text) }
+    }
+  }
+}
+
+/// Appears when tabs are out of view and opens the list of all tabs. Its own
+/// view: it reads the marks of hidden tabs, and no title until it is open.
+private struct PaneTabOverflowButton: View {
+  let pane: Pane
+  let scroll: PaneTabScrollModel
+  let isCompact: Bool
+  let store: StoreOf<LayoutFeature>
+  let runtime: ContentRuntime
+
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+  @State private var isPresented = false
+
+  var body: some View {
+    let outOfView = scroll.outOfView
+    let overflow = TabOverflow(pane.tabs.filter { outOfView.contains($0.id) }.map(runtime.status(of:)))
+    if overflow.hidden > 0 {
+      Button {
+        isPresented.toggle()
+      } label: {
+        HStack(spacing: metrics.scaled(6)) {
+          PaneHiddenCount(overflow: overflow, word: "more", isCompact: isCompact)
+          KitIcon(.down, size: 11)
+        }
+        .fixedSize()
+      }
+      .buttonStyle(KitChipButtonStyle(isOn: isPresented))
+      .help("Show all tabs")
+      .accessibilityLabel(overflow.text("more"))
+      .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+        PaneTabList(pane: pane, outOfView: outOfView, store: store, runtime: runtime) { isPresented = false }
+          .presentationBackground(theme.raised)
+      }
+    }
+  }
+}
+
+/// All tabs of a pane, the ones out of view first.
+private struct PaneTabList: View {
+  let pane: Pane
+  let outOfView: Set<TabID>
+  let store: StoreOf<LayoutFeature>
+  let runtime: ContentRuntime
+  let dismiss: () -> Void
+
+  @Environment(\.kitMetrics) private var metrics
+  @Environment(CommandKeyObserver.self) private var commandKeyObserver
+  @State private var highlighted: TabID?
+  @FocusState private var isFocused: Bool
+
+  private struct Entry: Identifiable {
+    let tab: TabItem
+    let number: Int
+    var id: TabID { tab.id }
+  }
+
+  var body: some View {
+    let entries = pane.tabs.enumerated().map { Entry(tab: $1, number: $0 + 1) }
+    let hidden = entries.filter { outOfView.contains($0.id) }
+    let shown = entries.filter { !outOfView.contains($0.id) }
+    ScrollViewReader { scrollReader in
+      ViewThatFits(in: .vertical) {
+        list(hidden: hidden, shown: shown)
+        ScrollView { list(hidden: hidden, shown: shown) }
+      }
+      .onChange(of: highlighted) { _, tabID in
+        guard let tabID else { return }
+        scrollReader.scrollTo(tabID)
+      }
+    }
+    .padding(metrics.space1)
+    .frame(width: metrics.scaled(380))
+    .frame(maxHeight: metrics.scaled(560))
+    .focusable()
+    .focusEffectDisabled()
+    .focused($isFocused)
+    .onAppear { isFocused = true }
+    .onMoveCommand { direction in
+      let ids = (hidden + shown).map(\.id)
+      let current = highlighted.flatMap { ids.firstIndex(of: $0) }
+      switch direction {
+      case .down: highlighted = ids[min((current ?? -1) + 1, ids.count - 1)]
+      case .up: highlighted = ids[max((current ?? ids.count) - 1, 0)]
+      default: break
+      }
+    }
+    .onKeyPress(.return) {
+      guard let highlighted else { return .ignored }
+      select(highlighted)
+      return .handled
+    }
+  }
+
+  private func list(hidden: [Entry], shown: [Entry]) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      if !hidden.isEmpty {
+        KitMenuHeading("Not in view")
+        ForEach(hidden, content: row)
+      }
+      if !hidden.isEmpty, !shown.isEmpty { KitMenuDivider() }
+      if !shown.isEmpty {
+        KitMenuHeading("In view")
+        ForEach(shown, content: row)
+      }
+    }
+  }
+
+  private func row(_ entry: Entry) -> some View {
+    let chrome = runtime.content(for: entry.tab.content.id)?.chrome
+    // A figure space is as wide as a digit, so the titles stay below each other.
+    let number = entry.number < 10 && pane.tabs.count > 9 ? "\u{2007}\(entry.number)" : "\(entry.number)"
+    return KitMenuRow(
+      "\(number)  \(TabTitle.resolved(for: entry.tab, chrome: chrome))",
+      mark: .status(chrome?.activity.status ?? .idle),
+      isHighlighted: highlighted == entry.id
+    ) {
+      select(entry.id)
+    } end: {
+      if let agent = chrome?.agentName { Text(agent).lineLimit(1) }
+      Text(commandKeyObserver.tabSelectionHint(atSlot: entry.number - 1) ?? "")
+        .kitFont(.mono)
+        .fixedSize()
+        .frame(minWidth: metrics.scaled(20), alignment: .trailing)
+    }
+    .id(entry.id)
+  }
+
+  private func select(_ tabID: TabID) {
+    dismiss()
+    store.send(.selectTab(id: tabID))
+  }
+}
+
+/// Ends the zoom, and says what it hides.
+private struct PaneExitZoomButton: View {
+  let paneID: PaneID
+  let isCompact: Bool
+  let store: StoreOf<LayoutFeature>
+  let runtime: ContentRuntime
+
+  @Shared(.settingsFile) private var settingsFile
+  @Environment(\.kitMetrics) private var metrics
+
+  var body: some View {
+    let overflow = TabOverflow(
+      panes: TabOverflow.panesHiddenByZoom(in: store.layout, windowed: store.windowedPaneIDs),
+      status: runtime.status(of:))
+    let key = AppShortcuts.toggleSplitZoom.effective(from: settingsFile.global.shortcutOverrides)?.display
+    Button {
+      store.send(.toggleZoom(paneID: paneID))
+    } label: {
+      HStack(spacing: metrics.scaled(6)) {
+        KitIcon(.zoom)
+        PaneHiddenCount(overflow: overflow, word: "hidden", isCompact: isCompact)
+      }
+      .fixedSize()
+    }
+    .buttonStyle(KitChipButtonStyle(isOn: true))
+    .help("Exit Zoom" + (key.map { " (\($0))" } ?? ""))
+    .accessibilityLabel("Exit Zoom, \(overflow.text("hidden"))")
+  }
+}
+
+extension ContentRuntime {
+  /// The live mark, also of a tab in a strip that is not on screen.
+  fileprivate func status(of tab: TabItem) -> ActivityStatus {
+    content(for: tab.content.id)?.chrome?.activity.status ?? .idle
   }
 }
 

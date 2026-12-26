@@ -1,0 +1,64 @@
+import CoreGraphics
+import SupacodeSettingsShared
+
+/// What a strip cannot show: tabs scrolled out of view, or panes hidden by a zoom.
+nonisolated struct TabOverflow: Equatable {
+  let hidden: Int
+  let waiting: Int
+  let failed: Int
+
+  init(_ statuses: some Sequence<ActivityStatus>) {
+    let counts = StatusCounts(statuses)
+    hidden = counts[.all]
+    waiting = counts[.waiting]
+    failed = counts[.failed]
+  }
+
+  /// Counts panes, each with its most urgent tab.
+  init(panes: [Pane], status: (TabItem) -> ActivityStatus) {
+    self.init(panes.map { pane in pane.tabs.map(status).min { $0.urgency < $1.urgency } ?? .idle })
+  }
+
+  var waitingText: String { waiting == 1 ? "1 needs you" : "\(waiting) need you" }
+  var failedText: String { "\(failed) failed" }
+
+  /// `word` is "more" for tabs and "hidden" for panes.
+  func text(_ word: String) -> String {
+    ["\(hidden) \(word)", waiting > 0 ? waitingText : nil, failed > 0 ? failedText : nil]
+      .compactMap(\.self).joined(separator: ", ")
+  }
+
+  /// Less than half of the tab shows. `visible` is the strip's visible part in the tab's own coordinates.
+  static func isOutOfView(_ tab: CGSize, visible: CGRect) -> Bool {
+    guard visible.width > 0 else { return false }
+    return min(tab.width, visible.maxX) - max(0, visible.minX) < tab.width / 2
+  }
+
+  /// A pane in its own window stays on screen, so it does not count.
+  static func panesHiddenByZoom(in layout: PaneLayout, windowed: Set<PaneID> = []) -> [Pane] {
+    guard layout.tree.zoomed != nil else { return [] }
+    let shown = windowed.union(layout.tree.visibleLeaves())
+    return layout.panes.filter { !shown.contains($0.id) }
+  }
+}
+
+/// How wide the tabs of a strip are: their own width, capped to one common width where they do not fit.
+nonisolated enum TabWidths {
+  static func fit(
+    _ natural: [CGFloat], room: CGFloat, spacing: CGFloat, limits: ClosedRange<CGFloat>
+  ) -> [CGFloat] {
+    let natural = natural.map { min($0, limits.upperBound) }
+    var left = room - spacing * CGFloat(max(0, natural.count - 1))
+    guard natural.reduce(0, +) > left else { return natural }
+    var cap = limits.lowerBound
+    for (index, width) in natural.sorted().enumerated() {
+      let share = left / CGFloat(natural.count - index)
+      if width > share {
+        cap = max(cap, share.rounded(.down))
+        break
+      }
+      left -= width
+    }
+    return natural.map { min($0, cap) }
+  }
+}

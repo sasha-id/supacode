@@ -132,23 +132,34 @@ struct TabTitleTests {
     try await clock.checkSuspension()
   }
 
-  @Test func hiddenAgentUpdatesDoNotInvalidateTheAccessory() {
+  /// The strip counts hidden tabs, and a worktree switch must not redraw every mark.
+  @Test func theMarkSurvivesHidingAndFollowsAHiddenAgent() {
     let chrome = TerminalTabChrome()
-    chrome.setPresentation(active: false, selected: false)
+    chrome.agents = [.init(agent: .claude, activity: .busy)]
+    chrome.agentActivity = ActivityState(.working)
+    #expect(chrome.agentName == SkillAgent.claude.displayName)
     let changes = LockIsolated(0)
     withObservationTracking {
-      _ = chrome.accessory
+      _ = chrome.activity
     } onChange: {
       changes.withValue { $0 += 1 }
     }
-    let agent = AgentPresenceFeature.AgentInstance(agent: .claude, activity: .busy)
-    chrome.agents = [agent]
+    chrome.setPresentation(active: false, selected: false)
     #expect(changes.value == 0)
-    #expect(chrome.agents == [agent])
-    #expect(chrome.accessory == nil)
-    chrome.setPresentation(active: true, selected: false)
+    chrome.agentActivity = ActivityState(.waiting)
     #expect(changes.value == 1)
-    #expect(chrome.accessory != nil)
+    #expect(chrome.activity.status == .waiting)
+  }
+
+  @Test func aProgramThatReportsAnErrorFailed() {
+    let chrome = TerminalTabChrome()
+    chrome.progress = .init(style: .error)
+    #expect(chrome.activity.status == .failed)
+    chrome.agentActivity = ActivityState(.waiting)
+    #expect(chrome.activity.status == .waiting)
+    chrome.agentActivity = .idle
+    chrome.progress = .init(style: .paused)
+    #expect(chrome.activity.status == .working)
   }
 
   @Test func hiddenProgressAndWorkingStateStopAnimatingAndCatchUpOnReveal() {

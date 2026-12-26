@@ -1,27 +1,27 @@
+import Observation
 import SupacodeSettingsShared
-import SwiftUI
 
-/// Live, observable chrome a content contributes to its tab in the strip: an
-/// accessory view next to the icon slot, activity for the shimmer, progress
-/// for the stripe, and read-only input state. Owned by the content so
-/// content-specific state never leaks into the layout reducer; the strip
-/// reads it as an observable leaf, bounding invalidation to one tab.
+/// Live, observable chrome a content contributes to its tab in the strip: its
+/// mark, its agents, progress, title, and read-only input state. Owned by the
+/// content so content-specific state never leaks into the layout reducer; the
+/// strip reads it as an observable leaf, bounding invalidation to one tab.
 @MainActor
 protocol TabChrome: AnyObject {
-  /// Accessory rendered before the title (agent badges for terminals).
-  var accessory: AnyView? { get }
-  /// The tab's mark: its agents and programs, most urgent first.
+  /// The agent that leads the tab, for its tooltip and the list of all tabs.
+  var agentName: String? { get }
+  /// The tab's mark: its agents and programs, most urgent first. The strip reads
+  /// it even while hidden: it changes rarely, and a waiting agent counts there too.
   var activity: ActivityState { get }
-  /// Whether the tab's title should shimmer.
+  /// Whether an agent of the tab works.
   var isWorking: Bool { get }
-  /// Drives the top-of-tab progress stripe.
+  /// Progress the tab's program reports.
   var progress: TerminalTabProgressDisplay? { get }
   /// Presentation-only activity; hidden strips must not observe live updates.
   var presentedIsWorking: Bool { get }
   var presentedActivity: ActivityState { get }
   var presentedProgress: TerminalTabProgressDisplay? { get }
   /// Whether the terminal refuses input (a completed blocking script's parked
-  /// shell). The tab's own `isLocked` drives the visible lock marker.
+  /// shell).
   var isReadOnly: Bool { get }
   /// The title the content last reported, nil until it reports one. Agent TUIs
   /// rewrite it several times a second, which is why it lives here instead of
@@ -35,6 +35,7 @@ protocol TabChrome: AnyObject {
 }
 
 extension TabChrome {
+  var agentName: String? { nil }
   // Content kinds that never report a title fall back to the layout's own.
   var reportedTitle: String? { nil }
   var presentedTitle: String? { reportedTitle }
@@ -143,28 +144,15 @@ final class TerminalTabChrome: TabChrome {
     }
   }
 
-  var accessory: AnyView? {
-    guard presentationActive, !agents.isEmpty else { return nil }
-    return AnyView(TerminalAgentBadgeAccessory(agents: agents).equatable())
-  }
+  // The producer sorts failed and waiting agents to the front.
+  var agentName: String? { agents.first?.agent.displayName }
 
   // A running program counts as work, but nothing reports when it began.
   var activity: ActivityState {
-    progress == nil ? agentActivity : .mostUrgent([agentActivity, ActivityState(.working)])
+    guard let progress else { return agentActivity }
+    return .mostUrgent([agentActivity, ActivityState(progress.style == .error ? .failed : .working)])
   }
   var presentedIsWorking: Bool { presentationActive && isWorking }
   var presentedActivity: ActivityState { presentationActive ? activity : .idle }
   var presentedProgress: TerminalTabProgressDisplay? { presentationActive ? progress : nil }
-}
-
-/// Equatable barrier under the type-erased accessory: the tab body re-runs on
-/// hover and interaction churn, and this keeps unchanged badges from
-/// rebuilding the avatar group each time.
-private struct TerminalAgentBadgeAccessory: View, Equatable {
-  let agents: [AgentPresenceFeature.AgentInstance]
-
-  var body: some View {
-    AgentAvatarGroupView(instances: agents, size: 14)
-      .padding(.trailing, 2)
-  }
 }
