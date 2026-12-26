@@ -24,6 +24,12 @@ struct FileExplorerClientTests {
     )
   }
 
+  private func git(_ arguments: [String]) throws {
+    let process = try Process.run(URL(filePath: "/usr/bin/git"), arguments: arguments)
+    process.waitUntilExit()
+    try #require(process.terminationStatus == 0)
+  }
+
   @Test func sortsDirectoriesFirstThenFinderLike() throws {
     let dir = try makeTempDir()
     defer { try? fileManager.removeItem(at: dir) }
@@ -55,6 +61,24 @@ struct FileExplorerClientTests {
     let listing = try FileExplorerClient.listDirectory(at: dir, limit: .max)
 
     #expect(listing.entries.map(\.name) == [".github", ".env", "a.txt"])
+  }
+
+  @Test func allFilesAreTrackedAndNewOnesWithoutIgnored() async throws {
+    let dir = try makeTempDir()
+    defer { try? fileManager.removeItem(at: dir) }
+    let path = dir.path(percentEncoded: false)
+    try git(["init", path])
+    try makeDir("src", in: dir)
+    try touch("src/tracked ä.ts", in: dir)
+    try git(["-C", path, "add", "."])
+    try Data("*.log".utf8).write(to: dir.appending(path: ".gitignore"))
+    try touch("src/new.ts", in: dir)
+    try touch("debug.log", in: dir)
+
+    let files = await FileExplorerClient.liveValue.allFiles(dir)
+
+    #expect(Set(files) == [".gitignore", "src/new.ts", "src/tracked ä.ts"])
+    #expect(files.count == 3)
   }
 
   @Test func capsEntriesAndReportsTotalCount() throws {

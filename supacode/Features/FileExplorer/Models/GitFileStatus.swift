@@ -9,8 +9,8 @@ nonisolated struct GitFileStatus: Equatable, Sendable {
   var isUntracked = false
   var isConflicted = false
 
-  /// A change worth decorating a row for (drives colors, letters, and the
-  /// collapsed-folder rollup). Ignored-only entries don't count.
+  /// A change worth decorating a row for (drives letters, the changed list and
+  /// the counts of closed folders). Ignored-only entries don't count.
   var hasVisibleChange: Bool {
     isConflicted || isUntracked || index != nil || worktree != nil
   }
@@ -20,17 +20,18 @@ nonisolated struct GitFileStatus: Equatable, Sendable {
   /// An index-side change to unstage.
   var hasStagedChange: Bool { index != nil }
 
-  /// The change state a row renders, or `nil` when clean. Single source of
-  /// truth for the file row and the folder rollup, so they can't disagree. A
-  /// path carrying an index/worktree change reads by that change even when it
-  /// also has an untracked working copy (e.g. `git rm --cached` leaves a staged
-  /// deletion plus an untracked copy); only a change-free untracked path is a
-  /// pure addition.
+  /// The change state a row renders, or `nil` when clean. A path carrying an
+  /// index/worktree change reads by that change even when it also has an untracked
+  /// working copy (e.g. `git rm --cached` leaves a staged deletion plus an untracked
+  /// copy); only a change-free untracked path is a pure addition.
   var displayState: GitRowDecoration.FileState? {
     if isConflicted { return .conflicted }
     if let kind = index ?? worktree { return kind.fileState }
     return isUntracked ? .added : nil
   }
+
+  /// A new file git knows nothing about, so there is nothing to compare it with.
+  var isOnlyUntracked: Bool { isUntracked && index == nil && worktree == nil }
 
   /// How a discard should treat this path, or `nil` when there's nothing to
   /// discard (clean or conflicted). Single source of truth for the reducer,
@@ -41,7 +42,7 @@ nonisolated struct GitFileStatus: Equatable, Sendable {
     // A path that still has an index/worktree change exists in HEAD even when
     // its working copy reads as untracked (e.g. after `git rm --cached`), so it
     // is restored, not trashed.
-    if index == .added || (isUntracked && index == nil && worktree == nil) { return .trash }
+    if index == .added || isOnlyUntracked { return .trash }
     guard index != nil || worktree != nil else { return nil }
     return .restore
   }
@@ -74,52 +75,44 @@ nonisolated enum GitChangeKind: Equatable, Sendable {
   case deleted
 }
 
-/// How a collapsed folder's descendant changes roll up. `.modified` dominates
-/// when a folder mixes an addition with anything else, so only an all-additions
-/// folder reads as added.
-nonisolated enum FolderChange: Equatable, Sendable {
-  case added
-  case modified
-
-  var fileState: GitRowDecoration.FileState {
-    switch self {
-    case .added: .added
-    case .modified: .modified
-    }
-  }
-}
-
 /// The whole worktree's uncommitted picture from one `git status` call, plus
-/// prefix sets so a per-row lookup avoids scanning the change set.
+/// what the rows and lists need of it, so none of them scans the change set.
 nonisolated struct GitStatusSnapshot: Equatable, Sendable {
   /// Keyed by root-relative path (matching the tree's directory keys), files
   /// only. Directories are decorated by rollup/prefix, never by lookup here.
   let statuses: [String: GitFileStatus]
-  /// Directories that (transitively) contain a change, keyed to how they roll
-  /// up. Absent means no change; presence carries the exact state.
-  let changedAncestors: [String: FolderChange]
+  /// The changed files as the flat list shows them: conflicts first, then by path.
+  let changedPaths: [String]
+  let stagedCount: Int
+  /// How many changed files each directory holds, at any depth.
+  let changedFileCounts: [String: Int]
   /// Reported ignored roots (trailing slash stripped), for prefix-dimming a
   /// whole ignored subtree without enumerating it.
   let ignoredPrefixes: Set<String>
 
   static let empty = GitStatusSnapshot()
 
-  /// `changedAncestors` is always derived here, never passed in, so the rollup
-  /// index can't drift from `statuses`.
+  /// The rest is always derived here, so it can't drift from `statuses`.
   init(statuses: [String: GitFileStatus] = [:], ignoredPrefixes: Set<String> = []) {
     self.statuses = statuses
     self.ignoredPrefixes = ignoredPrefixes
-    self.changedAncestors = Self.changedAncestors(of: statuses)
+    let changes = statuses.filter(\.value.hasVisibleChange)
+    stagedCount = changes.count(where: \.value.hasStagedChange)
+    changedPaths = changes.sorted { lhs, rhs in
+      guard lhs.value.isConflicted == rhs.value.isConflicted else { return lhs.value.isConflicted }
+      return lhs.key.localizedStandardCompare(rhs.key) == .orderedAscending
+    }
+    .map(\.key)
+    changedFileCounts = Self.changedFileCounts(of: changedPaths)
   }
 
   /// Row decoration for `path`, or `nil` when the row carries no git signal.
   func decoration(for path: String, isDirectory: Bool, isExpanded: Bool) -> GitRowDecoration? {
     guard isDirectory else { return fileDecoration(for: path) }
     if isIgnored(path) { return .ignored }
-    // An expanded folder's children carry their own glyphs, so a rollup on it
-    // would just be redundant noise.
-    guard !isExpanded, let rollup = changedAncestors[path] else { return nil }
-    return .file(state: rollup.fileState, isStaged: false)
+    // An expanded folder's children carry their own letters.
+    guard !isExpanded, let count = changedFileCounts[path] else { return nil }
+    return .folder(changes: count)
   }
 
   private func fileDecoration(for path: String) -> GitRowDecoration? {
@@ -132,7 +125,7 @@ nonisolated struct GitStatusSnapshot: Equatable, Sendable {
   }
 
   /// Whether `path` sits at or under a reported ignored root.
-  private func isIgnored(_ path: String) -> Bool {
+  func isIgnored(_ path: String) -> Bool {
     guard !ignoredPrefixes.isEmpty else { return false }
     if ignoredPrefixes.contains(path) { return true }
     // Probe only this path's ancestors, independent of the number of ignored
@@ -146,9 +139,11 @@ nonisolated struct GitStatusSnapshot: Equatable, Sendable {
 }
 
 /// A resolved, presentation-ready row signal. The view maps `state` to a
-/// letter, tint, and strikethrough; the model stays free of AppKit colors.
+/// letter and a tint; the model stays free of AppKit colors.
 nonisolated enum GitRowDecoration: Equatable, Sendable {
   case file(state: FileState, isStaged: Bool)
+  /// The changed files inside a closed folder.
+  case folder(changes: Int)
   /// Gitignored: the row dims, no letter.
   case ignored
 
@@ -248,33 +243,14 @@ extension GitStatusSnapshot {
     }
   }
 
-  /// Every directory that transitively contains a change, keyed to whether it
-  /// rolls up as an addition or a modification, so a collapsed folder can show
-  /// its rollup letter without scanning the change set per row.
-  private nonisolated static func changedAncestors(
-    of statuses: [String: GitFileStatus]
-  ) -> [String: FolderChange] {
-    var rollup: [String: FolderChange] = [:]
-    for (path, status) in statuses where status.hasVisibleChange {
-      var components = path.split(separator: "/")
-      guard components.count > 1 else { continue }
-      components.removeLast()
-      // Mirror the file row exactly: a folder is an addition only when its file
-      // renders as added, so folder and child never disagree.
-      let isAddition = status.displayState == .added
-      var prefix = ""
-      for component in components {
-        prefix = prefix.isEmpty ? String(component) : prefix + "/" + component
-        // A non-addition anywhere folds the folder to modified; an addition
-        // only sets the initial state so a sibling change can't be downgraded.
-        if isAddition {
-          if rollup[prefix] == nil { rollup[prefix] = .added }
-        } else {
-          rollup[prefix] = .modified
-        }
+  private nonisolated static func changedFileCounts(of paths: [String]) -> [String: Int] {
+    var counts: [String: Int] = [:]
+    for path in paths {
+      for separator in path.indices where path[separator] == "/" {
+        counts[String(path[..<separator]), default: 0] += 1
       }
     }
-    return rollup
+    return counts
   }
 
   /// Git reports wholly-ignored (and empty untracked) directories with a

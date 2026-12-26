@@ -8,6 +8,8 @@ struct FileExplorerClient: Sendable {
   /// Lists `directory` non-recursively: dotfiles included, `.git` excluded,
   /// sorted directories-first then Finder-like, capped at `limit`.
   var list: @Sendable (_ directory: URL, _ limit: Int) async throws(FileExplorerListingError) -> FileExplorerListing
+  /// Every tracked and new file below the root of a git worktree, by relative path, without ignored ones.
+  var allFiles: @Sendable (_ root: URL) async -> [String]
   /// Content-modification dates of `directories`, skipping entries that fail
   /// to stat. Directory mtime moves on entry create/delete/rename, which is
   /// all the tree renders, so this drives the staleness sweep.
@@ -68,6 +70,19 @@ extension FileExplorerClient: DependencyKey {
           throw .unreadable
         }
         throw listingError
+      }
+    },
+    allFiles: { root in
+      do {
+        let arguments = [
+          "git", "-C", root.path(percentEncoded: false), "--no-optional-locks",
+          "ls-files", "--cached", "--others", "--exclude-standard", "--deduplicate", "-z",
+        ]
+        let output = try await ShellClient.live.run(URL(filePath: "/usr/bin/env"), arguments, nil).stdout
+        return output.split(separator: "\0").map(String.init)
+      } catch {
+        logger.warning("Listing all files failed: \(error.localizedDescription)")
+        return []
       }
     },
     modificationDates: { directories in
@@ -133,6 +148,7 @@ extension FileExplorerClient: DependencyKey {
   /// exercise listing override explicitly.
   static let testValue = FileExplorerClient(
     list: { _, _ in FileExplorerListing(entries: [], totalCount: 0, modificationDate: nil) },
+    allFiles: { _ in [] },
     modificationDates: { _ in [:] },
     existingNames: { _, _ in [] },
     mergeableNames: { _, _ in [] },

@@ -68,6 +68,7 @@ struct RepositoriesFeatureFileExplorerTests {
         ]
       )
       $0.fileExplorer.recentWorktreeIDs = [worktree.id]
+      $0.fileExplorer.listWantsFocus = true
     }
     await store.receive(\.fileExplorer.listingLoaded) {
       $0.fileExplorer.trees[worktree.id]?.directories[""]?.status = .loaded(
