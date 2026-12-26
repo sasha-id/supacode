@@ -19,7 +19,7 @@
         ['Connecting', sheet({ off: true, left: `<span class="lineh second">${status('working')}Connecting to build-box…</span>` })],
         ['The name is unknown', sheet({ ...again, host: 'biuld-box', hostO: { wrong: true, focus: true }, hostUnder: wrong('No host with this name.', 'Check the spelling, or pick one from your SSH config.') })],
         ['The host refuses the sign-in', sheet({ ...again, hostO: { wrong: true }, hostUnder: wrong('build-box did not accept your SSH key.', `Load the key with ${cmd('ssh-add')}, or check the user under Advanced.`) })],
-        ['No answer', sheet({ ...again, hostO: { wrong: true }, hostUnder: wrong('build-box did not answer within 15 seconds.', 'Is it switched on? Does it need a VPN?') })],
+        ['No answer', sheet({ ...again, hostO: { wrong: true }, hostUnder: wrong('build-box did not answer within 10 seconds.', 'Is it switched on? Does it need a VPN?') })],
         ['The folder is not there', sheet({ ...again, path: '~/ml-trian', pathO: { wrong: true, focus: true }, pathUnder: wrong('build-box has no such folder.', 'The connection works. Only the folder is wrong.') })],
         ['Wrong port, shown while typing', sheet({ off: true, advanced: `<button class="lineh second" style="gap:6px;grid-column:1/-1;justify-self:start">${icon('down')}Advanced</button>${lab('User')}${field({ placeholder: 'dev, from your SSH config' })}${lab('Port')}${field({ value: '22a', wrong: true, focus: true, width: 90 })}${wrong('A port is a number from 1 to 65535.', 'Leave it blank to use the SSH config.')}` })],
       ], { columns: 3 }) },

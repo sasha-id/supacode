@@ -25,7 +25,7 @@
   Screens.define(24, {
     changed: 'The first thing you read is whether it can be merged and what is in the way, in words. Merge and Close ask first and name the pull request. Passed checks are one line.',
     cost: 'Merging and closing take one more click. The column takes 320 points from the terminals while it is open.',
-    css: `.s24 { --inspector: 320px; } .s24 .inspector { --pad: 14px; } .s24 .inspector > header { height: 40px; flex: none; display: flex; align-items: center; gap: 7px; padding: 0 7px 0 var(--pad); } .s24 .inspector b { font-weight: 600; }
+    css: `.s24 { --inspector: 320px; } .s24 .win > .main > .bar { margin-right: -326px; } .s24 .inspector { --pad: 14px; } .s24 .inspector > header { height: 40px; flex: none; display: flex; align-items: center; gap: 7px; padding: 0 7px 0 var(--pad); } .s24 .inspector b { font-weight: 600; }
       .s24 .inspector .body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 16px; padding: 4px var(--pad) 14px; } .s24 .about { display: flex; flex-direction: column; gap: 5px; } .s24 .name13 { font-size: 13px; line-height: 18px; font-weight: 600; } .s24 .into > :last-child { flex: none; } .s24 .into .name { color: var(--text); }
       .s24 .verdict { display: flex; flex-direction: column; gap: 7px; padding: 11px 12px 12px; border-radius: var(--r-control); background: var(--hover); } .s24 .verdict > b { font-size: 13px; line-height: 17px; } .s24 .verdict .acts { display: flex; gap: 6px; margin-top: 5px; }
       .s24 .checks { margin: 0 -8px; } .s24 .checks .h { background: none; } .s24 .checks .r { height: 25px; } .s24 .took { min-width: 42px; text-align: right; }

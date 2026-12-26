@@ -164,3 +164,8 @@
 /* With several panes only the one you type in has a filled tab. */
 .k .win:has(.pane.focus) .pane:not(.focus) .tab[aria-selected=true] { background: none; }
 .k .set .check { align-items: center; }
+.k .s-deleting { color: var(--m-gray); }
+/* The first run */
+.k .first { width: 420px; display: flex; flex-direction: column; gap: 14px; text-align: left; } .k .ways { display: flex; flex-direction: column; border-radius: var(--r-panel); box-shadow: inset 0 0 0 1px var(--line); padding: 4px; }
+.k .way { display: flex; align-items: center; gap: 12px; padding: 9px 10px; border-radius: var(--r-row); text-align: left; } .k .way.over { background: var(--on); } .k .way .icon { color: var(--text-2); } .k .way .what { flex: 1; display: flex; flex-direction: column; } .k .way b { font-size: 13px; line-height: 18px; font-weight: 500; }
+.k .first h2 { margin: 0; font-size: 15px; line-height: 20px; font-weight: 600; }

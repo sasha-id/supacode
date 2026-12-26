@@ -18,7 +18,7 @@
         ['Restoring: at first only the last picture', `<div class="old">${small({ items, text: old })}</div>`],
         ['Restoring takes longer than 0.3 s: a thin line on top', `<div class="old">${small({ items, text: old, overlay: '<div class="thin" role="img" aria-label="Restoring"><i></i></div>' })}</div>`],
         ['Unavailable', small({ items: [{ title: 'Review tile loader', selected: true }], html: K.empty({ icon: 'offline', title: 'Could not reconnect', text: 'The session may still be running.', actions: K.button('Retry', { kind: 'primary', icon: 'refresh', key: '↩' }) + K.button('Close Tab', { key: '⌘W' }) }) })],
-        ['A script failed while you work elsewhere', small({ items: [{ title: 'zsh', selected: true }], text: [['dim', '$ git log --oneline -3'], ['', '4be1c07 Store the last region'], ['', '91d2f3a Read the tile size'], ['', 'c07a5e8 Add the first tile store']], overlay: K.at(10, 146, K.message({ state: 'failed', text: 'Lint failed in <b>offline-map-tiles</b>', actions: K.button('Show'), width: 420 })) })],
+        ['A script failed elsewhere: a message in the sidebar', K.message({ state: 'failed', inline: true, width: 328, text: 'Lint failed in <b>offline-map-tiles</b>', actions: K.button('Show') }), { surface: true, width: 352 }],
       ]) },
     ],
   });

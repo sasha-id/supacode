@@ -154,10 +154,11 @@ window.K = (() => {
   /* ---------- Main window ---------- */
   const count = (state) => all.filter((w) => isIn(w, state)).length;
   const counts = (only = null) => `<div class="counts"><button aria-pressed="${!only}">All<span class="num">${all.length}</span></button>${['waiting', 'failed', 'working', 'unread'].map((s) => `<button aria-pressed="${only === s}" title="Show only: ${words[s]}">${status(s)}<span class="num">${count(s)}</span></button>`).join('')}</div>`;
-  const detail = (w) => `<div class="detail"><div>${status(w.state)}<b>${name(w)}</b></div><div class="sub second">${esc([agentName(w), agentName(w) ? words[w.state].toLowerCase() : words[w.state], w.age === 'now' ? '' : w.age].filter(Boolean).join(', '))}</div><div class="num"><span class="second">${esc(w.repo)}</span>${lines(w)}${pr(w)}</div></div>`;
+  const says = (w) => (agentName(w) ? `${agentName(w)} ${{ waiting: 'needs you', failed: 'failed', unread: 'finished', idle: 'is idle' }[w.state] || 'is working'}` : words[w.state]);
+  const detail = (w) => `<div class="detail"><div>${status(w.state)}<b>${name(w)}</b></div><div class="sub second">${esc([says(w), w.age === 'now' ? '' : w.age].filter(Boolean).join(', '))}</div><div class="num"><span class="second">${esc(w.repo)}</span>${lines(w)}${pr(w)}</div></div>`;
   // bell: the number at the bell, by default waiting and failed agents; none where the counts are left out.
   // Every part can be replaced; '' leaves it out. body: the rows; default is the whole list.
-  const side = (o = {}) => `<nav class="side" aria-label="Worktrees" ${o.width ? `style="--side:${o.width}px"` : ''}><div class="top">${UI.lights()}${tool('list', 'Worktrees (⌃⌘S)', { on: (o.section || 'list') === 'list' })}${tool('bell', 'Notifications (⌥⌘N)', { on: o.section === 'bell', count: o.bell === undefined && o.counts !== '' ? count('waiting') + count('failed') : o.bell || '' })}${tool('archive', 'Archived worktrees', { on: o.section === 'archive' })}${tool('gear', 'Settings (⌘,)')}<span class="spacer"></span>${tool('back', 'Back (⌃⌘←)')}${tool('forward', 'Forward (⌃⌘→)')}</div>
+  const side = (o = {}) => `<nav class="side" aria-label="Worktrees" ${o.width ? `style="--side:${o.width}px"` : ''}><div class="top">${UI.lights()}${tool('list', 'Worktrees (⌃⌘S)', { on: (o.section || 'list') === 'list' })}${tool('bell', 'Notifications (⌥⌘N)', { on: o.section === 'bell', count: o.bell === undefined && o.counts !== '' ? count('waiting') + count('failed') || '' : o.bell || '' })}${tool('archive', 'Archived worktrees', { on: o.section === 'archive' })}${tool('gear', 'Settings (⌘,)')}<span class="spacer"></span>${tool('back', 'Back (⌃⌘←)')}${tool('forward', 'Forward (⌃⌘→)')}</div>
     ${o.find === undefined ? `<div class="find">${field({ placeholder: 'Go to worktree', icon: 'search', end: key('⌘P') })}${tool('plus', 'New Worktree (⌘N)')}</div>` : o.find}${o.counts === undefined ? counts(o.only) : o.counts}
     <div class="list">${o.above || ''}${scroller(o.body === undefined ? list(o) : o.body, { to: o.to, wide: o.wide })}</div>${o.below || ''}${o.detail === undefined ? detail(byId(o.detailOf || BIG.selected)) : o.detail}</nav>`;
   const ask = (w, question = '') => `<button class="ask s-${w.state}" title="Go to the agent">${status(w.state)}<span class="word">${words[w.state]}</span><span class="num second">${w.age}</span>${question ? `<span class="say">${esc(question)}</span>` : ''}</button>`;
@@ -171,6 +172,13 @@ window.K = (() => {
   // The whole main window. side, bar, body, inspector: HTML; overlay: anything on top.
   const win = (o = {}) => `<div class="mac k"><div class="win">${o.side === undefined ? side() : o.side}<div class="main">${o.bar === undefined ? bar() : o.bar}${o.body === undefined ? work() : o.body}</div>${o.inspector ? `<div class="inspector-wrap" style="padding-top:44px;display:flex"><aside class="inspector">${o.inspector}</aside></div>` : ''}${o.overlay || ''}</div></div>`;
 
+  // The window without any repository.
+  const firstRun = () => {
+    const way = (name_, title, text, k, over) => `<button class="way ${over ? 'over' : ''}">${icon(name_)}<span class="what"><b>${title}</b><span class="second">${text}</span></span>${k ? key(k) : ''}</button>`;
+    return win({ side: side({ find: '', counts: '', detail: '', body: `<div style="padding-top:20px">${empty({ title: 'No repositories yet', text: 'Drop a folder here, or add one.', actions: button('Add Repository…', { key: '⇧⌘O' }) })}</div>` }), bar: bar(undefined, { start: '', middle: '', end: '' }),
+      body: `<div class="panes"><section class="pane" style="align-items:center;justify-content:center"><div class="first"><h2>Add a repository to start</h2><div class="ways">${way('folder', 'Open Folder…', 'A repository or folder on this Mac', '⇧⌘O', true)}${way('download', 'Clone…', 'Download a repository from its address')}${way('remote', 'Connect over SSH…', 'A repository on another computer', '⇧⌘K')}</div><p class="second">You can also drop a folder here.</p></div></section></div>` });
+  };
+
   /* ---------- Settings ---------- */
   const panes = [['gear', 'General'], ['agent', 'Agents'], ['bell', 'Notifications'], ['terminal', 'Terminal'], ['branch', 'Worktrees'], ['cloud', 'Git Hosting'], ['run', 'Scripts'], ['keyboard', 'Shortcuts']];
   const setting = (label, control = '', note = '') => `<div class="set"><span class="lab">${esc(label)}${note ? `<small>${esc(note)}</small>` : ''}</span>${control}</div>`;
@@ -182,6 +190,6 @@ window.K = (() => {
   const board = (items, { columns = 2, gap = 24 } = {}) => `<div class="mac k board" style="grid-template-columns:repeat(${columns}, max-content);gap:${gap}px">${items.map(([caption, html, o = {}]) => `<figure><figcaption>${esc(caption)}</figcaption>${o.surface ? `<div class="surface ${o.surface === 'term' ? 'term' : ''}" ${o.width ? `style="width:${o.width}px"` : ''}>${html}</div>` : html}</figure>`).join('')}</div>`;
 
   return { esc, svg, icon, icons: Object.keys(icons), states: Object.keys(states), words, status, stripe, lines, pr, name, branch, row, head, summary, list, scroller, settle,
-    button, tool, field, popup, check, toggle, segmented, key, menu, popover, dialog, message, empty, at, centered, counts, count, detail, side, ask, bar, tabs, pane, work, win,
+    button, tool, field, popup, check, toggle, segmented, key, menu, popover, dialog, message, empty, at, centered, counts, count, detail, side, ask, bar, tabs, pane, work, win, firstRun,
     setting, setGroup, settings, panes, board, agentName, inState, byId, all, repositories, selected: byId(BIG.selected) };
 })();
