@@ -779,7 +779,7 @@ struct SettingsFeatureTests {
     #expect(settingsFile.global.globalScripts.count == 1)
   }
 
-  @Test(.dependencies) func removeGlobalScriptPresentsAlertWithDisplayName() async {
+  @Test(.dependencies) func removeGlobalScriptAsks() async {
     let script = ScriptDefinition(kind: .custom, name: "Lint", command: "make lint")
     var initial = SettingsFeature.State()
     initial.globalScripts = [script]
@@ -792,7 +792,9 @@ struct SettingsFeatureTests {
     store.exhaustivity = .off(showSkippedAssertions: false)
 
     await store.send(.removeGlobalScript(script.id))
-    #expect(store.state.alert != nil)
+    #expect(store.state.globalScriptToRemove == script)
+    await store.send(.removeGlobalScriptAnswered(false))
+    #expect(store.state.globalScriptToRemove == nil)
     #expect(store.state.globalScripts == [script])
   }
 
@@ -826,7 +828,8 @@ struct SettingsFeatureTests {
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
-    await store.send(.alert(.presented(.confirmRemoveGlobalScript(removed.id))))
+    await store.send(.removeGlobalScript(removed.id))
+    await store.send(.removeGlobalScriptAnswered(true))
     await store.receive(\.delegate.settingsChanged)
     #expect(store.state.globalScripts == [kept])
     #expect(settingsFile.global.globalScripts == [kept])

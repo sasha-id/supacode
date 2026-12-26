@@ -132,44 +132,68 @@ extension MergedWorktreeAction {
 }
 
 /// The folder is entered when he is done with it, not with every key.
-private struct WorktreeFolderRow: View {
+struct WorktreeFolderField: View {
   @Environment(\.kitMetrics) private var metrics
-  let store: StoreOf<SettingsFeature>
   @State private var typed = ""
-  /// Whether the folder in use still can be.
-  @State private var isUsable = true
   @State private var isChoosing = false
   @FocusState private var isFocused: Bool
+  let folder: String
+  let placeholder: String
+  let isWrong: Bool
+  var startsFocused = false
+  let enter: (String) -> Void
+
+  var body: some View {
+    KitTextField(Self.shortened(placeholder), text: $typed, isWrong: isWrong)
+      .focused($isFocused)
+      .frame(width: metrics.scaled(210))
+      .accessibilityLabel("Folder for new worktrees")
+      .onSubmit { enter(typed) }
+      .onChange(of: folder, initial: true) { typed = Self.shortened(folder) }
+      .onChange(of: isFocused) { if !isFocused { enterChange() } }
+      .onAppear { isFocused = startsFocused }
+      .onDisappear(perform: enterChange)
+    KitButton("Choose…", help: "Choose the folder for new worktrees") { isChoosing = true }
+      .fileImporter(isPresented: $isChoosing, allowedContentTypes: [.folder]) { result in
+        guard case .success(let folder) = result else { return }
+        typed = Self.shortened(folder.path(percentEncoded: false))
+        enter(typed)
+      }
+  }
+
+  /// A field that goes because its folder was reset must not bring it back.
+  private func enterChange() {
+    if typed != Self.shortened(folder) { enter(typed) }
+  }
+
+  static func shortened(_ path: String) -> String {
+    let short = (path as NSString).abbreviatingWithTildeInPath
+    return short.count > 1 && short.hasSuffix("/") ? String(short.dropLast()) : short
+  }
+}
+
+private struct WorktreeFolderRow: View {
+  let store: StoreOf<SettingsFeature>
+  /// Whether the folder in use still can be.
+  @State private var isUsable = true
 
   var body: some View {
     let path = store.defaultWorktreeBaseDirectoryPath
-    let shown = store.refusedWorktreeFolder ?? path
     let problem = problem
     SettingsRow(
       "Folder for new worktrees", id: "defaultWorktreeBaseDirectoryPath", note: example, error: problem
     ) {
-      KitTextField(Self.shortened(Self.builtIn), text: $typed, isWrong: problem != nil)
-        .focused($isFocused)
-        .frame(width: metrics.scaled(210))
-        .accessibilityLabel("Folder for new worktrees")
-        .onSubmit(enter)
-      KitButton("Choose…", help: "Choose the folder for new worktrees") { isChoosing = true }
+      WorktreeFolderField(
+        folder: store.refusedWorktreeFolder ?? path, placeholder: Self.builtIn, isWrong: problem != nil
+      ) { store.send(.worktreeFolderEntered($0)) }
     }
-    .onChange(of: shown, initial: true) { typed = Self.shortened(shown) }
-    .onChange(of: isFocused) { if !isFocused { enter() } }
-    .onDisappear(perform: enter)
     .task(id: path) { isUsable = await SettingsFeature.isUsable(folder: path) }
-    .fileImporter(isPresented: $isChoosing, allowedContentTypes: [.folder]) { result in
-      guard case .success(let folder) = result else { return }
-      typed = Self.shortened(folder.path(percentEncoded: false))
-      enter()
-    }
   }
 
   private var problem: String? {
     let path = store.defaultWorktreeBaseDirectoryPath
     if store.refusedWorktreeFolder != nil {
-      let current = Self.shortened(path.isEmpty ? Self.builtIn : path)
+      let current = WorktreeFolderField.shortened(path.isEmpty ? Self.builtIn : path)
       return "This folder cannot be used. New worktrees still go to \(current)."
     }
     return isUsable ? nil : "This folder cannot be used. New worktrees fail until you choose another."
@@ -180,15 +204,8 @@ private struct WorktreeFolderRow: View {
     else { return nil }
     let path = SupacodePaths.exampleWorktreePath(
       for: repository.rootURL, globalDefaultPath: store.defaultWorktreeBaseDirectoryPath, repositoryOverridePath: nil)
-    return "For example \(Self.shortened(path))"
+    return "For example \(WorktreeFolderField.shortened(path))"
   }
-
-  private func enter() { store.send(.worktreeFolderEntered(typed)) }
 
   private static var builtIn: String { SupacodePaths.reposDirectory.path(percentEncoded: false) }
-
-  private static func shortened(_ path: String) -> String {
-    let short = (path as NSString).abbreviatingWithTildeInPath
-    return short.count > 1 && short.hasSuffix("/") ? String(short.dropLast()) : short
-  }
 }

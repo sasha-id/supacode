@@ -1,3 +1,4 @@
+import AppKit
 import ComposableArchitecture
 import Foundation
 import SupacodeSettingsFeature
@@ -21,7 +22,7 @@ struct SettingsView: View {
       SettingsSidebarView(store: settingsStore)
         .frame(width: metrics.scaled(210))
       VStack(alignment: .leading, spacing: 0) {
-        SettingsHeaderView(store: settingsStore, selection: selection)
+        SettingsHeaderView(store: settingsStore, repositoriesStore: repositoriesStore, selection: selection)
           .padding(.top, metrics.scaled(18))
           .padding(.horizontal, metrics.scaled(28))
         SettingsDetailView(selection: selection, settingsStore: settingsStore)
@@ -282,8 +283,13 @@ private struct SettingsResultsList: View {
 private struct SettingsHeaderView: View {
   @Environment(\.kitTheme) private var theme
   @Environment(\.kitMetrics) private var metrics
+  @Environment(\.openWindow) private var openWindow
   let store: StoreOf<SettingsFeature>
+  let repositoriesStore: StoreOf<RepositoriesFeature>
   let selection: SettingsSection
+  /// The new name while it is typed.
+  @State private var name: String?
+  @FocusState private var isNameFocused: Bool
 
   var body: some View {
     if let repository = store.repositorySummaries.first(where: { $0.id == selection.repositoryID }) {
@@ -291,10 +297,16 @@ private struct SettingsHeaderView: View {
         HStack(spacing: metrics.space2) {
           KitStripe(repository.color)
           VStack(alignment: .leading, spacing: 0) {
-            Text(repository.name).kitFont(.page).accessibilityAddTraits(.isHeader)
+            if name != nil {
+              nameField(repository)
+            } else {
+              Text(repository.name).kitFont(.page).accessibilityAddTraits(.isHeader)
+            }
             Text(Self.place(of: repository)).kitFont(.small).foregroundStyle(theme.text2)
           }
           .lineLimit(1)
+          Spacer(minLength: 0)
+          actions(repository)
         }
         if repository.isGitRepository {
           KitSegmented(
@@ -302,8 +314,42 @@ private struct SettingsHeaderView: View {
             options: [.repository(repository.id), .repositoryScripts(repository.id)], title: \.title)
         }
       }
+      .onChange(of: repository.id) { name = nil }
     } else {
       Text(selection.title).kitFont(.page).lineLimit(1).accessibilityAddTraits(.isHeader)
+    }
+  }
+
+  private func nameField(_ repository: SettingsRepositorySummary) -> some View {
+    KitTextField("Name", text: Binding(get: { name ?? "" }, set: { name = $0 }))
+      .frame(width: metrics.scaled(240))
+      .focused($isNameFocused)
+      .onAppear { isNameFocused = true }
+      .onSubmit {
+        repositoriesStore.send(.commitRename(name ?? "", for: .repository(RepositoryID(repository.id))))
+        name = nil
+      }
+      .onExitCommand { name = nil }
+      .onChange(of: isNameFocused) { if !isNameFocused { name = nil } }
+  }
+
+  @ViewBuilder private func actions(_ repository: SettingsRepositorySummary) -> some View {
+    let id = RepositoryID(repository.id)
+    if repository.host != nil {
+      KitButton("Edit Connection…", help: "Edit the SSH server, port, user, or path") {
+        // The form is a sheet of the main window.
+        openWindow(id: WindowID.main)
+        NSApplication.shared.surfaceMainWindow()
+        repositoriesStore.send(.requestEditRemoteRepository(id))
+      }
+    }
+    KitToolMenu(.more, label: "Rename, colour") {
+      Button {
+        name = repository.name
+      } label: {
+        Label("Rename…", kitIcon: .edit)
+      }
+      SidebarColourMenu(current: repository.color, store: repositoriesStore) { SidebarColourTarget(repositoryID: id) }
     }
   }
 
@@ -343,11 +389,11 @@ private struct SettingsDetailView: View {
       GlobalScriptsSettingsView(store: settingsStore)
     case .repository(let id):
       if let store = settingsStore.scope(state: \.repositorySettings, action: \.repositorySettings) {
-        RepositorySettingsView(store: store).id(id)
+        RepositorySettingsView(store: store, settings: settingsStore).id(id)
       }
     case .repositoryScripts(let id):
       if let store = settingsStore.scope(state: \.repositorySettings, action: \.repositorySettings) {
-        RepositoryScriptsSettingsView(store: store).id(id)
+        RepositoryScriptsSettingsView(store: store, settings: settingsStore).id(id)
       }
     }
   }

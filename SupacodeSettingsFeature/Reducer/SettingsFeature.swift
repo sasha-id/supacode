@@ -114,6 +114,8 @@ public struct SettingsFeature {
     /// The folder for new worktrees that he entered, but that cannot be used. The one before stays.
     public var refusedWorktreeFolder: String?
     public var repositorySettings: RepositorySettingsFeature.State?
+    /// Whether it goes is asked.
+    public var globalScriptToRemove: ScriptDefinition?
     @Presents public var alert: AlertState<Alert>?
 
     /// True when at least one notification delivery channel (macOS banner or
@@ -277,6 +279,7 @@ public struct SettingsFeature {
     case repositorySettings(RepositorySettingsFeature.Action)
     case addGlobalScript
     case removeGlobalScript(ScriptDefinition.ID)
+    case removeGlobalScriptAnswered(Bool)
     case alert(PresentationAction<Alert>)
     case delegate(Delegate)
     case binding(BindingAction<State>)
@@ -285,7 +288,6 @@ public struct SettingsFeature {
   public enum Alert: Equatable {
     case dismiss
     case openSystemNotificationSettings
-    case confirmRemoveGlobalScript(ScriptDefinition.ID)
   }
 
   @CasePathable
@@ -757,27 +759,14 @@ public struct SettingsFeature {
         return persist(state)
 
       case .removeGlobalScript(let id):
-        guard let script = state.globalScripts.first(where: { $0.id == id }) else { return .none }
-        state.alert = AlertState {
-          TextState("Remove \"\(script.displayName)\" script?")
-        } actions: {
-          ButtonState(role: .destructive, action: .confirmRemoveGlobalScript(id)) {
-            TextState("Remove")
-          }
-          ButtonState(role: .cancel, action: .dismiss) {
-            TextState("Cancel")
-          }
-        } message: {
-          TextState(
-            "This action cannot be undone. Any running instance keeps running in its terminal "
-              + "tab until you close it manually."
-          )
-        }
+        state.globalScriptToRemove = state.globalScripts.first { $0.id == id }
         return .none
 
-      case .alert(.presented(.confirmRemoveGlobalScript(let id))):
-        state.alert = nil
-        state.globalScripts.removeAll { $0.id == id }
+      case .removeGlobalScriptAnswered(let isApproved):
+        guard let script = state.globalScriptToRemove else { return .none }
+        state.globalScriptToRemove = nil
+        guard isApproved else { return .none }
+        state.globalScripts.removeAll { $0.id == script.id }
         return persist(state)
 
       case .repositoriesChanged(let repositories):

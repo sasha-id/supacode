@@ -1,6 +1,7 @@
 import ComposableArchitecture
 import DependenciesTestSupport
 import Foundation
+import Sharing
 import Testing
 
 @testable import SupacodeSettingsFeature
@@ -354,67 +355,60 @@ struct RepositorySettingsScriptTests {
     }
   }
 
-  @Test(.dependencies) func removeScriptShowsConfirmationAndRemovesByID() async {
-    let script1 = ScriptDefinition(kind: .run, command: "npm run dev")
-    let script2 = ScriptDefinition(kind: .test, command: "npm test")
-    let script3 = ScriptDefinition(kind: .deploy, command: "deploy.sh")
-    let store = makeStore(scripts: [script1, script2, script3])
+  @Test(.dependencies) func removeScriptAsks() async {
+    let run = ScriptDefinition(kind: .run, command: "npm run dev")
+    let test = ScriptDefinition(kind: .test, command: "npm test")
+    let store = makeStore(scripts: [run, test])
     store.exhaustivity = .off(showSkippedAssertions: false)
 
-    await store.send(.removeScript(script2.id)) {
-      $0.alert = AlertState {
-        TextState("Remove \"\(script2.displayName)\" script?")
-      } actions: {
-        ButtonState(role: .destructive, action: .confirmRemoveScript(script2.id)) {
-          TextState("Remove")
-        }
-        ButtonState(role: .cancel) {
-          TextState("Cancel")
-        }
-      } message: {
-        TextState(
-          "This action cannot be undone. Any running instance keeps running in its terminal "
-            + "tab until you close it manually."
-        )
-      }
-    }
+    await store.send(.removeScript(test.id)) { $0.question = .removeScript(test) }
+    #expect(store.state.settings.scripts == [run, test])
+    await store.send(.questionAnswered(false)) { $0.question = nil }
+    #expect(store.state.settings.scripts == [run, test])
 
-    await store.send(.alert(.presented(.confirmRemoveScript(script2.id)))) {
-      $0.alert = nil
-      $0.settings.scripts = [script1, script3]
+    await store.send(.removeScript(test.id))
+    await store.send(.questionAnswered(true)) {
+      $0.question = nil
+      $0.settings.scripts = [run]
     }
   }
 
-  @Test(.dependencies) func removeScriptCancelDoesNotRemove() async {
-    let script = ScriptDefinition(kind: .run, command: "npm run dev")
-    let store = makeStore(scripts: [script])
+  @Test(.dependencies) func orderIsSaved() async {
+    @Shared(.settingsFile) var settingsFile
+    let scripts = ["a", "b", "c"].map { ScriptDefinition(kind: .custom, name: $0, command: $0) }
+    let store = makeStore(scripts: scripts)
     store.exhaustivity = .off(showSkippedAssertions: false)
+    let key = RepositorySettingsKey(rootURL: Self.rootURL)
+    $settingsFile.withLock { $0.repositories[key.repositoryID] = store.state.settings }
 
-    await store.send(.removeScript(script.id)) {
-      $0.alert = AlertState {
-        TextState("Remove \"\(script.displayName)\" script?")
-      } actions: {
-        ButtonState(role: .destructive, action: .confirmRemoveScript(script.id)) {
-          TextState("Remove")
-        }
-        ButtonState(role: .cancel) {
-          TextState("Cancel")
-        }
-      } message: {
-        TextState(
-          "This action cannot be undone. Any running instance keeps running in its terminal "
-            + "tab until you close it manually."
-        )
-      }
-    }
+    var moved = scripts
+    moved.move(scripts[0].id, to: scripts[2].id)
+    #expect(moved.map(\.name) == ["b", "c", "a"])
+    await store.send(.binding(.set(\.settings.scripts, moved)))
+    #expect(settingsFile.repositories[key.repositoryID]?.scripts.map(\.name) == ["b", "c", "a"])
 
-    await store.send(.alert(.dismiss)) {
-      $0.alert = nil
-    }
-
-    #expect(store.state.settings.scripts.count == 1)
+    moved.move(scripts[0].id, to: scripts[1].id)
+    #expect(moved.map(\.name) == ["a", "b", "c"])
   }
 
+  @Test func plainFolderHasOnlyDelete() {
+    #expect(ScriptHook.all(isGitRepository: false) == [.beforeDeleting, .openingFile])
+    #expect(ScriptHook.all(isGitRepository: true) == ScriptHook.allCases)
+  }
+
+  @Test func setupScriptDoesNotRunOnAnotherMachine() {
+    #expect(ScriptHook.allCases.filter { !$0.runs(isRemote: true) } == [.afterCreating])
+    #expect(ScriptHook.allCases.allSatisfy { $0.runs(isRemote: false) })
+  }
+
+  @Test func scriptOfAnyKindKeepsItsOwnNameAndColour() {
+    let deploy = ScriptDefinition(kind: .deploy, name: "Deploy preview", tintColor: .teal)
+    #expect(deploy.displayName == "Deploy preview")
+    #expect(deploy.resolvedTintColor == .teal)
+    let unnamed = ScriptDefinition(kind: .deploy, name: "")
+    #expect(unnamed.displayName == "Deploy")
+    #expect(unnamed.resolvedTintColor == ScriptKind.deploy.defaultTintColor)
+  }
 }
 
 struct GlobalSettingsOpenFileScriptTests {
