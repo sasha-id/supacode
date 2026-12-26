@@ -288,6 +288,8 @@ struct WorktreeTerminalManagerAckTests {
     let harness: Harness
     let clock: TestClock<Duration>
     let writes: LockIsolated<[LayoutsFile]>
+    /// Signal to let a blocked first write finish.
+    let gate: DispatchSemaphore
     let saved: AsyncStream<Void>
     let other: Worktree
     let surfaceID: UUID
@@ -295,14 +297,17 @@ struct WorktreeTerminalManagerAckTests {
   }
 
   /// Two opened worktrees with stored layouts, both running a busy agent.
-  private func makeSavingHarness() throws -> SavingHarness {
+  private func makeSavingHarness(blockingFirstWrite: Bool = false) throws -> SavingHarness {
     let (saved, signal) = AsyncStream<Void>.makeStream()
     let writes = LockIsolated<[LayoutsFile]>([])
+    let gate = DispatchSemaphore(value: 0)
     let defaults = LayoutsSignalingDefaults { data in
-      #expect(!Thread.isMainThread)
+      // Only the quit save, which the blocking tests reach, may run on main.
+      #expect(blockingFirstWrite || !Thread.isMainThread)
       guard let file = try? JSONDecoder().decode(LayoutsFile.self, from: data) else { return }
       writes.withValue { $0.append(file) }
       signal.yield()
+      if blockingFirstWrite, writes.value.count == 1 { gate.wait() }
     }
     let clock = TestClock()
     let harness = makeHarness(defaults: defaults, clock: clock)
@@ -322,8 +327,8 @@ struct WorktreeTerminalManagerAckTests {
     let busy = TerminalLayoutSnapshot.SurfaceAgentRecord(agent: "claude", pids: [42], activity: "busy")
     harness.manager.currentAgentsBySurface = { [surfaceID: [busy], otherSurfaceID: [busy]] }
     return SavingHarness(
-      harness: harness, clock: clock, writes: writes, saved: saved, other: other,
-      surfaceID: surfaceID, otherSurfaceID: otherSurfaceID)
+      harness: harness, clock: clock, writes: writes, gate: gate, saved: saved,
+      other: other, surfaceID: surfaceID, otherSurfaceID: otherSurfaceID)
   }
 
   private func agentSurfaces(in file: LayoutsFile?) -> Set<UUID> {
@@ -364,6 +369,69 @@ struct WorktreeTerminalManagerAckTests {
     #expect(saving.writes.value.count == 1)
     let layout = saving.writes.value.last?.worktrees[saving.harness.worktree.id.rawValue]?.layout
     #expect(layout?.panes.first?.tabs.first?.title == "Working 4")
+  }
+
+  @Test(.dependencies, .timeLimit(.minutes(1)))
+  func anAnimatedTitleAloneIsSavedOnceInTenSeconds() async throws {
+    let saving = try makeSavingHarness()
+    let contentID = ContentID(rawValue: saving.surfaceID)
+    #expect(ContentRuntime.liveValue.provision(ChromeTabContent(id: contentID), at: .fallback))
+    defer { ContentRuntime.liveValue.remove(contentID, tombstone: false) }
+    let host = saving.harness.manager.host(for: saving.harness.worktree)
+
+    for frame in 0..<10 {
+      host.updateReportedTitle(for: contentID, title: "Working \(frame)")
+      await saving.clock.advance(by: .seconds(1))
+    }
+
+    for await _ in saving.saved { break }
+    #expect(saving.writes.value.count == 1)
+    let layout = saving.writes.value.last?.worktrees[saving.harness.worktree.id.rawValue]?.layout
+    #expect(layout?.panes.first?.tabs.first?.title == "Working 9")
+  }
+
+  @Test(.dependencies, .timeLimit(.minutes(1)))
+  func quitKeepsARemovalMadeDuringAWrite() async throws {
+    let saving = try makeSavingHarness(blockingFirstWrite: true)
+    let manager = saving.harness.manager
+    manager.markLayoutsDirty()
+    await saving.clock.advance(by: .seconds(1))
+    var saved = saving.saved.makeAsyncIterator()
+    _ = await saved.next()
+
+    manager.handleCommand(.removeWorktreeLayout(worktreeID: saving.harness.worktree.id, remoteHost: nil))
+    // What `applicationWillTerminate` does; nothing else gets to run in between.
+    manager.cancelPendingLayoutSaves()
+    saving.gate.signal()
+    manager.saveAllLayoutSnapshots()
+
+    #expect(saving.writes.value.last?.worktrees.keys.sorted() == [saving.other.id.rawValue])
+  }
+
+  @Test(.dependencies, .timeLimit(.minutes(1)))
+  func aWorktreeRecreatedDuringAWriteKeepsItsNewLayout() async throws {
+    let saving = try makeSavingHarness(blockingFirstWrite: true)
+    let manager = saving.harness.manager
+    let worktree = saving.harness.worktree
+    manager.markLayoutsDirty()
+    await saving.clock.advance(by: .seconds(1))
+    var saved = saving.saved.makeAsyncIterator()
+    _ = await saved.next()
+
+    manager.handleCommand(.removeWorktreeLayout(worktreeID: worktree.id, remoteHost: nil))
+    let recreated = LayoutRecord(layout: singleTabLayout(contentID: UUID()))
+    saving.harness.store.send(
+      .terminals(.layoutsHydrated(LayoutsFile(worktrees: [worktree.id.rawValue: recreated]))))
+    _ = manager.host(for: worktree)
+    manager.markLayoutDirty(worktreeID: worktree.id)
+    await saving.clock.advance(by: .seconds(1))
+    saving.gate.signal()
+
+    // The removal and the new layout.
+    _ = await saved.next()
+    _ = await saved.next()
+    let layout = saving.writes.value.last?.worktrees[worktree.id.rawValue]?.layout
+    #expect(layout?.allContentIDs == recreated.layout.allContentIDs)
   }
 
   @Test(.dependencies, .timeLimit(.minutes(1)))

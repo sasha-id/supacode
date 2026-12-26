@@ -28,6 +28,8 @@ final class WorktreeContentHost {
   /// Routes a topology mutation into the worktree's `LayoutFeature`.
   @ObservationIgnored var sendLayoutAction: (LayoutFeature.Action) -> Void = { _ in }
   @ObservationIgnored var onNotificationReceived: ((UUID, String, String, Bool) -> Void)?
+  /// A content reported a new title, which lives on its chrome; queues a save.
+  @ObservationIgnored var onReportedTitleChanged: (() -> Void)?
   /// A live terminal changed directory. The path lives on the surface, so this
   /// exists only to queue a save, which reads it back at snapshot time.
   @ObservationIgnored var onWorkingDirectoryChanged: (() -> Void)?
@@ -556,11 +558,11 @@ final class WorktreeContentHost {
   /// times a second, so it lands on the content's observable chrome — only the
   /// one tab label re-renders — and never as a layout action. The lock is
   /// resolved at display and snapshot time, so a script tab's title survives
-  /// its shell's reports. It queues no save: agents animate titles
-  /// constantly, and the next real change, deactivation or quit stores it.
+  /// its shell's reports.
   func updateReportedTitle(for contentID: ContentID, title: String) {
     guard let chrome = terminalChrome(for: contentID), chrome.reportedTitle != title else { return }
     chrome.reportedTitle = title
+    onReportedTitleChanged?()
   }
 
   func emitTaskStatusIfChanged() {

@@ -408,8 +408,8 @@ struct AppFeature {
       case .applicationDidResignActive:
         captureAppLifecycleEvent(.deactivatedDebounced, state: &state)
         state.isApplicationActive = false
-        // Titles and grids queue no save of their own, so pick them up here
-        // for a force-quit / crash before `applicationWillTerminate` fires.
+        // Grids queue no save of their own and titles wait longer, so pick them
+        // up here for a force-quit / crash before `applicationWillTerminate` fires.
         return .merge(
           .run { _ in await worktreeInfoWatcher.send(.setActive(false)) },
           .run { _ in await terminalClient.markLayoutsDirty(nil) }
