@@ -204,7 +204,9 @@ extension CommandPalette {
       let isShown = repositories.inspectorPresented && repositories.inspectorPane == .files
       items.append(.init(id: CommandID.files, title: isShown ? "Hide Files" : "Show Files", kind: .toggleFiles))
     }
-    items.append(.init(id: CommandID.windowMode, title: "Move Pane to New Window or Back", kind: .toggleWindowMode))
+    items.append(
+      .init(
+        id: CommandID.windowMode, title: "Toggle Window Mode: Move to New Window or Back", kind: .toggleWindowMode))
     items += LayoutPaletteCommand.allCases.filter { !isMissing || !$0.startsShell }.map {
       CommandPaletteItem(id: CommandID.layout($0), title: $0.title, kind: .layoutCommand($0))
     }
