@@ -28,19 +28,7 @@ struct WorktreeMenuSnapshot: Equatable {
 
 extension RepositoriesFeature.State {
   /// The first line of the File menu while a question is open; nil when none is.
-  var questionMenuTitle: String? {
-    guard let question = confirmWorktreeAlert else { return nil }
-    switch question {
-    case .confirmArchiveWorktree(let worktreeID, _):
-      guard let row = sidebarItems[id: worktreeID] else { return "Archive Worktree" }
-      let name = SidebarDisplayName.resolved(custom: row.customTitle, fallback: row.branchName) ?? row.branchName
-      return "Archive “\(AgentSignal.sanitizeNotificationText(name, max: 60))”"
-    case .confirmArchiveWorktrees(let targets):
-      return "Archive \(targets.count) Worktrees"
-    default:
-      return "Confirm Action"
-    }
-  }
+  var questionMenuTitle: String? { confirmWorktreeAlert == nil ? nil : "Confirm Action" }
 }
 
 extension AppFeature.State {

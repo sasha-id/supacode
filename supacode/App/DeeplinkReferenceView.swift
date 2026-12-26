@@ -17,8 +17,8 @@ struct DeeplinkReferenceView: View {
         )
         .foregroundStyle(.secondary)
         Text(
-          "Deeplinks that run commands or perform destructive actions require confirmation"
-            + " unless \"Allow dangerous actions\" permits them in Developer settings."
+          "Deeplinks that run or stop something, open a folder, create a worktree or perform destructive actions"
+            + " always ask first."
         )
         .foregroundStyle(.secondary)
         Text(

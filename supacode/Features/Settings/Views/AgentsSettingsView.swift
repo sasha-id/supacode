@@ -36,10 +36,10 @@ struct AgentsSettingsView: View {
             Text(policy.displayName).tag(policy)
           }
         } label: {
-          Text("Allow dangerous actions")
+          Text("Commands from the terminal")
           Text(
-            "Skips the confirmation dialog when running commands or scripts, closing tabs or splits, "
-              + "and archiving or deleting worktrees.")
+            "Whether supacode commands ask before they run something, close tabs or panes, "
+              + "or archive or delete worktrees. Links always ask.")
         }
       }
     }

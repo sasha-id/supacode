@@ -13,34 +13,6 @@ import Testing
 
 @MainActor
 struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
-  @Test func requestArchiveWorktreeShowsConfirmation() async {
-    let worktree = makeWorktree(id: "/tmp/wt", name: "owl")
-    let repository = makeRepository(id: "/tmp/repo", worktrees: [worktree])
-    let store = TestStore(initialState: makeState(repositories: [repository])) {
-      RepositoriesFeature()
-    }
-
-    let archivedDisplay = AppShortcuts.archivedWorktrees.display
-    let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Archive worktree?")
-    } actions: {
-      ButtonState(role: .destructive, action: .confirmArchiveWorktree(worktree.id, repository.id)) {
-        TextState("Archive worktree")
-      }
-      ButtonState(role: .cancel) {
-        TextState("Cancel")
-      }
-    } message: {
-      TextState(
-        "You can find \(worktree.name) later in Menu Bar > Worktrees > Archived Worktrees (\(archivedDisplay))."
-      )
-    }
-
-    await store.send(.requestArchiveWorktree(worktree.id, repository.id)) {
-      $0.alert = expectedAlert
-    }
-  }
-
   @Test func requestArchiveWorktreeForFolderShowsActionNotAvailable() async {
     // Archive still rejects on folders (no archived bucket for them); pin
     // and unpin now flow through the standard bucket machinery so they
@@ -75,39 +47,6 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     await store.send(.alert(.dismiss)) { $0.alert = nil }
   }
 
-  @Test func requestArchiveWorktreesShowsBatchConfirmation() async {
-    let worktree1 = makeWorktree(id: "/tmp/repo/wt1", name: "owl", repoRoot: "/tmp/repo")
-    let worktree2 = makeWorktree(id: "/tmp/repo/wt2", name: "hawk", repoRoot: "/tmp/repo")
-    let repository = makeRepository(id: "/tmp/repo", worktrees: [worktree1, worktree2])
-    let targets = [
-      RepositoriesFeature.ArchiveWorktreeTarget(worktreeID: worktree1.id, repositoryID: repository.id),
-      RepositoriesFeature.ArchiveWorktreeTarget(worktreeID: worktree2.id, repositoryID: repository.id),
-    ]
-    let store = TestStore(initialState: makeState(repositories: [repository])) {
-      RepositoriesFeature()
-    }
-
-    let archivedDisplay = AppShortcuts.archivedWorktrees.display
-    let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Archive 2 worktrees?")
-    } actions: {
-      ButtonState(role: .destructive, action: .confirmArchiveWorktrees(targets)) {
-        TextState("Archive 2 worktrees")
-      }
-      ButtonState(role: .cancel) {
-        TextState("Cancel")
-      }
-    } message: {
-      TextState(
-        "You can find them later in Menu Bar > Worktrees > Archived Worktrees (\(archivedDisplay))."
-      )
-    }
-
-    await store.send(.requestArchiveWorktrees(targets)) {
-      $0.alert = expectedAlert
-    }
-  }
-
   @Test func requestArchiveWorktreeMergedArchivesImmediately() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
@@ -131,6 +70,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     }
     store.dependencies.date = .constant(fixedDate)
+    store.dependencies.continuousClock = TestClock()
     // Exhaustive receive closures on the archive chain are too
     // noisy to assert line-by-line — TCA processes synchronous
     // `.send` follow-ups inside the original `send`, so
@@ -149,6 +89,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     )
     #expect(store.state.sidebar.sections[repository.id]?.buckets[.pinned]?.items[featureWorktree.id] == nil)
     #expect(store.state.selection == .worktree(mainWorktree.id))
+    await store.skipInFlightEffects(strict: false)
   }
 
   @Test(.dependencies) func archiveWorktreeConfirmedDelegatesArchiveScript() async {

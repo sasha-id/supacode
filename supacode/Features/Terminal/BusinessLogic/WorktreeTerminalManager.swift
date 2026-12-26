@@ -1167,10 +1167,8 @@ final class WorktreeTerminalManager {
   /// Resolves and consumes the pending setup script, if any.
   private func consumeSetupScriptInput(for worktree: Worktree, host: WorktreeContentHost) -> String? {
     guard host.needsSetupScript() else { return nil }
-    @SharedReader(.repositorySettings(worktree.repositoryRootURL, host: worktree.host))
-    var settings = RepositorySettings.default
-    let script = settings.setupScript
-    guard !script.isEmpty else {
+    // Read anew, as the question of a link that creates a worktree shows it.
+    guard let script = worktree.currentScript(\.setupScript) else {
       host.markSetupScriptSkipped()
       return nil
     }

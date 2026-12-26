@@ -67,7 +67,8 @@ extension RepositoriesFeature {
         return .send(.createRandomWorktreeInRepository(repositoryID))
 
       case .createRandomWorktreeInRepository(
-        let repositoryID, let branchName, let upstream, let pendingID, let background, let pin):
+        let repositoryID, let branchName, let upstream, let pendingID, let background, let pin,
+        let linkQuestion):
         // Drain a parked CLI ack when a guard rejects, so it can't only time out.
         let cancelAck: Effect<Action> =
           pendingID.map { .send(.cliWorktreeAckCancelled(pendingID: $0)) } ?? .none
@@ -143,6 +144,9 @@ extension RepositoriesFeature {
         } else {
           state.worktreeCreationPrompt = makePrompt(for: repository, state: state)
         }
+        state.worktreeCreationPrompt?.linkQuestion = linkQuestion
+        // The question names the setup script of this repository.
+        if linkQuestion != nil { state.worktreeCreationPrompt?.isRepositoryFixed = true }
         let checkEffect: Effect<Action> =
           branchName == nil ? .none : .send(.worktreeCreationPrompt(.presented(.checkBranch)))
         return .merge(supersededAckEffects + [loadPromptData(for: repository), checkEffect])

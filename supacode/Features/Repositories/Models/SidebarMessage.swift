@@ -38,6 +38,7 @@ struct SidebarMessage: Equatable, Identifiable {
 
   /// Shared by the pull request and forge commands, so that a result replaces its own progress.
   static let operationID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1))
+  static let archiveID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4))
   static let imageUploadID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2))
 
   static func progress(_ title: String, id: UUID = operationID) -> Self {

@@ -12,121 +12,34 @@ extension RepositoriesFeature {
     Reduce { state, action in
       switch action {
       case .requestArchiveWorktree(let worktreeID, let repositoryID):
-        if state.removingRepositoryIDs[repositoryID] != nil {
-          return .none
-        }
-        guard let repository = state.repositories[id: repositoryID],
-          let worktree = repository.worktrees[id: worktreeID]
-        else {
-          return .none
-        }
         // Folder repos have a synthesized main-worktree; archive
         // targets it via `isMainWorktree` geometry. Surface the
         // `folderIncompatibleAlert` feedback the deeplink layer
         // already shows so hotkeys don't silently no-op.
-        if !repository.isGitRepository {
+        if state.removingRepositoryIDs[repositoryID] == nil,
+          let repository = state.repositories[id: repositoryID], !repository.isGitRepository,
+          repository.worktrees[id: worktreeID] != nil
+        {
           state.alert = folderIncompatibleAlert(action: .archive)
           return .none
         }
-        if state.isMainWorktree(worktree) {
-          return .none
-        }
-        let lifecycle = state.sidebarItems[id: worktree.id]?.lifecycle
-        if lifecycle == .deleting || lifecycle == .deletingScript {
-          return .none
-        }
-        if lifecycle == .archiving {
-          return .none
-        }
-        if state.isWorktreeArchived(worktree.id) {
-          return .none
-        }
-        if state.isWorktreeMerged(worktree) {
-          return .send(.archiveWorktreeConfirmed(worktree.id, repository.id))
-        }
-        @Shared(.settingsFile) var settingsFile
-        let archivedDisplay =
-          AppShortcuts.archivedWorktrees
-          .effective(from: settingsFile.global.shortcutOverrides)?.display ?? "none"
-        let alertWorktreeName =
-          SidebarDisplayName.resolved(
-            custom: state.sidebarItems[id: worktree.id]?.customTitle,
-            fallback: worktree.name
-          ) ?? worktree.name
-        state.alert = AlertState {
-          TextState("Archive worktree?")
-        } actions: {
-          ButtonState(role: .destructive, action: .confirmArchiveWorktree(worktree.id, repository.id)) {
-            TextState("Archive worktree")
-          }
-          ButtonState(role: .cancel) {
-            TextState("Cancel")
-          }
-        } message: {
-          TextState(
-            "You can find \(alertWorktreeName) later in Menu Bar > Worktrees > Archived Worktrees (\(archivedDisplay))."
-          )
-        }
-        return .none
+        return askOrArchive([.init(worktreeID: worktreeID, repositoryID: repositoryID)], state: &state)
 
       case .requestArchiveWorktrees(let targets):
-        var validTargets: [ArchiveWorktreeTarget] = []
-        var seenWorktreeIDs: Set<Worktree.ID> = []
-        for target in targets {
-          guard seenWorktreeIDs.insert(target.worktreeID).inserted else { continue }
-          if state.removingRepositoryIDs[target.repositoryID] != nil {
-            continue
-          }
-          guard let repository = state.repositories[id: target.repositoryID],
-            let worktree = repository.worktrees[id: target.worktreeID]
-          else {
-            continue
-          }
-          let lifecycle = state.sidebarItems[id: worktree.id]?.lifecycle ?? .idle
-          if state.isMainWorktree(worktree)
-            || lifecycle != .idle
-            || state.isWorktreeArchived(worktree.id)
-          {
-            continue
-          }
-          validTargets.append(target)
-        }
-        guard !validTargets.isEmpty else {
+        return askOrArchive(targets, state: &state)
+
+      case .archiveQuestion(.presented(.delegate(.archive(let idleOnly)))):
+        guard let shown = state.archiveQuestion else { return .none }
+        var now = ArchiveQuestionFeature.State(targets: shown.items.map(\.target), in: state)
+        let chosen = Set((idleOnly ? shown.idle : shown.items).map(\.id))
+        // An agent can have started under the open question.
+        guard !now.goesBeyond(shown, for: chosen) else {
+          now.hasChanged = true
+          state.archiveQuestion = now
           return .none
         }
-        if validTargets.count == 1, let target = validTargets.first {
-          return .send(.requestArchiveWorktree(target.worktreeID, target.repositoryID))
-        }
-        let count = validTargets.count
-        @Shared(.settingsFile) var settingsFile
-        let archivedDisplay =
-          AppShortcuts.archivedWorktrees
-          .effective(from: settingsFile.global.shortcutOverrides)?.display ?? "none"
-        state.alert = AlertState {
-          TextState("Archive \(count) worktrees?")
-        } actions: {
-          ButtonState(role: .destructive, action: .confirmArchiveWorktrees(validTargets)) {
-            TextState("Archive \(count) worktrees")
-          }
-          ButtonState(role: .cancel) {
-            TextState("Cancel")
-          }
-        } message: {
-          TextState(
-            "You can find them later in Menu Bar > Worktrees > Archived Worktrees (\(archivedDisplay))."
-          )
-        }
-        return .none
-
-      case .alert(.presented(.confirmArchiveWorktree(let worktreeID, let repositoryID))):
-        return .send(.archiveWorktreeConfirmed(worktreeID, repositoryID))
-
-      case .alert(.presented(.confirmArchiveWorktrees(let targets))):
-        return .merge(
-          targets.map { target in
-            .send(.archiveWorktreeConfirmed(target.worktreeID, target.repositoryID))
-          }
-        )
+        state.archiveQuestion = nil
+        return archive(now.items.map(\.target).filter { chosen.contains($0.worktreeID) }, state: &state)
 
       case .scriptCompleted(let worktreeID, let kind, let exitCode, let tabId):
         // `runningScripts` reconciles from the terminal's row projection
@@ -169,12 +82,7 @@ extension RepositoriesFeature {
         else {
           return .send(.archiveWorktreeApplyFailed(worktreeID))
         }
-        @Shared(.repositorySettings(worktree.repositoryRootURL, host: worktree.host)) var repositorySettings
-        let script = repositorySettings.archiveScript
-        let trimmed = script.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Orphan rows have no working dir to run a script in; skip
-        // straight to the apply step so the cleanup still completes.
-        if trimmed.isEmpty || worktree.isMissing {
+        guard let script = worktree.currentScript(\.archiveScript) else {
           return .send(.archiveWorktreeApply(worktreeID, repositoryID))
         }
         // Publish `.archiving` before launching the script: `runBlockingScript`
@@ -223,8 +131,10 @@ extension RepositoriesFeature {
           return .merge(resetLifecycle, .send(.archiveWorktreeApply(worktreeID, repositoryID)))
         case nil:
           repositoriesLogger.debug("Archive script cancelled or tab closed for worktree \(worktreeID)")
+          state.archivesToAnnounce.remove(worktreeID)
           return resetLifecycle
         case let code?:
+          state.archivesToAnnounce.remove(worktreeID)
           state.alert = blockingScriptFailureAlert(
             kind: .archive, exitCode: code, worktreeID: worktreeID, tabId: tabId, state: state
           )
@@ -240,6 +150,7 @@ extension RepositoriesFeature {
         return .run { send in await send(.archiveWorktreeCommit(worktreeID, repositoryID)) }
 
       case .archiveWorktreeCommit(let worktreeID, let repositoryID):
+        let isAnnounced = state.archivesToAnnounce.remove(worktreeID) != nil
         guard state.removingRepositoryIDs[repositoryID] == nil else {
           // Repo removal began while the archive ran; the archived end state would
           // vanish with it, so fail the ack instead of recording a false success.
@@ -269,6 +180,12 @@ extension RepositoriesFeature {
           selectionWasRemoved
           ? state.nextWorktreeID(afterRemoving: worktree, in: repository)
           : nil
+        let from = state.sidebar.currentBucket(of: worktreeID, in: repositoryID) ?? .unpinned
+        var target = ArchiveWorktreeTarget(worktreeID: worktreeID, repositoryID: repositoryID)
+        target.place = ArchivedFrom(
+          bucket: from,
+          index: state.sidebar.sections[repositoryID]?.buckets[from]?.items.index(forKey: worktreeID),
+          hadTerminals: state.sidebarItems[id: worktreeID]?.surfaceIDs.isEmpty == false)
         withAnimation {
           state.alert = nil
           // Drop the item from its current pinned/unpinned bucket
@@ -277,7 +194,6 @@ extension RepositoriesFeature {
           // live non-main worktree lives in either `.pinned` or
           // `.unpinned` before this runs.
           state.$sidebar.withLock { sidebar in
-            let from = sidebar.currentBucket(of: worktreeID, in: repositoryID) ?? .unpinned
             sidebar.archive(worktree: worktreeID, in: repositoryID, from: from, at: now)
           }
           if selectionWasRemoved {
@@ -298,6 +214,7 @@ extension RepositoriesFeature {
           .send(.delegate(.repositoriesChanged(repositories))),
           .send(.archiveWorktreeApplied(worktree.id)),
         ]
+        if isAnnounced { effects.append(.send(.showMessage(archivedMessage(adding: target, state: state)))) }
         if selectionChanged {
           effects.append(.send(.delegate(.selectedWorktreeChanged(selectedWorktree))))
         }
@@ -306,8 +223,9 @@ extension RepositoriesFeature {
       case .rearchiveWorktrees(let targets):
         return rearchive(targets, state: &state)
 
-      case .archiveWorktreeApplied, .archiveWorktreeApplyFailed:
-        // Outbound completion signals; `AppFeature` resolves the CLI ack. No local state change.
+      case .archiveWorktreeApplied(let worktreeID), .archiveWorktreeApplyFailed(let worktreeID):
+        // Outbound completion signals; `AppFeature` resolves the CLI ack.
+        state.archivesToAnnounce.remove(worktreeID)
         return .none
 
       case .unarchiveWorktree(let worktreeID):
@@ -323,10 +241,19 @@ extension RepositoriesFeature {
         guard let first = unarchived.first else { return .none }
         let row = state.sidebarItems[id: first.worktreeID]
         let name = row.map { SidebarDisplayName.resolved(custom: $0.customTitle, fallback: $0.name) ?? $0.name }
-        let message = SidebarMessage(
-          id: uuid(), kind: .success, title: "Unarchived",
-          detail: unarchived.count == 1 ? name : "\(unarchived.count) worktrees",
+        let several = "\(unarchived.count) worktrees"
+        var message = SidebarMessage(
+          id: uuid(), kind: .success, title: "Unarchived", detail: unarchived.count == 1 ? name : several,
           action: .undoUnarchive(unarchived))
+        if first.place != nil {
+          // Undone: that needs no Undo of its own.
+          let hadTerminals = unarchived.contains { $0.place?.hadTerminals == true }
+          let isSingle = unarchived.count == 1
+          message = SidebarMessage(
+            id: uuid(), kind: .success,
+            title: isSingle ? "\(DeeplinkQuestion.oneLine(name ?? "Worktree")) is back" : "\(several) are back",
+            detail: hadTerminals ? "\(isSingle ? "Its" : "Their") terminals were closed" : nil)
+        }
         return .merge(
           .send(.delegate(.repositoriesChanged(state.repositories))),
           .send(.showMessage(message)),
@@ -399,10 +326,27 @@ extension RepositoriesFeature {
             } else {
               "move the local folders to the Trash (remote folders are only removed from Supacode)"
             }
+          let scripts = validTargets.compactMap { state.worktree(for: $0.worktreeID)?.currentScript(\.deleteScript) }
+          let scriptCopy =
+            switch scripts.count {
+            case 0: ""
+            case 1: "\n\nThis delete script runs first:\n\(DeeplinkQuestion.visible(scripts[0]))"
+            default: "\n\nThe delete scripts of \(scripts.count) folders run first."
+            }
+          let place = validTargets.first.flatMap { state.distinctRepositoryName(for: $0.repositoryID) } ?? ""
+          let asker = origin?.ackToken == nil ? "A link opened outside Supacode" : "A supacode command"
+          let originCopy = origin == nil ? "" : "\(asker) asks for this, for \(place).\n\n"
+          let removalCopy =
+            localCount > 0
+            ? "Remove \(messageSubject)? Choose \"Remove from Supacode\" to stop \(stayOnDiskCopy), "
+              + "or \"Delete from disk\" to \(trashCopy)."
+            : "Remove \(messageSubject)? This stops \(stayOnDiskCopy)."
           state.alert = AlertState {
             TextState(title)
           } actions: {
             ButtonState(
+              // Return picks the first button that is not destructive, so from outside there is none.
+              role: origin == nil ? nil : .destructive,
               action: .confirmDeleteSidebarItems(validTargets, disposition: .folderUnlink)
             ) {
               TextState("Remove from Supacode")
@@ -419,13 +363,7 @@ extension RepositoriesFeature {
               TextState("Cancel")
             }
           } message: {
-            TextState(
-              localCount > 0
-                ? "Remove \(messageSubject)? Choose \"Remove from Supacode\" to stop "
-                  + stayOnDiskCopy
-                  + ", or \"Delete from disk\" to " + trashCopy + "."
-                : "Remove \(messageSubject)? This stops " + stayOnDiskCopy + "."
-            )
+            TextState(originCopy + removalCopy + scriptCopy)
           }
           return .none
         }
@@ -523,6 +461,38 @@ extension RepositoriesFeature {
     return .merge(changed, .send(.delegate(.selectedWorktreeChanged(selected))))
   }
 
+  /// Archives at once where nothing runs, and asks where an agent or a script would be stopped.
+  private func askOrArchive(_ targets: [ArchiveWorktreeTarget], state: inout State) -> Effect<Action> {
+    let question = ArchiveQuestionFeature.State(targets: targets, in: state)
+    guard !question.busy.isEmpty else { return archive(question.items.map(\.target), state: &state) }
+    // A second question would wait unseen behind the first.
+    guard !state.isShowingDialog else { return .none }
+    state.archiveQuestion = question
+    return .none
+  }
+
+  /// Archives what he chose here. The message with Undo comes once it is done, as a script can run first and fail.
+  func archive(_ targets: [ArchiveWorktreeTarget], state: inout State) -> Effect<Action> {
+    state.archivesToAnnounce.formUnion(targets.map(\.worktreeID))
+    return .merge(targets.map { .send(.archiveWorktreeConfirmed($0.worktreeID, $0.repositoryID)) })
+  }
+
+  /// Archiving several is told once: the message on the screen takes `target` in.
+  private func archivedMessage(adding target: ArchiveWorktreeTarget, state: State) -> SidebarMessage {
+    var targets: [ArchiveWorktreeTarget] = []
+    if case .undoArchive(let shown) = state.messages[id: SidebarMessage.archiveID]?.action {
+      targets = shown.filter { $0.worktreeID != target.worktreeID && state.isWorktreeArchived($0.worktreeID) }
+    }
+    targets.append(target)
+    let names = targets.compactMap { state.worktree(for: $0.worktreeID)?.name }
+    let leaves = names.map { $0.split(separator: "/").last.map(String.init) ?? $0 }
+    return SidebarMessage(
+      id: SidebarMessage.archiveID, kind: .success,
+      title: targets.count == 1 ? "Archived" : "Archived \(targets.count) worktrees",
+      detail: DeeplinkQuestion.oneLine((targets.count == 1 ? names : leaves).joined(separator: ", ")),
+      action: .undoArchive(targets))
+  }
+
   /// Takes out of the archive what is still in it, and returns that with the date it was archived.
   private func unarchive(_ targets: [ArchiveWorktreeTarget], state: inout State) -> [ArchiveWorktreeTarget] {
     let archived = targets.compactMap { target -> ArchiveWorktreeTarget? in
@@ -539,13 +509,27 @@ extension RepositoriesFeature {
     guard !archived.isEmpty else { return [] }
     withAnimation {
       state.$sidebar.withLock { sidebar in
-        // From the last to the first: each goes to the top.
+        // From the last to the first: each goes to the top, or to the index it had when it was archived.
         for target in archived.reversed() {
-          sidebar.unarchive(worktree: target.worktreeID, in: target.repositoryID)
+          sidebar.move(
+            worktree: target.worktreeID, in: target.repositoryID, from: .archived,
+            to: target.place?.bucket ?? .unpinned, position: target.place.map { $0.index } ?? 0)
         }
       }
       Self.syncSidebar(&state)
     }
     return archived
+  }
+}
+
+extension RepositoriesFeature.State {
+  /// The worktree of `target`, or `nil` where it cannot be archived now.
+  func archivableWorktree(_ target: RepositoriesFeature.ArchiveWorktreeTarget) -> Worktree? {
+    guard removingRepositoryIDs[target.repositoryID] == nil,
+      let worktree = repositories[id: target.repositoryID]?.worktrees[id: target.worktreeID],
+      !isMainWorktree(worktree), !isWorktreeArchived(worktree.id),
+      (sidebarItems[id: worktree.id]?.lifecycle ?? .idle) == .idle
+    else { return nil }
+    return worktree
   }
 }

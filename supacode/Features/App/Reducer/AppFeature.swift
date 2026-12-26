@@ -140,6 +140,13 @@ struct AppFeature {
     var lastKnownTerminalHibernationEnabled: Bool
     var lastKnownGlobalHotkey: AppShortcutOverride?
     var pendingDeeplinks: [Deeplink] = []
+    /// Links that ask once the dialog on the screen is gone.
+    var waitingLinks: [Deeplink] = []
+    /// A question of the repositories is on its way to the screen.
+    var isOpeningQuestion = false
+    var isAsking: Bool {
+      isOpeningQuestion || deeplinkInputConfirmation != nil || alert != nil || repositories.isShowingDialog
+    }
     var isDeeplinkReferenceRequested = false
     /// Cached projection of every primitive the menu-bar `WorktreeCommands`
     /// body reads. The menu observes ONE Equatable field instead of pulling
@@ -1674,6 +1681,7 @@ struct AppFeature {
       state.recomputeWorktreeMenuSnapshotIfChanged()
       return .none
     }
+    waitingLinksReducer
     dockBadgeReducer
   }
 

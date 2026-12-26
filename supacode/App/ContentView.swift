@@ -70,6 +70,8 @@ struct ContentView: View {
       item: $store.scope(state: \.deeplinkInputConfirmation, action: \.deeplinkInputConfirmation)
     ) { confirmationStore in
       DeeplinkInputConfirmationView(store: confirmationStore)
+        // Each question is a new view, so that the button of the next one is off at first.
+        .id(confirmationStore.timeoutToken)
     }
     .sheet(
       item: $repositoriesStore.scope(state: \.worktreeCreationPrompt, action: \.worktreeCreationPrompt)

@@ -351,6 +351,45 @@ struct DeletionQuestionTests {
     await store.skipInFlightEffects(strict: false)
   }
 
+  @Test(.dependencies) func namesTheDeleteScriptAndAsksAgainWhenItChanges() async throws {
+    @Shared(.repositorySettings(Self.root)) var settings
+    $settings.withLock {
+      $0.deleteScript = "make clean"
+      $0.archiveScript = "make pack"
+    }
+    let store = makeStore(["login-fix"])
+    await ask(store, ["login-fix"])
+    let fact = store.state.deletionQuestion?.scriptFacts.first
+    #expect(fact?.title == "The delete script runs first")
+    #expect(fact?.detail == "make clean")
+    #expect(store.state.deletionQuestion?.archiveNote?.hasSuffix("It runs the archive script first.") == true)
+
+    $settings.withLock { $0.deleteScript = "rm -rf ~" }
+    await store.send(.deletionQuestion(.presented(.deleteTapped)))
+    await store.receive(\.deletionQuestion.delegate.delete)
+    await store.receive(\.requestDeleteSidebarItems)
+    #expect(store.state.deletionQuestion?.hasChanged == true)
+    #expect(store.state.deletionQuestion?.scriptFacts.first?.detail == "rm -rf ~")
+    await store.skipInFlightEffects(strict: false)
+  }
+
+  @Test func archiveInsteadSaysHowLongItKeeps() {
+    var question = question(about: item("login-fix", isMissing: false))
+    question.items[0].check = .known(DeletionDetails(checkedOutBranch: "login-fix"))
+    question.archiveKeepsFor = .oneDay
+    #expect(question.archiveNote == "Archive Instead keeps the folder and the branch for 1 day.")
+  }
+
+  @Test func noKeyDeletesWhatALinkAskedForNorAnythingUnread() {
+    var question = question(about: item("login-fix", isMissing: false))
+    question.items[0].check = .known(DeletionDetails(checkedOutBranch: "login-fix"))
+    let unread = DeletionQuestionView.actions(question, isRead: false) { _ in }
+    #expect(unread.filter { !$0.isDisabled }.map(\.title) == ["Cancel"])
+    question.origin = DeletionOrigin()
+    let actions = DeletionQuestionView.actions(question) { _ in }
+    #expect(actions.flatMap(\.shortcuts) == [KeyboardShortcut(.escape, modifiers: [])])
+  }
+
   @Test(.dependencies) func returnDoesNotDelete() async throws {
     let store = makeStore(["login-fix"])
     await ask(store, ["login-fix"])

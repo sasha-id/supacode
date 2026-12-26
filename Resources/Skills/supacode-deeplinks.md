@@ -31,7 +31,7 @@ Each Supacode terminal session still exposes `SUPACODE_REPO_ID`, `SUPACODE_WORKT
 
 Worktree and repository IDs must be percent-encoded (e.g. `/tmp/repo` becomes `%2Ftmp%2Frepo`); `SUPACODE_REPO_ID` and `SUPACODE_WORKTREE_ID` already are.
 
-Deeplinks that run commands or perform destructive actions require confirmation unless "Allow dangerous actions" permits them in Developer settings.
+Deeplinks that run or stop something, open a folder, create a worktree or perform destructive actions always ask first.
 
 Any worktree action, and `repo/<repo_id>/worktree/new`, accepts `background=true` to leave the sidebar selection and keyboard focus untouched. New tabs and splits then stay in the background instead of becoming active.
 
