@@ -135,14 +135,29 @@ final class SchemeHostingView<Content: View>: NSHostingView<Content> {
 @MainActor
 @Observable
 final class ToolbarRoom {
+  /// In steps of 10 points, so that a window being resized redraws little. Nil until measured.
   private(set) var width: CGFloat?
-  /// Changes only from step to step, so that a window being resized redraws little. Nil until measured.
-  private(set) var fit: ToolbarFit?
+  /// The pane lies over the terminal. By the width alone: an agent that starts must not resize a terminal.
+  private(set) var isNarrow = false
 
   func update(width: CGFloat, scale: CGFloat) {
-    self.width = width
-    let fit = ToolbarFit(width: width / scale)
-    if self.fit != fit { self.fit = fit }
+    let step = (width / 10).rounded(.down) * 10
+    if self.width != step { self.width = step }
+    let isNarrow = !ToolbarFit(width: width / scale).showsButtons
+    if self.isNarrow != isNarrow { self.isNarrow = isNarrow }
+  }
+
+  /// Both parts of the toolbar ask with the same values in the same pass, so they never take each other's place.
+  func fit(
+    _ tools: ToolbarTools, button: ToolbarScripts.Button, repositoriesStore: StoreOf<RepositoriesFeature>,
+    scale: CGFloat
+  ) -> ToolbarFit {
+    let item = repositoriesStore.scope(
+      state: \.sidebarItems[id: tools.worktreeID], action: \.sidebarItems[id: tools.worktreeID])
+    return ToolbarFit(
+      width: (width ?? 400) / scale,
+      otherStates: item.map { ToolbarAgentState.others(in: $0.state).count } ?? 0,
+      runLabel: tools.isActive ? button.labelWidth : 0)
   }
 
   /// The column's width without the window buttons, which stand over it while the sidebar is closed.
@@ -166,35 +181,30 @@ struct ToolbarRoomReader: ViewModifier {
   }
 }
 
-/// Reads the width by itself: every step of a window being resized comes through here.
-private struct ToolbarLeadingCap: ViewModifier {
-  @Environment(\.kitMetrics) private var metrics
-  let room: ToolbarRoom
-
-  func body(content: Content) -> some View {
-    content.frame(maxWidth: ToolbarFit.leadingWidth(in: room.width, scale: metrics.scale), alignment: .leading)
-  }
-}
-
 /// Name and agent state: the left part of the toolbar.
 struct WorktreeToolbarLeadingView: View {
   @Environment(\.kitMetrics) private var metrics
   let store: StoreOf<AppFeature>
   let repositoriesStore: StoreOf<RepositoriesFeature>
   let title: WorktreeToolbarTitle
+  let tools: ToolbarTools
   let scheme: ColorScheme
   let room: ToolbarRoom
 
   var body: some View {
-    let fit = room.fit ?? .narrowest
+    let scale = metrics.scale
+    let button = ToolbarScripts(store: store, tools: tools).button
+    let fit = room.fit(tools, button: button, repositoriesStore: repositoriesStore, scale: scale)
+    let width = fit.leadingWidth(in: (room.width ?? 400) / scale, runLabel: tools.isActive ? button.labelWidth : 0)
     HStack(spacing: metrics.scaled(10)) {
       // The question gives way before the name does.
       WorktreeToolbarTitleView(store: store, title: title, showsRepository: fit.showsRepository).layoutPriority(1)
       ToolbarAgentStateView(
-        store: store, repositoriesStore: repositoriesStore, worktreeID: title.worktreeID,
-        showsQuestion: fit.showsQuestion)
+        store: store, repositoriesStore: repositoriesStore, worktreeID: title.worktreeID, fit: fit)
     }
-    .modifier(ToolbarLeadingCap(room: room))
+    .frame(maxWidth: width * scale, alignment: .leading)
+    // Whatever the text is, it never lies over the right part.
+    .clipped()
     // Draws nothing: it gives the toolbar's own window in full screen the terminal's appearance.
     .background { TerminalSchemeHost(scheme: scheme) { Color.clear }.allowsHitTesting(false) }
   }

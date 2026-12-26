@@ -34,6 +34,7 @@ extension WorktreeDetailView {
             store: store,
             repositoriesStore: repositoriesStore,
             title: WorktreeToolbarTitle(row: selectedRow, worktree: selectedWorktree, repositories: repositories),
+            tools: tools(for: selectedRow),
             scheme: scheme,
             room: room
           )
@@ -64,9 +65,9 @@ extension WorktreeDetailView {
       ToolbarTools(
         worktreeID: row.id,
         repositoryName: repositories.repositoryName(for: row.repositoryID) ?? row.name,
-        isFolder: row.isFolder,
         isRemote: selectedWorktree?.host != nil,
         isActive: hasActiveWorktree && row.lifecycle == .idle && selectedWorktree != nil,
+        showsChanges: !row.isFolder && !row.lifecycle.isTerminating,
         pullRequestNumber: WorktreeDetailView.inspectorPullRequest(
           selectedWorktree: selectedWorktree, selectedRow: row)?.number,
         // Off the projected slice, so an agent on the focused row does not publish the toolbar again.

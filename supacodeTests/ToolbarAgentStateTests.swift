@@ -65,6 +65,7 @@ struct ToolbarAgentStateTests {
       row: row(agent(.claude, .waiting), agent(.codex, .idle), agent(.kimi, .working), agent(.grok, .working)))
 
     #expect(state.others == [.init(status: .working, count: 2), .init(status: .idle, count: 1)])
+    #expect(state.othersInOne == [.init(status: .working, count: 3)])
   }
 
   @Test func clickOpensAgentTab() {

@@ -81,6 +81,16 @@ struct ToolbarScripts: Equatable {
 }
 
 extension ToolbarScripts.Button {
+  /// About how wide the words on the button are, in drawn points.
+  var labelWidth: CGFloat {
+    switch self {
+    case .setUp: 95
+    case .run, .list(running: 0): 0
+    case .stop(let script): 7 + 7 * CGFloat(ToolbarScripts.short(script.title).count)
+    case .list: 75
+    }
+  }
+
   /// What a click runs or stops.
   var scriptID: UUID? {
     switch self {

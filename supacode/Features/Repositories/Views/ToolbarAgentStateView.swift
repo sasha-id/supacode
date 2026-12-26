@@ -17,10 +17,8 @@ struct ToolbarAgentState: Equatable {
   let others: [Others]
 
   init(row: SidebarItemFeature.State) {
-    let activity = row.activity
-    let agents = row.lifecycle == .idle && !row.isMissing ? row.agentSnapshot.statuses : []
-    let shown = row.failure == nil ? agents.first { $0.state == activity } : nil
-    self.activity = activity
+    let shown = Self.shown(in: row)
+    activity = row.activity
     agent = shown
     // Only a waiting agent reads the notifications, so they do not redraw any other state.
     if let shown, shown.state.status == .waiting {
@@ -28,9 +26,28 @@ struct ToolbarAgentState: Equatable {
     } else {
       question = nil
     }
-    others = Dictionary(grouping: agents.filter { $0.id != shown?.id }, by: \.state.status)
+    others = Self.others(in: row)
+  }
+
+  /// All of them as one number, at the most urgent state.
+  var othersInOne: [Others] {
+    others.first.map { [Others(status: $0.status, count: others.reduce(0) { $0 + $1.count })] } ?? []
+  }
+
+  static func others(in row: SidebarItemFeature.State) -> [Others] {
+    let shown = Self.shown(in: row)
+    return Dictionary(grouping: agents(in: row).filter { $0.id != shown?.id }, by: \.state.status)
       .map { Others(status: $0.key, count: $0.value.count) }
       .sorted { $0.status.urgency < $1.status.urgency }
+  }
+
+  private static func agents(in row: SidebarItemFeature.State) -> [AgentStatus] {
+    row.lifecycle == .idle && !row.isMissing ? row.agentSnapshot.statuses : []
+  }
+
+  private static func shown(in row: SidebarItemFeature.State) -> AgentStatus? {
+    let activity = row.activity
+    return row.failure == nil ? agents(in: row).first { $0.state == activity } : nil
   }
 
   func showAction(in worktreeID: Worktree.ID) -> RepositoriesFeature.AgentStatusAction? {
@@ -43,14 +60,14 @@ struct ToolbarAgentStateView: View {
   let store: StoreOf<AppFeature>
   let repositoriesStore: StoreOf<RepositoriesFeature>
   let worktreeID: Worktree.ID
-  let showsQuestion: Bool
+  let fit: ToolbarFit
 
   var body: some View {
     if let item = repositoriesStore.scope(
       state: \.sidebarItems[id: worktreeID], action: \.sidebarItems[id: worktreeID])
     {
       ToolbarAgentStateContent(
-        store: store, repositoriesStore: repositoriesStore, item: item, showsQuestion: showsQuestion)
+        store: store, repositoriesStore: repositoriesStore, item: item, fit: fit)
     }
   }
 }
@@ -60,7 +77,7 @@ private struct ToolbarAgentStateContent: View {
   let store: StoreOf<AppFeature>
   let repositoriesStore: StoreOf<RepositoriesFeature>
   let item: StoreOf<SidebarItemFeature>
-  let showsQuestion: Bool
+  let fit: ToolbarFit
   @State private var showsAgents = false
 
   var body: some View {
@@ -71,18 +88,18 @@ private struct ToolbarAgentStateContent: View {
         Button {
           repositoriesStore.send(.agentStatus(action))
         } label: {
-          ToolbarAgentStateLabel(state: state, showsQuestion: showsQuestion)
+          ToolbarAgentStateLabel(state: state, showsQuestion: fit.showsQuestion)
         }
         .buttonStyle(.plain)
         .help(state.question.map { "\($0)\nGo to the agent" } ?? "Go to the agent")
       } else {
-        ToolbarAgentStateLabel(state: state, showsQuestion: showsQuestion)
+        ToolbarAgentStateLabel(state: state, showsQuestion: fit.showsQuestion)
       }
       if !state.others.isEmpty {
         Button {
           showsAgents = true
         } label: {
-          ForEach(state.others, id: \.self) { others in
+          ForEach(fit.showsEveryCount ? state.others : state.othersInOne, id: \.self) { others in
             HStack(spacing: metrics.space2) {
               KitStatusMark(others.status)
               Text(others.count, format: .number.grouping(.never)).kitFont(.mono)

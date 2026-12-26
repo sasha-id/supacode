@@ -29,7 +29,7 @@ extension WorktreeDetailView {
       selectedRow: selectedRow
     )
     let capabilities = selectedRow.map { repositories.forgeCapabilities(for: $0.repositoryID) } ?? .github
-    let isNarrow = room.fit.map { !$0.showsButtons } ?? false
+    let isNarrow = room.isNarrow
     let host = WorktreeInspectorHost(
       store: store,
       pane: pane,
@@ -51,7 +51,7 @@ extension WorktreeDetailView {
         get: { isPresented && !isNarrow },
         set: { isShown in
           // A window that got narrow closes the column, not the pane.
-          guard room.fit?.showsButtons != false else { return }
+          guard !room.isNarrow else { return }
           repositoriesStore.send(.setInspectorPresented(isShown))
         }
       )

@@ -8,10 +8,11 @@ struct ToolbarTools: Equatable {
   let worktreeID: Worktree.ID
   /// Or the folder's name.
   let repositoryName: String
-  let isFolder: Bool
   let isRemote: Bool
   /// False while it is created or deleted, and when its folder is missing.
   let isActive: Bool
+  /// False for a folder, and while the worktree is archived or deleted.
+  let showsChanges: Bool
   let pullRequestNumber: Int?
   let runningScripts: IdentifiedArrayOf<SidebarItemFeature.State.RunningScript>
   /// The pane that is open.
@@ -27,23 +28,26 @@ struct WorktreeToolbarTrailingView: View {
   let room: ToolbarRoom
 
   var body: some View {
-    let fit = room.fit ?? .narrowest
+    let button = ToolbarScripts(store: store, tools: tools).button
+    let fit = room.fit(tools, button: button, repositoriesStore: repositoriesStore, scale: metrics.scale)
     HStack(spacing: metrics.scaled(10)) {
-      if fit.showsButtons {
+      if fit.showsButtons, tools.showsChanges {
         ToolbarChangesButton(
           repositoriesStore: repositoriesStore, worktreeID: tools.worktreeID,
           pullRequestNumber: tools.pullRequestNumber, showsLineCounts: fit.showsLineCounts, isOn: tools.pane == .git)
       }
       ToolbarAttentionButton(repositoriesStore: repositoriesStore)
-      if !fit.showsButtons, tools.isActive || !tools.isFolder {
+      if !fit.showsButtons, tools.isActive || tools.showsChanges {
         ToolbarMoreMenu(store: store, repositoriesStore: repositoriesStore, tools: tools)
       } else if fit.showsButtons, tools.isActive {
-        ToolbarRunButton(store: store, tools: tools)
+        ToolbarRunButton(store: store, tools: tools, button: button)
         ToolbarFilesButton(isOn: tools.pane == .files, isRemote: tools.isRemote) {
           repositoriesStore.send(.toggleInspectorPane(.files))
         }
       }
     }
+    // Nothing needs you and the worktree goes away: AppKit complains about an item without a size.
+    .frame(minWidth: metrics.toolWidth, minHeight: metrics.control, alignment: .trailing)
   }
 }
 
@@ -77,11 +81,11 @@ private struct ToolbarRunButton: View {
   @Environment(\.kitMetrics) private var metrics
   let store: StoreOf<AppFeature>
   let tools: ToolbarTools
+  let button: ToolbarScripts.Button
   @State private var showsList = false
   @Shared(.settingsFile) private var settingsFile
 
   var body: some View {
-    let button = ToolbarScripts(store: store, tools: tools).button
     Group {
       if button == .setUp {
         KitButton(button.title, kind: .plain, icon: .run) { _ = button.act(on: store) }
@@ -90,10 +94,10 @@ private struct ToolbarRunButton: View {
           Button {
             showsList = !button.act(on: store)
           } label: {
-            label(button)
+            label
           }
           .buttonStyle(KitChipButtonStyle())
-          .help(button.title + (key(button).map { " (\($0))" } ?? ""))
+          .help(button.title + (key.map { " (\($0))" } ?? ""))
           .accessibilityLabel(button.title)
           Button {
             showsList = true
@@ -111,7 +115,7 @@ private struct ToolbarRunButton: View {
     .modifier(ToolbarScriptPopover(isPresented: $showsList, store: store, tools: tools))
   }
 
-  @ViewBuilder private func label(_ button: ToolbarScripts.Button) -> some View {
+  @ViewBuilder private var label: some View {
     switch button {
     case .setUp, .run, .list(running: 0):
       KitIcon(.run)
@@ -124,7 +128,7 @@ private struct ToolbarRunButton: View {
     }
   }
 
-  private func key(_ button: ToolbarScripts.Button) -> String? {
+  private var key: String? {
     let overrides = settingsFile.global.shortcutOverrides
     return switch button {
     case .run: AppShortcuts.runScript.effective(from: overrides)?.display
@@ -145,7 +149,7 @@ private struct ToolbarMoreMenu: View {
   /// What the entries say and which are on.
   private struct Identity: Hashable {
     let isActive: Bool
-    let isFolder: Bool
+    let showsChanges: Bool
     let isRemote: Bool
     let pullRequestNumber: Int?
     let pane: WorktreeInspectorPane?
@@ -158,7 +162,7 @@ private struct ToolbarMoreMenu: View {
     let scripts = ToolbarScripts(store: store, tools: tools)
     let overrides = settingsFile.global.shortcutOverrides
     Menu {
-      if !tools.isFolder {
+      if tools.showsChanges {
         Button {
           repositoriesStore.send(.toggleInspectorPane(.git))
         } label: {
@@ -189,7 +193,7 @@ private struct ToolbarMoreMenu: View {
     // AppKit keeps the menu, and with it old names and items that are off, until the view is a new one.
     .id(
       Identity(
-        isActive: tools.isActive, isFolder: tools.isFolder, isRemote: tools.isRemote,
+        isActive: tools.isActive, showsChanges: tools.showsChanges, isRemote: tools.isRemote,
         pullRequestNumber: tools.pullRequestNumber, pane: tools.pane, run: scripts.button.title,
         scriptID: scripts.button.scriptID)
     )

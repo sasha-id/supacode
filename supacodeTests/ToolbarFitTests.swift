@@ -11,31 +11,41 @@ struct ToolbarFitTests {
     #expect(ToolbarFit(width: 700) == .short)
     #expect(ToolbarFit(width: 560) == .narrow)
     #expect(ToolbarFit(width: 400) == .narrowest)
+    #expect(ToolbarFit(width: 300) == .tight)
 
-    let steps: [ToolbarFit] = [.full, .medium, .short, .narrow, .narrowest]
-    #expect(steps.map(\.showsQuestion) == [true, false, false, false, false])
-    #expect(steps.map(\.showsLineCounts) == [true, true, false, false, false])
-    #expect(steps.map(\.showsButtons) == [true, true, true, false, false])
-    #expect(steps.map(\.showsRepository) == [true, true, true, true, false])
+    let steps: [ToolbarFit] = [.full, .medium, .short, .narrow, .narrowest, .tight]
+    #expect(steps.map(\.showsQuestion) == [true, false, false, false, false, false])
+    #expect(steps.map(\.showsLineCounts) == [true, true, false, false, false, false])
+    #expect(steps.map(\.showsButtons) == [true, true, true, false, false, false])
+    #expect(steps.map(\.showsRepository) == [true, true, true, true, false, false])
+    #expect(steps.map(\.showsEveryCount) == [true, true, true, true, true, false])
   }
 
-  @Test func leadingPartLeavesRoomForTheRest() {
-    #expect(ToolbarFit.leadingWidth(in: nil, scale: 1) == 240)
-    #expect(ToolbarFit.leadingWidth(in: 1_060, scale: 1) == 590)
-    #expect(ToolbarFit.leadingWidth(in: 700, scale: 1) == 300)
-    #expect(ToolbarFit.leadingWidth(in: 400, scale: 1) == 230)
-    #expect(ToolbarFit.leadingWidth(in: 200, scale: 1) == 160)
-    // Bigger text needs more room, so things leave earlier.
-    #expect(ToolbarFit.leadingWidth(in: 1_120, scale: 2) == 780)
+  /// Mark, state with its age and gaps take about 140 points, three more states 136, the right part 150.
+  @Test(arguments: [500.0, 577]) func fourAgentsInANarrowWindow(width: Double) {
+    let fit = ToolbarFit(width: width, otherStates: 3)
+    #expect(fit == .narrowest)
+    let name = fit.leadingWidth(in: width) - 140 - 136
+    #expect(name >= 70)
+  }
+
+  @Test func whatRunsTakesRoomOnlyBesideTheOtherButtons() {
+    #expect(ToolbarFit(width: 700, runLabel: 80) == .narrow)
+    #expect(ToolbarFit(width: 560, runLabel: 80) == .narrow)
+    #expect(ToolbarFit.short.leadingWidth(in: 750, runLabel: 80) == 395)
+    #expect(ToolbarFit.narrow.leadingWidth(in: 560, runLabel: 80) == 410)
+    #expect(ToolbarFit.tight.leadingWidth(in: 200) == 160)
   }
 
   @MainActor
-  @Test func roomFollowsTextSize() {
+  @Test func roomFollowsTextSizeInSteps() {
     let room = ToolbarRoom()
-    #expect(room.fit == nil)
-    room.update(width: 1_060, scale: 1)
-    #expect(room.fit == .full)
-    room.update(width: 1_060, scale: 2)
-    #expect(room.fit == .narrow)
+    #expect(room.width == nil)
+    #expect(!room.isNarrow)
+    room.update(width: 1_067, scale: 1)
+    #expect(room.width == 1_060)
+    #expect(!room.isNarrow)
+    room.update(width: 1_067, scale: 2)
+    #expect(room.isNarrow)
   }
 }

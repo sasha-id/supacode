@@ -1,11 +1,13 @@
 import CoreGraphics
 
-/// What a toolbar of a given width shows. Things leave in one fixed order; the agent state and the numbers that need
-/// you never do.
+/// What the toolbar shows in the room it has. Things leave in one fixed order; the agent state and the numbers never
+/// do. All widths are in drawn points: divided by the text scale.
 nonisolated enum ToolbarFit: Int, Comparable {
+  /// The other agents are one number.
+  case tight
   /// The repository's name is gone.
   case narrowest
-  /// Pull request, Run and Files are one menu, and the Files pane lies over the terminal.
+  /// Pull request, Run and Files are one menu.
   case narrow
   /// The agent's question and the line counts are gone.
   case short
@@ -13,14 +15,21 @@ nonisolated enum ToolbarFit: Int, Comparable {
   case medium
   case full
 
-  /// `width` is in drawn points: divided by the text scale.
-  init(width: CGFloat) {
-    switch width {
-    case 900...: self = .full
-    case 780...: self = .medium
-    case 660...: self = .short
-    case 460...: self = .narrow
-    default: self = .narrowest
+  /// `otherStates` are the counts beside the agent state, `runLabel` the words on the Run button. The steps leave
+  /// about 240 points for the repository and the name.
+  init(width: CGFloat, otherStates: Int = 0, runLabel: CGFloat = 0) {
+    let width = otherStates == 0 ? width : width - 28 - 36 * CGFloat(otherStates)
+    let withButtons = width - runLabel
+    if withButtons >= 930 {
+      self = .full
+    } else if withButtons >= 780 {
+      self = .medium
+    } else if withButtons >= 660 {
+      self = .short
+    } else if width >= 520 {
+      self = .narrow
+    } else {
+      self = width >= 340 ? .narrowest : .tight
     }
   }
 
@@ -30,17 +39,12 @@ nonisolated enum ToolbarFit: Int, Comparable {
   var showsLineCounts: Bool { self >= .medium }
   var showsButtons: Bool { self >= .short }
   var showsRepository: Bool { self >= .narrow }
+  var showsEveryCount: Bool { self >= .narrowest }
 
-  /// The most the right part takes, in drawn points.
-  private var trailingWidth: CGFloat {
-    if showsLineCounts { return 470 }
-    return showsButtons ? 400 : 170
-  }
-
-  /// The most the left part may take. An item wider than the space makes AppKit drop every item of the toolbar into
-  /// its overflow menu, and they stay there.
-  static func leadingWidth(in width: CGFloat?, scale: CGFloat) -> CGFloat {
-    guard let width else { return 240 * scale }
-    return max(160, width - Self(width: width / scale).trailingWidth * scale)
+  /// What the right part leaves of `width`. An item wider than the space makes AppKit drop every item of the toolbar
+  /// into its overflow menu, and they stay there.
+  func leadingWidth(in width: CGFloat, runLabel: CGFloat = 0) -> CGFloat {
+    let trailing = showsLineCounts ? 380 + runLabel : showsButtons ? 275 + runLabel : 150
+    return max(160, width - trailing)
   }
 }
