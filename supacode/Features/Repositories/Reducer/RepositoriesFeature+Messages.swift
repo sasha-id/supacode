@@ -101,9 +101,9 @@ extension RepositoriesFeature {
         // Only a success leaves by itself: a failure waits until it was read.
         guard message.kind == .success else { return .merge(mark, .cancel(id: timer)) }
         let clock = clock
-        return .run { send in
+        return .run { [id = message.id] send in
           try await clock.sleep(for: successMessageDuration)
-          await send(.dismissMessage(message.id))
+          await send(.dismissMessage(id))
         }
         .cancellable(id: timer, cancelInFlight: true)
 
