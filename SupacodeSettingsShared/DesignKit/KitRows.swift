@@ -352,6 +352,15 @@ public struct KitFilterBar: View {
   }
 
   public var body: some View {
+    // In a narrow sidebar the word goes and the gaps shrink, so that every number stays.
+    ViewThatFits(in: .horizontal) {
+      chips(showsWord: true, gap: 5)
+      chips(showsWord: false, gap: 5)
+      chips(showsWord: false, gap: 2)
+    }
+  }
+
+  private func chips(showsWord: Bool, gap: CGFloat) -> some View {
     HStack(spacing: metrics.scaled(2)) {
       ForEach(StatusFilter.allCases, id: \.self) { filter in
         let isOn = selection == filter
@@ -359,10 +368,11 @@ public struct KitFilterBar: View {
         Button {
           selection = isOn ? .all : filter
         } label: {
-          HStack(spacing: metrics.scaled(5)) {
-            if let status = filter.status { KitStatusMark(status) } else { Text("All") }
+          HStack(spacing: metrics.scaled(gap)) {
+            if let status = filter.status { KitStatusMark(status) } else if showsWord { Text("All") }
             Text(counts[filter], format: .number.grouping(.never)).kitFont(.mono)
           }
+          .fixedSize()
           .frame(maxWidth: .infinity)
         }
         .buttonStyle(KitChipButtonStyle(isOn: isOn, height: 22, padding: 2, radius: KitMetrics.rowRadius))
