@@ -1265,6 +1265,7 @@ struct RepositoriesFeature {
           bucket.collapsedBranchPrefixes = next
           sidebar.sections[repositoryID]?.buckets[bucketID] = bucket
         }
+        state.sidebarPane = .worktrees
         state.nextPendingSidebarRevealID += 1
         state.pendingSidebarReveal = .init(id: state.nextPendingSidebarRevealID, worktreeID: worktreeID)
         return .none
