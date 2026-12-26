@@ -281,6 +281,18 @@ struct AgentPresenceFeatureTests {
     #expect(harness.status == Self.state(.waiting, 10))
   }
 
+  @Test func markingOneAgentReadLeavesTheOtherInItsTab() {
+    var harness = Harness()
+    harness.report(.awaitingInput, at: 10, pid: nil)
+    harness.send(
+      .hookEventReceived(
+        Self.event(
+          AgentHookEvent.EventName.error.rawValue, agent: .codex, surfaceID: Harness.surfaceID, pid: nil)))
+    harness.send(.markAgentRead(.init(agent: .claude, surfaceID: Harness.surfaceID)))
+    #expect(harness.status?.status == .idle)
+    #expect(harness.state.records[.init(agent: .codex, surfaceID: Harness.surfaceID)]?.state.status == .failed)
+  }
+
   @Test func markAllFinishedReadLeavesWhatNeedsTheUser() {
     var harness = Harness()
     let failed = UUID()

@@ -13,19 +13,22 @@ struct NotificationsSidebarView: View {
   @Shared(.settingsFile) private var settingsFile
   /// Opened with the keyboard: then the keyboard works in the list, and goes back to the terminal after it.
   @State private var isOpenedByKey = false
+  @FocusState private var isOffPageFocused: Bool
 
   var body: some View {
     let list = store.menuBarSectionsCache
+    let earlier = store.earlierEntries
     VStack(alignment: .leading, spacing: 0) {
       NotificationsTitleRow(
-        hasEarlier: !list.earlier.isEmpty,
-        clearEarlier: { clearEarlier(list.earlier) },
+        canClearEarlier: earlier.contains { !$0.isUnread },
+        clearEarlier: { clearEarlier(earlier) },
         openSettings: { terminalManager.appStore?.send(.settings(.setSelection(.notifications))) }
       )
       if settingsFile.global.inAppNotificationsEnabled {
         AgentListView(
           store: store,
           list: list,
+          earlier: earlier,
           nextAgentKey: AppShortcuts.jumpToLatestUnread
             .effective(from: settingsFile.global.shortcutOverrides)?.keyboardShortcut.kitHint,
           tabNumber: tabNumber,
@@ -42,6 +45,7 @@ struct NotificationsSidebarView: View {
             settings?.inAppNotificationsEnabled = true
           }
         }
+        .modifier(NotificationsKeyboard(store: store, isFocused: $isOffPageFocused, takesKeyboard: isOpenedByKey))
       }
     }
     .onAppear { isOpenedByKey = NSApp.currentEvent?.type == .keyDown }
@@ -53,11 +57,8 @@ struct NotificationsSidebarView: View {
 
   private func clearEarlier(_ entries: [AgentList.Entry]) {
     for (worktreeID, entries) in Dictionary(grouping: entries, by: \.worktreeID) {
-      guard let host = terminalManager.hostIfExists(for: worktreeID) else { continue }
-      let surfaces = Set(entries.map(\.surfaceID))
-      for notification in host.notifications where surfaces.contains(notification.surfaceID) {
-        host.dismissNotification(notification.id)
-      }
+      terminalManager.hostIfExists(for: worktreeID)?
+        .dismissReadNotifications(ofSurfaces: Set(entries.map(\.surfaceID)))
     }
   }
 
@@ -76,7 +77,7 @@ struct NotificationsSidebarView: View {
 
 private struct NotificationsTitleRow: View {
   @Environment(\.kitMetrics) private var metrics
-  let hasEarlier: Bool
+  let canClearEarlier: Bool
   let clearEarlier: () -> Void
   let openSettings: () -> Void
 
@@ -87,7 +88,7 @@ private struct NotificationsTitleRow: View {
         .accessibilityAddTraits(.isHeader)
       Spacer(minLength: 0)
       Menu {
-        Button("Clear Earlier", action: clearEarlier).disabled(!hasEarlier)
+        Button("Clear Earlier", action: clearEarlier).disabled(!canClearEarlier)
         Button("Notification Settings", action: openSettings)
       } label: {
         KitIcon(.more)
@@ -104,10 +105,30 @@ private struct NotificationsTitleRow: View {
   }
 }
 
+/// Takes the keyboard when the list was opened with it; Esc closes the list.
+private struct NotificationsKeyboard: ViewModifier {
+  let store: StoreOf<RepositoriesFeature>
+  let isFocused: FocusState<Bool>.Binding
+  let takesKeyboard: Bool
+
+  func body(content: Content) -> some View {
+    content
+      .focusable()
+      .focused(isFocused)
+      .focusEffectDisabled()
+      .onKeyPress(.escape) {
+        store.send(.toggleNotificationsPane)
+        return .handled
+      }
+      .onChange(of: takesKeyboard, initial: true) { if takesKeyboard { isFocused.wrappedValue = true } }
+  }
+}
+
 private struct AgentListView: View {
   @Environment(\.kitMetrics) private var metrics
   let store: StoreOf<RepositoriesFeature>
   let list: AgentList
+  let earlier: [AgentList.Entry]
   let nextAgentKey: String?
   let tabNumber: (AgentList.Entry) -> Int?
   let takesKeyboard: Bool
@@ -155,12 +176,12 @@ private struct AgentListView: View {
               }
             }
           }
-          if !list.earlier.isEmpty {
+          if !earlier.isEmpty {
             KitDivider()
             Section {
               if isEarlierExpanded { earlierRows }
             } header: {
-              KitHeading("Earlier", count: list.earlier.count, isExpanded: $isEarlierExpanded)
+              KitHeading("Earlier", count: earlier.count, isExpanded: $isEarlierExpanded)
             }
           }
         }
@@ -168,13 +189,10 @@ private struct AgentListView: View {
         .padding(.bottom, metrics.space2)
       }
       .kitScrollLine()
-      .focusable()
-      .focused($isFocused)
-      .focusEffectDisabled()
+      .modifier(NotificationsKeyboard(store: store, isFocused: $isFocused, takesKeyboard: takesKeyboard))
       // The Delete key types U+007F, while `.delete` is U+0008.
-      .onKeyPress(keys: [.upArrow, .downArrow, .return, .delete, "\u{7F}", .escape], action: handle)
+      .onKeyPress(keys: [.upArrow, .downArrow, .return, .delete, "\u{7F}"], action: handle)
       .onChange(of: cursor) { if let cursor { proxy.scrollTo(cursor) } }
-      .onChange(of: takesKeyboard, initial: true) { if takesKeyboard { isFocused = true } }
     }
   }
 
@@ -194,7 +212,7 @@ private struct AgentListView: View {
   }
 
   private var earlierRows: some View {
-    ForEach(list.earlier) { entry in
+    ForEach(earlier) { entry in
       AgentListRow(entry: entry, isFocused: isFocused && cursor == entry.id) { show(entry) }
     }
   }
@@ -204,15 +222,12 @@ private struct AgentListView: View {
   }
 
   private func markRead(_ entry: AgentList.Entry) {
-    store.send(.agentStatus(.markTabRead(surfaceID: entry.surfaceID)))
+    guard let agent = entry.agent else { return }
+    store.send(.agentStatus(.markAgentRead(.init(agent: agent, surfaceID: entry.surfaceID))))
   }
 
   private func handle(_ press: KeyPress) -> KeyPress.Result {
-    if press.key == .escape {
-      store.send(.toggleNotificationsPane)
-      return .handled
-    }
-    let entries = list.needsYou + list.failed + list.finished + (isEarlierExpanded ? list.earlier : [])
+    let entries = list.needsYou + list.failed + list.finished + (isEarlierExpanded ? earlier : [])
     guard !entries.isEmpty else { return .ignored }
     let index = entries.firstIndex { $0.id == cursor }
     switch press.key {
@@ -221,16 +236,12 @@ private struct AgentListView: View {
     case .downArrow:
       cursor = entries[min(index.map { $0 + 1 } ?? 0, entries.count - 1)].id
     case .return:
-      guard let index else { return .ignored }
+      guard let index, entries[index].isOpen else { return .ignored }
       show(entries[index])
     default:
       guard let index, entries[index].agent != nil else { return .ignored }
       markRead(entries[index])
-      // Marking ends every agent of that tab.
-      let surfaceID = entries[index].surfaceID
-      cursor =
-        (entries[index...].first { $0.surfaceID != surfaceID } ?? entries[..<index].last { $0.surfaceID != surfaceID })?
-        .id
+      cursor = (entries[(index + 1)...].first ?? entries[..<index].last)?.id
     }
     return .handled
   }
@@ -254,7 +265,9 @@ struct AgentListRow: View {
       TimelineView(.everyMinute) { _ in row }
     }
     .buttonStyle(.plain)
-    .help(entry.question ?? "Show this tab")
+    .disabled(!entry.isOpen)
+    .help(entry.isOpen ? entry.question ?? entry.message ?? "Show this tab" : "This tab is closed")
+    .accessibilityValue(entry.isUnread ? "Unread" : "")
     .overlay(alignment: .topTrailing) {
       if isHovered, let markRead {
         KitToolButton(.check, label: "Mark as Read", key: "Delete", action: markRead)
@@ -271,8 +284,8 @@ struct AgentListRow: View {
     let age = entry.state.since.map { AgentList.ageText(since: $0, now: .now) }
     if entry.agent == nil {
       KitRow(
-        entry.title, mark: .status(entry.state.status), repository: entry.repository, age: age, isDimmed: true,
-        isFocused: isFocused)
+        entry.title, mark: .icon(entry.isUnread ? .bell : .check), subtitle: entry.message,
+        repository: entry.repository, age: age, isDimmed: !entry.isUnread, isFocused: isFocused, isTopAligned: true)
     } else {
       KitRow(
         entry.title,

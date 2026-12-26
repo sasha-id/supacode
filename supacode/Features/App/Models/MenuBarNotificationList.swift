@@ -3,7 +3,7 @@ import IdentifiedCollections
 import SupacodeSettingsShared
 
 /// What the bell's list and the menu bar show: one entry per agent the user has something to do with, in
-/// `AgentOverview`'s order, then the tabs that only reported something earlier.
+/// `AgentOverview`'s order. The bell's list adds `RepositoriesFeature.State.earlierEntries`.
 struct AgentList: Equatable {
   struct Entry: Identifiable, Equatable {
     struct Key: Hashable {
@@ -22,6 +22,11 @@ struct AgentList: Equatable {
     var question: String?
     /// Another agent of this worktree is in the list too, so the tab has to tell them apart.
     var hasSiblings = false
+    /// Earlier only: what was reported, and whether the user saw it.
+    var message: String?
+    var isUnread = false
+    /// False once the tab is closed: then there is nothing to show.
+    var isOpen = true
 
     var id: Key { Key(surfaceID: surfaceID, agent: agent) }
 
@@ -33,8 +38,6 @@ struct AgentList: Equatable {
   var needsYou: [Entry] = []
   var failed: [Entry] = []
   var finished: [Entry] = []
-  /// Newest first. In memory only, so it is empty after a start.
-  var earlier: [Entry] = []
   var workingCount = 0
   var hasAgents = false
 
@@ -61,17 +64,15 @@ struct AgentList: Equatable {
 typealias MenuBarSections = AgentList
 
 extension RepositoriesFeature.State {
-  /// Cached on `menuBarSectionsCache`, so a burst of messages redraws nothing while the entries stay the same.
-  /// Reads `agentOverview`, which `applyCacheRecomputes` refreshes first.
+  /// Cached on `menuBarSectionsCache`. Reads `agentOverview`, which `applyCacheRecomputes` refreshes first, and only
+  /// the messages of agents that wait.
   func computeMenuBarSections() -> AgentList {
-    let rows = listedSidebarItems()
     var list = AgentList()
     list.workingCount = agentOverview.workingCount
-    list.hasAgents = rows.contains { !$0.agentSnapshot.statuses.isEmpty }
+    list.hasAgents = listedSidebarItems().contains { !$0.agentSnapshot.statuses.isEmpty }
 
-    let reporting = rows.filter { !$0.notifications.isEmpty }
-    let repositories = repositoryHighlights(for: agentOverview.items.map(\.worktreeID) + reporting.map(\.id))
-      .mapValues(\.repoName)
+    let repositories = repositoryHighlights(for: agentOverview.items.map(\.worktreeID))
+    let waitingTabs = agentOverview.items(.waiting).map(\.agent.surfaceID)
     let agentsPerWorktree = Dictionary(agentOverview.items.map { ($0.worktreeID, 1) }, uniquingKeysWith: +)
 
     for item in agentOverview.items {
@@ -82,8 +83,10 @@ extension RepositoriesFeature.State {
         agent: item.agent.agent,
         state: item.agent.state,
         title: row.listTitle,
-        repository: row.isFolder ? nil : repositories[row.repositoryID],
-        question: AgentQuestion.text(for: item.agent, in: row.notifications.elements),
+        repository: row.isFolder ? nil : repositories[row.repositoryID]?.repoName,
+        // Nothing tells whose question it is when two agents wait in one tab.
+        question: waitingTabs.count { $0 == item.agent.surfaceID } == 1
+          ? AgentQuestion.text(for: item.agent, in: row.notifications.elements) : nil,
         hasSiblings: agentsPerWorktree[row.id, default: 0] > 1
       )
       switch item.status {
@@ -92,29 +95,43 @@ extension RepositoriesFeature.State {
       default: list.finished.append(entry)
       }
     }
+    return list
+  }
 
-    for row in reporting {
-      // A tab whose agent is at work, or already listed above, is not something of earlier.
-      var seen = Set(row.agentSnapshot.statuses.filter { $0.state.status != .idle }.map(\.surfaceID))
-      // The log is newest first, so the first of a tab is its latest.
-      for notification in row.notifications where seen.insert(notification.surfaceID).inserted {
-        list.earlier.append(
+  /// The newest message of every tab the list has no agent for, newest first. Cached on `earlierEntries` while the
+  /// bell's list is open, as it walks every message. In memory only, so it is empty after a start.
+  func computeEarlierEntries() -> [AgentList.Entry] {
+    let rows = listedSidebarItems().filter { !$0.notifications.isEmpty }
+    let repositories = repositoryHighlights(for: rows.map(\.id))
+    let listedTabs = Set(agentOverview.items.map(\.agent.surfaceID))
+    var entries: [AgentList.Entry] = []
+    for row in rows {
+      let workingTabs = Set(row.agentSnapshot.statuses.filter { $0.state.status == .working }.map(\.surfaceID))
+      let tabs = Dictionary(grouping: row.notifications, by: \.surfaceID)
+      for (surfaceID, messages) in tabs where !listedTabs.contains(surfaceID) {
+        // The log is newest first. What was read in a tab where an agent works is no longer of interest.
+        guard let message = messages.first(where: { !$0.isRead }) ?? messages.first,
+          !message.isRead || !workingTabs.contains(surfaceID)
+        else { continue }
+        entries.append(
           AgentList.Entry(
             worktreeID: row.id,
-            surfaceID: notification.surfaceID,
+            surfaceID: surfaceID,
             agent: nil,
-            state: ActivityState(.finished, since: notification.createdAt),
+            state: ActivityState(.idle, since: message.createdAt),
             title: row.listTitle,
-            repository: row.isFolder ? nil : repositories[row.repositoryID]
+            repository: row.isFolder ? nil : repositories[row.repositoryID]?.repoName,
+            message: message.body.isEmpty ? message.title : message.body,
+            isUnread: !message.isRead,
+            isOpen: row.surfaceIDs.contains(surfaceID)
           )
         )
       }
     }
-    list.earlier.sort {
+    return entries.sorted {
       let (left, right) = ($0.state.since ?? .distantPast, $1.state.since ?? .distantPast)
       return left != right ? left > right : $0.surfaceID.uuidString < $1.surfaceID.uuidString
     }
-    return list
   }
 }
 

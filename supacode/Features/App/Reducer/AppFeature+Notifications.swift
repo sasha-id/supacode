@@ -72,6 +72,9 @@ extension AppFeature {
     case .markTabRead(let surfaceID):
       return .send(.agentPresence(.markRead(surfaces: [surfaceID])))
 
+    case .markAgentRead(let key):
+      return .send(.agentPresence(.markAgentRead(key)))
+
     case .markAllFinishedRead:
       return .send(.agentPresence(.markAllFinishedRead))
 

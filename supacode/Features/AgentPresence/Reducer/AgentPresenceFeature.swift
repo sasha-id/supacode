@@ -131,6 +131,8 @@ struct AgentPresenceFeature {
     case viewed(surfaceID: UUID)
     /// The user marked these tabs as read: waiting, failed and finished end.
     case markRead(surfaces: Set<UUID>)
+    /// The same for one agent of a tab.
+    case markAgentRead(PresenceKey)
     case markAllFinishedRead
     /// Stage records for the off-main liveness pass. Apply lands as
     /// `restoreFromSnapshotChecked` so `kill(2)` never runs on the main actor.
@@ -212,6 +214,10 @@ struct AgentPresenceFeature {
       case .markRead(let surfaces):
         return Self.surfacesChangedEffect(
           Self.markRead([.waiting, .failed, .finished], on: surfaces, into: &state))
+
+      case .markAgentRead(let key):
+        guard state.records[key]?.markRead([.waiting, .failed, .finished]) == true else { return .none }
+        return Self.surfacesChangedEffect([key.surfaceID])
 
       case .markAllFinishedRead:
         return Self.surfacesChangedEffect(Self.markRead([.finished], on: nil, into: &state))

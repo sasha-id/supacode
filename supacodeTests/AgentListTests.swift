@@ -1,3 +1,4 @@
+import ComposableArchitecture
 import Foundation
 import IdentifiedCollections
 import Sharing
@@ -25,8 +26,6 @@ struct AgentListTests {
     #expect(list.needsYou.first?.question == "Question 5")
     #expect(list.needsYou.first?.title == .name("feature/one"))
     #expect(list.needsYou.first?.place(tab: nil) == "repo, Claude Code")
-    // The same tab is not repeated below.
-    #expect(list.earlier.isEmpty)
   }
 
   @Test func groupsListTheLongestWaitFirst() {
@@ -46,24 +45,65 @@ struct AgentListTests {
     #expect(list.restText == "1 working, 1 finished")
   }
 
-  @Test func moreMessagesInTheSameStateChangeNothing() {
-    var state = makeState(["one"])
-    setAgents([agent(.working, on: first, since: 1)], on: "one", in: &state)
+  @Test func aQuietTabChangesNothingWhileTheListIsClosed() {
+    var state = makeState(["one", "two"])
+    setAgents([agent(.waiting, on: first, since: 1)], on: "one", in: &state)
     let before = compute(&state)
-    setMessages([message(first, "Step 2", at: 3), message(first, "Step 1", at: 2)], on: "one", in: &state)
+    setMessages([message(second, "Step 2", at: 3), message(second, "Step 1", at: 2)], on: "two", in: &state)
     #expect(compute(&state) == before)
+    #expect(state.earlierEntries.isEmpty)
+  }
+
+  @Test func openingTheListFillsEarlierAndClosingEmptiesIt() async {
+    var state = makeState(["one"])
+    setMessages([message(first, "a", at: 4)], on: "one", in: &state)
+    state.reconcileSidebarForTesting()
+    let store = TestStore(initialState: state) { RepositoriesFeature() }
+    store.exhaustivity = .off
+    await store.send(.toggleNotificationsPane)
+    #expect(store.state.earlierEntries.map(\.surfaceID) == [first])
+    await store.send(.toggleNotificationsPane)
+    #expect(store.state.earlierEntries.isEmpty)
   }
 
   @Test func earlierHasTheNewestOfEachQuietTab() {
     var state = makeState(["one", "two"])
     setAgents([agent(.idle, on: first, since: 1)], on: "one", in: &state)
-    setMessages([message(first, "b", at: 5), message(first, "a", at: 4)], on: "one", in: &state)
-    setMessages([message(second, "c", at: 7)], on: "two", in: &state)
+    state.sidebarItems[id: id("two")]?.surfaceIDs = [second]
+    setMessages([message(first, "b", at: 5, isRead: true), message(first, "a", at: 4)], on: "one", in: &state)
+    setMessages([message(second, "", at: 7, isRead: true)], on: "two", in: &state)
 
-    let list = compute(&state)
-    #expect(list.earlier.map(\.surfaceID) == [second, first])
-    #expect(list.earlier.map(\.state.since) == [date(7), date(5)])
-    #expect(list.isCalm)
+    let earlier = computeEarlier(&state)
+    #expect(earlier.map(\.surfaceID) == [second, first])
+    // An unread message comes before a newer read one; without a body the title stands in.
+    #expect(earlier.map(\.message) == ["claude", "a"])
+    #expect(earlier.map(\.isUnread) == [false, true])
+    // Only the second tab still exists.
+    #expect(earlier.map(\.isOpen) == [true, false])
+    #expect(state.menuBarSectionsCache.isCalm)
+    #expect(state.agentOverview.attentionCount == 0)
+  }
+
+  @Test func aWorkingAgentHidesOnlyWhatWasRead() {
+    var state = makeState(["one"])
+    setAgents([agent(.working, on: first, since: 1), agent(.working, on: second, since: 1)], on: "one", in: &state)
+    setMessages([message(first, "read", at: 5, isRead: true), message(second, "new", at: 4)], on: "one", in: &state)
+    #expect(computeEarlier(&state).map(\.message) == ["new"])
+  }
+
+  @Test func aListedTabIsNotRepeatedInEarlier() {
+    var state = makeState(["one"])
+    setAgents([agent(.waiting, on: first, since: 1)], on: "one", in: &state)
+    setMessages([message(first, "Question", at: 5)], on: "one", in: &state)
+    #expect(computeEarlier(&state).isEmpty)
+  }
+
+  @Test func twoWaitingAgentsInOneTabShowNoQuestion() {
+    var state = makeState(["one"])
+    let codex = AgentStatus(agent: .codex, surfaceID: first, state: ActivityState(.waiting, since: date(1)))
+    setAgents([agent(.waiting, on: first, since: 1), codex], on: "one", in: &state)
+    setMessages([message(first, "Question", at: 5)], on: "one", in: &state)
+    #expect(compute(&state).needsYou.map(\.question) == [nil, nil])
   }
 
   @Test func calmNamesWhatStillRuns() {
@@ -110,9 +150,8 @@ struct AgentListTests {
     state.$sidebar.withLock { sidebar in
       sidebar.insert(worktree: id("one"), in: Self.repositoryID, bucket: .archived, item: .init(archivedAt: date(1)))
     }
-    let list = compute(&state)
-    #expect(list.needsYou.isEmpty)
-    #expect(list.earlier.isEmpty)
+    #expect(compute(&state).needsYou.isEmpty)
+    #expect(computeEarlier(&state).isEmpty)
   }
 
   @Test(
@@ -138,8 +177,17 @@ struct AgentListTests {
     AgentStatus(agent: .claude, surfaceID: surfaceID, state: ActivityState(status, since: date(since)))
   }
 
-  private func message(_ surfaceID: UUID, _ body: String, at time: TimeInterval) -> WorktreeTerminalNotification {
-    WorktreeTerminalNotification(surfaceID: surfaceID, title: "claude", body: body, createdAt: date(time))
+  private func computeEarlier(_ state: inout RepositoriesFeature.State) -> [AgentList.Entry] {
+    state.sidebarPane = .notifications
+    state.reconcileSidebarForTesting()
+    return state.earlierEntries
+  }
+
+  private func message(
+    _ surfaceID: UUID, _ body: String, at time: TimeInterval, isRead: Bool = false
+  ) -> WorktreeTerminalNotification {
+    WorktreeTerminalNotification(
+      surfaceID: surfaceID, title: "claude", body: body, createdAt: date(time), isRead: isRead)
   }
 
   private func setAgents(_ agents: [AgentStatus], on name: String, in state: inout RepositoriesFeature.State) {
