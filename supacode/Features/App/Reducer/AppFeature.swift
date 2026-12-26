@@ -1339,6 +1339,17 @@ struct AppFeature {
           return false
         }
 
+      case .repositories(.deletionQuestion(.dismiss)),
+        .repositories(.deletionQuestion(.presented(.delegate(.archive)))):
+        // One already being removed was confirmed before and resolves on its own.
+        let rows = state.repositories.sidebarItems
+        return resolveCommandAcks(ok: false, error: "Cancelled by user.", state: &state) { match in
+          if case .worktreeRemoved(let worktreeID) = match {
+            return rows[id: worktreeID]?.lifecycle.isTerminating != true
+          }
+          return false
+        }
+
       case .repositories(.deleteWorktreeFailed(let message, let worktreeID)):
         return resolveCommandAcks(ok: false, error: message, state: &state) { match in
           if case .worktreeRemoved(let ackWorktree) = match { return ackWorktree == worktreeID }

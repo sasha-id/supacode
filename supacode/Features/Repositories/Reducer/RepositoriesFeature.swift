@@ -24,7 +24,6 @@ extension RepositoriesFeature {
     static let worktreePromptValidation = "repositories.worktreePromptValidation"
     static let resolveRemoteRepositories = "repositories.resolveRemoteRepositories"
     static let resolveOpenActions = "repositories.resolveOpenActions"
-    static let deletionLosses = "repositories.deletionLosses"
     static func delayedPRRefresh(_ worktreeID: Worktree.ID) -> String {
       "repositories.delayedPRRefresh.\(worktreeID)"
     }
@@ -486,7 +485,6 @@ struct RepositoriesFeature {
     case unarchiveWorktree(Worktree.ID)
     case requestDeleteSidebarItems([DeleteWorktreeTarget])
     /// `nil` losses mean the check failed or timed out.
-    case deletionLossesLoaded([DeleteWorktreeTarget], WorktreeDeletionLosses?)
     case deleteSidebarItemConfirmed(Worktree.ID, Repository.ID, background: Bool = false)
     case deleteScriptCompleted(worktreeID: Worktree.ID, exitCode: Int?, tabId: TabID?)
     case deleteWorktreeApply(Worktree.ID, Repository.ID)
@@ -1295,7 +1293,7 @@ struct RepositoriesFeature {
 
       case .requestArchiveWorktree, .requestArchiveWorktrees, .scriptCompleted, .archiveWorktreeConfirmed,
         .archiveScriptCompleted, .archiveWorktreeApply, .archiveWorktreeCommit, .archiveWorktreeApplied,
-        .archiveWorktreeApplyFailed, .unarchiveWorktree, .requestDeleteSidebarItems, .deletionLossesLoaded:
+        .archiveWorktreeApplyFailed, .unarchiveWorktree, .requestDeleteSidebarItems:
         // Real handling lives in `worktreeRemovalReducer` (combined below) so `body` stays under the
         // type-checker's complexity limit; the `.alert(.presented(.confirm…))` arms there are matched
         // here by the trailing `.alert` catch-all returning `.none`.

@@ -119,12 +119,6 @@ nonisolated struct DeletionDetails: Equatable, Sendable {
   }
 }
 
-/// The payload of `deletionLossesLoaded`, which nothing sends any more. Goes with that action.
-nonisolated struct WorktreeDeletionLosses: Equatable, Sendable {
-  var changedFiles = 0
-  var unpushedCommits = 0
-}
-
 struct GitClient {
   nonisolated static let supacodeLockOwner = "supacode"
 

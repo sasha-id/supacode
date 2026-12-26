@@ -1222,15 +1222,22 @@ extension AppFeature {
       return .none
     }
     guard bypassConfirmation else {
-      return presentDeeplinkConfirmation(
-        worktreeID: worktreeID,
-        responseFD: responseFD,
-        timeoutSeconds: timeoutSeconds,
-        message: .confirmation("Delete worktree \"\(worktreeName)\"?"),
-        action: action,
-        state: &state,
-        background: background
-      )
+      // The one question every delete asks. While another dialog is open it would
+      // not appear and the ack could only time out.
+      guard state.repositories.deletionQuestion == nil, state.repositories.alert == nil else {
+        state.alert = AlertState {
+          TextState("Delete unavailable")
+        } actions: {
+          ButtonState(role: .cancel, action: .dismiss) { TextState("OK") }
+        } message: {
+          TextState("\"\(worktreeName)\" can't be deleted right now (another dialog is open).")
+        }
+        return .none
+      }
+      return awaitingCompletion(
+        .send(.repositories(.requestDeleteSidebarItems([target]))),
+        match: .worktreeRemoved(worktreeID: worktreeID),
+        responseFD: responseFD, timeoutSeconds: timeoutSeconds, state: &state)
     }
     return awaitingCompletion(
       .send(.repositories(.deleteSidebarItemConfirmed(worktreeID, repositoryID, background: background))),

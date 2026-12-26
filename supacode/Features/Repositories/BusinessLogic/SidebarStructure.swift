@@ -601,7 +601,7 @@ extension RepositoriesFeature.Action {
       return []
 
     // Their answers mark rows as being archived or deleted.
-    case .archiveQuestion(.presented), .deletionQuestion(.presented):
+    case .archiveQuestion(.presented):
       return .allSidebar
     case .archiveQuestion, .deletionQuestion:
       return []
@@ -644,7 +644,7 @@ extension RepositoriesFeature.Action {
       .promptedWorktreeCreationChecked,
       .requestArchiveWorktree, .requestArchiveWorktrees,
       .archiveWorktreeConfirmed,
-      .requestDeleteSidebarItems, .deletionLossesLoaded, .deleteSidebarItemConfirmed,
+      .requestDeleteSidebarItems, .deleteSidebarItemConfirmed,
       .deleteWorktreeFailed,
       .requestDeleteRepository, .requestRemoveFailedRepository,
       .presentAlert,
