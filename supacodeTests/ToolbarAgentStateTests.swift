@@ -40,10 +40,11 @@ struct ToolbarAgentStateTests {
   }
 
   private func makeState(
-    _ worktree: Worktree, repositoryID: Repository.ID = "/tmp/repo", name: String = "repo"
+    _ worktrees: Worktree..., repositoryID: Repository.ID = "/tmp/repo", name: String = "repo"
   ) -> RepositoriesFeature.State {
     let repository = Repository(
-      id: repositoryID, rootURL: worktree.repositoryRootURL, name: name, worktrees: [worktree])
+      id: repositoryID, rootURL: worktrees[0].repositoryRootURL, name: name,
+      worktrees: IdentifiedArray(uniqueElements: worktrees))
     var state = RepositoriesFeature.State()
     state.repositories = [repository]
     return state
@@ -161,6 +162,24 @@ struct ToolbarAgentStateTests {
     #expect(title.tooltip == "feature/tiles\nAtlas")
     #expect(title.canRenameBranch)
     #expect(title.canOpen)
+  }
+
+  @Test func menuActsOnTheWorktreeSelectedNow() {
+    let first = makeWorktree(id: "/tmp/repo/tiles", name: "feature/tiles")
+    let second = makeWorktree(id: "/tmp/repo/legend", name: "feature/legend")
+    var state = makeState(first, second)
+    #expect(WorktreeToolbarTitle.selected(in: state) == nil)
+
+    for worktree in [first, second] {
+      state.selection = .worktree(worktree.id)
+      state.selectedWorktreeSlice = SelectedWorktreeSlice(makeRow(id: worktree.id.rawValue, name: worktree.name))
+      let selected = WorktreeToolbarTitle.selected(in: state)
+      #expect(selected?.worktreeID == worktree.id)
+      #expect(selected?.branchName == worktree.name)
+    }
+
+    state.repositories = []
+    #expect(WorktreeToolbarTitle.selected(in: state) == nil)
   }
 
   @Test func ownTitleKeepsTheBranchForCopying() {

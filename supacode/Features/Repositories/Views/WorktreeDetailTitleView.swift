@@ -54,6 +54,15 @@ struct WorktreeToolbarTitle: Equatable {
     self.canOpen = canOpen
     canRenameBranch = canOpen && !row.isFolder && worktree?.isAttached == true
   }
+
+  /// The worktree selected now; nil when none is, or it is gone.
+  @MainActor
+  static func selected(in repositories: RepositoriesFeature.State) -> Self? {
+    guard let row = repositories.selectedWorktreeSlice, row.id == repositories.selectedWorktreeID,
+      let worktree = repositories.worktree(for: row.id)
+    else { return nil }
+    return Self(row: row, worktree: worktree, repositories: repositories)
+  }
 }
 
 /// Hosts toolbar item content in an `NSHostingView` pinned to the given
@@ -233,15 +242,15 @@ private struct WorktreeToolbarTitleMenu: View {
   @FocusedValue(\.revealInSidebarAction) private var revealInSidebarAction
 
   var body: some View {
-    if let branchName = title.branchName {
+    if title.branchName != nil {
       Button {
-        copy(branchName)
+        copy(selected?.branchName)
       } label: {
         Label("Copy Branch Name", kitIcon: .copy)
       }
     }
     Button {
-      if let path = title.path { copy(path) }
+      copy(selected?.path)
     } label: {
       Label("Copy Path", kitIcon: .link)
     }
@@ -261,17 +270,19 @@ private struct WorktreeToolbarTitleMenu: View {
     Divider()
     if title.branchName != nil {
       Button {
-        store.send(.repositories(.requestRenameBranch(title.worktreeID, title.repositoryID)))
+        guard let selected else { return }
+        store.send(.repositories(.requestRenameBranch(selected.worktreeID, selected.repositoryID)))
       } label: {
         Label("Rename Branch…", kitIcon: .edit)
       }
       .disabled(!title.canRenameBranch)
     }
     Button {
-      if title.isMainWorktree, !title.isFolder {
-        store.send(.repositories(.requestCustomizeRepository(title.repositoryID)))
+      guard let selected else { return }
+      if selected.isMainWorktree, !selected.isFolder {
+        store.send(.repositories(.requestCustomizeRepository(selected.repositoryID)))
       } else {
-        store.send(.repositories(.requestCustomizeWorktree(title.worktreeID, title.repositoryID)))
+        store.send(.repositories(.requestCustomizeWorktree(selected.worktreeID, selected.repositoryID)))
       }
     } label: {
       Label("Colour…", kitIcon: .palette)
@@ -318,7 +329,12 @@ private struct WorktreeToolbarTitleMenu: View {
     .disabled(!title.canOpen || title.host != nil)
   }
 
-  private func copy(_ text: String) {
+  /// What an action works on. AppKit can keep the menu of the worktree before, so never use `title` in an action; the
+  /// open and reveal actions take the selected worktree in the reducer.
+  private var selected: WorktreeToolbarTitle? { .selected(in: store.repositories) }
+
+  private func copy(_ text: String?) {
+    guard let text else { return }
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
   }
