@@ -572,7 +572,8 @@ struct RepositorySettingsKeyTests {
     ]
 
     expected["pullRequestMergeStrategy"] = "squash"
-    #expect(try change { $0.pullRequestMergeStrategy = .squash } == .object(expected))
+    let squash = try change { $0.pullRequestMergeStrategy = .squash }
+    #expect(squash == .object(expected))
     let text = String(bytes: try #require(storage.data(at: fileURL)), encoding: .utf8)
     #expect(text?.contains("./run.sh") == true)
     #expect(text?.hasSuffix("}\n") == true)
@@ -583,7 +584,8 @@ struct RepositorySettingsKeyTests {
         "owner": "web",
       ]
     ]
-    #expect(try change { $0.scripts[0].command = "make" } == .object(expected))
+    let edited = try change { $0.scripts[0].command = "make" }
+    #expect(edited == .object(expected))
 
     expected.removeValue(forKey: "setupScript")
     expected.removeValue(forKey: "pullRequestMergeStrategy")
