@@ -1,4 +1,5 @@
 import Foundation
+import IdentifiedCollections
 import SupacodeSettingsFeature
 import SupacodeSettingsShared
 
