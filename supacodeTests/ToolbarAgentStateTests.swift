@@ -65,6 +65,7 @@ struct ToolbarAgentStateTests {
       row: row(agent(.claude, .waiting), agent(.codex, .idle), agent(.kimi, .working), agent(.grok, .working)))
 
     #expect(state.others == [.init(status: .working, count: 2), .init(status: .idle, count: 1)])
+    #expect(state.othersInOne == [.init(status: .working, count: 3)])
   }
 
   @Test func clickOpensAgentTab() {
@@ -136,6 +137,16 @@ struct ToolbarAgentStateTests {
     #expect(ToolbarAge.text(since: start, now: start.addingTimeInterval(seconds)) == expected)
   }
 
+  @Test func aQuestionIsReadableOrGone() {
+    #expect(ReadableOrGone.width(of: 200, in: nil, least: 80) == 200)
+    #expect(ReadableOrGone.width(of: 200, in: 300, least: 80) == 200)
+    #expect(ReadableOrGone.width(of: 200, in: 80, least: 80) == 80)
+    #expect(ReadableOrGone.width(of: 200, in: 79, least: 80) == 0)
+    // A short one is whole, or gone as well.
+    #expect(ReadableOrGone.width(of: 50, in: 50, least: 80) == 50)
+    #expect(ReadableOrGone.width(of: 50, in: 40, least: 80) == 0)
+  }
+
   @Test func folderHasNoBranch() {
     let worktree = makeWorktree(id: "/tmp/recipes", name: "recipes", root: "/tmp/recipes")
     let row = makeRow(id: "/tmp/recipes", name: "recipes", repositoryID: "/tmp/recipes", kind: .folder)
@@ -205,10 +216,34 @@ struct ToolbarAgentStateTests {
     #expect(!title.canRenameBranch)
   }
 
-  @Test func leadingPartLeavesRoomForTheRest() {
-    let metrics = KitMetrics()
-    #expect(ToolbarRoom.leadingWidth(in: nil, metrics: metrics) == 320)
-    #expect(ToolbarRoom.leadingWidth(in: 1_096, metrics: metrics) == 696)
-    #expect(ToolbarRoom.leadingWidth(in: 300, metrics: metrics) == 160)
+  @Test func remoteNameSaysWhere() {
+    let host = RemoteHost(alias: "build-box", username: "dev")
+    let worktree = Worktree(
+      location: .remote(host, workingDirectory: "/srv/tiles", repositoryRoot: "/srv/repo"), kind: .git,
+      name: "feature/tiles", detail: "")
+    var state = RepositoriesFeature.State()
+    state.repositories = [
+      Repository(
+        id: "/tmp/repo", rootURL: worktree.repositoryRootURL, name: "repo",
+        worktrees: IdentifiedArray(uniqueElements: [worktree]), host: host)
+    ]
+    let repositoryID = state.repositories[0].id
+    let row = makeRow(id: worktree.id.rawValue, name: worktree.name, repositoryID: repositoryID)
+    let title = WorktreeToolbarTitle(row: SelectedWorktreeSlice(row), worktree: worktree, repositories: state)
+
+    #expect(title.host == host)
+    #expect(title.tooltip == "feature/tiles on dev@build-box\nrepo")
+  }
+
+  @Test func editorsThatCannotOpenOverSSHAreOff() {
+    let installed: [OpenWorktreeAction] = [.zed, .xcode, .finder]
+    let local = ToolbarEditors(selection: .xcode, installed: installed, host: nil)
+    #expect(local.all == [.zed, .xcode])
+    #expect(local.usual == .xcode)
+    #expect(local.canOpen(.xcode))
+
+    let remote = ToolbarEditors(selection: .zed, installed: installed, host: RemoteHost(alias: "build-box"))
+    #expect(remote.canOpen(.zed))
+    #expect(!remote.canOpen(.xcode))
   }
 }

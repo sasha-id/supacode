@@ -380,6 +380,20 @@ struct WorktreeContentHostTests {
     #expect(content.terminalChrome.isReadOnly == false)
   }
 
+  @Test(.dependencies) func aRunningScriptHasItsNameAndStart() {
+    let surfaceID = UUID()
+    let host = makeHost(layout: singleTabLayout(contentID: surfaceID))
+    let script = ScriptDefinition(kind: .custom, name: "Deploy", command: "deploy")
+    let before = Date.now
+    host.trackBlockingScript(kind: .script(script), tabID: TabID(rawValue: surfaceID), launchDirectory: nil)
+
+    let running = host.currentProjection().runningScripts
+    #expect(running.map(\.name) == ["Deploy"])
+    #expect(running.first?.startedAt.map { $0 >= before } == true)
+    // Not read anew from the clock: an unchanged projection must stay equal.
+    #expect(host.currentProjection().runningScripts == running)
+  }
+
   @Test(.dependencies) func aReportedTitleLandsOnTheChromeWithoutTouchingTheLayout() {
     let surfaceID = UUID()
     let contentID = ContentID(rawValue: surfaceID)

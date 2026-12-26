@@ -81,11 +81,6 @@ extension [ScriptDefinition] {
     first { $0.kind == .run }
   }
 
-  /// Whether any `.run`-kind script is currently running.
-  public func hasRunningRunScript(in runningIDs: Set<UUID>) -> Bool {
-    contains { $0.kind == .run && runningIDs.contains($0.id) }
-  }
-
   /// Repo scripts followed by globals; repo wins on ID collisions.
   public static func merged(
     repo: [ScriptDefinition],

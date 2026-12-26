@@ -266,9 +266,14 @@ struct AppFeatureRunScriptTests {
     }
   }
 
-  @Test(.dependencies) func stopRunScriptsCallsTerminalClient() async {
+  @Test(.dependencies) func stopRunScriptsStopsEveryKind() async {
     let worktree = makeWorktree()
-    let repositories = makeRepositoriesState(worktree: worktree)
+    var repositories = makeRepositoriesState(worktree: worktree)
+    // The second one is no longer in the settings.
+    let scriptIDs = [UUID(), UUID()]
+    repositories.sidebarItems[id: worktree.id]?.runningScripts = [
+      .init(id: scriptIDs[0], tint: .green, name: "Test"), .init(id: scriptIDs[1], tint: .blue, name: "Deploy"),
+    ]
     let sent = LockIsolated<[TerminalClient.Command]>([])
     let store = TestStore(
       initialState: AppFeature.State(
@@ -286,12 +291,7 @@ struct AppFeatureRunScriptTests {
     await store.send(.stopRunScripts)
     await store.finish()
 
-    #expect(sent.value.count == 1)
-    guard case .stopRunScript(let sentWorktree, _) = sent.value.first else {
-      Issue.record("Expected stopRunScript command")
-      return
-    }
-    #expect(sentWorktree == worktree)
+    #expect(sent.value == scriptIDs.map { .stopScript(worktree, definitionID: $0) })
   }
 
   @Test(.dependencies) func stopScriptSendsTerminalCommand() async {
@@ -312,7 +312,7 @@ struct AppFeatureRunScriptTests {
       }
     }
 
-    await store.send(.stopScript(definition))
+    await store.send(.stopScript(definition.id))
     await store.finish()
 
     #expect(sent.value.count == 1)
