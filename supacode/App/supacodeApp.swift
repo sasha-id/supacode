@@ -692,7 +692,12 @@ struct SupacodeApp: App {
     .environment(commandKeyObserver)
     .environment(openActionIcons)
     .commands {
-      WorktreeCommands(store: store)
+      // Menus stand in this order between View and Window.
+      Group {
+        PaneCommands()
+        WorktreeCommands(store: store)
+        AgentCommands(store: store)
+      }
       SidebarCommands()
       Group {
         TerminalCommands()
@@ -726,11 +731,10 @@ struct SupacodeApp: App {
         }
       }
       CommandGroup(replacing: .help) {
-        Button("Submit GitHub Issue") {
-          guard let url = URL(string: "https://github.com/supabitapp/supacode/issues/new") else { return }
-          NSWorkspace.shared.open(url)
-        }
-        .help("Submit GitHub Issue")
+        HelpMenuItems(store: store)
+      }
+      CommandGroup(replacing: .appInfo) {
+        AboutMenuButton()
       }
       CommandGroup(replacing: .appTermination) {
         Button("Quit Supacode") {
@@ -774,6 +778,15 @@ struct SupacodeApp: App {
     .handlesExternalEvents(matching: [])
     .windowToolbarStyle(.unified)
     .defaultSize(width: 720, height: 640)
+    .restorationBehavior(.disabled)
+    Window("About Supacode", id: WindowID.about) {
+      AboutView()
+        .appChromeTextSize(store.settings.chromeTextSize)
+        .kitTheme(ghosttyShortcuts.kitTheme)
+    }
+    .handlesExternalEvents(matching: [])
+    .windowStyle(.hiddenTitleBar)
+    .windowResizability(.contentSize)
     .restorationBehavior(.disabled)
     MenuBarExtra(isInserted: menuBarInserted) {
       MenuBarNotificationsMenu(store: store)

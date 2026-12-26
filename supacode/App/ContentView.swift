@@ -101,7 +101,9 @@ struct ContentView: View {
       RenameBranchView(store: renameStore)
     }
     .modifier(QuestionSheets(store: repositoriesStore))
-    .focusedSceneAction(\.toggleLeftSidebarAction, enabled: true) { toggleSidebar() }
+    .focusedSceneAction(
+      \.toggleLeftSidebarAction, enabled: true, token: leftSidebarVisibility == .detailOnly
+    ) { toggleSidebar() }
     .focusedSceneAction(\.toggleNotificationsPaneAction, enabled: true) { toggleNotifications() }
     .focusedSceneAction(
       \.terminateAllTerminalSessionsAction,

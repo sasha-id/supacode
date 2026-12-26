@@ -314,6 +314,8 @@ struct AppFeature {
     case navigateSearchNext
     case navigateSearchPrevious
     case systemNotificationsPermissionFailed(errorMessage: String?)
+    case agentAlertDue(AgentPresenceFeature.PresenceKey, ActivityStatus)
+    case agentMessageDue(Worktree.ID, surfaceID: UUID, body: String)
     case deeplinkReceived(URL, source: ActionSource = .urlScheme, responseFD: Int32? = nil)
     case deeplink(
       Deeplink, source: ActionSource = .urlScheme, responseFD: Int32? = nil,
@@ -1382,7 +1384,7 @@ struct AppFeature {
         return .none
 
       case .requestQuit, .requestTerminateAllTerminalSessions, .jumpToLatestUnread, .menuBarWorktreeSelected,
-        .markAllNotificationsRead, .deeplinkReceived, .deeplink, .commandAckTimedOut,
+        .markAllNotificationsRead, .agentAlertDue, .agentMessageDue, .deeplinkReceived, .deeplink, .commandAckTimedOut,
         .deeplinkConfirmationTimedOut, .deeplinkReferenceOpened, .deeplinkInputConfirmation:
         // Handled by `quitReducer`, `notificationsReducer` and `deeplinkReducer` (combined below).
         return .none
