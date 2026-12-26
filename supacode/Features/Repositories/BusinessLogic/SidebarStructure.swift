@@ -293,7 +293,7 @@ struct SidebarStructure: Equatable, Sendable {
       case .folder(_, let rowID), .singleWorktree(_, let rowID):
         add(rowID)
       case .failedRepository, .environmentBlockedRepository:
-        height += metrics.heading + metrics.tallRow
+        height += metrics.tallRow
       case .placeholder:
         break
       }
@@ -309,7 +309,7 @@ extension SidebarStructure.Section {
 
   fileprivate var isOneLine: Bool {
     switch self {
-    case .folder, .singleWorktree: true
+    case .folder, .singleWorktree, .failedRepository, .environmentBlockedRepository: true
     default: false
     }
   }
@@ -360,6 +360,7 @@ struct SidebarStructureInputs: Equatable {
   let repositories: IdentifiedArrayOf<Repository>
   let repositoryRoots: [URL]
   let loadFailuresByID: [Repository.ID: String]
+  let resolvingRemoteRepositoryIDs: Set<Repository.ID>
   /// Only the nil-ness of `gitEnvironmentError` reaches the walk.
   let isGitEnvironmentBlocked: Bool
   let isInitialLoadComplete: Bool
@@ -378,6 +379,7 @@ struct SidebarStructureInputs: Equatable {
     self.repositories = state.repositories
     self.repositoryRoots = state.repositoryRoots
     self.loadFailuresByID = state.loadFailuresByID
+    self.resolvingRemoteRepositoryIDs = state.resolvingRemoteRepositoryIDs
     self.isGitEnvironmentBlocked = state.gitEnvironmentError != nil
     self.isInitialLoadComplete = state.isInitialLoadComplete
     self.pendingWorktrees = state.pendingWorktrees
@@ -622,7 +624,8 @@ extension RepositoriesFeature.Action {
       .setAllSidebarGroupsExpanded,
       .setShowAgentsThatNeedYouAtTop, .setStatusFilter,
       .worktreeLineChangesLoaded,
-      .consumeTerminalFocus:
+      .consumeTerminalFocus,
+      .localRetryFailed:
       return .sidebarStructure
 
     // Reorders rewrite the bucket order the selection slice's rows are walked
@@ -791,7 +794,7 @@ extension RepositoriesFeature.Action {
       .pullRequestAction,
       .openSelectedWorktreePullRequest, .pullRequestOpenFetchFailed,
       .showMessage, .dismissMessage, .messageActionTapped,
-      .retryRepository, .pullRequestQuestion,
+      .retryRepository, .retryGitEnvironment, .pullRequestQuestion,
       .toggleInspectorPane, .setInspectorPresented,
       .fileExplorer,
       .delayedPullRequestRefresh,
@@ -1087,7 +1090,10 @@ extension RepositoriesFeature.State {
 
       // A disconnected remote keeps a placeholder repository (so it isn't
       // pruned) plus a load failure; render it like a missing local folder.
-      if loadFailuresByID[repositoryID] != nil {
+      // So does one that is still being connected.
+      let isConnecting =
+        repository?.worktrees.isEmpty == true && resolvingRemoteRepositoryIDs.contains(repositoryID)
+      if loadFailuresByID[repositoryID] != nil || isConnecting {
         guard let rootURL = localRootsByID[repositoryID] ?? repository?.rootURL else { continue }
         let sectionEntry = sidebar.sections[repositoryID]
         // A folder's custom name / color live on its synthetic folder-worktree

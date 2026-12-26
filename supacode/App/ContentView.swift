@@ -32,11 +32,6 @@ struct ContentView: View {
       .navigationSplitViewColumnWidth(min: 220, ideal: 344, max: 480)
       // Only a hidden sidebar needs the system's button: the way back for the pointer.
       .toolbar(removing: leftSidebarVisibility == .detailOnly ? nil : .sidebarToggle)
-      .safeAreaInset(edge: .bottom, spacing: 0) {
-        SidebarBottomCardView(store: store)
-      }
-      // Applied outside the safe-area inset so the bottom card sits on the
-      // same ground as the rows.
       .background(theme.frame)
     } detail: {
       WorktreeDetailView(store: store, terminalManager: terminalManager)

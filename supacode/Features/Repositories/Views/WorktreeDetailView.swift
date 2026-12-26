@@ -212,12 +212,7 @@ struct WorktreeDetailView: View {
         } else if let loadingInfo {
           WorktreeLoadingView(info: loadingInfo, store: repositoriesStore)
         } else if let failedRepositoryID = repositories.selectedFailedRepositoryID {
-          FailedRepositoryDetailView(
-            repositoryID: failedRepositoryID,
-            failureMessage: repositories.loadFailuresByID[failedRepositoryID]
-          ) {
-            store.send(.repositories(.requestRemoveFailedRepository(failedRepositoryID)))
-          }
+          FailedRepositoryDetailView(repositoryID: failedRepositoryID, store: repositoriesStore)
         } else if let selectedWorktree, selectedWorktree.isMissing {
           MissingWorktreeDetailView(worktree: selectedWorktree) {
             repositoriesStore.send(.reloadRepositories(animated: false, sweepsExpired: false))

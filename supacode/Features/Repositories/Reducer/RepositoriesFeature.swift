@@ -76,11 +76,15 @@ struct RepositoriesFeature {
     /// Set when git is environment-blocked (e.g. an unaccepted Xcode license):
     /// drives the banner and suppresses the false per-repo "broken" rows.
     var gitEnvironmentError: GitEnvironmentError?
-    /// Remote repositories whose SSH listing is still resolving (shown with a
-    /// loading spinner). Cleared per repo as each `.remoteRepositoryResolved`
-    /// lands; a repo here with no `loadFailuresByID` entry is "loading", one
-    /// with a failure is "can't reach".
+    /// Remote repositories whose SSH listing is still resolving. Cleared per repo
+    /// as each `.remoteRepositoryResolved` lands. One without a `loadFailuresByID`
+    /// entry was never reached; see `problem(of:)` for what its row says.
     var resolvingRemoteRepositoryIDs: Set<Repository.ID> = []
+    /// The unavailable repositories the user asked to load again, while that runs.
+    var retryingRepositoryIDs: Set<Repository.ID> = []
+    /// When the user last retried an unavailable repository, and a blocked git.
+    var retriedAtByID: [Repository.ID: Date] = [:]
+    var gitRetriedAt: Date?
     var selection: SidebarSelection?
     var isOpenPanelPresented = false
     var isInitialLoadComplete = false
@@ -594,6 +598,9 @@ struct RepositoriesFeature {
     case messageActionTapped(SidebarMessage.ID)
     case toggleNotificationsPane
     case retryRepository(Repository.ID)
+    /// `nil` when git itself is blocked.
+    case localRetryFailed(Repository.ID, message: String?)
+    case retryGitEnvironment
     case beginRename(SidebarRenameTarget)
     /// Blank, or the name it has anyway, takes the title away.
     case commitRename(String, for: SidebarRenameTarget)
@@ -931,10 +938,7 @@ struct RepositoriesFeature {
         state.repositoryRoots = roots
         state.isInitialLoadComplete = true
         state.resolvingRemoteRepositoryIDs = mergedRemote.resolvingIDs
-        // Local failures only; remote failures arrive via `.remoteRepositoryResolved`.
-        state.loadFailuresByID = Dictionary(
-          uniqueKeysWithValues: failures.map { ($0.rootID, $0.message) }
-        )
+        state.applyLoadFailures(failures)
         state.dropStaleFailedRepositorySelection()
         let selectedWorktree = state.worktree(for: state.selectedWorktreeID)
         let selectionChanged = state.hasSelectionChanged(
@@ -995,11 +999,14 @@ struct RepositoriesFeature {
         .cancellable(id: CancelID.resolveRemoteRepositories, cancelInFlight: true)
 
       case .remoteRepositoryResolved(let repositoryID, let repository, let failureMessage):
-        let wasResolving = state.resolvingRemoteRepositoryIDs.remove(repositoryID) != nil
-        // Drop a result whose config was removed or re-keyed mid-probe.
-        guard let existing = state.repositories[id: repositoryID] else { return .none }
+        let wasRetrying = state.retryingRepositoryIDs.remove(repositoryID) != nil
+        let wasResolving = state.resolvingRemoteRepositoryIDs.remove(repositoryID) != nil || wasRetrying
+        let existing = state.repositories[id: repositoryID]
+        // Drop a result whose config was removed or re-keyed mid-probe. A retried local
+        // repository has no entry yet.
+        guard existing != nil || (wasRetrying && state.localRoot(of: repositoryID) != nil) else { return .none }
         // A superseded probe must not downgrade a resolved remote to a placeholder.
-        if !wasResolving, repository.worktrees.isEmpty, !existing.worktrees.isEmpty {
+        if !wasResolving, repository.worktrees.isEmpty, existing?.worktrees.isEmpty == false {
           repositoriesLogger.debug("Ignoring stale remote resolution for \(repositoryID).")
           return .none
         }
@@ -1116,9 +1123,7 @@ struct RepositoriesFeature {
         state.repositoryRoots = roots
         state.isInitialLoadComplete = true
         state.resolvingRemoteRepositoryIDs = mergedRemote.resolvingIDs
-        state.loadFailuresByID = Dictionary(
-          uniqueKeysWithValues: failures.map { ($0.rootID, $0.message) }
-        )
+        state.applyLoadFailures(failures)
         state.dropStaleFailedRepositorySelection()
         if !invalidRoots.isEmpty {
           let message = invalidRoots.map { "Supacode couldn't read \($0)." }.joined(separator: "\n")
@@ -1328,7 +1333,7 @@ struct RepositoriesFeature {
         // Handled by `messagesReducer`.
         return .none
 
-      case .retryRepository:
+      case .retryRepository, .localRetryFailed, .retryGitEnvironment:
         // Handled by `retryReducer`.
         return .none
 
@@ -1684,8 +1689,8 @@ struct RepositoriesFeature {
         isGitRepository: false,
         worktrees: nil,
         errorMessage:
-          "Directory not found at \(root.standardizedFileURL.path(percentEncoded: false)). "
-          + "It may have been moved or deleted."
+          "\(RepositoryProblem.folderMissing)\nIt was moved or deleted outside Supacode. It used to be at "
+          + root.standardizedFileURL.path(percentEncoded: false)
       )
     }
     // Classify through the git client so tests can override without touching the
@@ -1742,6 +1747,7 @@ struct RepositoriesFeature {
   }
 
   func loadRepositoriesData(_ roots: [URL]) async -> RepositoriesLoadResult {
+    RepositoryLoadProgress.shared.begin(roots)
     let fetchResults = await withTaskGroup(of: WorktreesFetchResult.self) { group in
       for root in roots {
         let gitClient = self.gitClient
@@ -1754,6 +1760,7 @@ struct RepositoriesFeature {
       for await result in group {
         let rootID = RepositoryID(result.root.standardizedFileURL.path(percentEncoded: false))
         resultsByRootID[rootID] = result
+        RepositoryLoadProgress.shared.didRead(result.root)
       }
       return resultsByRootID
     }
@@ -1782,7 +1789,9 @@ struct RepositoriesFeature {
           // A real block fails every git root, and we can't judge a repo broken
           // while git is down, so defer the verdict to the probe below.
           deferredGitFailures.append(
-            DeferredGitFailure(rootID: rootID, message: result.errorMessage ?? "Unknown error"))
+            DeferredGitFailure(
+              rootID: rootID,
+              message: "\(RepositoryProblem.unreadable)\n\(result.errorMessage ?? "Unknown error")"))
         }
       } else if let errorMessage = result.errorMessage {
         // Non-git root with an error: the classifier couldn't open
@@ -3154,12 +3163,22 @@ extension RepositoriesFeature.State {
 }
 
 extension RepositoriesFeature.State {
-  /// Clears `.failedRepository(id)` selection once `id` is no longer in
-  /// `loadFailuresByID` (it either loaded successfully or was removed),
+  /// `failures` are the local ones; those of remotes arrive via `.remoteRepositoryResolved`,
+  /// and until then the last answer stands.
+  mutating func applyLoadFailures(_ failures: [RepositoriesFeature.LoadFailure]) {
+    var messages = loadFailuresByID.filter { resolvingRemoteRepositoryIDs.contains($0.key) }
+    for failure in failures { messages[failure.rootID] = failure.message }
+    loadFailuresByID = messages
+    // A local repository tried meanwhile has its answer.
+    retryingRepositoryIDs.formIntersection(resolvingRemoteRepositoryIDs)
+  }
+
+  /// Clears `.failedRepository(id)` selection once `id` has no failure and is not
+  /// being connected (it either loaded successfully or was removed),
   /// so the detail pane lets go of `FailedRepositoryDetailView`.
   mutating func dropStaleFailedRepositorySelection() {
     guard case .failedRepository(let id) = selection,
-      loadFailuresByID[id] == nil
+      loadFailuresByID[id] == nil, !resolvingRemoteRepositoryIDs.contains(id)
     else { return }
     selection = nil
   }

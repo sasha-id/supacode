@@ -256,6 +256,30 @@ private struct NothingSelectedRow: View {
   }
 }
 
+private struct UnavailableRepositoryTitle: View {
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+  let repositoryID: Repository.ID
+  let store: StoreOf<RepositoriesFeature>
+
+  var body: some View {
+    let problem = store.state.problem(of: repositoryID)
+    let section = store.sidebar.sections[repositoryID]
+    let url = URL(fileURLWithPath: repositoryID.rawValue).standardizedFileURL
+    KitStripe(section?.color ?? section?.folderWorktreeItem(for: repositoryID)?.color)
+    Text(
+      Repository.sidebarDisplayName(
+        custom: store.sidebar.customTitleForUnloadedRepository(repositoryID), fallback: Repository.name(for: url))
+    )
+    .kitFont(.large, weight: .medium)
+    if let host = RepositoriesFeature.parseRemoteRoot(repositoryID.rawValue)?.host {
+      SidebarHostLabel(host: host.displayAuthority)
+    }
+    KitMarkView(problem.mark).padding(.leading, metrics.space3)
+    Text(problem.reason).foregroundStyle(theme.text2)
+  }
+}
+
 /// Names the detail in the toolbar while no worktree is open.
 struct DetailPageTitle: View {
   @Environment(\.kitTheme) private var theme
@@ -272,6 +296,8 @@ struct DetailPageTitle: View {
         Text(count, format: .number.grouping(.never))
           .kitFont(.mono)
           .foregroundStyle(theme.text2)
+      } else if let repositoryID = store.state.selectedFailedRepositoryID {
+        UnavailableRepositoryTitle(repositoryID: repositoryID, store: store)
       } else if store.selection == nil, !store.repositories.isEmpty {
         Text("No worktree open").kitFont(.large).foregroundStyle(theme.text2)
       }
