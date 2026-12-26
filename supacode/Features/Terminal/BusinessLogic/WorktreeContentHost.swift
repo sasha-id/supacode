@@ -166,10 +166,6 @@ final class WorktreeContentHost {
     layout()?.allContentIDs.map(\.rawValue) ?? []
   }
 
-  var hasAnySurface: Bool {
-    !(layout()?.panes.isEmpty ?? true)
-  }
-
   /// A content is known while its tab exists, live or hibernated.
   func isKnownSurface(_ surfaceID: UUID) -> Bool {
     layout()?.tab(containingContent: ContentID(rawValue: surfaceID)) != nil

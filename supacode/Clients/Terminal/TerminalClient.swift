@@ -36,7 +36,8 @@ struct TerminalClient {
   /// Awaited from the quit path so teardown completes before process exit.
   var terminateAllSessions: @MainActor @Sendable () async -> Void
   /// Kill `supa-*` sessions hosted by the daemon that no persisted layout
-  /// references. Called at launch to clean up crash / force-quit orphans.
+  /// references. Called at launch to clean up crash / force-quit orphans, and
+  /// after the menu closed every tab.
   var reapOrphanSessions: @MainActor @Sendable (_ knownSurfaceIDs: Set<UUID>) async -> Void
   /// Persist layouts with embedded per-surface agent records. Called on
   /// background and on quit so a force-quit between them caps staleness.

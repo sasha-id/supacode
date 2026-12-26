@@ -145,6 +145,12 @@ EOF
 
 ensure_ghostty_checkout() {
   if [ -f "${ghostty_dir}/build.zig" ]; then
+    # Switching branches moves the recorded commit but not the checkout.
+    if ! git -C "${repo_root}" diff --quiet --ignore-submodules=dirty -- "${ghostty_submodule_path}"; then
+      echo "error: ${ghostty_submodule_path} is not at the commit this branch records." >&2
+      echo "       Run: git submodule update --init ${ghostty_submodule_path}" >&2
+      exit 1
+    fi
     return
   fi
 
@@ -266,6 +272,8 @@ if [ -f "${ghostty_fingerprint_path}" ] &&
   [ "$(cat "${ghostty_fingerprint_path}")" = "${fingerprint}" ]; then
   exit 0
 fi
+# A failed build must not leave a fingerprint that vouches for its outputs.
+rm -f "${ghostty_fingerprint_path}"
 
 # LOCAL BUILD HATCHES (not for upstream) — see scripts/local/libtool.
 #   SUPACODE_GHOSTTY_SKIP_APP=1  skip ghostty's own .app bundle; its xcodebuild link

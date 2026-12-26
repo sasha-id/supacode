@@ -249,6 +249,62 @@ struct WorktreeTerminalManagerAckTests {
     #expect(written?.worktrees.isEmpty == true)
   }
 
+  @Test(.dependencies) func quitBeforeTheDebounceStillDeletesAClearedUnopenedLayout() throws {
+    let defaults = UserDefaults.inMemory
+    let harness = makeHarness(defaults: defaults)
+    let cleared = WorktreeID("/tmp/repo/wt-cleared")
+    let kept = WorktreeID("/tmp/repo/wt-kept")
+    let file = LayoutsFile(
+      worktrees: [
+        harness.worktree.id.rawValue: LayoutRecord(layout: singleTabLayout(contentID: UUID())),
+        cleared.rawValue: LayoutRecord(layout: singleTabLayout(contentID: UUID())),
+        kept.rawValue: LayoutRecord(layout: singleTabLayout(contentID: UUID())),
+      ]
+    )
+    defaults.set(try JSONEncoder().encode(file), forKey: LayoutsFile.userDefaultsKey)
+    harness.store.send(.terminals(.layoutsHydrated(file)))
+    // Only this worktree was visited since launch.
+    _ = harness.manager.host(for: harness.worktree)
+
+    // What Terminate All sends, with the quit landing before the debounce.
+    for worktreeID in [harness.worktree.id, cleared] {
+      let paneID = try #require(harness.manager.layoutState(for: worktreeID)?.layout.panes.first?.id)
+      harness.manager.sendLayout(worktreeID, .closePane(id: paneID))
+      harness.manager.markLayoutDirty(worktreeID: worktreeID)
+    }
+    harness.manager.cancelPendingLayoutSaves()
+    harness.manager.saveAllLayoutSnapshots()
+
+    guard case .file(let saved) = LayoutsFile.readPersisted(from: defaults) else {
+      Issue.record("Expected a readable layouts value.")
+      return
+    }
+    // An unopened worktree that still has its tabs is left alone.
+    #expect(Set(saved.worktrees.keys) == [kept.rawValue])
+  }
+
+  @Test(.dependencies) func savedTabsOfAnUnopenedWorktreeCountAsTerminalSurfaces() async throws {
+    let harness = makeHarness()
+    let record = LayoutRecord(layout: singleTabLayout(contentID: UUID()))
+    harness.store.send(
+      .terminals(.layoutsHydrated(LayoutsFile(worktrees: [harness.worktree.id.rawValue: record]))))
+    var iterator = harness.manager.eventStream().makeAsyncIterator()
+
+    let paneID = try #require(record.layout.panes.first?.id)
+    harness.manager.sendLayout(harness.worktree.id, .closePane(id: paneID))
+    harness.manager.handleLayoutChanged(for: harness.worktree.id, scope: .structural)
+    // Ends the collection below; it flips nothing, since the tabs are gone.
+    harness.manager.handleCommand(
+      .removeWorktreeLayout(worktreeID: harness.worktree.id, remoteHost: nil))
+
+    var flips: [Bool] = []
+    while let event = await iterator.next() {
+      if case .terminalHasAnySurfaceChanged(let hasAny) = event { flips.append(hasAny) }
+      if case .worktreeStateTornDown = event { break }
+    }
+    #expect(flips == [true, false])
+  }
+
   @Test(.dependencies) func removingAWorktreeLayoutRetractsItsSurfacesFromPresence() async {
     let harness = makeHarness()
     let contentID = UUID()

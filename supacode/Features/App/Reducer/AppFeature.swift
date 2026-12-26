@@ -1035,9 +1035,16 @@ struct AppFeature {
       case .alert(.presented(.confirmTerminateAllTerminalSessions)):
         state.alert = nil
         analyticsClient.capture("terminal_sessions_terminated_via_menu", nil)
-        return .run { _ in
-          await terminalClient.terminateAllSessions()
+        // Close through the layouts, worktrees not opened since launch included:
+        // each close kills its own session, so the sweep only takes the orphans.
+        let layouts = state.terminals.layouts
+        let closing = Set(layouts.flatMap { $0.layout.allContentIDs.map(\.rawValue) })
+        let closes: [Effect<Action>] = layouts.flatMap { layout in
+          layout.layout.panes.ids.map { paneID in
+            .send(.terminals(.layouts(.element(id: layout.id, action: .closePane(id: paneID)))))
+          }
         }
+        return .merge(closes + [.run { _ in await terminalClient.reapOrphanSessions(closing) }])
 
       case .newTerminal:
         guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID),
