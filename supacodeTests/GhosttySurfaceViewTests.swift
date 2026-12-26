@@ -1,4 +1,5 @@
 import AppKit
+import Clocks
 import Darwin
 import DependenciesTestSupport
 import Foundation
@@ -1116,6 +1117,48 @@ struct GhosttySurfaceViewTests {
     surfaceView.closeSurfaceDeferringFree()
     #expect(surfaceView.hostedView() !== hosted)
     surfaceView.closeSurfaceDeferringFree()
+  }
+
+  @Test func deferredFreesWaitAFrameAndRunOneAtATime() async {
+    // Frees other tests queued on the real clock must not sit ahead of these.
+    while let pending = GhosttySurfaceView.lastDeferredFree {
+      await pending.value
+      if GhosttySurfaceView.lastDeferredFree == pending { break }
+    }
+    let clock = TestClock()
+    var freed: [Int] = []
+    for index in 0..<3 {
+      let view = GhosttySurfaceView(
+        id: UUID(),
+        runtime: GhosttyRuntime(),
+        workingDirectory: nil,
+        initialGeometry: .fallback,
+        context: GHOSTTY_SURFACE_CONTEXT_TAB
+      )
+      let free: @MainActor (ghostty_surface_t) -> Void = { [weak view] surface in
+        // libghostty still points at the view while it tears the surface down.
+        #expect(view != nil)
+        ghostty_surface_free(surface)
+        freed.append(index)
+      }
+      view.closeSurfaceDeferringFree(clock: clock, free: free)
+      // A second close, or the deinit that follows, must not free again.
+      view.closeSurfaceDeferringFree(clock: clock, free: free)
+      #expect(view.surface == nil)
+    }
+    let last = GhosttySurfaceView.lastDeferredFree
+
+    await clock.advance(by: .milliseconds(15))
+    #expect(freed.isEmpty)
+    await clock.advance(by: .milliseconds(1))
+    #expect(freed == [0])
+    await clock.advance(by: .milliseconds(15))
+    #expect(freed == [0])
+    await clock.advance(by: .milliseconds(1))
+    #expect(freed == [0, 1])
+    await clock.advance(by: .milliseconds(16))
+    await last?.value
+    #expect(freed == [0, 1, 2])
   }
 
   @Test func unchangedSurfaceLayoutDoesNotInvalidateItsWrapper() {
