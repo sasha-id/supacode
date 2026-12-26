@@ -1365,7 +1365,7 @@ struct GitClient {
         throw error
       }
     }
-    if deleteBranch, !worktree.name.isEmpty {
+    if deleteBranch, worktree.isAttached, !worktree.name.isEmpty {
       // Don't leak the relocated trash dir below if the branch lookup throws.
       let names = (try? await localBranchNames(for: worktree.repositoryRootURL)) ?? []
       if names.contains(worktree.name.lowercased()) {
