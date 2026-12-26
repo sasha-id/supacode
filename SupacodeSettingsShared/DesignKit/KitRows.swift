@@ -381,28 +381,17 @@ public struct KitFilterBar: View {
   }
 
   public var body: some View {
-    // In a narrow sidebar the word goes and the gaps shrink, so that every number stays.
-    ViewThatFits(in: .horizontal) {
-      chips(showsWord: true, gap: 5)
-      chips(showsWord: false, gap: 5)
-      chips(showsWord: false, gap: 2)
-    }
-  }
-
-  private func chips(showsWord: Bool, gap: CGFloat) -> some View {
-    HStack(spacing: metrics.scaled(2)) {
+    KitFilterBarLayout(spacing: metrics.scaled(2)) {
       ForEach(StatusFilter.allCases, id: \.self) { filter in
         let isOn = selection == filter
         let help = filter.status.map { "Show only: \($0.title)" } ?? "Show all"
         Button {
           selection = isOn ? .all : filter
         } label: {
-          HStack(spacing: metrics.scaled(gap)) {
-            if let status = filter.status { KitStatusMark(status) } else if showsWord { Text("All") }
+          KitFilterChipLayout(gap: metrics.scaled(5), narrowGap: filter.status == nil ? nil : metrics.scaled(2)) {
+            if let status = filter.status { KitStatusMark(status) } else { Text("All") }
             Text(counts[filter], format: .number.grouping(.never)).kitFont(.mono)
           }
-          .fixedSize()
-          .frame(maxWidth: .infinity)
         }
         .buttonStyle(KitChipButtonStyle(isOn: isOn, height: 22, padding: 2, radius: KitMetrics.rowRadius))
         .help(help)
@@ -410,6 +399,103 @@ public struct KitFilterBar: View {
         .accessibilityAddTraits(isOn ? .isSelected : [])
       }
     }
+  }
+}
+
+/// The chips side by side, equally wide where they can be. In a narrow sidebar the word of the first one goes, then
+/// the gaps shrink, so that every number stays. Measures a chip once per change of its content: stacks and
+/// `ViewThatFits` ask again for every size the sidebar tries, a third of the main thread's work at launch.
+nonisolated struct KitFilterBarLayout: Layout {
+  let spacing: CGFloat
+
+  struct Chips {
+    var full: [CGFloat] = []
+    var least: [CGFloat] = []
+    var height: CGFloat = 0
+  }
+
+  /// `room` is without the space between the chips.
+  static func widths(full: [CGFloat], least: [CGFloat], room: CGFloat) -> [CGFloat] {
+    let withoutWord = Array(least.prefix(1) + full.dropFirst())
+    let needed = [full, withoutWord].first { $0.reduce(0, +) <= room } ?? least
+    var widths = needed
+    var left = room
+    // The widest first: what it takes beyond an equal share is missing for the others.
+    for (place, index) in needed.indices.sorted(by: { needed[$0] > needed[$1] }).enumerated() {
+      widths[index] = max(needed[index], left / CGFloat(needed.count - place))
+      left -= widths[index]
+    }
+    return widths
+  }
+
+  func makeCache(subviews: Subviews) -> Chips {
+    let full = subviews.map { $0.sizeThatFits(.unspecified) }
+    return Chips(
+      full: full.map(\.width),
+      least: subviews.map { $0.sizeThatFits(ProposedViewSize(width: 0, height: nil)).width },
+      height: full.map(\.height).max() ?? 0)
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Chips) -> CGSize {
+    let gaps = gaps(subviews.count)
+    let width = proposal.width.map { max($0, cache.least.reduce(gaps, +)) } ?? cache.full.reduce(gaps, +)
+    return CGSize(width: width, height: cache.height)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Chips) {
+    let room = bounds.width - gaps(subviews.count)
+    var left = bounds.minX
+    for (subview, width) in zip(subviews, Self.widths(full: cache.full, least: cache.least, room: room)) {
+      subview.place(
+        at: CGPoint(x: left, y: bounds.midY), anchor: .leading,
+        proposal: ProposedViewSize(width: width, height: cache.height))
+      left += width + spacing
+    }
+  }
+
+  // Without these every stack around the bar asks each chip where its middle is.
+  func explicitAlignment(
+    of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews,
+    cache: inout Chips
+  ) -> CGFloat? { nil }
+
+  func explicitAlignment(
+    of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews,
+    cache: inout Chips
+  ) -> CGFloat? { nil }
+
+  private func gaps(_ count: Int) -> CGFloat { spacing * CGFloat(max(count - 1, 0)) }
+}
+
+/// The mark or word and the number of a chip, in its middle.
+private nonisolated struct KitFilterChipLayout: Layout {
+  let gap: CGFloat
+  /// `nil` when what stands before the number goes instead.
+  let narrowGap: CGFloat?
+
+  func makeCache(subviews: Subviews) -> [CGSize] { subviews.map { $0.sizeThatFits(.unspecified) } }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]) -> CGSize {
+    guard cache.count == 2 else { return .zero }
+    let least = cache[1].width + (narrowGap.map { cache[0].width + $0 } ?? 0)
+    let full = cache[0].width + gap + cache[1].width
+    return CGSize(width: proposal.width.map { max($0, least) } ?? full, height: max(cache[0].height, cache[1].height))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]) {
+    guard cache.count == 2 else { return }
+    let (lead, number) = (cache[0].width, cache[1].width)
+    // The padding around the label is added and taken off again, which can lose a trace.
+    let isFull = lead + gap + number <= bounds.width + 0.01
+    let shownGap = isFull ? gap : narrowGap
+    let width = number + (shownGap.map { lead + $0 } ?? 0)
+    let start = bounds.midX - width / 2
+    // Gone is outside the window.
+    subviews[0].place(
+      at: CGPoint(x: shownGap == nil ? bounds.minX - 10_000 : start, y: bounds.midY), anchor: .leading,
+      proposal: .unspecified)
+    subviews[1].place(
+      at: CGPoint(x: start + width - number, y: bounds.midY), anchor: .leading, proposal: .unspecified)
   }
 }
 
