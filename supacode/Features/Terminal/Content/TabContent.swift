@@ -28,8 +28,7 @@ protocol TabContent: AnyObject {
   func tearDown()
   /// Live, observable chrome for the tab strip; nil renders a bare tab.
   var chrome: (any TabChrome)? { get }
-  /// Live, observable toolbar docked at the top of the content region; nil
-  /// docks nothing.
+  /// Live, observable toolbar floating over the content region; nil shows none.
   var toolbar: (any TabContentToolbar)? { get }
   /// The current persistable state, including restoration data.
   func snapshot() -> ContentSnapshot
@@ -46,7 +45,7 @@ extension TabContent {
   func tearDown() {}
   // Chrome is opt-in per content kind.
   var chrome: (any TabChrome)? { nil }
-  // A docked toolbar is opt-in per content kind.
+  // A toolbar is opt-in per content kind.
   var toolbar: (any TabContentToolbar)? { nil }
 }
 
@@ -123,7 +122,7 @@ final class TerminalContent: TabContent {
   let kind: ContentKind = .terminal
   /// Instance-owned so badges, progress, and locks survive hibernation.
   let terminalChrome = TerminalTabChrome()
-  /// Instance-owned so the docked find bar tracks this content's surface.
+  /// Instance-owned so the find bar tracks this content's surface.
   private let searchToolbar: TerminalSearchToolbar
 
   var chrome: (any TabChrome)? { terminalChrome }

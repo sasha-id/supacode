@@ -78,10 +78,6 @@ extension RepositoriesFeature {
         let customization = storedCustomization(for: id, in: repository.id, sidebar: sidebar)
         item.customTitle = customization.title
         item.customTint = customization.color
-        // Clear the PR query branch when the worktree was renamed.
-        if let existing, existing.branchName != worktree.name {
-          item.pullRequestBranchAtQueryTime = nil
-        }
         // Stale leftover scripts would render as misleading running-state dots
         // in the archived bucket (see `stripsArchivedRunningScripts`).
         if sidebar.isArchived(id, in: repository.id), item.lifecycle != .deletingScript,
@@ -106,10 +102,12 @@ extension RepositoriesFeature {
     // mid-archive / mid-delete so the per-target completion handlers can drain
     // them. Rows whose repository is gone from both the roster and the
     // removing-batch set are dropped immediately to prevent orphan leaks
-    // (e.g. when `removeFailedRepository` evicts a repo mid-flight).
+    // (e.g. when `removeFailedRepository` evicts a repo mid-flight). Rows of
+    // creations live and die with `pendingWorktrees`.
     let rebuiltIDs = Set(rebuilt.ids)
     for existing in previousByID
     where !rebuiltIDs.contains(existing.id)
+      && !existing.id.isPending
       && existing.lifecycle != .idle
       && (state.repositories[id: existing.repositoryID] != nil
         || state.removingRepositoryIDs[existing.repositoryID] != nil)
@@ -153,7 +151,9 @@ extension RepositoriesFeature {
     item.workingDirectoryPath = repository.rootURL.path(percentEncoded: false)
     item.customTitle = pending.customization?.title
     item.customTint = pending.customization?.color
+    // Stays `.pending` after a failure too: nothing exists yet that an action could work on.
     item.lifecycle = isDeleting ? .deleting : .pending
+    item.failure = pending.failure
     return item
   }
 

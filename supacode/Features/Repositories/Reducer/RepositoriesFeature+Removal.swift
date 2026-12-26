@@ -314,6 +314,9 @@ extension RepositoriesFeature {
       return nil
     }
     let isGitRepository = repository.isGitRepository
+    let kind = isGitRepository ? "repository" : "folder"
+    let remoteMessage =
+      "This removes the \(kind) from Supacode, with its name, color and pins. The files on the server stay."
     return AlertState {
       TextState(isGitRepository ? "Remove repository?" : "Remove folder?")
     } actions: {
@@ -325,10 +328,12 @@ extension RepositoriesFeature {
       }
     } message: {
       TextState(
-        isGitRepository
-          ? "This removes the repository from Supacode. "
-            + "The repository and its worktrees stay on disk."
-          : "This removes the folder from Supacode. The folder stays on disk."
+        repository.host != nil
+          ? remoteMessage
+          : isGitRepository
+            ? "This removes the repository from Supacode. "
+              + "The repository and its worktrees stay on disk."
+            : "This removes the folder from Supacode. The folder stays on disk."
       )
     }
   }
@@ -348,5 +353,30 @@ extension RepositoriesFeature {
     } message: {
       TextState(message)
     }
+  }
+}
+
+extension RepositoriesFeature.State {
+  /// The window shows one at a time, so a question would wait unseen behind it.
+  var isShowingDialog: Bool {
+    alert != nil || deletionQuestion != nil || archiveQuestion != nil || pullRequestQuestion != nil
+      || worktreeCreationPrompt != nil || repositoryCustomization != nil || worktreeCustomization != nil
+      || renameBranchPrompt != nil || remoteConnectionForm != nil || cloneRepositoryForm != nil
+  }
+
+  /// `target` with what deleting it covers now, or `nil` once it is gone or busy.
+  func checkedForDeletion(
+    _ target: RepositoriesFeature.DeleteWorktreeTarget
+  ) -> RepositoriesFeature.DeleteWorktreeTarget? {
+    guard removingRepositoryIDs[target.repositoryID] == nil,
+      let worktree = repositories[id: target.repositoryID]?.worktrees[id: target.worktreeID],
+      (sidebarItems[id: worktree.id]?.lifecycle ?? .idle) == .idle
+    else { return nil }
+    @Shared(.settingsFile) var settingsFile
+    var checked = target
+    checked.worktree = worktree
+    checked.deletesBranch =
+      settingsFile.global.deleteBranchOnDeleteWorktree && worktree.isAttached && worktree.name != "HEAD"
+    return checked
   }
 }

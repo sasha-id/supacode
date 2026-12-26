@@ -1,27 +1,69 @@
+import AppKit
 import ComposableArchitecture
-import Kingfisher
+import OrderedCollections
+import Sharing
 import SupacodeSettingsShared
 import SwiftUI
 
-enum WorktreeToolbarTitleContent: Hashable, Sendable {
-  case git(GitPayload)
-  case folder(name: String, tint: RepositoryColor?, hostInfo: String?)
+/// What the toolbar calls the selected worktree or folder, and what its menu acts on.
+struct WorktreeToolbarTitle: Equatable {
+  let worktreeID: Worktree.ID
+  let repositoryID: Repository.ID
+  /// The person's own title, else the branch, else the folder.
+  let name: String
+  /// Nil for a folder.
+  let branchName: String?
+  /// Nil for a folder.
+  let repositoryName: String?
+  let color: RepositoryColor?
+  let host: RemoteHost?
+  /// Nil while the worktree is being created.
+  let path: String?
+  /// The colour of the main worktree is the repository's.
+  let isMainWorktree: Bool
+  let canCustomize: Bool
+  let canOpen: Bool
+  let canRenameBranch: Bool
+  let isFailedCreation: Bool
 
-  struct GitPayload: Hashable, Sendable {
-    /// Text rendered as the top-line headline. May be the literal branch name or the user's custom
-    /// title override; never used for accessibility ("Branch X") since custom titles aren't refs.
-    let displayTitle: String
-    /// Actual git ref name. Used by accessibility so screen readers announce the real branch.
-    let branchName: String
-    let repositoryName: String
-    let repositoryColor: RepositoryColor?
-    let worktreeSubtitle: String?
-    let worktreeTint: RepositoryColor?
-    let accent: WorktreeAccent
-    let rootURL: URL
-    /// `[user@]host[:port]` when the repository lives on an SSH host, else nil;
-    /// rendered as `· host` plus a `wifi` glyph in the subtitle.
-    let hostInfo: String?
+  var isFolder: Bool { branchName == nil }
+
+  /// The whole branch and its repository, for a name cut in the toolbar.
+  var tooltip: String {
+    guard let branchName, let repositoryName else { return name }
+    return "\(branchName)\n\(repositoryName)"
+  }
+
+  @MainActor
+  init(row: SelectedWorktreeSlice, worktree: Worktree?, repositories: RepositoriesFeature.State) {
+    let section = repositories.sidebar.sections[row.repositoryID]
+    let branch = worktree?.name ?? row.name
+    let repositoryName = repositories.repositoryName(for: row.repositoryID) ?? branch
+    let isIdle = worktree != nil && row.lifecycle == .idle
+    let canOpen = isIdle && worktree?.isMissing == false
+    worktreeID = row.id
+    repositoryID = row.repositoryID
+    let fallback = row.isFolder ? repositoryName : branch
+    name = SidebarDisplayName.resolved(custom: row.customTitle, fallback: fallback) ?? fallback
+    branchName = row.isFolder ? nil : branch
+    self.repositoryName = row.isFolder ? nil : repositoryName
+    color = row.isFolder ? row.customTint ?? section?.color : section?.color
+    host = repositories.repositories[id: row.repositoryID]?.host
+    path = worktree?.location.workingDirectoryPath
+    isMainWorktree = row.isMainWorktree
+    canCustomize = isIdle
+    self.canOpen = canOpen
+    isFailedCreation = row.isFailedCreation
+    canRenameBranch = canOpen && !row.isFolder && worktree?.isAttached == true
+  }
+
+  /// The worktree selected now; nil when none is, or it is gone.
+  @MainActor
+  static func selected(in repositories: RepositoriesFeature.State) -> Self? {
+    guard let row = repositories.selectedWorktreeSlice, row.id == repositories.selectedWorktreeID,
+      let worktree = repositories.worktree(for: row.id)
+    else { return nil }
+    return Self(row: row, worktree: worktree, repositories: repositories)
   }
 }
 
@@ -88,118 +130,226 @@ final class SchemeHostingView<Content: View>: NSHostingView<Content> {
   }
 }
 
-/// Renders the toolbar repo/worktree title. This `.navigation` item carries
-/// `.sharedBackgroundVisibility(.hidden)`, whose host ignores
-/// `window.appearance`, so `WorktreeToolbarContent` wraps this view in a
-/// `TerminalSchemeHost` pinned to the focused terminal's contrast.
-/// `.primary` / `.secondary` then match the terminal background like the rest of
-/// the window chrome.
-struct WorktreeToolbarTitleView: View {
-  let content: WorktreeToolbarTitleContent
+/// The width of the detail column, written by the detail view and read only by the toolbar's leading part.
+@MainActor
+@Observable
+final class ToolbarRoom {
+  var width: CGFloat?
 
-  var body: some View {
-    HStack(spacing: 8) {
-      Group {
-        switch content {
-        case .folder:
-          Image(systemName: "folder")
-            .resizable()
-            .aspectRatio(contentMode: .fit)
-            .padding(3)
-            .foregroundStyle(.secondary)
-            .accessibilityHidden(true)
-        case .git(let payload):
-          RepositoryOwnerAvatar(rootURL: payload.rootURL)
-        }
-      }
-      .frame(width: 24, height: 24)
-      VStack(alignment: .leading, spacing: 0) {
-        switch content {
-        case .folder(let name, let tint, let hostInfo):
-          HStack(spacing: 4) {
-            Text(name)
-              .appFont(.callout, weight: .semibold)
-              .foregroundStyle(tint?.color ?? .primary)
-              .lineLimit(1)
-              .truncationMode(.middle)
-            if let hostInfo {
-              Image(systemName: "wifi")
-                .imageScale(.small)
-                .foregroundStyle(.secondary)
-                .help(hostInfo)
-                .accessibilityHidden(true)
-            }
-          }
-        case .git(let payload):
-          Text(payload.displayTitle)
-            .appFont(.callout, weight: .semibold)
-            .foregroundStyle(payload.worktreeTint?.color ?? .primary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-          let repoText = Text(payload.repositoryName)
-            .foregroundStyle(payload.repositoryColor?.color ?? .secondary)
-          let accentStyle = AnyShapeStyle(payload.accent.shapeStyle(emphasized: false))
-          let trail: Text? = payload.worktreeSubtitle.map { worktreeSubtitle in
-            Text("\(Text(" · ").foregroundStyle(.secondary))\(Text(worktreeSubtitle).foregroundStyle(accentStyle))")
-          }
-          HStack(spacing: 0) {
-            repoText
-            if let hostInfo = payload.hostInfo {
-              Image(systemName: "wifi")
-                .imageScale(.small)
-                .foregroundStyle(.secondary)
-                .help(hostInfo)
-                .accessibilityHidden(true)
-                .padding(.leading, 3)
-            }
-            if let trail {
-              trail
-            }
-          }
-          .appFont(.footnote)
-          .lineLimit(1)
-        }
-      }
-    }
-    .frame(maxWidth: 320, alignment: .leading)
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel(accessibilityLabel)
+  /// An item wider than the space makes AppKit drop every item of the toolbar into its overflow menu, and they stay
+  /// there. So the leading part is capped by what the items on the right leave over.
+  static func leadingWidth(in width: CGFloat?, metrics: KitMetrics) -> CGFloat {
+    guard let width else { return metrics.scaled(320) }
+    return max(160, width - metrics.scaled(400))
   }
 
-  private var accessibilityLabel: String {
-    switch content {
-    case .folder(let name, _, _):
-      return "Folder \(name)"
-    case .git(let payload):
-      let suffix = payload.worktreeSubtitle.map { ", worktree \($0)" } ?? ""
-      return "Branch \(payload.branchName) in \(payload.repositoryName)\(suffix)"
-    }
+  /// The column's width without the window buttons, which stand over it while the sidebar is closed.
+  nonisolated static func width(of proxy: GeometryProxy) -> CGFloat {
+    let frame = proxy.frame(in: .global)
+    return frame.minX < 1 ? frame.width - 130 : frame.width
   }
 }
 
-private struct RepositoryOwnerAvatar: View {
-  let rootURL: URL
-  @State private var avatarURL: URL?
-  @Dependency(GitClientDependency.self) private var gitClient
+/// Name and agent state: the left part of the toolbar.
+struct WorktreeToolbarLeadingView: View {
+  @Environment(\.kitMetrics) private var metrics
+  let store: StoreOf<AppFeature>
+  let repositoriesStore: StoreOf<RepositoriesFeature>
+  let title: WorktreeToolbarTitle
+  let scheme: ColorScheme
+  let room: ToolbarRoom?
 
   var body: some View {
-    KFImage(avatarURL)
-      .placeholder {
-        Image(systemName: "arrow.trianglehead.branch")
-          .resizable()
-          .aspectRatio(contentMode: .fit)
-          .padding(2)
-          .accessibilityHidden(true)
+    HStack(spacing: metrics.scaled(10)) {
+      // The question gives way before the name does.
+      WorktreeToolbarTitleView(store: store, title: title).layoutPriority(1)
+      ToolbarAgentStateView(store: store, repositoriesStore: repositoriesStore, worktreeID: title.worktreeID)
+    }
+    .frame(maxWidth: ToolbarRoom.leadingWidth(in: room?.width, metrics: metrics), alignment: .leading)
+    // Draws nothing: it gives the toolbar's own window in full screen the terminal's appearance.
+    .background { TerminalSchemeHost(scheme: scheme) { Color.clear }.allowsHitTesting(false) }
+  }
+}
+
+/// Repository and branch, or the folder; opens the menu of the worktree.
+struct WorktreeToolbarTitleView: View {
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+  let store: StoreOf<AppFeature>
+  let title: WorktreeToolbarTitle
+
+  /// What decides which menu items are on.
+  private struct MenuIdentity: Hashable {
+    let open: WorktreeDetailView.OpenMenuIdentity
+    let hasPath: Bool
+    let canOpen: Bool
+    let canRenameBranch: Bool
+    let canCustomize: Bool
+    let failedCreationID: Worktree.ID?
+  }
+
+  var body: some View {
+    let openState = WorktreeDetailView.OpenMenuState(
+      remoteOpenHost: title.host,
+      remoteOpenPath: title.path ?? "",
+      selection: store.openActionSelection,
+      installed: store.installedOpenActions
+    )
+    Menu {
+      WorktreeToolbarTitleMenu(store: store, title: title, openState: openState)
+    } label: {
+      HStack(spacing: metrics.scaled(7)) {
+        KitStripe(title.color)
+        if let repositoryName = title.repositoryName {
+          Text("\(repositoryName) /").foregroundStyle(theme.text2).lineLimit(1)
+        }
+        // Its own tooltip would hide the one with the repository.
+        KitName(title.name, isLarge: true, weight: .medium).allowsHitTesting(false)
+        if title.isFolder { Text("Folder").foregroundStyle(theme.text2).fixedSize() }
+        if let host = title.host {
+          Text("on \(host.displayAuthority)").foregroundStyle(theme.text2).lineLimit(1)
+        }
       }
-      .resizable()
-      .aspectRatio(1, contentMode: .fit)
-      .frame(width: 22, height: 22)
-      .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-      .shadow(radius: 1, y: 0.5)
-      .accessibilityHidden(true)
-      .task(id: rootURL) {
-        avatarURL = await GitHubOwnerAvatar.url(for: rootURL, gitClient: gitClient)
+      .kitFont(.large)
+      .foregroundStyle(theme.text)
+      .frame(height: metrics.control)
+      .contentShape(.rect)
+    }
+    .menuStyle(.button)
+    .menuIndicator(.hidden)
+    .buttonStyle(.plain)
+    .help(title.tooltip)
+    .accessibilityLabel(accessibilityLabel)
+    // AppKit keeps the menu, and with it items that are off, until the view is a new one.
+    .id(
+      MenuIdentity(
+        open: openState.menuIdentity, hasPath: title.path != nil, canOpen: title.canOpen,
+        canRenameBranch: title.canRenameBranch, canCustomize: title.canCustomize,
+        failedCreationID: title.isFailedCreation ? title.worktreeID : nil)
+    )
+    .transaction { $0.animation = nil }
+  }
+
+  private var accessibilityLabel: String {
+    guard let branchName = title.branchName, let repositoryName = title.repositoryName else {
+      return "Folder \(title.name)"
+    }
+    return "Branch \(branchName) in \(repositoryName)"
+  }
+}
+
+private struct WorktreeToolbarTitleMenu: View {
+  let store: StoreOf<AppFeature>
+  let title: WorktreeToolbarTitle
+  let openState: WorktreeDetailView.OpenMenuState
+  @Shared(.settingsFile) private var settingsFile
+  @FocusedValue(\.revealInSidebarAction) private var revealInSidebarAction
+
+  var body: some View {
+    if title.isFailedCreation {
+      FailedCreationActions(
+        worktreeID: title.worktreeID, store: store.scope(state: \.repositories, action: \.repositories))
+    } else {
+      worktreeItems
+    }
+  }
+
+  @ViewBuilder private var worktreeItems: some View {
+    if title.branchName != nil {
+      Button {
+        copy(selected?.branchName)
+      } label: {
+        Label("Copy Branch Name", kitIcon: .copy)
       }
+    }
+    Button {
+      copy(selected?.path)
+    } label: {
+      Label("Copy Path", kitIcon: .link)
+    }
+    .disabled(title.path == nil)
+    Button {
+      // The window's action also opens a closed sidebar; a toolbar does not always see it.
+      if let revealInSidebarAction {
+        revealInSidebarAction()
+      } else {
+        store.send(.repositories(.revealSelectedWorktreeInSidebar))
+      }
+    } label: {
+      Label("Reveal in Sidebar", kitIcon: .sidebar)
+    }
+    Divider()
+    openItems
+    Divider()
+    if title.branchName != nil {
+      Button {
+        guard let selected else { return }
+        store.send(.repositories(.requestRenameBranch(selected.worktreeID, selected.repositoryID)))
+      } label: {
+        Label("Rename Branch…", kitIcon: .edit)
+      }
+      .disabled(!title.canRenameBranch)
+    }
+    Button {
+      guard let selected else { return }
+      if selected.isMainWorktree, !selected.isFolder {
+        store.send(.repositories(.requestCustomizeRepository(selected.repositoryID)))
+      } else {
+        store.send(.repositories(.requestCustomizeWorktree(selected.worktreeID, selected.repositoryID)))
+      }
+    } label: {
+      Label("Colour…", kitIcon: .palette)
+    }
+    .disabled(!title.canCustomize)
+  }
+
+  @ViewBuilder private var openItems: some View {
+    let state = openState
+    let editors = state.installed.filter { $0 != .finder }
+    let resolved = OpenWorktreeAction.availableSelection(state.selection, installed: state.installed)
+    let overrides = settingsFile.global.shortcutOverrides
+    if let editor = resolved == .finder ? editors.first : resolved {
+      Button {
+        store.send(.openWorktree(editor))
+      } label: {
+        Label("Open in \(editor.labelTitle)", kitIcon: .external)
+      }
+      .appKeyboardShortcut(AppShortcuts.openWorktree.effective(from: overrides))
+      .disabled(!title.canOpen || !state.canOpen(editor))
+      .help(state.remoteOpenDisabledReason(editor) ?? "Open in \(editor.labelTitle)")
+    }
+    Menu {
+      ForEach(editors) { editor in
+        Button {
+          store.send(.openActionSelectionChanged(editor))
+          store.send(.openWorktree(editor))
+        } label: {
+          OpenWorktreeActionMenuLabelView(action: editor)
+        }
+        .disabled(!state.canOpen(editor))
+        .help(state.remoteOpenDisabledReason(editor) ?? "Open in \(editor.labelTitle)")
+      }
+    } label: {
+      Label("Open With", kitIcon: .window)
+    }
+    .disabled(!title.canOpen || editors.isEmpty)
+    Button {
+      store.send(.revealInFinder)
+    } label: {
+      Label("Reveal in Finder", kitIcon: .folder)
+    }
+    .appKeyboardShortcut(AppShortcuts.revealInFinder.effective(from: overrides))
+    .disabled(!title.canOpen || title.host != nil)
+  }
+
+  /// What an action works on. AppKit can keep the menu of the worktree before, so never use `title` in an action; the
+  /// open and reveal actions take the selected worktree in the reducer.
+  private var selected: WorktreeToolbarTitle? { .selected(in: store.repositories) }
+
+  private func copy(_ text: String?) {
+    guard let text else { return }
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
   }
 }
 
@@ -208,64 +358,4 @@ enum GitHubOwnerAvatar {
     guard let info = await gitClient.remoteInfo(rootURL) else { return nil }
     return URL(string: "https://github.com/\(info.owner).png?size=64")
   }
-}
-
-#Preview("Git worktree") {
-  let supacodeRepoRoot: URL = URL(fileURLWithPath: #filePath)
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-
-  Text("").toolbar {
-    ToolbarItem {
-      WorktreeToolbarTitleView(
-        content: .git(
-          .init(
-            displayTitle: "sbertix/319-toolbar-details",
-            branchName: "sbertix/319-toolbar-details",
-            repositoryName: "supacode",
-            repositoryColor: .blue,
-            worktreeSubtitle: "319-toolbar-details",
-            worktreeTint: nil,
-            accent: .pinned,
-            rootURL: supacodeRepoRoot,
-            hostInfo: nil
-          )
-        )
-      )
-    }
-  }.frame(width: 600, height: 600)
-}
-
-#Preview("Main worktree") {
-  Text("").toolbar {
-    ToolbarItem {
-      WorktreeToolbarTitleView(
-        content: .git(
-          .init(
-            displayTitle: "main",
-            branchName: "main",
-            repositoryName: "supacode",
-            repositoryColor: .blue,
-            worktreeSubtitle: "Default",
-            worktreeTint: nil,
-            accent: .main,
-            rootURL: URL(fileURLWithPath: "/tmp/preview"),
-            hostInfo: nil
-          )
-        )
-      )
-    }
-  }.frame(width: 600, height: 600)
-}
-
-#Preview("Folder") {
-  Text("").toolbar {
-    ToolbarItem {
-      WorktreeToolbarTitleView(
-        content: .folder(name: "Documents", tint: nil, hostInfo: nil))
-    }
-  }.frame(width: 600, height: 600)
 }

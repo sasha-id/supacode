@@ -561,6 +561,7 @@ private struct WindowedPaneRootView: View {
   var body: some View {
     // Re-read config-derived colors on every Ghostty config reload.
     let _ = manager.configGeneration
+    let services = manager.renderServices(for: worktreeID)
     Group {
       if let pane = store.layout.panes[id: paneID], store.windowedPaneIDs.contains(paneID) {
         VStack(spacing: 0) {
@@ -570,8 +571,9 @@ private struct WindowedPaneRootView: View {
             windowedPaneIDs: [],
             store: store,
             runtime: runtime,
-            services: manager.renderServices(for: worktreeID),
-            context: .windowed
+            services: services,
+            context: .windowed,
+            dragModel: services.dragModel
           )
         }
         .onAppear {
@@ -643,14 +645,14 @@ private struct WindowedPaneRootView: View {
           enabled: pane.selectedTab != nil,
           token: pane.selectedTab?.content.id
         ) {
-          performOnSelectedSurface(of: pane) { $0.navigateSearch(.next) }
+          performOnSelectedSurface(of: pane) { $0.bridge.state.search?.navigate(.next) }
         }
         .focusedSceneAction(
           \.navigateSearchPreviousAction,
           enabled: pane.selectedTab != nil,
           token: pane.selectedTab?.content.id
         ) {
-          performOnSelectedSurface(of: pane) { $0.navigateSearch(.previous) }
+          performOnSelectedSurface(of: pane) { $0.bridge.state.search?.navigate(.previous) }
         }
       } else {
         // The reconcile closes this window on the same layout change.
@@ -674,6 +676,7 @@ private struct WindowedPaneRootView: View {
     // Windowed panes host in their own `NSHostingView`, so republish the chrome
     // text size here the same way the main pane tree does.
     .appChromeTextSize(settingsFile.global.chromeTextSize)
+    .kitTheme(ghosttyShortcuts?.kitTheme)
   }
 
   private func requestCloseSelectedTab(of pane: Pane) {

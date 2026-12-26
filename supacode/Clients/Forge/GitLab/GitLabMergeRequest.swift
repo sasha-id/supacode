@@ -15,6 +15,7 @@ nonisolated struct GitLabMergeRequest: Decodable, Equatable {
   let author: Author?
   let projectID: Int?
   let sourceProjectID: Int?
+  let sha: String?
 
   nonisolated struct Author: Decodable, Equatable {
     let username: String
@@ -33,6 +34,7 @@ nonisolated struct GitLabMergeRequest: Decodable, Equatable {
     case author
     case projectID = "project_id"
     case sourceProjectID = "source_project_id"
+    case sha
   }
 
   var pullRequest: ForgePullRequest {
@@ -55,7 +57,8 @@ nonisolated struct GitLabMergeRequest: Decodable, Equatable {
       authorLogin: author?.username,
       statusCheckRollup: nil,
       mergeQueueEntry: nil,
-      numberSigil: ForgeVocabulary.gitlab.numberSigil
+      numberSigil: ForgeVocabulary.gitlab.numberSigil,
+      headCommitID: sha
     )
   }
 }
@@ -173,8 +176,6 @@ nonisolated enum GitLabConfigHosts {
 /// endpoint; only the detail-tier fields the app consumes.
 nonisolated struct GitLabMergeRequestDetail: Decodable, Equatable {
   let iid: Int
-  /// Diff head SHA; the merge API requires it on namespaces enforcing SHA checks.
-  let sha: String?
   let detailedMergeStatus: String?
   let hasConflicts: Bool?
   let headPipeline: Pipeline?
@@ -193,7 +194,6 @@ nonisolated struct GitLabMergeRequestDetail: Decodable, Equatable {
 
   private enum CodingKeys: String, CodingKey {
     case iid
-    case sha
     case detailedMergeStatus = "detailed_merge_status"
     case hasConflicts = "has_conflicts"
     case headPipeline = "head_pipeline"

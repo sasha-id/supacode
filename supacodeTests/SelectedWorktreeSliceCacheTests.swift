@@ -89,7 +89,11 @@ struct SelectedWorktreeSliceCacheTests {
     state.selection = .worktree(worktree.id)
     state.reconcileSidebarForTesting()
     let scriptID = UUID()
-    let store = TestStore(initialState: state) { RepositoriesFeature() }
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 60))
+    }
 
     await store.send(
       .sidebarItems(
@@ -109,6 +113,7 @@ struct SelectedWorktreeSliceCacheTests {
     ) {
       $0.sidebarItems[id: worktree.id]?.hasTerminalProjection = true
       $0.sidebarItems[id: worktree.id]?.runningScripts = [.init(id: scriptID, tint: .blue)]
+      $0.sidebarItems[id: worktree.id]?.programSince = Date(timeIntervalSince1970: 60)
       $0.applyPostReduceCacheRecomputes()
     }
 

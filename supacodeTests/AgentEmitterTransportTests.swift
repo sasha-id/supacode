@@ -141,6 +141,59 @@ struct AgentEmitterTransportTests {
     try await expectExtensionSignalsOverTheSocket(agent: "pi", indexTs: PiExtensionContent.indexTs)
   }
 
+  @Test(.enabled(if: nodeExecutable != nil)) func thePiExtensionNotifiesOnlyForTheRunsOwnAnswer() async throws {
+    let node = try #require(Self.nodeExecutable)
+    let server = makeServer()
+    defer { server.shutdown() }
+    let signalPath = try #require(server.signalSocketPath)
+    let (signals, watchdog) = captureSignals(server)
+    defer { watchdog.cancel() }
+
+    let directory = try Self.makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let indexURL = directory.appending(path: "index.ts", directoryHint: .notDirectory)
+    try PiExtensionContent.indexTs.write(to: indexURL, atomically: true, encoding: .utf8)
+
+    // Two runs in one session: an answer followed by an empty reply, then an empty reply alone.
+    let result = await Self.run(
+      node,
+      [
+        "--input-type=module", "-e",
+        """
+        const m = await import('file://\(indexURL.path(percentEncoded: false))');
+        const handlers = {};
+        m.default({ on(event, handler) { handlers[event] = handler; } });
+        const reply = (...content) => ({ role: 'assistant', content });
+        const answer = reply({ type: 'text', text: 'the answer' });
+        const ctx = { sessionManager: { getEntries: () => [{ type: 'message', message: answer }] } };
+        handlers.agent_end({ type: 'agent_end', messages: [answer, reply()] }, ctx);
+        handlers.agent_end({ type: 'agent_end', messages: [reply()] }, ctx);
+        await handlers.session_shutdown({}, ctx);
+        """,
+      ],
+      environment: [
+        "SUPACODE_SURFACE_ID": UUID().uuidString,
+        AgentPresenceOSC.signalSocketEnvVar: signalPath,
+        AgentPresenceOSC.socketEnvVar: Self.staleControlSocket,
+      ])
+    guard result.status == 0 else {
+      Issue.record("node rejected the generated pi extension: \(result.standardError)")
+      return
+    }
+
+    var notifications: [String] = []
+    var idleCount = 0
+    // The two runs and the shutdown each end in `idle`, and the emit queue keeps the order.
+    for await signal in signals {
+      if signal.metadata.hasPrefix("kind=notify") { notifications.append(signal.metadata) }
+      if signal.metadata.hasPrefix("event=idle") { idleCount += 1 }
+      if idleCount == 3 { break }
+    }
+    #expect(idleCount == 3)
+    let body = Data("the answer".utf8).base64EncodedString()
+    #expect(notifications == ["kind=notify;title=;body=\(body)"])
+  }
+
   @Test(.enabled(if: nodeExecutable != nil)) func theOmpExtensionSignalsOverTheSocket() async throws {
     try await expectExtensionSignalsOverTheSocket(agent: "omp", indexTs: OmpExtensionContent.indexTs)
   }

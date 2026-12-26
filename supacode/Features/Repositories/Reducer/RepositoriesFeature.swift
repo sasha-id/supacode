@@ -3,40 +3,40 @@ import ComposableArchitecture
 import Foundation
 import IdentifiedCollections
 import OrderedCollections
-import PostHog
 import SupacodeSettingsShared
 import SwiftUI
 
-private enum CancelID {
-  static let load = "repositories.load"
-  static let persistRoots = "repositories.persistRoots"
-  static let toastAutoDismiss = "repositories.toastAutoDismiss"
-  static let githubIntegrationAvailability = "repositories.githubIntegrationAvailability"
-  static let githubIntegrationRecovery = "repositories.githubIntegrationRecovery"
-  static let pullRequestDetail = "repositories.pullRequestDetail"
+extension RepositoriesFeature {
+  enum CancelID {
+    static let load = "repositories.load"
+    static let persistRoots = "repositories.persistRoots"
+    static func messageAutoDismiss(_ id: SidebarMessage.ID) -> String {
+      "repositories.messageAutoDismiss.\(id)"
+    }
+    static let githubIntegrationAvailability = "repositories.githubIntegrationAvailability"
+    static let githubIntegrationRecovery = "repositories.githubIntegrationRecovery"
+    static let pullRequestDetail = "repositories.pullRequestDetail"
 
-  static func pullRequestRefresh(_ repositoryID: Repository.ID) -> String {
-    "repositories.pullRequestRefresh.\(repositoryID.rawValue)"
-  }
-  static let worktreePromptLoad = "repositories.worktreePromptLoad"
-  static let worktreePromptValidation = "repositories.worktreePromptValidation"
-  static let resolveRemoteRepositories = "repositories.resolveRemoteRepositories"
-  static let resolveOpenActions = "repositories.resolveOpenActions"
-  static func delayedPRRefresh(_ worktreeID: Worktree.ID) -> String {
-    "repositories.delayedPRRefresh.\(worktreeID)"
-  }
-  static func worktreeLineChanges(_ worktreeID: Worktree.ID) -> String {
-    "repositories.worktreeLineChanges.\(worktreeID)"
-  }
-  static func pullRequestOpenFetch(_ worktreeID: Worktree.ID) -> String {
-    "repositories.pullRequestOpenFetch.\(worktreeID)"
+    static func pullRequestRefresh(_ repositoryID: Repository.ID) -> String {
+      "repositories.pullRequestRefresh.\(repositoryID.rawValue)"
+    }
+    static let worktreePromptLoad = "repositories.worktreePromptLoad"
+    static let worktreePromptValidation = "repositories.worktreePromptValidation"
+    static let resolveRemoteRepositories = "repositories.resolveRemoteRepositories"
+    static let resolveOpenActions = "repositories.resolveOpenActions"
+    static func delayedPRRefresh(_ worktreeID: Worktree.ID) -> String {
+      "repositories.delayedPRRefresh.\(worktreeID)"
+    }
+    static func worktreeLineChanges(_ worktreeID: Worktree.ID) -> String {
+      "repositories.worktreeLineChanges.\(worktreeID)"
+    }
+    static func pullRequestOpenFetch(_ worktreeID: Worktree.ID) -> String {
+      "repositories.pullRequestOpenFetch.\(worktreeID)"
+    }
   }
 }
 
 nonisolated let repositoriesLogger = SupaLogger("Repositories")
-private nonisolated let githubIntegrationRecoveryInterval: Duration = .seconds(15)
-private nonisolated let toastAutoDismissDelay: Duration = .milliseconds(2500)
-private nonisolated let delayedPullRequestRefreshDelay: Duration = .seconds(2)
 
 /// Injected so the open paths stay testable without launching a real browser.
 struct URLOpenerClient: Sendable {
@@ -55,47 +55,10 @@ extension DependencyValues {
   }
 }
 
-private nonisolated let worktreeCreationProgressLineLimit = 200
-private nonisolated let worktreeCreationProgressUpdateStride = 20
-
-nonisolated struct WorktreeCreationProgressUpdateThrottle {
-  private let stride: Int
-  private var hasEmittedFirstLine = false
-  private var unsentLineCount = 0
-
-  init(stride: Int) {
-    precondition(stride > 0)
-    self.stride = stride
-  }
-
-  mutating func recordLine() -> Bool {
-    unsentLineCount += 1
-    if !hasEmittedFirstLine {
-      hasEmittedFirstLine = true
-      unsentLineCount = 0
-      return true
-    }
-    if unsentLineCount >= stride {
-      unsentLineCount = 0
-      return true
-    }
-    return false
-  }
-
-  mutating func flush() -> Bool {
-    guard unsentLineCount > 0 else {
-      return false
-    }
-    unsentLineCount = 0
-    return true
-  }
-}
-
 /// Which status pane the detail inspector shows when presented; presentation is tracked by `inspectorPresented`.
 enum WorktreeInspectorPane: Hashable, Sendable {
   case git
   case files
-  case notifications
 }
 
 @Reducer
@@ -124,10 +87,11 @@ struct RepositoriesFeature {
     var pendingWorktrees: [PendingWorktree] = []
     /// Creations cancelled while their git work was still in flight, consumed
     /// by the success / failure terminal so a materialized worktree is deleted
-    /// instead of adopted. Never pruned early: the creation effect can't be
-    /// cancelled, so its terminal always fires and must see the flag even if
-    /// the repository was removed meanwhile.
-    var cancelRequestedPendingIDs: Set<Worktree.ID> = []
+    /// instead of adopted. Their names stay taken meanwhile: `wt` would hand a
+    /// same-name retry the worktree this cancel then deletes. Never pruned
+    /// early: the creation effect can't be cancelled, so its terminal always
+    /// fires and must see the entry even if the repository was removed meanwhile.
+    var cancelledPendingWorktrees: [Worktree.ID: PendingWorktree] = [:]
     /// Where a materialized pending id resolved to, so stale UI snapshots (an
     /// open context menu, the menu bar, a CLI-held id) keep working across the
     /// pending → real swap.
@@ -139,12 +103,6 @@ struct RepositoriesFeature {
     /// repository, or when the repository itself is removed; a transiently
     /// failed root keeps its entries.
     var resolvedPendingWorktrees: [Worktree.ID: ResolvedPendingWorktree] = [:]
-    /// In-flight customization payloads, keyed by `(repositoryID, branchName)`
-    /// so the New Worktree prompt's `submit` delegate can hand title / color
-    /// off without bloating four action signatures in the creation chain.
-    /// Drained when the `PendingWorktree` materialises in `createWorktreeInRepository`,
-    /// or on a prompt cancel / dismiss.
-    var pendingCreationCustomizations: [Repository.ID: [String: PendingWorktree.Customization]] = [:]
     /// A worktree-new request parked while a creation prompt is open. `pendingID`
     /// is nil for URL-scheme callers, which have no ack to resolve.
     struct ParkedWorktreeRequest: Equatable {
@@ -154,6 +112,8 @@ struct RepositoriesFeature {
       /// Explicit upstream from a CLI / deeplink caller; seeds the prompt so
       /// the flag survives the interactive path.
       let upstream: WorktreeUpstreamPreference
+      /// Typed in the worktree switcher; seeds the prompt.
+      let branchName: String?
 
       /// Nil when no field carries anything worth parking, so assigning the
       /// result clears the slot instead of storing an inert record.
@@ -161,13 +121,15 @@ struct RepositoriesFeature {
         pendingID: Worktree.ID?,
         background: Bool,
         pin: Bool = false,
-        upstream: WorktreeUpstreamPreference = .automatic
+        upstream: WorktreeUpstreamPreference = .automatic,
+        branchName: String? = nil
       ) {
-        guard pendingID != nil || background || pin || upstream != .automatic else { return nil }
+        guard pendingID != nil || background || pin || upstream != .automatic || branchName != nil else { return nil }
         self.pendingID = pendingID
         self.background = background
         self.pin = pin
         self.upstream = upstream
+        self.branchName = branchName
       }
     }
     /// Parked worktree-new requests keyed by repository. Consumed when the prompt
@@ -187,7 +149,10 @@ struct RepositoriesFeature {
     var autoDeleteArchivedWorktreesAfterDays: AutoDeletePeriod?
     /// Global fallback applied when a repository has no `mergedWorktreeAction` override.
     var mergedWorktreeAction: MergedWorktreeAction = .ignore
-    var moveNotifiedWorktreeToTop = false
+    /// Mirror of the setting; off keeps waiting and failed worktrees in their normal place.
+    var showAgentsThatNeedYouAtTop = true
+    /// Which worktrees the sidebar lists. Forgotten on quit, so none stays hidden by accident.
+    var statusFilter: StatusFilter = .all
     /// Installed editors in menu order, mirrored down from `AppFeature` so the
     /// sidebar context menu never probes LaunchServices while building.
     var installedOpenActions: [OpenWorktreeAction] = []
@@ -201,7 +166,12 @@ struct RepositoriesFeature {
     var shouldRestoreLastFocusedWorktree = false
     var shouldSelectFirstAfterReload = false
     var isRefreshingWorktrees = false
-    var statusToast: StatusToast?
+    /// What just happened, newest last. Read only by `SidebarMessagesView`.
+    var messages: IdentifiedArrayOf<SidebarMessage> = []
+    /// Which list the sidebar shows. Not saved.
+    var sidebarPane: SidebarPane = .worktrees
+    /// The row or heading whose name is being edited in place.
+    var renamingTarget: SidebarRenameTarget?
     // Inspector presentation is split from the selected pane so a drag-to-collapse
     // (which flips `isPresented` to false transiently) doesn't wipe the pane and
     // leave the column empty when dragged back open.
@@ -215,7 +185,7 @@ struct RepositoriesFeature {
     /// drives forge vocabulary and capability gating in synchronous UI builds.
     var resolvedForgeByRepositoryID: [Repository.ID: ForgeID] = [:]
     /// Branch snapshot per worktree at query-start time; consumed when the result lands
-    /// so `pullRequestChanged.branchAtQueryTime` matches the branch the watermark armed.
+    /// so `pullRequestChanged.branchAtQueryTime` matches the branch that was queried.
     var inFlightPullRequestBranchSnapshotsByRepositoryID: [Repository.ID: [Worktree.ID: String]] = [:]
     var queuedPullRequestRefreshByRepositoryID: [Repository.ID: PendingPullRequestRefresh] = [:]
     /// Worktrees with an in-flight open-fetch; dedups repeated presses to one query.
@@ -289,12 +259,26 @@ struct RepositoriesFeature {
     /// notification and agent tick. Recomputed via
     /// `recomputeMenuBarSectionsIfChanged()`.
     var menuBarSectionsCache = MenuBarSections()
+    /// The bell's Earlier entries; empty while its list is closed.
+    var earlierEntries: [AgentList.Entry] = []
+    /// Cached worktree counts for the filter chips, and per repository for the
+    /// headings. Apart from `sidebarStructure` so a status change redraws the
+    /// numbers, not the list.
+    var statusCounts = StatusCounts()
+    var statusCountsByRepositoryID: [Repository.ID: RepositoryStatusCounts] = [:]
+    /// Cached agents that wait, failed or finished, for the bell, Dock and menu bar.
+    var agentOverview = AgentOverview()
     @Presents var worktreeCreationPrompt: WorktreeCreationPromptFeature.State?
     @Presents var repositoryCustomization: RepositoryCustomizationFeature.State?
     @Presents var worktreeCustomization: WorktreeCustomizationFeature.State?
     @Presents var renameBranchPrompt: RenameBranchFeature.State?
     @Presents var remoteConnectionForm: RemoteConnectionFormFeature.State?
     @Presents var cloneRepositoryForm: CloneRepositoryFormFeature.State?
+    @Presents var deletionQuestion: DeletionQuestionFeature.State?
+    /// Deletions whose script is running.
+    var deletionOrders: [Worktree.ID: DeletionOrder] = [:]
+    @Presents var archiveQuestion: ArchiveQuestionFeature.State?
+    @Presents var pullRequestQuestion: PullRequestQuestionFeature.State?
     @Presents var alert: AlertState<Alert>?
 
     // MARK: - Sidebar items (per-row TCA collection).
@@ -359,14 +343,6 @@ struct RepositoriesFeature {
   enum Action {
     case sidebarItems(IdentifiedActionOf<SidebarItemFeature>)
     case task
-    /// Fired by `SidebarListView.onChange` whenever `@Shared(.sidebarGroupPinnedRows)`
-    /// or `@Shared(.sidebarGroupActiveRows)` mutates while the sidebar is mounted.
-    /// The post-reduce hook picks up the new toggle state and rebuilds the cached
-    /// structure; the explicit handler also fires the highlight-onboarding
-    /// auto-dismiss. Toggling from the menu while the sidebar column is collapsed
-    /// bypasses this action; the matching dismiss in `SidebarCommands` setters
-    /// covers that path.
-    case sidebarGroupingTogglesChanged
     /// Fired by `SidebarListView.onChange` whenever `@Shared(.sidebarNestWorktreesByBranch)`
     /// mutates. Triggers a structure recompute so the alphabetical per-bucket
     /// sort that nesting forces shows up in `slotByID` / `hotkeySlots` (which
@@ -422,18 +398,18 @@ struct RepositoriesFeature {
     case worktreeHistoryBack
     case worktreeHistoryForward
     case revealSelectedWorktreeInSidebar
-    case revealHoistedWorktreeInSidebar(Worktree.ID)
     case consumePendingSidebarReveal(Int)
     case createRandomWorktree
     case createRandomWorktreeInRepository(
       Repository.ID,
+      branchName: String? = nil,
       upstream: WorktreeUpstreamPreference = .automatic,
       pendingID: Worktree.ID? = nil,
       background: Bool = false,
       pin: Bool = false
     )
     /// A CLI-initiated creation prompt was abandoned; drains the parked ack.
-    case cliWorktreeAckCancelled(pendingID: Worktree.ID)
+    case cliWorktreeAckCancelled(pendingID: Worktree.ID, message: String = "Worktree creation cancelled.")
     /// User cancelled an in-flight creation; the row drops now, the git-side
     /// cleanup happens when the creation's terminal action lands.
     case cancelPendingWorktree(Worktree.ID)
@@ -444,6 +420,7 @@ struct RepositoriesFeature {
       upstream: WorktreeUpstreamPreference = .automatic,
       fetchOrigin: Bool,
       placement: WorktreePlacementOverride? = nil,
+      reuseExistingBranch: Bool = false,
       pendingID: Worktree.ID? = nil,
       background: Bool = false,
       pin: Bool = false
@@ -451,9 +428,7 @@ struct RepositoriesFeature {
     case promptedWorktreeCreationDataLoaded(
       repositoryID: Repository.ID,
       automaticBaseRef: String,
-      defaultBranch: String?,
-      remoteNames: [String],
-      selectedBaseRef: String?
+      remoteNames: [String]
     )
     case promptedWorktreeBranchesLoaded(
       repositoryID: Repository.ID,
@@ -465,7 +440,8 @@ struct RepositoriesFeature {
       baseRef: String?,
       upstream: WorktreeUpstreamPreference = .automatic,
       fetchOrigin: Bool,
-      placement: WorktreePlacementOverride
+      placement: WorktreePlacementOverride,
+      reuseExistingBranch: Bool = false
     )
     case promptedWorktreeCreationChecked(
       repositoryID: Repository.ID,
@@ -474,7 +450,9 @@ struct RepositoriesFeature {
       upstream: WorktreeUpstreamPreference = .automatic,
       fetchOrigin: Bool,
       placement: WorktreePlacementOverride,
-      duplicateMessage: String?
+      reuseExistingBranch: Bool = false,
+      duplicateMessage: String?,
+      branchAvailability: GitBranchAvailability? = nil
     )
     case pendingWorktreeProgressUpdated(id: Worktree.ID, progress: WorktreeCreationProgress)
     case createRandomWorktreeSucceeded(
@@ -482,14 +460,13 @@ struct RepositoriesFeature {
       repositoryID: Repository.ID,
       pendingID: Worktree.ID
     )
+    /// Never deletes anything: git may leave a branch or worktree behind.
     case createRandomWorktreeFailed(
       title: String,
       message: String,
       pendingID: Worktree.ID,
       previousSelection: Worktree.ID?,
-      repositoryID: Repository.ID,
-      name: String?,
-      baseDirectory: URL
+      repositoryID: Repository.ID
     )
     /// A worktree's creation flow settled: its first tab is hosted, or the
     /// initial-tab bootstrap failed and it rests tab-less (a valid empty state).
@@ -507,10 +484,14 @@ struct RepositoriesFeature {
     case archiveWorktreeApplied(Worktree.ID)
     case archiveWorktreeApplyFailed(Worktree.ID)
     case unarchiveWorktree(Worktree.ID)
-    case requestDeleteSidebarItems([DeleteWorktreeTarget])
-    case deleteSidebarItemConfirmed(Worktree.ID, Repository.ID, background: Bool = false)
+    /// `hasChanged` asks again after more turned out to be lost than was confirmed.
+    case requestDeleteSidebarItems([DeleteWorktreeTarget], origin: DeletionOrigin? = nil, hasChanged: Bool = false)
+    /// The question of a waiting command cannot be asked; `AppFeature` answers it.
+    case deletionRefused(DeletionOrigin)
+    case deleteSidebarItemConfirmed(
+      Worktree.ID, Repository.ID, background: Bool = false, order: DeletionOrder? = nil)
     case deleteScriptCompleted(worktreeID: Worktree.ID, exitCode: Int?, tabId: TabID?)
-    case deleteWorktreeApply(Worktree.ID, Repository.ID)
+    case deleteWorktreeApply(Worktree.ID, Repository.ID, DeletionOrder? = nil)
     case worktreeDeleted(
       Worktree.ID,
       repositoryID: Repository.ID,
@@ -580,7 +561,11 @@ struct RepositoriesFeature {
     case setMergedWorktreeAction(MergedWorktreeAction)
     case setAutoDeleteArchivedWorktreesAfterDays(AutoDeletePeriod?)
     case autoDeleteExpiredArchivedWorktrees
-    case setMoveNotifiedWorktreeToTop(Bool)
+    case setShowAgentsThatNeedYouAtTop(Bool)
+    case setStatusFilter(StatusFilter)
+    /// Handled by `AppFeature`, which owns the agents and the terminals.
+    case agentStatus(AgentStatusAction)
+    /// Merge and close only open `pullRequestQuestion`.
     case pullRequestAction(Worktree.ID, PullRequestAction)
     /// Open the selected worktree's PR, re-fetching first when none is known.
     case openSelectedWorktreePullRequest
@@ -590,8 +575,20 @@ struct RepositoriesFeature {
       pullRequest: ForgePullRequest?
     )
     case pullRequestOpenFetchFailed(worktreeID: Worktree.ID, hasRemote: Bool)
-    case showToast(StatusToast)
-    case dismissToast
+    /// Shows the message; one with the same id is replaced.
+    case showMessage(SidebarMessage)
+    case dismissMessage(SidebarMessage.ID)
+    /// Does what the message's button says and closes it.
+    case messageActionTapped(SidebarMessage.ID)
+    case toggleNotificationsPane
+    case retryRepository(Repository.ID)
+    case beginRename(SidebarRenameTarget)
+    case commitRename(String)
+    case cancelRename
+    case setColor(RepositoryColor?, worktrees: [DeleteWorktreeTarget], repositoryID: Repository.ID?)
+    case reopenFailedCreation(Worktree.ID)
+    case dismissFailedCreation(Worktree.ID)
+    case unarchiveWorktrees([ArchiveWorktreeTarget], open: Bool)
     case toggleInspectorPane(WorktreeInspectorPane)
     case setInspectorPresented(Bool)
     case fileExplorer(FileExplorerFeature.Action)
@@ -608,8 +605,28 @@ struct RepositoriesFeature {
     case repositoryCustomization(PresentationAction<RepositoryCustomizationFeature.Action>)
     case worktreeCustomization(PresentationAction<WorktreeCustomizationFeature.Action>)
     case renameBranchPrompt(PresentationAction<RenameBranchFeature.Action>)
+    case deletionQuestion(PresentationAction<DeletionQuestionFeature.Action>)
+    case archiveQuestion(PresentationAction<ArchiveQuestionFeature.Action>)
+    case pullRequestQuestion(PresentationAction<PullRequestQuestionFeature.Action>)
     case alert(PresentationAction<Alert>)
     case delegate(Delegate)
+  }
+
+  enum AgentStatusAction: Equatable {
+    /// Ends waiting, failed and finished in every tab of these worktrees.
+    case markWorktreesRead(Set<Worktree.ID>)
+    /// Ends them in one tab.
+    case markTabRead(surfaceID: UUID)
+    /// Ends them for one agent: two can share a tab.
+    case markAgentRead(AgentPresenceFeature.PresenceKey)
+    /// Ends finished everywhere; what waits or failed stays.
+    case markAllFinishedRead
+    /// Opens the agent's own tab.
+    case show(worktreeID: Worktree.ID, surfaceID: UUID)
+    /// Opens the next agent in `agentOverview` order, wrapping round.
+    case showNext
+    /// The same order backwards.
+    case showPrevious
   }
 
   struct LoadFailure: Equatable {
@@ -620,6 +637,9 @@ struct RepositoriesFeature {
   struct DeleteWorktreeTarget: Hashable {
     let worktreeID: Worktree.ID
     let repositoryID: Repository.ID
+    /// What the dialog described, set by `checkedForDeletion`.
+    var worktree: Worktree?
+    var deletesBranch = false
   }
 
   struct ArchiveWorktreeTarget: Hashable {
@@ -629,12 +649,6 @@ struct RepositoriesFeature {
 
   private struct ApplyRepositoriesResult {
     let didPruneArchivedWorktreeIDs: Bool
-  }
-
-  enum StatusToast: Equatable {
-    case inProgress(String)
-    case success(String)
-    case info(String)
   }
 
   enum Alert: Hashable {
@@ -669,22 +683,23 @@ struct RepositoriesFeature {
       focusing: Bool = true
     )
     case selectTerminalTab(Worktree.ID, tabId: TabID)
+    /// Opens a tab that runs `input`, which prints the diff.
+    case openDiff(Worktree, title: String, input: String)
   }
 
-  @Dependency(AnalyticsClient.self) private var analyticsClient
-  @Dependency(GitClientDependency.self) private var gitClient
-  @Dependency(ForgeRegistry.self) private var forgeRegistry
-  @Dependency(GithubIntegrationClient.self) private var githubIntegration
-  @Dependency(RepositoryPersistenceClient.self) private var repositoryPersistence
+  @Dependency(GitClientDependency.self) var gitClient
+  @Dependency(ForgeRegistry.self) var forgeRegistry
+  @Dependency(GithubIntegrationClient.self) var githubIntegration
+  @Dependency(RepositoryPersistenceClient.self) var repositoryPersistence
   @Dependency(ShellClient.self) private var shellClient
-  @Dependency(\.continuousClock) private var clock
-  @Dependency(\.date.now) private var now
-  @Dependency(\.uuid) private var uuid
-  @Dependency(URLOpenerClient.self) private var urlOpener
+  @Dependency(\.continuousClock) var clock
+  @Dependency(\.date.now) var now
+  @Dependency(\.uuid) var uuid
+  @Dependency(URLOpenerClient.self) var urlOpener
 
   /// Host-aware git client: the SSH flavor for a remote worktree (so branch /
   /// diff lookups run on the host), the injected local client otherwise.
-  private func gitClient(for worktree: Worktree) -> GitClientDependency {
+  func gitClient(for worktree: Worktree) -> GitClientDependency {
     guard let host = worktree.host else {
       return gitClient
     }
@@ -694,7 +709,7 @@ struct RepositoriesFeature {
   /// Host-aware git client for a repository: the SSH flavor for a remote repo
   /// (so branch availability / inventory lookups run on the host), the injected
   /// local client otherwise.
-  private func gitClient(for repository: Repository) -> GitClientDependency {
+  func gitClient(for repository: Repository) -> GitClientDependency {
     guard let host = repository.host else {
       return gitClient
     }
@@ -705,17 +720,6 @@ struct RepositoriesFeature {
   /// The id is self-descriptive, so it parses straight back into host + path; a
   /// failed / disconnected remote (which has no loaded `Repository`) is still
   /// editable.
-  /// Drains any parked request for `repositoryID`, cancelling its CLI ack when one
-  /// was parked. Inert for a request that carried only a focus intent.
-  private static func drainParkedRequest(
-    _ repositoryID: Repository.ID,
-    state: inout State
-  ) -> Effect<Action> {
-    guard let pendingID = state.parkedWorktreeRequests.removeValue(forKey: repositoryID)?.pendingID
-    else { return .none }
-    return .send(.cliWorktreeAckCancelled(pendingID: pendingID))
-  }
-
   static func presentRemoteConnectionEditForm(_ repositoryID: Repository.ID, state: inout State) {
     guard let (host, remotePath) = Self.parseRemoteRoot(repositoryID.rawValue) else { return }
     state.remoteConnectionForm = RemoteConnectionFormFeature.State.editing(
@@ -752,2483 +756,6 @@ struct RepositoriesFeature {
     return .send(.loadPersistedRepositories)
   }
 
-  /// Removal / delete / unpin + repo-removal handlers, peeled out of `body` so each `Reduce`
-  /// closure stays under the Swift type-checker's complexity limit (mirrors
-  /// `remoteConnectionFormReducer`). Runs after the main `Reduce`, before the post-reduce hook.
-  var worktreeArchiveReducer: some Reducer<State, Action> {
-    Reduce { state, action in
-      switch action {
-      case .requestArchiveWorktree(let worktreeID, let repositoryID):
-        if state.removingRepositoryIDs[repositoryID] != nil {
-          return .none
-        }
-        guard let repository = state.repositories[id: repositoryID],
-          let worktree = repository.worktrees[id: worktreeID]
-        else {
-          return .none
-        }
-        // Folder repos have a synthesized main-worktree; archive
-        // targets it via `isMainWorktree` geometry. Surface the
-        // `folderIncompatibleAlert` feedback the deeplink layer
-        // already shows so hotkeys don't silently no-op.
-        if !repository.isGitRepository {
-          state.alert = folderIncompatibleAlert(action: .archive)
-          return .none
-        }
-        if state.isMainWorktree(worktree) {
-          return .none
-        }
-        let lifecycle = state.sidebarItems[id: worktree.id]?.lifecycle
-        if lifecycle == .deleting || lifecycle == .deletingScript {
-          return .none
-        }
-        if lifecycle == .archiving {
-          return .none
-        }
-        if state.isWorktreeArchived(worktree.id) {
-          return .none
-        }
-        if state.isWorktreeMerged(worktree) {
-          return .send(.archiveWorktreeConfirmed(worktree.id, repository.id))
-        }
-        @Shared(.settingsFile) var settingsFile
-        let archivedDisplay =
-          AppShortcuts.archivedWorktrees
-          .effective(from: settingsFile.global.shortcutOverrides)?.display ?? "none"
-        let alertWorktreeName =
-          SidebarDisplayName.resolved(
-            custom: state.sidebarItems[id: worktree.id]?.customTitle,
-            fallback: worktree.name
-          ) ?? worktree.name
-        state.alert = AlertState {
-          TextState("Archive worktree?")
-        } actions: {
-          ButtonState(role: .destructive, action: .confirmArchiveWorktree(worktree.id, repository.id)) {
-            TextState("Archive worktree")
-          }
-          ButtonState(role: .cancel) {
-            TextState("Cancel")
-          }
-        } message: {
-          TextState(
-            "You can find \(alertWorktreeName) later in Menu Bar > Worktrees > Archived Worktrees (\(archivedDisplay))."
-          )
-        }
-        return .none
-
-      case .requestArchiveWorktrees(let targets):
-        var validTargets: [ArchiveWorktreeTarget] = []
-        var seenWorktreeIDs: Set<Worktree.ID> = []
-        for target in targets {
-          guard seenWorktreeIDs.insert(target.worktreeID).inserted else { continue }
-          if state.removingRepositoryIDs[target.repositoryID] != nil {
-            continue
-          }
-          guard let repository = state.repositories[id: target.repositoryID],
-            let worktree = repository.worktrees[id: target.worktreeID]
-          else {
-            continue
-          }
-          let lifecycle = state.sidebarItems[id: worktree.id]?.lifecycle ?? .idle
-          if state.isMainWorktree(worktree)
-            || lifecycle != .idle
-            || state.isWorktreeArchived(worktree.id)
-          {
-            continue
-          }
-          validTargets.append(target)
-        }
-        guard !validTargets.isEmpty else {
-          return .none
-        }
-        if validTargets.count == 1, let target = validTargets.first {
-          return .send(.requestArchiveWorktree(target.worktreeID, target.repositoryID))
-        }
-        let count = validTargets.count
-        @Shared(.settingsFile) var settingsFile
-        let archivedDisplay =
-          AppShortcuts.archivedWorktrees
-          .effective(from: settingsFile.global.shortcutOverrides)?.display ?? "none"
-        state.alert = AlertState {
-          TextState("Archive \(count) worktrees?")
-        } actions: {
-          ButtonState(role: .destructive, action: .confirmArchiveWorktrees(validTargets)) {
-            TextState("Archive \(count) worktrees")
-          }
-          ButtonState(role: .cancel) {
-            TextState("Cancel")
-          }
-        } message: {
-          TextState(
-            "You can find them later in Menu Bar > Worktrees > Archived Worktrees (\(archivedDisplay))."
-          )
-        }
-        return .none
-
-      case .alert(.presented(.confirmArchiveWorktree(let worktreeID, let repositoryID))):
-        return .send(.archiveWorktreeConfirmed(worktreeID, repositoryID))
-
-      case .alert(.presented(.confirmArchiveWorktrees(let targets))):
-        return .merge(
-          targets.map { target in
-            .send(.archiveWorktreeConfirmed(target.worktreeID, target.repositoryID))
-          }
-        )
-
-      case .scriptCompleted(let worktreeID, let kind, let exitCode, let tabId):
-        // `runningScripts` reconciles from the terminal's row projection
-        // (sole populator), so completion here only surfaces failures.
-        guard let exitCode, exitCode != 0 else { return .none }
-        state.alert = blockingScriptFailureAlert(
-          kind: kind,
-          exitCode: exitCode,
-          worktreeID: worktreeID,
-          tabId: tabId,
-          state: state
-        )
-        return .none
-
-      case .archiveWorktreeConfirmed(let worktreeID, let repositoryID, let background):
-        state.alert = nil
-        guard state.removingRepositoryIDs[repositoryID] == nil else {
-          // Repo is being removed, so the archive can't proceed; resolve a
-          // deferred CLI ack as a failure instead of stranding it until timeout.
-          return .send(.archiveWorktreeApplyFailed(worktreeID))
-        }
-        guard let repository = state.repositories[id: repositoryID],
-          let worktree = repository.worktrees[id: worktreeID]
-        else {
-          // Resolve a deferred CLI ack instead of stranding it until timeout.
-          return .send(.archiveWorktreeApplyFailed(worktreeID))
-        }
-        if state.isWorktreeArchived(worktreeID) {
-          // End state already reached, so a pending CLI ack resolves as success.
-          return .send(.archiveWorktreeApplied(worktreeID))
-        }
-        if state.sidebarItems[id: worktreeID]?.lifecycle == .archiving {
-          // The in-flight archive emits its own completion, which resolves any pending ack.
-          return .none
-        }
-        // Revalidate at confirm: a stale UI dialog can outlive the conditions it
-        // was shown under (the row began deleting, or is a folder/main worktree).
-        // Reject and resolve any parked ack rather than archive mid-teardown.
-        guard repository.isGitRepository,
-          !state.isMainWorktree(worktree),
-          state.sidebarItems[id: worktreeID]?.lifecycle.isTerminating != true
-        else {
-          return .send(.archiveWorktreeApplyFailed(worktreeID))
-        }
-        @Shared(.repositorySettings(worktree.repositoryRootURL, host: worktree.host)) var repositorySettings
-        let script = repositorySettings.archiveScript
-        let trimmed = script.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Orphan rows have no working dir to run a script in; skip
-        // straight to the apply step so the cleanup still completes.
-        if trimmed.isEmpty || worktree.isMissing {
-          return .send(.archiveWorktreeApply(worktreeID, repositoryID))
-        }
-        // Publish `.archiving` before launching the script: `runBlockingScript`
-        // can synchronously emit a launch-failure completion, which the completion
-        // guards would discard as a stale non-archiving row if it raced ahead of
-        // the lifecycle transition. Concatenation orders the row change first.
-        return .concatenate(
-          state.setRowLifecycleEffect(worktreeID, .archiving),
-          .send(
-            .delegate(
-              .runBlockingScript(
-                worktree, repositoryID: repositoryID, kind: .archive, script: script,
-                focusing: !background))
-          )
-        )
-
-      case .archiveScriptCompleted(let worktreeID, let exitCode, let tabId):
-        guard state.sidebarItems[id: worktreeID]?.lifecycle == .archiving else {
-          repositoriesLogger.debug("Ignoring archiveScriptCompleted for \(worktreeID): not archiving")
-          // A vanished row means the archive was torn down mid-script (its repo was
-          // removed and reconciled away), so no apply follows; resolve a parked CLI
-          // ack on exit 0 rather than strand it. A row that is merely present-but-
-          // non-archiving is a stale/duplicate completion: a newer archive re-parks
-          // its ack before marking the row archiving, so failing here would reject
-          // that newer ack. Leave it for the newer operation to resolve.
-          if exitCode == 0, state.sidebarItems[id: worktreeID] == nil {
-            return .send(.archiveWorktreeApplyFailed(worktreeID))
-          }
-          return .none
-        }
-        let resetLifecycle = state.setRowLifecycleEffect(worktreeID, .idle)
-        switch exitCode {
-        case 0:
-          guard let repositoryID = state.repositoryID(containing: worktreeID) else {
-            repositoriesLogger.warning(
-              "Archive script succeeded but repository not found for worktree \(worktreeID)"
-            )
-            state.alert = messageAlert(
-              title: "Archive failed",
-              message: "The archive script completed successfully, but the worktree could not be found."
-                + " It may have been removed."
-            )
-            // Resolve a deferred CLI ack instead of stranding it until timeout.
-            return .merge(resetLifecycle, .send(.archiveWorktreeApplyFailed(worktreeID)))
-          }
-          return .merge(resetLifecycle, .send(.archiveWorktreeApply(worktreeID, repositoryID)))
-        case nil:
-          repositoriesLogger.debug("Archive script cancelled or tab closed for worktree \(worktreeID)")
-          return resetLifecycle
-        case let code?:
-          state.alert = blockingScriptFailureAlert(
-            kind: .archive, exitCode: code, worktreeID: worktreeID, tabId: tabId, state: state
-          )
-          return resetLifecycle
-        }
-
-      case .archiveWorktreeApply(let worktreeID, let repositoryID):
-        // Deliver the commit from a Task so the teardown never runs on a
-        // synchronous UI send: the departing surface's isolated deinit, freed
-        // inside the still-live TCA task-local scope during the commit's
-        // `withAnimation` flush, aborts with an invalid free (issue #784). Keep
-        // this a pure forward; mutating here re-arms the crash.
-        return .run { send in await send(.archiveWorktreeCommit(worktreeID, repositoryID)) }
-
-      case .archiveWorktreeCommit(let worktreeID, let repositoryID):
-        guard state.removingRepositoryIDs[repositoryID] == nil else {
-          // Repo removal began while the archive ran; the archived end state would
-          // vanish with it, so fail the ack instead of recording a false success.
-          return .send(.archiveWorktreeApplyFailed(worktreeID))
-        }
-        guard let repository = state.repositories[id: repositoryID],
-          let worktree = repository.worktrees[id: worktreeID]
-        else {
-          repositoriesLogger.warning(
-            "archiveWorktreeCommit: worktree \(worktreeID) not found in repository \(repositoryID)"
-          )
-          state.alert = messageAlert(
-            title: "Archive failed",
-            message: "The worktree could not be found. It may have already been removed."
-          )
-          return .send(.archiveWorktreeApplyFailed(worktreeID))
-        }
-        if state.isWorktreeArchived(worktreeID) {
-          state.alert = nil
-          // End state already reached, so a pending CLI ack resolves as success.
-          return .send(.archiveWorktreeApplied(worktreeID))
-        }
-        let previousSelection = state.selectedWorktreeID
-        let previousSelectedWorktree = state.worktree(for: previousSelection)
-        let selectionWasRemoved = state.selectedWorktreeID == worktree.id
-        let nextSelection =
-          selectionWasRemoved
-          ? state.nextWorktreeID(afterRemoving: worktree, in: repository)
-          : nil
-        withAnimation {
-          state.alert = nil
-          // Drop the item from its current pinned/unpinned bucket
-          // and insert into `.archived` with the timestamp. The
-          // seed pass in `reconcileSidebarState` guarantees every
-          // live non-main worktree lives in either `.pinned` or
-          // `.unpinned` before this runs.
-          state.$sidebar.withLock { sidebar in
-            let from = sidebar.currentBucket(of: worktreeID, in: repositoryID) ?? .unpinned
-            sidebar.archive(worktree: worktreeID, in: repositoryID, from: from, at: now)
-          }
-          if selectionWasRemoved {
-            let nextWorktreeID = nextSelection ?? state.firstAvailableWorktreeID(in: repositoryID)
-            state.selection = nextWorktreeID.map(SidebarSelection.worktree)
-          }
-          Self.syncSidebar(&state)
-        }
-        let repositories = state.repositories
-        let selectedWorktree = state.worktree(for: state.selectedWorktreeID)
-        let selectionChanged = state.hasSelectionChanged(
-          previousSelectionID: previousSelection,
-          previousSelectedWorktree: previousSelectedWorktree,
-          selectedWorktreeID: state.selectedWorktreeID,
-          selectedWorktree: selectedWorktree,
-        )
-        var effects: [Effect<Action>] = [
-          .send(.delegate(.repositoriesChanged(repositories))),
-          .send(.archiveWorktreeApplied(worktree.id)),
-        ]
-        if selectionChanged {
-          effects.append(.send(.delegate(.selectedWorktreeChanged(selectedWorktree))))
-        }
-        return .merge(effects)
-
-      case .archiveWorktreeApplied, .archiveWorktreeApplyFailed:
-        // Outbound completion signals; `AppFeature` resolves the CLI ack. No local state change.
-        return .none
-
-      case .unarchiveWorktree(let worktreeID):
-        guard let repositoryID = state.repositoryID(containing: worktreeID),
-          state.sidebar.isArchived(worktreeID, in: repositoryID)
-        else {
-          return .none
-        }
-        withAnimation {
-          state.$sidebar.withLock { sidebar in
-            sidebar.unarchive(worktree: worktreeID, in: repositoryID)
-          }
-          Self.syncSidebar(&state)
-        }
-        let repositories = state.repositories
-        return .send(.delegate(.repositoriesChanged(repositories)))
-
-      case .requestDeleteSidebarItems(let targets):
-        // Kind discriminator: folders skip the main-worktree guard
-        // (their synthetic worktree IS main). Mixed kind selections
-        // get rejected, the context menu already blocks mixed
-        // bulk, so this only trips if a hotkey somehow routes a
-        // heterogeneous selection here.
-        var validTargets: [DeleteWorktreeTarget] = []
-        var validKinds: Set<SidebarItemFeature.State.Kind> = []
-        var seenWorktreeIDs: Set<Worktree.ID> = []
-        var rejectedMainWorktreeCount = 0
-        for target in targets {
-          guard seenWorktreeIDs.insert(target.worktreeID).inserted,
-            state.removingRepositoryIDs[target.repositoryID] == nil,
-            let repository = state.repositories[id: target.repositoryID],
-            let worktree = repository.worktrees[id: target.worktreeID]
-          else { continue }
-          let lifecycle = state.sidebarItems[id: worktree.id]?.lifecycle ?? .idle
-          guard lifecycle == .idle else { continue }
-          if repository.isGitRepository {
-            if state.isMainWorktree(worktree) {
-              rejectedMainWorktreeCount += 1
-              continue
-            }
-            validKinds.insert(.gitWorktree)
-          } else {
-            validKinds.insert(.folder)
-          }
-          validTargets.append(target)
-        }
-        guard !validTargets.isEmpty, validKinds.count == 1 else {
-          // Single-target main-worktree rejection: surface the same
-          // "Delete not allowed" feedback the deeplink path already
-          // shows, so palette / hotkey / context-menu entries behave
-          // consistently instead of silently no-opping.
-          if targets.count == 1, validTargets.isEmpty, rejectedMainWorktreeCount == 1 {
-            state.alert = messageAlert(
-              title: "Delete not allowed",
-              message: "Deleting the main worktree is not allowed."
-            )
-          }
-          return .none
-        }
-        let count = validTargets.count
-        if validKinds == [.folder] {
-          let folders = validTargets.compactMap { state.repositories[id: $0.repositoryID] }
-          let namesList = folders.map(\.name)
-            .sorted(by: { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending })
-            .joined(separator: ", ")
-          let title = count == 1 ? "Remove folder?" : "Remove \(count) folders?"
-          let messageSubject = count == 1 ? folders.first?.name ?? "this folder" : namesList
-          let stayOnDiskCopy =
-            count == 1
-            ? "managing the folder (it stays on disk)"
-            : "managing the folders (they stay on disk)"
-          // The trash only ever touches local folders (`localRootURL`); remote
-          // ones downgrade to remove-only, so offer it whenever any target is
-          // local and spell out the split for mixed selections.
-          let localCount = folders.count(where: { $0.host == nil })
-          let trashCopy: String =
-            if count == 1 {
-              "move the folder to the Trash"
-            } else if localCount == count {
-              "move them to the Trash"
-            } else if localCount == 1 {
-              "move the local folder to the Trash (remote folders are only removed from Supacode)"
-            } else {
-              "move the local folders to the Trash (remote folders are only removed from Supacode)"
-            }
-          state.alert = AlertState {
-            TextState(title)
-          } actions: {
-            ButtonState(
-              action: .confirmDeleteSidebarItems(validTargets, disposition: .folderUnlink)
-            ) {
-              TextState("Remove from Supacode")
-            }
-            if localCount > 0 {
-              ButtonState(
-                role: .destructive,
-                action: .confirmDeleteSidebarItems(validTargets, disposition: .folderTrash)
-              ) {
-                TextState("Delete from disk")
-              }
-            }
-            ButtonState(role: .cancel) {
-              TextState("Cancel")
-            }
-          } message: {
-            TextState(
-              localCount > 0
-                ? "Remove \(messageSubject)? Choose \"Remove from Supacode\" to stop "
-                  + stayOnDiskCopy
-                  + ", or \"Delete from disk\" to " + trashCopy + "."
-                : "Remove \(messageSubject)? This stops " + stayOnDiskCopy + "."
-            )
-          }
-          return .none
-        }
-        @Shared(.settingsFile) var settingsFile
-        let deleteBranchOnDeleteWorktree = settingsFile.global.deleteBranchOnDeleteWorktree
-        let allMissing = validTargets.allSatisfy { target in
-          state.repositories[id: target.repositoryID]?.worktrees[id: target.worktreeID]?.isMissing
-            == true
-        }
-        let title = count == 1 ? "Delete worktree?" : "Delete \(count) worktrees?"
-        let buttonLabel = count == 1 ? "Delete worktree" : "Delete \(count) worktrees"
-        let message: String =
-          switch (count, deleteBranchOnDeleteWorktree, allMissing) {
-          case (1, _, true): "Removes the orphan worktree entry from this repository."
-          case (_, _, true): "Removes \(count) orphan worktree entries from this repository."
-          case (1, true, false): "This deletes the worktree directory and its local branch."
-          case (1, false, false): "This deletes the worktree directory but keeps the local branch."
-          case (_, true, false):
-            "This deletes \(count) worktree directories and their local branches."
-          case (_, false, false):
-            "This deletes \(count) worktree directories but keeps their local branches."
-          }
-        state.alert = AlertState {
-          TextState(title)
-        } actions: {
-          ButtonState(
-            role: .destructive,
-            action: .confirmDeleteSidebarItems(validTargets, disposition: .gitWorktreeDelete)
-          ) {
-            TextState(buttonLabel)
-          }
-          ButtonState(role: .cancel) {
-            TextState("Cancel")
-          }
-        } message: {
-          TextState(message)
-        }
-        return .none
-
-      case .alert(.presented(.confirmDeleteSidebarItems(let targets, let disposition))):
-        // Kind-and-disposition mapping: folders carry the
-        // disposition into `removingRepositoryIDs` so
-        // `.deleteScriptCompleted` can route by stored choice later.
-        // Git worktrees run the standard per-worktree pipeline and
-        // don't record a repo-level disposition. Kind / disposition
-        // mismatches are impossible under the current alert surface
-        // and a caller bypassing those guards is a bug, so flag it via
-        // `reportIssue` instead of dropping silently.
-        state.alert = nil
-        var validTargets: [DeleteWorktreeTarget] = []
-        var folderBatchIDs: Set<Repository.ID> = []
-        for target in targets {
-          guard let repository = state.repositories[id: target.repositoryID],
-            state.removingRepositoryIDs[target.repositoryID] == nil
-          else { continue }
-          if repository.isGitRepository {
-            guard disposition == .gitWorktreeDelete else {
-              reportIssue(
-                """
-                confirmDeleteSidebarItems: received \(disposition) for git worktree \
-                \(target.worktreeID): git targets only support .gitWorktreeDelete. \
-                Dropping target.
-                """
-              )
-              continue
-            }
-          } else {
-            guard disposition.isFolder else {
-              reportIssue(
-                """
-                confirmDeleteSidebarItems: received \(disposition) for folder \
-                \(target.repositoryID): folder targets only support .folderUnlink / \
-                .folderTrash. Dropping target.
-                """
-              )
-              continue
-            }
-            folderBatchIDs.insert(target.repositoryID)
-          }
-          validTargets.append(target)
-        }
-        guard !validTargets.isEmpty else { return .none }
-        if !folderBatchIDs.isEmpty {
-          // All folder targets in this batch share the same
-          // disposition (the alert only ever produces one), so one
-          // record shape per repo keeps disposition + batch id in
-          // lockstep.
-          let batchID = uuid()
-          for repositoryID in folderBatchIDs {
-            state.removingRepositoryIDs[repositoryID] = RepositoryRemovalRecord(
-              disposition: disposition, batchID: batchID
-            )
-          }
-          Self.syncSidebar(&state)
-          state.activeRemovalBatches[batchID] =
-            ActiveRemovalBatch(id: batchID, pending: folderBatchIDs)
-        }
-        return .merge(
-          validTargets.map {
-            .send(.deleteSidebarItemConfirmed($0.worktreeID, $0.repositoryID))
-          }
-        )
-
-      default:
-        return .none
-      }
-    }
-  }
-
-  /// Delete / remove worktree + repository handlers, split from `worktreeArchiveReducer` so each
-  /// `Reduce` closure stays well under the type-checker's complexity limit.
-  var worktreeRemovalReducer: some Reducer<State, Action> {
-    Reduce { state, action in
-      switch action {
-      case .deleteSidebarItemConfirmed(let worktreeID, let repositoryID, let background):
-        guard let repository = state.repositories[id: repositoryID],
-          let worktree = repository.worktrees[id: worktreeID]
-        else {
-          repositoriesLogger.debug(
-            "deleteSidebarItemConfirmed: worktree \(worktreeID) not found in repository \(repositoryID)."
-          )
-          return .none
-        }
-        // Lifecycle re-entry guard: only the first tap proceeds; rapid repeats no-op
-        // so the aggregator batch isn't double-drained.
-        let confirmedLifecycle = state.sidebarItems[id: worktree.id]?.lifecycle ?? .idle
-        if confirmedLifecycle == .archiving
-          || confirmedLifecycle == .deleting
-          || confirmedLifecycle == .deletingScript
-        {
-          return .none
-        }
-        // F4: folder targets only arrive here after the alert's
-        // confirm handler seeded a `RepositoryRemovalRecord`. If a
-        // future caller short-circuits to this action without going
-        // through `.requestDeleteSidebarItems` → confirm, the
-        // aggregator would never drain. Flag the invariant breach
-        // loudly (tests fail, release warns) and bail out early so
-        // we don't fall through to the git-worktree delete path for
-        // a folder.
-        if !repository.isGitRepository,
-          state.removingRepositoryIDs[repository.id] == nil
-        {
-          reportIssue(
-            """
-            deleteSidebarItemConfirmed: folder \(repository.id) missing seeded removal \
-            record. Callers must go through .requestDeleteSidebarItems → \
-            .confirmDeleteSidebarItems so the batch aggregator is set up.
-            """
-          )
-          return .none
-        }
-        // NOTE: we do NOT clear `state.alert` here.
-        //   - Alert-confirmed path: `.confirmDeleteSidebarItems`
-        //     already cleared its own confirm alert at entry.
-        //   - Auto-delete / merged-sweep path: this action fires
-        //     programmatically; an unconditional clear here would
-        //     wipe unrelated alerts, specifically the consolidated
-        //     trash-failure alert just set by the batch aggregator.
-        //   - Deeplink path: same, the caller decides alert state.
-        @Shared(.repositorySettings(worktree.repositoryRootURL, host: worktree.host)) var repositorySettings
-        let script = repositorySettings.deleteScript
-        let trimmed = script.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Only folder-row intents (`.folderUnlink` / `.folderTrash`)
-        // route through the folder-removal success branch.
-        // `.gitRepositoryUnlink` is a concurrent git-repo section
-        // removal that has no bearing on this worktree's delete flow.
-        // `nil` is a git worktree delete (no repo-level intent).
-        let folderIntent: DeleteDisposition? = {
-          guard let record = state.removingRepositoryIDs[repository.id],
-            record.disposition.isFolder
-          else { return nil }
-          return record.disposition
-        }()
-        // Orphan rows have no working dir to run a script in; skip the
-        // script and apply the delete directly so the cleanup completes.
-        if trimmed.isEmpty || worktree.isMissing {
-          if let folderIntent {
-            // Empty script: finish the folder flow immediately,
-            // trashing the directory first if the user asked for it.
-            let selectionWasRemoved = state.selectedWorktreeID == worktreeID
-            // `localRootURL` so a remote folder's synthetic path can never aim
-            // the local trash at a same-named local directory; remote targets
-            // downgrade to remove-only (the alert copy says so).
-            let trashURL = folderIntent == .folderTrash ? repository.localRootURL : nil
-            return .merge(
-              state.setRowLifecycleEffect(worktree.id, .deleting),
-              folderRemovalEffect(
-                repositoryID: repository.id,
-                selectionWasRemoved: selectionWasRemoved,
-                diskDeletionURL: trashURL
-              )
-            )
-          }
-          return .send(.deleteWorktreeApply(worktreeID, repositoryID))
-        }
-        return .merge(
-          state.setRowLifecycleEffect(worktree.id, .deletingScript),
-          .send(
-            .delegate(
-              .runBlockingScript(
-                worktree, repositoryID: repositoryID, kind: .delete, script: script,
-                focusing: !background))
-          )
-        )
-
-      case .deleteScriptCompleted(let worktreeID, let exitCode, let tabId):
-        guard state.sidebarItems[id: worktreeID]?.lifecycle == .deletingScript else {
-          repositoriesLogger.debug(
-            "Ignoring deleteScriptCompleted for \(worktreeID): not running a delete script."
-          )
-          return .none
-        }
-        let resetLifecycle = state.setRowLifecycleEffect(worktreeID, .idle)
-        // Route by recorded intent, not live classification: a
-        // `git init` mid-script would otherwise flip the check and
-        // lose folder intent. Kind divergence is treated as an
-        // explicit error so the user can decide what to do.
-        let owningRepo = state.repositories.first(where: {
-          $0.worktrees.contains(where: { $0.id == worktreeID })
-        })
-        // Only a folder-row intent (`.folderUnlink` / `.folderTrash`)
-        // routes this completion into repo-level removal.
-        // `.gitRepositoryUnlink` is a concurrent git-repo remove
-        // running independently; it shouldn't hijack the
-        // worktree-delete pipeline. `nil` means plain git worktree
-        // delete.
-        let folderIntent: DeleteDisposition? =
-          owningRepo
-          .flatMap { state.removingRepositoryIDs[$0.id] }
-          .flatMap { $0.disposition.isFolder ? $0.disposition : nil }
-        let followupEffect: Effect<Action>
-        switch exitCode {
-        case 0:
-          if let folderIntent, let owningRepo {
-            if owningRepo.isGitRepository {
-              // Kind flipped between confirmation and completion. Bail out
-              // rather than silently picking a path.
-              state.alert = messageAlert(
-                title: "Folder is now a git repository",
-                message: "Supacode stopped the removal because \(owningRepo.name) became a git "
-                  + "repository while the delete script was running. Review it and try again."
-              )
-              followupEffect = signalFolderRemovalFailure(worktreeID: worktreeID, state: &state)
-            } else {
-              let selectionWasRemoved = state.selectedWorktreeID == worktreeID
-              // `localRootURL` so a remote folder's synthetic path can never aim
-              // the local trash at a same-named local directory; remote targets
-              // downgrade to remove-only (the alert copy says so).
-              let trashURL = folderIntent == .folderTrash ? owningRepo.localRootURL : nil
-              followupEffect = folderRemovalEffect(
-                repositoryID: owningRepo.id,
-                selectionWasRemoved: selectionWasRemoved,
-                diskDeletionURL: trashURL
-              )
-            }
-          } else if let repositoryID = state.repositoryID(containing: worktreeID) {
-            followupEffect = .send(.deleteWorktreeApply(worktreeID, repositoryID))
-          } else if state.removingRepositoryIDs[RepositoryID(worktreeID.rawValue)]?.disposition.isFolder
-            == true
-          {
-            // Synthetic folder id + open folder record: drain the aggregator
-            // so siblings don't hang. Only surface the alert when no folder
-            // record exists.
-            repositoriesLogger.warning(
-              "Delete script succeeded but repository vanished for folder worktree "
-                + "\(worktreeID); draining batch as failure."
-            )
-            followupEffect = signalFolderRemovalFailure(worktreeID: worktreeID, state: &state)
-          } else {
-            repositoriesLogger.warning(
-              "Delete script succeeded but repository not found for worktree \(worktreeID)"
-            )
-            state.alert = messageAlert(
-              title: "Delete failed",
-              message: "The delete script completed successfully, but the worktree could not be found."
-                + " It may have been removed."
-            )
-            followupEffect = .none
-          }
-        case nil:
-          // User closed the script tab.
-          repositoriesLogger.debug(
-            "Delete script cancelled or tab closed for worktree \(worktreeID).")
-          followupEffect = signalFolderRemovalFailure(worktreeID: worktreeID, state: &state)
-        case let code?:
-          // Script failed. Show the standard failure alert AND for folder
-          // removals signal the aggregator so bulk batches don't hang.
-          // Git worktree delete has no batch.
-          state.alert = blockingScriptFailureAlert(
-            kind: .delete, exitCode: code, worktreeID: worktreeID, tabId: tabId, state: state
-          )
-          followupEffect = signalFolderRemovalFailure(worktreeID: worktreeID, state: &state)
-        }
-        return .merge(resetLifecycle, followupEffect)
-
-      case .deleteWorktreeApply(let worktreeID, let repositoryID):
-        guard let repository = state.repositories[id: repositoryID],
-          let worktree = repository.worktrees[id: worktreeID]
-        else {
-          repositoriesLogger.warning(
-            "deleteWorktreeApply: worktree \(worktreeID) not found in repository \(repositoryID)"
-          )
-          state.alert = messageAlert(
-            title: "Delete failed",
-            message: "The worktree could not be found. It may have already been removed."
-          )
-          return .none
-        }
-        let selectionWasRemoved = state.selectedWorktreeID == worktree.id
-        let nextSelection =
-          selectionWasRemoved
-          ? state.nextWorktreeID(afterRemoving: worktree, in: repository)
-          : nil
-        @Shared(.settingsFile) var settingsFile
-        let deleteBranchOnDeleteWorktree = settingsFile.global.deleteBranchOnDeleteWorktree
-        // Host-aware: a remote worktree is removed via `git worktree remove`
-        // over ssh on the host, not against the local checkout.
-        let deleteClient = gitClient(for: worktree)
-        return .merge(
-          state.setRowLifecycleEffect(worktree.id, .deleting),
-          .run { send in
-            do {
-              _ = try await deleteClient.removeWorktree(
-                worktree,
-                deleteBranchOnDeleteWorktree
-              )
-              await send(
-                .worktreeDeleted(
-                  worktree.id,
-                  repositoryID: repository.id,
-                  selectionWasRemoved: selectionWasRemoved,
-                  nextSelection: nextSelection
-                )
-              )
-            } catch {
-              await send(.deleteWorktreeFailed(error.localizedDescription, worktreeID: worktree.id))
-            }
-          }
-        )
-
-      case .worktreeDeleted(
-        let worktreeID,
-        let repositoryID,
-        _,
-        let nextSelection
-      ):
-        analyticsClient.capture("worktree_deleted", nil)
-        let previousSelection = state.selectedWorktreeID
-        let previousSelectedWorktree = state.worktree(for: previousSelection)
-        withAnimation(.easeOut(duration: 0.2)) {
-          state.pendingWorktrees.removeAll { $0.id == worktreeID }
-          state.resetRowLifecycleSyncBeforeReconcile(itemID: worktreeID)
-          // Drop the worktree from every bucket in its section. The worktree is
-          // going away entirely so its current bucket doesn't matter.
-          _ = state.$sidebar.withLock { sidebar in
-            sidebar.removeAnywhere(worktree: worktreeID, in: repositoryID)
-          }
-          _ = state.removeWorktree(worktreeID, repositoryID: repositoryID)
-          let selectionNeedsUpdate = state.selection == .worktree(worktreeID)
-          if selectionNeedsUpdate {
-            let nextWorktreeID = nextSelection ?? state.firstAvailableWorktreeID(in: repositoryID)
-            state.selection = nextWorktreeID.map(SidebarSelection.worktree)
-          }
-          Self.syncSidebar(&state)
-        }
-        let roots = state.repositories.map(\.rootURL)
-        let repositories = state.repositories
-        let selectedWorktree = state.worktree(for: state.selectedWorktreeID)
-        let selectionChanged = state.hasSelectionChanged(
-          previousSelectionID: previousSelection,
-          previousSelectedWorktree: previousSelectedWorktree,
-          selectedWorktreeID: state.selectedWorktreeID,
-          selectedWorktree: selectedWorktree,
-        )
-        var immediateEffects: [Effect<Action>] = [
-          .send(.delegate(.repositoriesChanged(repositories)))
-        ]
-        if selectionChanged {
-          immediateEffects.append(.send(.delegate(.selectedWorktreeChanged(selectedWorktree))))
-        }
-        let followupEffects: [Effect<Action>] = [
-          roots.isEmpty ? .none : .send(.reloadRepositories(animated: true))
-        ]
-        return .concatenate(
-          .merge(immediateEffects),
-          .merge(followupEffects)
-        )
-
-      case .repositoriesMoved(let offsets, let destination):
-        var ordered = state.orderedRepositoryIDs()
-        guard !offsets.isEmpty, ordered.indices.contains(offsets.min() ?? 0),
-          destination <= ordered.count
-        else { return .none }
-        ordered.move(fromOffsets: offsets, toOffset: destination)
-        withAnimation(.snappy(duration: 0.2)) {
-          state.$sidebar.withLock { sidebar in
-            var reordered: OrderedDictionary<Repository.ID, SidebarState.Section> = [:]
-            for id in ordered {
-              reordered[id] = sidebar.sections[id] ?? .init()
-            }
-            // Sections for repos still loading / not yet seen are
-            // reliably absent from `ordered`; append them in their
-            // original relative order so a live-row reorder doesn't
-            // silently reshuffle curation on them.
-            for (id, section) in sidebar.sections where reordered[id] == nil {
-              reordered[id] = section
-            }
-            sidebar.sections = reordered
-          }
-        }
-        return .none
-
-      case .pinnedWorktreesMoved(let repositoryID, let offsets, let destination):
-        guard let repository = state.repositories[id: repositoryID] else { return .none }
-        let currentPinned = state.orderedPinnedWorktreeIDs(in: repository)
-        guard currentPinned.count > 1 else { return .none }
-        var reordered = currentPinned
-        reordered.move(fromOffsets: offsets, toOffset: destination)
-        withAnimation(.snappy(duration: 0.2)) {
-          state.$sidebar.withLock { sidebar in
-            sidebar.reorder(bucket: .pinned, in: repositoryID, to: reordered)
-          }
-          RepositoriesFeature.syncSidebar(&state)
-        }
-        return .none
-
-      case .unpinnedWorktreesMoved(let repositoryID, let offsets, let destination):
-        guard let repository = state.repositories[id: repositoryID] else { return .none }
-        let currentUnpinned = state.orderedUnpinnedWorktreeIDs(in: repository)
-        guard currentUnpinned.count > 1 else { return .none }
-        var reordered = currentUnpinned
-        reordered.move(fromOffsets: offsets, toOffset: destination)
-        withAnimation(.snappy(duration: 0.2)) {
-          state.$sidebar.withLock { sidebar in
-            sidebar.reorder(bucket: .unpinned, in: repositoryID, to: reordered)
-          }
-          RepositoriesFeature.syncSidebar(&state)
-        }
-        return .none
-
-      case .deleteWorktreeFailed(let message, let worktreeID):
-        state.alert = messageAlert(title: "Unable to delete worktree", message: message)
-        guard state.sidebarItems[id: worktreeID]?.lifecycle == .deleting else { return .none }
-        return state.setRowLifecycleEffect(worktreeID, .idle)
-
-      case .requestDeleteRepository(let repositoryID):
-        // Remote repos aren't on disk locally, so removing one just drops its
-        // persisted config + reloads; the remote files are untouched. No
-        // local-removal confirmation flow.
-        if state.repositories[id: repositoryID]?.host != nil {
-          return .send(.removeRemoteRepository(repositoryID))
-        }
-        state.alert = confirmationAlertForRepositoryRemoval(repositoryID: repositoryID, state: state)
-        return .none
-
-      case .requestRemoveFailedRepository(let repositoryID):
-        state.alert = confirmationAlertForFailedRepositoryRemoval(
-          repositoryID: repositoryID, state: state
-        )
-        return .none
-
-      case .removeFailedRepository(let repositoryID):
-        state.loadFailuresByID.removeValue(forKey: repositoryID)
-        state.resolvedForgeByRepositoryID.removeValue(forKey: repositoryID)
-        state.repositoryRoots.removeAll {
-          RepositoryID($0.standardizedFileURL.path(percentEncoded: false)) == repositoryID
-        }
-        // Drop persisted customization so re-adding the same path doesn't
-        // silently restore the old title/color, matching the healthy-repo path.
-        state.$sidebar.withLock { sidebar in
-          _ = sidebar.sections.removeValue(forKey: repositoryID)
-        }
-        state.dropStaleFailedRepositorySelection()
-        return .run { send in
-          let loadedPaths = await repositoryPersistence.loadRoots()
-          var seen: Set<String> = []
-          let rootPaths = loadedPaths.filter { seen.insert($0).inserted }
-          let remaining = rootPaths.filter { $0 != repositoryID.rawValue }
-          await repositoryPersistence.saveRoots(remaining)
-          await repositoryPersistence.pruneRepositoryConfigs([repositoryID.rawValue])
-          let roots = remaining.map { URL(fileURLWithPath: $0) }
-          let loadResult = await loadRepositoriesData(roots)
-          await send(.gitEnvironmentChanged(loadResult.environmentError))
-          await send(
-            .repositoriesLoaded(
-              loadResult.repositories,
-              failures: loadResult.failures,
-              roots: roots,
-              animated: true
-            )
-          )
-        }
-        .cancellable(id: CancelID.load, cancelInFlight: true)
-
-      case .alert(.presented(.confirmRemoveFailedRepository(let repositoryID))):
-        state.alert = nil
-        return .send(.removeFailedRepository(repositoryID))
-
-      case .alert(.presented(.confirmDeleteRepository(let repositoryID))):
-        guard let repository = state.repositories[id: repositoryID] else {
-          return .none
-        }
-        if state.removingRepositoryIDs[repository.id] != nil {
-          return .none
-        }
-        state.alert = nil
-        // Section-level removal: Supacode never nukes a git repo's
-        // on-disk state. No script runs; signal completion
-        // immediately and let the aggregator (batch of 1) emit the
-        // terminal.
-        let selectionWasRemoved =
-          state.selectedWorktreeID.map { id in
-            repository.worktrees.contains(where: { $0.id == id })
-          } ?? false
-        let batchID = uuid()
-        state.removingRepositoryIDs[repository.id] = RepositoryRemovalRecord(
-          disposition: .gitRepositoryUnlink, batchID: batchID
-        )
-        Self.syncSidebar(&state)
-        state.activeRemovalBatches[batchID] =
-          ActiveRemovalBatch(id: batchID, pending: [repository.id])
-        return .send(
-          .repositoryRemovalCompleted(
-            repository.id, outcome: .success, selectionWasRemoved: selectionWasRemoved))
-
-      case .repositoryRemovalCompleted(
-        let repositoryID, let outcome, let selectionWasRemoved):
-        state.resolvedForgeByRepositoryID.removeValue(forKey: repositoryID)
-        // Aggregator entry point. Every repo-level removal
-        // (successful or not) drains through here so bulk batches
-        // fire a single terminal `.repositoriesRemoved` after the
-        // last target reports in. `.failure` outcomes keep the
-        // batch progressing past failures without removing the
-        // repo from state.
-        guard let record = state.removingRepositoryIDs[repositoryID],
-          var batch = state.activeRemovalBatches[record.batchID]
-        else {
-          // Orphaned completion: every sender seeds the record +
-          // batch before signalling, so arriving here means a bug
-          // (e.g. future caller skipped setup). Surface it loudly
-          // via `reportIssue` so tests fail and release builds emit
-          // a warning, and defensively clean up any state the
-          // absent terminal would otherwise leave hanging.
-          reportIssue(
-            """
-            repositoryRemovalCompleted: no active batch for \(repositoryID). \
-            This indicates an invariant violation: every confirm handler \
-            must seed a batch before per-target work fires.
-            """
-          )
-          state.removingRepositoryIDs[repositoryID] = nil
-          // Narrow the cleanup to the folder-synthetic worktree id so a future
-          // caller passing a git repo id here can't disturb sibling-worktree state.
-          let orphanFolderWorktreeID = state.resolvedFolderRowID(for: repositoryID)
-          switch outcome {
-          case .success:
-            return .send(
-              .repositoriesRemoved([repositoryID], selectionWasRemoved: selectionWasRemoved))
-          case .failureSilent:
-            return state.clearFolderRowLifecycleEffect(orphanFolderWorktreeID)
-          case .failureWithMessage(let message):
-            state.alert = messageAlert(
-              title: "Delete from disk failed", message: message
-            )
-            return state.clearFolderRowLifecycleEffect(orphanFolderWorktreeID)
-          }
-        }
-        let batchID = record.batchID
-        batch.pending.remove(repositoryID)
-        batch.selectionWasRemoved = batch.selectionWasRemoved || selectionWasRemoved
-        // Failure cleanup is scoped to the folder-synthetic worktree id because only
-        // folder dispositions reach a failure completion. Git repo unlink hardcodes success.
-        let folderWorktreeIDForFailure: Worktree.ID? =
-          record.disposition.isFolder ? state.resolvedFolderRowID(for: repositoryID) : nil
-        var rowEffects: [Effect<Action>] = []
-        switch outcome {
-        case .success:
-          batch.succeeded.append(repositoryID)
-        // `.repositoriesRemoved` clears `removingRepositoryIDs`
-        // for the successful targets as part of the terminal,
-        // leave the record in place so the UI keeps showing the
-        // "removing" indicator until then.
-        case .failureSilent:
-          state.removingRepositoryIDs[repositoryID] = nil
-          if let folderWorktreeIDForFailure {
-            rowEffects.append(state.clearFolderRowLifecycleEffect(folderWorktreeIDForFailure))
-          }
-          batch.hasSilentFailure = true
-        case .failureWithMessage(let message):
-          state.removingRepositoryIDs[repositoryID] = nil
-          if let folderWorktreeIDForFailure {
-            rowEffects.append(state.clearFolderRowLifecycleEffect(folderWorktreeIDForFailure))
-          }
-          batch.failureMessagesByRepositoryID[repositoryID] = message
-        }
-        if batch.pending.isEmpty {
-          state.activeRemovalBatches[batchID] = nil
-          // Consolidated failure alert: when any target in the
-          // batch reported a `.failureWithMessage`, surface one
-          // alert listing them. Avoids parallel `.presentAlert`
-          // races where the last trash failure overwrites the
-          // others.
-          //
-          // When a `.failureSilent` target in the same batch has
-          // already set `state.alert` directly (blocking-script
-          // failure / user cancel / kind-flip), preserve the
-          // caller's alert and log the trash failures instead of
-          // clobbering. macOS only shows one alert at a time, and
-          // the script-failure alert carries actionable context
-          // (the "View Terminal" button) that the consolidated
-          // trash alert does not.
-          if !batch.failureMessagesByRepositoryID.isEmpty {
-            if batch.hasSilentFailure {
-              for (id, message) in batch.failureMessagesByRepositoryID {
-                let name = state.repositories[id: id]?.name ?? id.rawValue
-                repositoriesLogger.warning(
-                  "Trash failure for \(name) (\(id)) suppressed "
-                    + "(silent-failure alert already showing for sibling target): \(message)"
-                )
-              }
-            } else {
-              // Resolve names NOW (while `state.repositories`
-              // still has every batch member) so the alert stays
-              // user-recognizable even if the downstream
-              // `.repositoriesRemoved` → `.repositoriesLoaded`
-              // reloads prune an entry before the alert is read.
-              var namesByRepositoryID: [Repository.ID: String] = [:]
-              for id in batch.failureMessagesByRepositoryID.keys {
-                if let name = state.repositoryName(for: id) {
-                  namesByRepositoryID[id] = name
-                }
-              }
-              state.alert = consolidatedTrashFailureAlert(
-                failureMessagesByRepositoryID: batch.failureMessagesByRepositoryID,
-                namesByRepositoryID: namesByRepositoryID
-              )
-            }
-          }
-          guard !batch.succeeded.isEmpty else {
-            return .merge(rowEffects)
-          }
-          rowEffects.append(
-            .send(
-              .repositoriesRemoved(
-                batch.succeeded, selectionWasRemoved: batch.selectionWasRemoved))
-          )
-          return .merge(rowEffects)
-        }
-        state.activeRemovalBatches[batchID] = batch
-        return .merge(rowEffects)
-
-      case .repositoriesRemoved(let repositoryIDs, let selectionWasRemoved):
-        // Bulk terminal: mutates `repositories` / `repositoryRoots`
-        // synchronously, emits one `.repositoriesLoaded` for
-        // reconciliation and a single cancellable persistence save.
-        // Firing once per batch (instead of once per target) removes
-        // the reload race.
-        guard !repositoryIDs.isEmpty else { return .none }
-        let idSet = Set(repositoryIDs)
-        for id in repositoryIDs {
-          let kind = (state.repositories[id: id]?.isGitRepository ?? true) ? "git" : "folder"
-          analyticsClient.capture("repository_removed", ["kind": kind])
-          state.removingRepositoryIDs[id] = nil
-        }
-        state.resetRowLifecycleSyncBeforeReconcile(inRepositories: idSet)
-        if selectionWasRemoved {
-          state.selection = nil
-          state.shouldSelectFirstAfterReload = true
-        }
-        // Drop sidebar sections for explicitly-removed repos before
-        // reconcile fires. `preserveOrphanSections` keeps customized
-        // tombstones across transient drops (filesystem flutter), but
-        // an explicit "Remove Repository" must not silently restore
-        // the user's old title / color when the same path is re-added
-        // later.
-        state.$sidebar.withLock { sidebar in
-          for id in repositoryIDs {
-            sidebar.sections.removeValue(forKey: id)
-          }
-        }
-        // Remote configs live in `remoteRepositoryRoots`, which the local-root
-        // prune below can't touch; drop them here or the roster merge in
-        // `.repositoriesLoaded` resurrects the repo the user just removed.
-        @Shared(.remoteRepositoryRoots) var remoteRepositoryRoots
-        if remoteRepositoryRoots.contains(where: { idSet.contains(RepositoryID($0)) }) {
-          $remoteRepositoryRoots.withLock { roots in
-            roots.removeAll { idSet.contains(RepositoryID($0)) }
-          }
-        }
-        let selectedWorktree = state.worktree(for: state.selectedWorktreeID)
-        let remainingRepositories = Array(state.repositories.filter { !idSet.contains($0.id) })
-        let remainingRoots = state.repositoryRoots.filter {
-          !idSet.contains(RepositoryID($0.standardizedFileURL.path(percentEncoded: false)))
-        }
-        let remainingFailures = state.loadFailuresByID
-          .filter { !idSet.contains($0.key) }
-          .map { LoadFailure(rootID: $0.key, message: $0.value) }
-        let pathsToPersist = remainingRoots.map {
-          $0.standardizedFileURL.path(percentEncoded: false)
-        }
-        let removedIDs = Array(idSet)
-        return .merge(
-          .send(.delegate(.selectedWorktreeChanged(selectedWorktree))),
-          .send(
-            .repositoriesLoaded(
-              remainingRepositories,
-              failures: remainingFailures,
-              roots: remainingRoots,
-              animated: true
-            )
-          ),
-          .run { _ in
-            // `saveRoots` replaces the `repositoryRoots` array with
-            // the pruned list; `pruneRepositoryConfigs` drops the
-            // `repositories` dict entries (scripts / run config /
-            // open action) for repos that just left. Without the
-            // second step those entries pile up forever,
-            // especially visible for folder repos that users add +
-            // remove while exploring.
-            await repositoryPersistence.saveRoots(pathsToPersist)
-            await repositoryPersistence.pruneRepositoryConfigs(removedIDs.map(\.rawValue))
-          }
-          .cancellable(id: CancelID.persistRoots, cancelInFlight: true)
-        )
-      default:
-        return .none
-      }
-    }
-  }
-
-  /// `createWorktreeInRepository` is the single heaviest action arm; it lives in its own reducer
-  /// so `body` stays under the Swift type-checker's complexity limit.
-  var worktreeCreateInRepoReducer: some Reducer<State, Action> {
-    Reduce { state, action in
-      switch action {
-      case .createWorktreeInRepository(
-        let repositoryID,
-        let nameSource,
-        let baseRefSource,
-        let upstream,
-        let fetchOrigin,
-        let placement,
-        let providedPendingID,
-        let background,
-        let pin
-      ):
-        // Pull the parked branch name so every rejection arm can drain its (repo, branch) entry
-        // through the same helper — keeps the dict from leaking when a creation is rejected via
-        // any of the three guards below.
-        let rejectedBranchName: String? = if case .explicit(let name) = nameSource { name } else { nil }
-        guard let repository = state.repositories[id: repositoryID] else {
-          state.alert = messageAlert(
-            title: "Unable to create worktree",
-            message: "Unable to resolve a repository for the new worktree."
-          )
-          if let rejectedBranchName {
-            state.dropPendingCustomization(repositoryID: repositoryID, branchName: rejectedBranchName)
-          }
-          return .none
-        }
-        // Guard against folder-kind entries arriving here via deeplink / palette paths that bypass
-        // `.createRandomWorktreeInRepository`.
-        if !repository.isGitRepository {
-          state.alert = messageAlert(
-            title: "Unable to create worktree",
-            message: "Worktrees are only supported for git repositories."
-          )
-          if let rejectedBranchName {
-            state.dropPendingCustomization(repositoryID: repository.id, branchName: rejectedBranchName)
-          }
-          return .none
-        }
-        // Remote repos create worktrees over ssh via `git worktree add`, then
-        // reload to re-list. This bypasses the local pending/stream flow below
-        // (so `pin` has no pending row to ride on and is ignored), but honors
-        // the same name + base-ref choices from the prompt.
-        if repository.host != nil {
-          // Remote creations have no pending row to carry a customization, so
-          // drain the parked entry instead of leaking it.
-          if let rejectedBranchName {
-            state.dropPendingCustomization(repositoryID: repository.id, branchName: rejectedBranchName)
-          }
-          return remoteCreateWorktree(
-            repository: repository,
-            nameSource: nameSource,
-            baseRefSource: baseRefSource,
-            upstream: upstream,
-            fetchOrigin: fetchOrigin,
-            placement: placement
-          )
-        }
-        if state.removingRepositoryIDs[repository.id] != nil {
-          state.alert = messageAlert(
-            title: "Unable to create worktree",
-            message: "This repository is being removed."
-          )
-          // Creation is being rejected; drop just the in-flight (repo, branch) entry so other
-          // concurrent customizations for this repo aren't wiped out.
-          if let rejectedBranchName {
-            state.dropPendingCustomization(repositoryID: repository.id, branchName: rejectedBranchName)
-          }
-          return .none
-        }
-        let previousSelection = state.selectedWorktreeID
-        // Honor a deeplink-supplied pending id so a CLI completion ack can
-        // correlate this exact creation through to its success / failure.
-        let pendingID = providedPendingID ?? WorktreeID("\(WorktreeID.pendingPrefix)\(uuid().uuidString)")
-        @Shared(.settingsFile) var settingsFile
-        @Shared(.repositorySettings(repository.rootURL, host: repository.host)) var repositorySettings
-        let globalDefaultWorktreeBaseDirectoryPath = settingsFile.global.defaultWorktreeBaseDirectoryPath
-        let worktreeBaseDirectory = SupacodePaths.worktreeBaseDirectory(
-          for: repository.rootURL,
-          globalDefaultPath: globalDefaultWorktreeBaseDirectoryPath,
-          repositoryOverridePath: repositorySettings.worktreeBaseDirectoryPath
-        )
-        let selectedBaseRef = repositorySettings.worktreeBaseRef
-        let globalSettings = settingsFile.global
-        let copyIgnoredOnWorktreeCreate =
-          repositorySettings.copyIgnoredOnWorktreeCreate ?? globalSettings.copyIgnoredOnWorktreeCreate
-        let copyUntrackedOnWorktreeCreate =
-          repositorySettings.copyUntrackedOnWorktreeCreate ?? globalSettings.copyUntrackedOnWorktreeCreate
-        let initialWorktreeName: String? = if case .explicit(let name) = nameSource { name } else { nil }
-        // Pull any customization the New Worktree prompt parked for this
-        // (repo, branch) and attach it to the pending row so reconcile
-        // can render the user-typed title / color while git creates the
-        // worktree. Drop the dict entry to avoid leaks if the same name
-        // is used in a later run.
-        let pendingCustomization: PendingWorktree.Customization?
-        if let initialWorktreeName {
-          pendingCustomization = state.pendingCreationCustomizations[repository.id]?[initialWorktreeName]
-          state.dropPendingCustomization(repositoryID: repository.id, branchName: initialWorktreeName)
-        } else {
-          pendingCustomization = nil
-        }
-        state.pendingWorktrees.append(
-          PendingWorktree(
-            id: pendingID,
-            repositoryID: repository.id,
-            progress: WorktreeCreationProgress(stage: .loadingLocalBranches, worktreeName: initialWorktreeName),
-            customization: pendingCustomization,
-            background: background,
-            pinned: pin
-          )
-        )
-        Self.syncSidebar(&state)
-        if !background {
-          state.setSingleWorktreeSelection(pendingID)
-        }
-        let existingNames = Set(repository.worktrees.map { $0.name.lowercased() })
-        let createWorktreeStream = gitClient.createWorktreeStream
-        let isValidBranchName = gitClient.isValidBranchName
-        return .run { send in
-          var newWorktreeName: String?
-          var progress = WorktreeCreationProgress(
-            stage: .loadingLocalBranches,
-            worktreeName: initialWorktreeName
-          )
-          var progressUpdateThrottle = WorktreeCreationProgressUpdateThrottle(
-            stride: worktreeCreationProgressUpdateStride
-          )
-          do {
-            await send(
-              .pendingWorktreeProgressUpdated(
-                id: pendingID,
-                progress: progress
-              )
-            )
-            let branchNames = try await gitClient.localBranchNames(repository.rootURL)
-            let existing = existingNames.union(branchNames)
-            let name: String
-            switch nameSource {
-            case .random:
-              progress.stage = .choosingWorktreeName
-              await send(
-                .pendingWorktreeProgressUpdated(
-                  id: pendingID,
-                  progress: progress
-                )
-              )
-              let generatedName = await MainActor.run {
-                WorktreeNameGenerator.nextName(excluding: existing)
-              }
-              guard let generatedName else {
-                let message =
-                  "All default adjective-animal names are already in use. "
-                  + "Delete a worktree or rename a branch, then try again."
-                await send(
-                  .createRandomWorktreeFailed(
-                    title: "No available worktree names",
-                    message: message,
-                    pendingID: pendingID,
-                    previousSelection: previousSelection,
-                    repositoryID: repository.id,
-                    name: nil,
-                    baseDirectory: worktreeBaseDirectory
-                  )
-                )
-                return
-              }
-              name = generatedName
-            case .explicit(let explicitName):
-              let trimmed = explicitName.trimmingCharacters(in: .whitespacesAndNewlines)
-              guard !trimmed.isEmpty else {
-                await send(
-                  .createRandomWorktreeFailed(
-                    title: "Branch name required",
-                    message: "Enter a branch name to create a worktree.",
-                    pendingID: pendingID,
-                    previousSelection: previousSelection,
-                    repositoryID: repository.id,
-                    name: nil,
-                    baseDirectory: worktreeBaseDirectory
-                  )
-                )
-                return
-              }
-              guard !trimmed.contains(where: \.isWhitespace) else {
-                await send(
-                  .createRandomWorktreeFailed(
-                    title: "Branch name invalid",
-                    message: "Branch names can't contain spaces.",
-                    pendingID: pendingID,
-                    previousSelection: previousSelection,
-                    repositoryID: repository.id,
-                    name: nil,
-                    baseDirectory: worktreeBaseDirectory
-                  )
-                )
-                return
-              }
-              guard await isValidBranchName(trimmed, repository.rootURL) else {
-                await send(
-                  .createRandomWorktreeFailed(
-                    title: "Branch name invalid",
-                    message: "Enter a valid git branch name and try again.",
-                    pendingID: pendingID,
-                    previousSelection: previousSelection,
-                    repositoryID: repository.id,
-                    name: nil,
-                    baseDirectory: worktreeBaseDirectory
-                  )
-                )
-                return
-              }
-              guard !existing.contains(trimmed.lowercased()) else {
-                await send(
-                  .createRandomWorktreeFailed(
-                    title: "Branch name already exists",
-                    message: "Choose a different branch name and try again.",
-                    pendingID: pendingID,
-                    previousSelection: previousSelection,
-                    repositoryID: repository.id,
-                    name: nil,
-                    baseDirectory: worktreeBaseDirectory
-                  )
-                )
-                return
-              }
-              name = trimmed
-            }
-            newWorktreeName = name
-            // Validate the name leaf here too: the prompt guards it, but the
-            // CLI / deeplink entry points reach this path without that check.
-            if let nameError = WorktreePlacementOverride.nameValidationError(placement?.name) {
-              await send(
-                .createRandomWorktreeFailed(
-                  title: "Worktree name invalid",
-                  message: nameError,
-                  pendingID: pendingID,
-                  previousSelection: previousSelection,
-                  repositoryID: repository.id,
-                  name: nil,
-                  baseDirectory: worktreeBaseDirectory
-                )
-              )
-              return
-            }
-            let worktreeDirectoryURL = SupacodePaths.resolvedWorktreeDirectory(
-              defaultBaseDirectory: worktreeBaseDirectory,
-              repositoryRootURL: repository.rootURL,
-              nameOverride: placement?.name,
-              pathOverride: placement?.path,
-              branchName: name
-            )
-            progress.worktreeName = name
-            progress.stage = .checkingRepositoryMode
-            await send(
-              .pendingWorktreeProgressUpdated(
-                id: pendingID,
-                progress: progress
-              )
-            )
-            let isBareRepository = (try? await gitClient.isBareRepository(repository.rootURL)) ?? false
-            let copyIgnored = isBareRepository ? false : copyIgnoredOnWorktreeCreate
-            let copyUntracked = isBareRepository ? false : copyUntrackedOnWorktreeCreate
-            progress.stage = .resolvingBaseReference
-            await send(
-              .pendingWorktreeProgressUpdated(
-                id: pendingID,
-                progress: progress
-              )
-            )
-            let resolvedBaseRef: String
-            switch baseRefSource {
-            case .repositorySetting:
-              if (selectedBaseRef ?? "").isEmpty {
-                resolvedBaseRef = await gitClient.automaticWorktreeBaseRef(repository.rootURL) ?? ""
-              } else {
-                resolvedBaseRef = selectedBaseRef ?? ""
-              }
-            case .explicit(let explicitBaseRef):
-              if let explicitBaseRef, !explicitBaseRef.isEmpty {
-                resolvedBaseRef = explicitBaseRef
-              } else {
-                resolvedBaseRef = await gitClient.automaticWorktreeBaseRef(repository.rootURL) ?? ""
-              }
-            }
-            progress.baseRef = resolvedBaseRef
-            if fetchOrigin {
-              let remotes: [String]
-              do {
-                remotes = try await gitClient.remoteNames(repository.rootURL)
-              } catch {
-                let repoPath = repository.rootURL.path(percentEncoded: false)
-                repositoriesLogger.warning(
-                  "git remote listing failed for \(repoPath): \(error.localizedDescription)"
-                )
-                remotes = []
-              }
-              let matchedRemote = resolvedBaseRef.matchingRemote(from: remotes)
-              if let matchedRemote {
-                progress.fetchRemoteName = matchedRemote
-                progress.stage = .fetchingOrigin
-                await send(
-                  .pendingWorktreeProgressUpdated(
-                    id: pendingID,
-                    progress: progress
-                  )
-                )
-                do {
-                  try await gitClient.fetchRemote(matchedRemote, repository.rootURL)
-                } catch {
-                  repositoriesLogger.warning(
-                    "git fetch \(matchedRemote) failed for \(repository.rootURL.path(percentEncoded: false)): \(error)"
-                  )
-                  progress.appendOutputLine(
-                    "Fetch failed: \(error.localizedDescription)",
-                    maxLines: worktreeCreationProgressLineLimit
-                  )
-                  await send(
-                    .pendingWorktreeProgressUpdated(id: pendingID, progress: progress)
-                  )
-                }
-              } else {
-                repositoriesLogger.debug(
-                  "Skipping fetch: no matching remote for base ref '\(resolvedBaseRef)'"
-                )
-              }
-            }
-            // A dead or unverifiable upstream fails here, before `git worktree
-            // add` creates anything; `name: nil` skips the created-worktree cleanup.
-            if case .branch(let upstreamRef) = upstream {
-              func failCreation(title: String, message: String) async {
-                await send(
-                  .createRandomWorktreeFailed(
-                    title: title,
-                    message: message,
-                    pendingID: pendingID,
-                    previousSelection: previousSelection,
-                    repositoryID: repository.id,
-                    name: nil,
-                    baseDirectory: worktreeBaseDirectory
-                  )
-                )
-              }
-              do {
-                guard try await gitClient.upstreamBranchExists(upstreamRef, repository.rootURL) else {
-                  await failCreation(
-                    title: "Upstream branch not found",
-                    message: "'\(upstreamRef)' isn't a local or remote-tracking branch in this repository."
-                  )
-                  return
-                }
-              } catch {
-                await failCreation(title: "Unable to create worktree", message: error.localizedDescription)
-                return
-              }
-            }
-            // Resolve the layered `supaignore` filter. On effective patterns,
-            // Supacode copies the surviving ignored / untracked files itself
-            // (after `wt` creates the worktree); on a read failure it copies
-            // nothing rather than let `wt` copy everything unfiltered.
-            let supaignoreResolution =
-              (copyIgnored || copyUntracked)
-              ? await gitClient.resolveSupaignore(
-                repository.rootURL,
-                resolvedBaseRef,
-                SupacodePaths.configBaseDirectory
-                  .appending(path: SupaignoreMerge.fileName, directoryHint: .notDirectory),
-                worktreeBaseDirectory
-                  .appending(path: SupaignoreMerge.fileName, directoryHint: .notDirectory)
-              )
-              : .absent
-            let supaignoreActive = supaignoreResolution.governsCopy
-            var supaignoreCopyPlan: WorktreeCopyPlan?
-            var supaignorePlanFailure: String?
-            switch supaignoreResolution {
-            case .absent:
-              break
-            case .failed(let reason):
-              supaignorePlanFailure = "The filtered file copy was skipped: \(reason)"
-            case .resolved(let patterns):
-              do {
-                supaignoreCopyPlan = try await gitClient.worktreeCopyPlan(
-                  repository.rootURL, copyIgnored, copyUntracked, patterns.value)
-              } catch {
-                // Copy nothing rather than fall back to wt's unfiltered copy so
-                // the excluded files never leak, but surface it rather than
-                // silently reporting zero files.
-                repositoriesLogger.error(
-                  "supaignore copy plan failed for "
-                    + "\(repository.rootURL.path(percentEncoded: false)): \(error.localizedDescription)"
-                )
-                supaignorePlanFailure =
-                  "The filtered file copy was skipped: \(error.localizedDescription)"
-              }
-            }
-            // When supaignore drives the copy, `wt` must not copy anything.
-            let wtCopyIgnored = copyIgnored && !supaignoreActive
-            let wtCopyUntracked = copyUntracked && !supaignoreActive
-            progress.copyIgnored = copyIgnored
-            progress.copyUntracked = copyUntracked
-            if supaignoreActive {
-              // Counts reflect only the files that survive filtering.
-              progress.ignoredFilesToCopyCount = supaignoreCopyPlan?.ignored.count ?? 0
-              progress.untrackedFilesToCopyCount = supaignoreCopyPlan?.untracked.count ?? 0
-            } else {
-              progress.ignoredFilesToCopyCount =
-                copyIgnored ? ((try? await gitClient.ignoredFileCount(repository.rootURL)) ?? 0) : 0
-              progress.untrackedFilesToCopyCount =
-                copyUntracked ? ((try? await gitClient.untrackedFileCount(repository.rootURL)) ?? 0) : 0
-            }
-            progress.stage = .creatingWorktree
-            var commandText = worktreeCreateCommand(
-              baseDirectoryURL: worktreeBaseDirectory,
-              name: name,
-              copyFiles: (ignored: wtCopyIgnored, untracked: wtCopyUntracked),
-              baseRef: resolvedBaseRef,
-              upstream: upstream,
-              directoryOverride: worktreeDirectoryURL
-            )
-            // Only claim a copy when one will actually happen (a resolved plan,
-            // not a resolution failure).
-            if supaignoreActive, supaignorePlanFailure == nil {
-              commandText += "\n# supaignore filter active: Supacode copies the surviving files"
-            }
-            progress.commandText = commandText
-            await send(
-              .pendingWorktreeProgressUpdated(
-                id: pendingID,
-                progress: progress
-              )
-            )
-            let stream = createWorktreeStream(
-              name,
-              repository.rootURL,
-              worktreeBaseDirectory,
-              wtCopyIgnored,
-              wtCopyUntracked,
-              resolvedBaseRef,
-              worktreeDirectoryURL
-            )
-            for try await event in stream {
-              switch event {
-              case .outputLine(let outputLine):
-                let line = outputLine.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !line.isEmpty else {
-                  continue
-                }
-                progress.appendOutputLine(line, maxLines: worktreeCreationProgressLineLimit)
-                if progressUpdateThrottle.recordLine() {
-                  await send(
-                    .pendingWorktreeProgressUpdated(
-                      id: pendingID,
-                      progress: progress
-                    )
-                  )
-                }
-              case .finished(let newWorktree):
-                // Perform the supaignore-filtered copy now that `wt` created the
-                // worktree. A copy (or earlier plan) failure is non-fatal (the
-                // worktree exists), so it surfaces as an alert, never a failed
-                // creation.
-                var copyFailureMessage: String? = supaignorePlanFailure
-                if supaignoreActive, let plan = supaignoreCopyPlan, !plan.isEmpty {
-                  progress.appendOutputLine(
-                    "Copying \(plan.ignored.count + plan.untracked.count) filtered files",
-                    maxLines: worktreeCreationProgressLineLimit
-                  )
-                  await send(.pendingWorktreeProgressUpdated(id: pendingID, progress: progress))
-                  let outcome = await gitClient.copyWorktreeArtifacts(
-                    plan, repository.rootURL, newWorktree.workingDirectory)
-                  if outcome.failed > 0 {
-                    copyFailureMessage =
-                      "\(outcome.failed) file(s) could not be copied. \(outcome.firstErrorDescription ?? "")"
-                      .trimmingCharacters(in: .whitespaces)
-                  }
-                }
-                // The worktree exists either way; a failed tracking update
-                // surfaces as an alert instead of failing the creation.
-                var upstreamFailureMessage: String?
-                do {
-                  switch upstream {
-                  case .automatic:
-                    break
-                  case .unset:
-                    try await gitClient.unsetUpstreamBranch(name, repository.rootURL)
-                  case .branch(let upstreamRef):
-                    try await gitClient.setUpstreamBranch(name, upstreamRef, repository.rootURL)
-                  }
-                } catch {
-                  upstreamFailureMessage = error.localizedDescription
-                }
-                if progressUpdateThrottle.flush() {
-                  await send(
-                    .pendingWorktreeProgressUpdated(
-                      id: pendingID,
-                      progress: progress
-                    )
-                  )
-                }
-                await send(
-                  .createRandomWorktreeSucceeded(
-                    newWorktree,
-                    repositoryID: repository.id,
-                    pendingID: pendingID
-                  )
-                )
-                // Coalesce copy + upstream advisories into one alert; a second
-                // `presentAlert` would clobber the first (last-write-wins).
-                switch (copyFailureMessage, upstreamFailureMessage) {
-                case (nil, nil):
-                  break
-                case (let copyMessage?, nil):
-                  await send(
-                    .presentAlert(
-                      title: "Worktree created, some files not copied", message: copyMessage))
-                case (nil, let upstreamMessage?):
-                  await send(
-                    .presentAlert(
-                      title: "Worktree created, upstream not updated", message: upstreamMessage))
-                case (let copyMessage?, let upstreamMessage?):
-                  await send(
-                    .presentAlert(
-                      title: "Worktree created with warnings",
-                      message: "\(copyMessage)\n\n\(upstreamMessage)"))
-                }
-                return
-              }
-            }
-            throw GitClientError.commandFailed(
-              command: "wt sw",
-              message: "Worktree creation finished without a result."
-            )
-          } catch {
-            if progressUpdateThrottle.flush() {
-              await send(
-                .pendingWorktreeProgressUpdated(
-                  id: pendingID,
-                  progress: progress
-                )
-              )
-            }
-            await send(
-              .createRandomWorktreeFailed(
-                title: "Unable to create worktree",
-                message: error.localizedDescription,
-                pendingID: pendingID,
-                previousSelection: previousSelection,
-                repositoryID: repository.id,
-                name: newWorktreeName,
-                baseDirectory: worktreeBaseDirectory
-              )
-            )
-          }
-        }
-      default:
-        return .none
-      }
-    }
-  }
-
-  /// GitHub availability + pull-request + worktree-info-loaded handlers, split from `body` so each
-  /// `Reduce` closure stays under the type-checker's complexity limit.
-  var githubIntegrationReducer: some Reducer<State, Action> {
-    Reduce { state, action in
-      switch action {
-      case .refreshGithubIntegrationAvailability:
-        guard state.githubIntegrationAvailability != .checking,
-          state.githubIntegrationAvailability != .disabled
-        else {
-          return .none
-        }
-        state.githubIntegrationAvailability = .checking
-        let githubIntegration = githubIntegration
-        return .run { send in
-          let isAvailable = await githubIntegration.isAvailable()
-          await send(.githubIntegrationAvailabilityUpdated(isAvailable))
-        }
-        .cancellable(id: CancelID.githubIntegrationAvailability, cancelInFlight: true)
-
-      case .githubIntegrationAvailabilityUpdated(let isAvailable):
-        guard state.githubIntegrationAvailability != .disabled else {
-          return .none
-        }
-        state.githubIntegrationAvailability = isAvailable ? .available : .unavailable
-        guard isAvailable else {
-          for (repositoryID, queued) in state.queuedPullRequestRefreshByRepositoryID {
-            state.pendingPullRequestRefreshByRepositoryID.queuePullRequestRefresh(
-              repositoryID: repositoryID,
-              repositoryRootURL: queued.repositoryRootURL,
-              worktreeIDs: queued.worktreeIDs,
-              trigger: queued.trigger,
-            )
-          }
-          state.queuedPullRequestRefreshByRepositoryID.removeAll()
-          state.inFlightPullRequestRefreshRepositoryIDs.removeAll()
-          state.inFlightPullRequestBranchSnapshotsByRepositoryID.removeAll()
-          let openFetchCancels = Self.cancelPullRequestOpenFetches(&state)
-          let clock = clock
-          return .merge(
-            openFetchCancels + [
-              .run { send in
-                while !Task.isCancelled {
-                  try await clock.sleep(for: githubIntegrationRecoveryInterval)
-                  await send(.refreshGithubIntegrationAvailability)
-                }
-              }
-              .cancellable(id: CancelID.githubIntegrationRecovery, cancelInFlight: true)
-            ]
-          )
-        }
-        let pendingRefreshes = state.pendingPullRequestRefreshByRepositoryID.values.sorted {
-          $0.repositoryRootURL.path(percentEncoded: false)
-            < $1.repositoryRootURL.path(percentEncoded: false)
-        }
-        state.pendingPullRequestRefreshByRepositoryID.removeAll()
-        return .merge(
-          .cancel(id: CancelID.githubIntegrationRecovery),
-          .merge(
-            pendingRefreshes.map { pending in
-              .send(
-                .worktreeInfoEvent(
-                  .repositoryPullRequestRefresh(
-                    repositoryRootURL: pending.repositoryRootURL,
-                    worktreeIDs: pending.worktreeIDs,
-                    trigger: pending.trigger
-                  )
-                )
-              )
-            }
-          )
-        )
-
-      case .forgeIntegrationDisabled(let forgeID):
-        // Clear the disabled forge's rows so stale proposal chips can't
-        // outlive the integration; other forges keep refreshing.
-        var teardownRepositoryIDs: Set<Repository.ID> = []
-        for (repositoryID, resolved) in state.resolvedForgeByRepositoryID where resolved == forgeID {
-          teardownRepositoryIDs.insert(repositoryID)
-        }
-        // A first sweep that has not recorded its forge yet could land after
-        // the teardown and paint chips for the disabled integration; cancel
-        // unresolved in-flight sweeps too (the next tick re-sweeps them).
-        for repositoryID in state.inFlightPullRequestRefreshRepositoryIDs
-        where state.resolvedForgeByRepositoryID[repositoryID] == nil {
-          teardownRepositoryIDs.insert(repositoryID)
-        }
-        guard !teardownRepositoryIDs.isEmpty else { return .none }
-        var teardownEffects: [Effect<Action>] = []
-        for repositoryID in teardownRepositoryIDs.sorted(by: { $0.rawValue < $1.rawValue }) {
-          state.resolvedForgeByRepositoryID.removeValue(forKey: repositoryID)
-          // Cancel in-flight sweeps and drop their bookkeeping, or a late
-          // completion repopulates rows with nothing left to correct them.
-          teardownEffects.append(.cancel(id: CancelID.pullRequestRefresh(repositoryID)))
-          state.inFlightPullRequestRefreshRepositoryIDs.remove(repositoryID)
-          state.inFlightPullRequestBranchSnapshotsByRepositoryID.removeValue(forKey: repositoryID)
-          state.queuedPullRequestRefreshByRepositoryID.removeValue(forKey: repositoryID)
-          state.pendingPullRequestRefreshByRepositoryID.removeValue(forKey: repositoryID)
-        }
-        // A late open-fetch result would re-cache a chip or open a URL for the
-        // torn-down forge; cancel the fetches scoped to its repositories.
-        for worktreeID in Array(state.inFlightPullRequestOpenFetchWorktreeIDs)
-        where state.repositoryID(containing: worktreeID).map(teardownRepositoryIDs.contains) == true {
-          teardownEffects.append(.cancel(id: CancelID.pullRequestOpenFetch(worktreeID)))
-          state.inFlightPullRequestOpenFetchWorktreeIDs.remove(worktreeID)
-        }
-        for row in state.sidebarItems
-        where teardownRepositoryIDs.contains(row.repositoryID) && row.pullRequest != nil {
-          teardownEffects.append(
-            state.updateWorktreePullRequestEffect(worktreeID: row.id, pullRequest: nil)
-          )
-        }
-        return .merge(teardownEffects)
-
-      case .repositoryForgeResolved(let repositoryID, let forgeID):
-        // A sweep that resolved just before its forge was disabled must not
-        // re-record the dead forge.
-        @Shared(.settingsFile) var settingsFile
-        guard settingsFile.global.forgeIntegrationEnabled(forID: forgeID.rawValue) else { return .none }
-        guard state.resolvedForgeByRepositoryID[repositoryID] != forgeID else { return .none }
-        state.resolvedForgeByRepositoryID[repositoryID] = forgeID
-        return .none
-
-      case .worktreePullRequestDetailLoaded(let worktreeID, let pullRequestNumber, let detail):
-        // The detail fetch outlives worktree deletion; a missing row is a no-op.
-        guard state.sidebarItems[id: worktreeID] != nil else { return .none }
-        return .send(
-          .sidebarItems(
-            .element(
-              id: worktreeID,
-              action: .pullRequestDetailApplied(pullRequestNumber: pullRequestNumber, detail)
-            )
-          )
-        )
-
-      case .repositoryPullRequestRefreshCompleted(let repositoryID):
-        state.inFlightPullRequestRefreshRepositoryIDs.remove(repositoryID)
-        state.inFlightPullRequestBranchSnapshotsByRepositoryID.removeValue(forKey: repositoryID)
-        guard state.githubIntegrationAvailability == .available,
-          let pending = state.queuedPullRequestRefreshByRepositoryID.removeValue(
-            forKey: repositoryID
-          )
-        else {
-          return .none
-        }
-        return .send(
-          .worktreeInfoEvent(
-            .repositoryPullRequestRefresh(
-              repositoryRootURL: pending.repositoryRootURL,
-              worktreeIDs: pending.worktreeIDs,
-              trigger: pending.trigger
-            )
-          )
-        )
-
-      case .worktreeBranchNameLoaded(let worktreeID, let name):
-        state.updateWorktreeName(worktreeID, name: name)
-        Self.syncSidebar(&state)
-        guard let repositoryID = state.repositoryID(containing: worktreeID),
-          let repository = state.repositories[id: repositoryID]
-        else {
-          return .none
-        }
-        return .send(
-          .worktreeInfoEvent(
-            .repositoryPullRequestRefresh(
-              repositoryRootURL: repository.rootURL,
-              worktreeIDs: repository.worktrees.map(\.id),
-              trigger: .automatic
-            )
-          )
-        )
-
-      case .worktreeLineChangesLoaded(let worktreeID, let added, let removed):
-        return state.updateWorktreeLineChangesEffect(
-          worktreeID: worktreeID,
-          added: added,
-          removed: removed,
-        )
-
-      case .repositoryPullRequestsLoaded(let repositoryID, let pullRequestsByWorktreeID):
-        guard let repository = state.repositories[id: repositoryID] else {
-          return .none
-        }
-        // Read fresh, not the cached `@Shared(.repositorySettings)` a live terminal pins stale:
-        // an out-of-band `supacode.json` edit must not drive an automated archive or delete
-        // under an old policy. Falls back to the global action.
-        let repositorySettings = RepositorySettingsKey(
-          rootURL: repository.rootURL,
-          host: repository.host
-        ).currentSettings()
-        let resolvedMergedAction = repositorySettings.mergedWorktreeAction ?? state.mergedWorktreeAction
-        // Live proposals with no recorded forge are a sweep that raced a
-        // teardown; reject them (all-nil clears always pass).
-        if state.resolvedForgeByRepositoryID[repositoryID] == nil,
-          pullRequestsByWorktreeID.values.contains(where: { $0 != nil })
-        {
-          return .none
-        }
-        let branchSnapshot = state.inFlightPullRequestBranchSnapshotsByRepositoryID[repositoryID] ?? [:]
-        var archiveWorktreeIDs: [Worktree.ID] = []
-        var deleteWorktreeIDs: [Worktree.ID] = []
-        var rowEffects: [Effect<Action>] = []
-        // Queried-but-missing worktrees must still clear their row watermark.
-        let dispatchIDs = Set(branchSnapshot.keys).union(pullRequestsByWorktreeID.keys)
-        for worktreeID in dispatchIDs.sorted(by: { $0.rawValue < $1.rawValue }) {
-          guard let worktree = repository.worktrees[id: worktreeID] else {
-            continue
-          }
-          let pullRequest = pullRequestsByWorktreeID[worktreeID] ?? nil
-          let previousPullRequest = state.sidebarItems[id: worktreeID]?.pullRequest
-          let previousMerged = previousPullRequest?.state == .merged
-          let nextMerged = pullRequest?.state == .merged
-          // Dispatch unconditionally so an identical-PR result still clears the row's watermark.
-          rowEffects.append(
-            state.updateWorktreePullRequestEffect(
-              worktreeID: worktreeID,
-              pullRequest: pullRequest,
-              branchAtQueryTime: branchSnapshot[worktreeID],
-            )
-          )
-          let mergedLifecycle = state.sidebarItems[id: worktreeID]?.lifecycle ?? .idle
-          // Don't let a stale merge on a reused branch name auto-close a freshly recreated worktree (#794).
-          if resolvedMergedAction != .ignore,
-            !previousMerged,
-            nextMerged,
-            let mergedAt = pullRequest?.mergedAt,
-            let createdAt = worktree.createdAt,
-            mergedAt > createdAt,
-            !state.isMainWorktree(worktree),
-            !state.isWorktreeArchived(worktreeID),
-            mergedLifecycle != .deleting,
-            mergedLifecycle != .deletingScript
-          {
-            switch resolvedMergedAction {
-            case .archive:
-              archiveWorktreeIDs.append(worktreeID)
-            case .delete:
-              deleteWorktreeIDs.append(worktreeID)
-            case .ignore:
-              break
-            }
-          }
-        }
-        let detailEffect = pullRequestDetailEffect(
-          state: state,
-          repository: repository,
-          dispatchIDs: dispatchIDs,
-          pullRequestsByWorktreeID: pullRequestsByWorktreeID
-        )
-        let effects: [Effect<Action>] =
-          rowEffects
-          + [detailEffect]
-          + archiveWorktreeIDs.map { .send(.archiveWorktreeConfirmed($0, repositoryID)) }
-          + deleteWorktreeIDs.map { .send(.deleteSidebarItemConfirmed($0, repositoryID)) }
-        guard !effects.isEmpty else {
-          return .none
-        }
-        return .merge(effects)
-
-      case .openSelectedWorktreePullRequest:
-        // A folder isn't a git repository, so it has no branch or pull request to look up.
-        guard let worktreeID = state.selectedWorktreeID,
-          state.sidebarItems[id: worktreeID]?.isFolder != true,
-          let worktree = state.worktree(for: worktreeID),
-          let repositoryID = state.repositoryID(containing: worktreeID),
-          let repository = state.repositories[id: repositoryID]
-        else {
-          return .none
-        }
-        if let pullRequest = state.sidebarItems[id: worktreeID]?.pullRequest,
-          let url = URL(string: pullRequest.url)
-        {
-          return openURLEffect(url)
-        }
-        // A remote repo has no local checkout for `gh` to query (gh-over-ssh is out of scope).
-        guard repository.host == nil else {
-          return .send(.showToast(.info("Pull requests aren't available for remote repositories.")))
-        }
-        // Gate on availability, not the settings toggle, so a fetch can't hang on an unusable integration.
-        guard state.githubIntegrationAvailability == .available else {
-          return .send(.showToast(.info("Git forge integration is unavailable.")))
-        }
-        guard state.inFlightPullRequestOpenFetchWorktreeIDs.insert(worktreeID).inserted else {
-          return .none
-        }
-        let repositoryRootURL = repository.rootURL
-        let repositoryHost = repository.host
-        let branch = worktree.name
-        let forgeRegistry = forgeRegistry
-        return .merge(
-          .send(.showToast(.inProgress("Checking for pull request…"))),
-          .run { send in
-            guard
-              let forgeID = await forgeRegistry.resolveForgeID(repositoryRootURL, repositoryHost),
-              let forge = forgeRegistry.client(forgeID),
-              let project = await forge.resolveProject(repositoryRootURL)
-            else {
-              repositoriesLogger.error(
-                "Open-PR fetch: no forge remote for \(repositoryRootURL.path(percentEncoded: false))."
-              )
-              await send(.pullRequestOpenFetchFailed(worktreeID: worktreeID, hasRemote: false))
-              return
-            }
-            do {
-              let prsByBranch = try await forge.fetchSummaries(project, [branch])
-              await send(
-                .pullRequestOpenFetchLoaded(
-                  worktreeID: worktreeID,
-                  branch: branch,
-                  pullRequest: prsByBranch[branch]
-                )
-              )
-            } catch {
-              repositoriesLogger.error(
-                "Open-PR fetch failed for branch \(branch): \(error.localizedDescription)."
-              )
-              await send(.pullRequestOpenFetchFailed(worktreeID: worktreeID, hasRemote: true))
-            }
-          }
-          .cancellable(id: CancelID.pullRequestOpenFetch(worktreeID), cancelInFlight: false)
-        )
-
-      case .pullRequestOpenFetchLoaded(let worktreeID, let branch, let pullRequest):
-        state.inFlightPullRequestOpenFetchWorktreeIDs.remove(worktreeID)
-        // Discard a result that outlived its request (integration torn down, or the worktree renamed/removed).
-        guard state.githubIntegrationAvailability == .available,
-          state.worktree(for: worktreeID)?.name == branch
-        else {
-          return .send(.dismissToast)
-        }
-        guard let pullRequest, let url = URL(string: pullRequest.url) else {
-          return .send(.showToast(.info("No pull request found for this worktree.")))
-        }
-        return .merge(
-          state.updateWorktreePullRequestEffect(
-            worktreeID: worktreeID,
-            pullRequest: pullRequest,
-            branchAtQueryTime: branch
-          ),
-          .send(.dismissToast),
-          openURLEffect(url)
-        )
-
-      case .pullRequestOpenFetchFailed(let worktreeID, let hasRemote):
-        state.inFlightPullRequestOpenFetchWorktreeIDs.remove(worktreeID)
-        let message =
-          hasRemote
-          ? "Couldn't check for pull requests."
-          : "No supported git forge found for this repository."
-        return .send(.showToast(.info(message)))
-
-      case .pullRequestAction(let worktreeID, let action):
-        guard let worktree = state.worktree(for: worktreeID),
-          let repositoryID = state.repositoryID(containing: worktreeID),
-          let repository = state.repositories[id: repositoryID],
-          let pullRequest = state.sidebarItems[id: worktreeID]?.pullRequest
-        else {
-          return .send(
-            .presentAlert(
-              title: "Pull request not available",
-              message: "Supacode could not find a pull request for this worktree."
-            )
-          )
-        }
-        let repoRoot = worktree.repositoryRootURL
-        let repoHost = worktree.host
-        let worktreeRoot = worktree.workingDirectory
-        // Consequence of an explicit PR action (merge / close / open), so it
-        // must refresh even when background refresh is off.
-        let pullRequestRefresh = WorktreeInfoWatcherClient.Event.repositoryPullRequestRefresh(
-          repositoryRootURL: repoRoot,
-          worktreeIDs: repository.worktrees.map(\.id),
-          trigger: .manual
-        )
-        let branchName = pullRequest.headRefName ?? worktree.name
-        let failingCheckDetailsURL = (pullRequest.statusCheckRollup?.checks ?? []).first {
-          $0.checkState == .failure && $0.detailsUrl != nil
-        }?.detailsUrl
-        switch action {
-        case .openOnGithub:
-          guard let url = URL(string: pullRequest.url) else {
-            return .send(
-              .presentAlert(
-                title: "Invalid pull request URL",
-                message: "Supacode could not open the pull request URL."
-              )
-            )
-          }
-          return .run { @MainActor _ in
-            NSWorkspace.shared.open(url)
-          }
-
-        case .copyFailingJobURL:
-          guard let failingCheckDetailsURL, !failingCheckDetailsURL.isEmpty else {
-            return .send(
-              .presentAlert(
-                title: "Failing check not found",
-                message: "Supacode could not find a failing check URL."
-              )
-            )
-          }
-          return .run { send in
-            await MainActor.run {
-              NSPasteboard.general.clearContents()
-              NSPasteboard.general.setString(failingCheckDetailsURL, forType: .string)
-            }
-            await send(.showToast(.success("Failing job URL copied")))
-          }
-
-        case .openFailingCheckDetails:
-          guard let failingCheckDetailsURL, let url = URL(string: failingCheckDetailsURL) else {
-            return .send(
-              .presentAlert(
-                title: "Failing check not found",
-                message: "Supacode could not find a failing check with details."
-              )
-            )
-          }
-          return .run { @MainActor _ in
-            NSWorkspace.shared.open(url)
-          }
-
-        case .markReadyForReview:
-          let forgeRegistry = forgeRegistry
-          return .run { send in
-            guard
-              let (forge, _) = await ForgeDispatch.resolve(
-                registry: forgeRegistry,
-                repoRoot: repoRoot,
-                repoHost: repoHost,
-                send: send,
-                unavailableAction: "mark a pull request as ready"
-              )
-            else { return }
-            let project = await forge.resolveProject(repoRoot)
-            await send(.showToast(.inProgress("Marking PR ready…")))
-            do {
-              try await forge.markPullRequestReady(worktreeRoot, project, pullRequest.number)
-              await send(.showToast(.success("Pull request marked ready")))
-              await send(.delayedPullRequestRefresh(worktreeID))
-            } catch {
-              await send(.dismissToast)
-              await send(
-                .presentAlert(
-                  title: "Failed to mark pull request ready",
-                  message: error.localizedDescription
-                )
-              )
-            }
-          }
-
-        case .merge:
-          let forgeRegistry = forgeRegistry
-          return .run { send in
-            guard
-              let (forge, capabilities) = await ForgeDispatch.resolve(
-                registry: forgeRegistry,
-                repoRoot: repoRoot,
-                repoHost: repoHost,
-                send: send,
-                unavailableAction: "merge a pull request"
-              )
-            else { return }
-            @Shared(.repositorySettings(repoRoot, host: repoHost)) var repositorySettings
-            @Shared(.settingsFile) var settingsFile
-            let preferredStrategy =
-              repositorySettings.pullRequestMergeStrategy ?? settingsFile.global.pullRequestMergeStrategy
-            // A strategy the forge cannot express per-merge (GitLab's method is
-            // a project setting) falls back to the project default.
-            let strategy =
-              capabilities.mergeStrategies.contains(preferredStrategy) ? preferredStrategy : .merge
-            if strategy != preferredStrategy {
-              repositoriesLogger.info(
-                "Merge strategy \(preferredStrategy.rawValue) unsupported on this forge; using the project default"
-              )
-            }
-            let project = await forge.resolveProject(repoRoot)
-            await send(.showToast(.inProgress("Merging pull request…")))
-            do {
-              try await forge.mergePullRequest(worktreeRoot, project, pullRequest.number, strategy)
-              await send(.showToast(.success("Pull request merged")))
-              await send(.worktreeInfoEvent(pullRequestRefresh))
-              await send(.delayedPullRequestRefresh(worktreeID))
-            } catch {
-              await send(.dismissToast)
-              await send(
-                .presentAlert(
-                  title: "Failed to merge pull request",
-                  message: error.localizedDescription
-                )
-              )
-            }
-          }
-
-        case .close:
-          let forgeRegistry = forgeRegistry
-          return .run { send in
-            guard
-              let (forge, _) = await ForgeDispatch.resolve(
-                registry: forgeRegistry,
-                repoRoot: repoRoot,
-                repoHost: repoHost,
-                send: send,
-                unavailableAction: "close a pull request"
-              )
-            else { return }
-            let project = await forge.resolveProject(repoRoot)
-            await send(.showToast(.inProgress("Closing pull request…")))
-            do {
-              try await forge.closePullRequest(worktreeRoot, project, pullRequest.number)
-              await send(.showToast(.success("Pull request closed")))
-              await send(.worktreeInfoEvent(pullRequestRefresh))
-              await send(.delayedPullRequestRefresh(worktreeID))
-            } catch {
-              await send(.dismissToast)
-              await send(
-                .presentAlert(
-                  title: "Failed to close pull request",
-                  message: error.localizedDescription
-                )
-              )
-            }
-          }
-
-        case .copyCiFailureLogs:
-          let forgeRegistry = forgeRegistry
-          return .run { send in
-            guard
-              let (forge, _) = await ForgeDispatch.resolve(
-                registry: forgeRegistry,
-                repoRoot: repoRoot,
-                repoHost: repoHost,
-                send: send,
-                unavailableAction: "copy CI failure logs"
-              )
-            else { return }
-            do {
-              guard
-                let run = try await ForgeDispatch.resolveFailingRun(
-                  forge: forge,
-                  worktreeRoot: worktreeRoot,
-                  branchName: branchName,
-                  copy: ForgeDispatch.FailingRunCopy(
-                    inProgressToast: "Fetching CI logs…",
-                    noFailingRunMessage: "Supacode could not find a failing workflow run to copy logs from."
-                  ),
-                  send: send
-                )
-              else { return }
-              let failedLogs = try await forge.failedRunLogs(worktreeRoot, run.databaseId)
-              let logs =
-                if failedLogs.isEmpty {
-                  try await forge.runLogs(worktreeRoot, run.databaseId)
-                } else {
-                  failedLogs
-                }
-              guard !logs.isEmpty else {
-                await send(.dismissToast)
-                await send(
-                  .presentAlert(
-                    title: "No CI logs available",
-                    message: "The workflow run failed but produced no logs."
-                  )
-                )
-                return
-              }
-              await MainActor.run {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(logs, forType: .string)
-              }
-              await send(.showToast(.success("CI failure logs copied")))
-            } catch {
-              await send(.dismissToast)
-              await send(
-                .presentAlert(
-                  title: "Failed to copy CI failure logs",
-                  message: error.localizedDescription
-                )
-              )
-            }
-          }
-
-        case .rerunFailedJobs:
-          let forgeRegistry = forgeRegistry
-          return .run { send in
-            guard
-              let (forge, _) = await ForgeDispatch.resolve(
-                registry: forgeRegistry,
-                repoRoot: repoRoot,
-                repoHost: repoHost,
-                send: send,
-                unavailableAction: "re-run failed jobs"
-              )
-            else { return }
-            do {
-              guard
-                let run = try await ForgeDispatch.resolveFailingRun(
-                  forge: forge,
-                  worktreeRoot: worktreeRoot,
-                  branchName: branchName,
-                  copy: ForgeDispatch.FailingRunCopy(
-                    inProgressToast: "Re-running failed jobs…",
-                    noFailingRunMessage: "Supacode could not find a failing workflow run to re-run."
-                  ),
-                  send: send
-                )
-              else { return }
-              try await forge.rerunFailedJobs(worktreeRoot, run.databaseId)
-              await send(.showToast(.success("Failed jobs re-run started")))
-              await send(.delayedPullRequestRefresh(worktreeID))
-            } catch {
-              await send(.dismissToast)
-              await send(
-                .presentAlert(
-                  title: "Failed to re-run failed jobs",
-                  message: error.localizedDescription
-                )
-              )
-            }
-          }
-        }
-
-      case .setGithubIntegrationEnabled(let isEnabled):
-        if isEnabled {
-          state.githubIntegrationAvailability = .unknown
-          state.pendingPullRequestRefreshByRepositoryID.removeAll()
-          state.queuedPullRequestRefreshByRepositoryID.removeAll()
-          state.inFlightPullRequestRefreshRepositoryIDs.removeAll()
-          state.inFlightPullRequestBranchSnapshotsByRepositoryID.removeAll()
-          let githubIntegration = githubIntegration
-          return .merge(
-            .cancel(id: CancelID.githubIntegrationRecovery),
-            // The cached probe must drop before the availability re-check reads
-            // it, or a just-enabled forge stays unavailable for a full TTL.
-            .concatenate(
-              .run { _ in await githubIntegration.invalidate() },
-              .send(.refreshGithubIntegrationAvailability)
-            )
-          )
-        }
-        state.githubIntegrationAvailability = .disabled
-        state.pendingPullRequestRefreshByRepositoryID.removeAll()
-        state.queuedPullRequestRefreshByRepositoryID.removeAll()
-        state.inFlightPullRequestRefreshRepositoryIDs.removeAll()
-        state.inFlightPullRequestBranchSnapshotsByRepositoryID.removeAll()
-        let openFetchCancels = Self.cancelPullRequestOpenFetches(&state)
-        let worktreeIDs = state.sidebarItems.compactMap { $0.pullRequest != nil ? $0.id : nil }
-        var clearEffects: [Effect<Action>] = []
-        for worktreeID in worktreeIDs {
-          clearEffects.append(
-            state.updateWorktreePullRequestEffect(
-              worktreeID: worktreeID,
-              pullRequest: nil,
-            )
-          )
-        }
-        return .merge(
-          clearEffects + openFetchCancels + [
-            .cancel(id: CancelID.githubIntegrationAvailability),
-            .cancel(id: CancelID.githubIntegrationRecovery),
-          ]
-        )
-
-      case .setMergedWorktreeAction(let action):
-        state.mergedWorktreeAction = action
-        return .none
-
-      case .setAutoDeleteArchivedWorktreesAfterDays(let days):
-        state.autoDeleteArchivedWorktreesAfterDays = days
-        guard days != nil else { return .none }
-        return .send(.autoDeleteExpiredArchivedWorktrees)
-
-      case .autoDeleteExpiredArchivedWorktrees:
-        guard let period = state.autoDeleteArchivedWorktreesAfterDays else { return .none }
-        let cutoff = now.addingTimeInterval(-Double(period.rawValue) * secondsPerDay)
-        var targets: [(Worktree.ID, Repository.ID)] = []
-        // Folder-synthetic archived entries can't be produced by
-        // any current user path (context-menu / shortcut / deeplink
-        // all reject folder archives). If one leaks into persisted
-        // state: a bug in a future archive path, a migration
-        // regression, or hand-edited sidebar.json, so we both flag
-        // the invariant breach AND purge the stray entry from
-        // `sidebar.archivedWorktrees`, so the next reload doesn't
-        // re-fire `reportIssue` forever.
-        var strayFolderArchives: [(Worktree.ID, Repository.ID)] = []
-        for archived in state.sidebar.archivedWorktrees
-        where state.repositories[id: archived.repositoryID]?.kind == .folder {
-          strayFolderArchives.append((archived.worktreeID, archived.repositoryID))
-        }
-        if !strayFolderArchives.isEmpty {
-          for (worktreeID, _) in strayFolderArchives {
-            reportIssue(
-              """
-              Auto-delete encountered folder-synthetic archived worktree \(worktreeID): \
-              folders are not archivable. Purging the stray entry.
-              """
-            )
-          }
-          state.$sidebar.withLock { sidebar in
-            for (worktreeID, repositoryID) in strayFolderArchives {
-              sidebar.remove(worktree: worktreeID, in: repositoryID, from: .archived)
-            }
-          }
-        }
-        for archived in state.sidebar.archivedWorktrees {
-          let worktreeID = archived.worktreeID
-          guard archived.archivedAt <= cutoff else { continue }
-          if state.repositories[id: archived.repositoryID]?.kind == .folder {
-            // Already purged above, defensive skip.
-            continue
-          }
-          let autoDeleteLifecycle = state.sidebarItems[id: worktreeID]?.lifecycle ?? .idle
-          guard autoDeleteLifecycle == .idle else { continue }
-          guard let repository = state.repositories.first(where: { $0.worktrees[id: worktreeID] != nil }),
-            let worktree = repository.worktrees[id: worktreeID]
-          else {
-            repositoriesLogger.debug(
-              "Auto-delete skipping expired worktree \(worktreeID): not found in loaded repositories."
-            )
-            continue
-          }
-          guard !state.isMainWorktree(worktree) else {
-            repositoriesLogger.debug(
-              "Auto-delete skipping expired worktree \(worktreeID): main worktree cannot be deleted."
-            )
-            continue
-          }
-          targets.append((worktreeID, repository.id))
-        }
-        guard !targets.isEmpty else { return .none }
-        repositoriesLogger.info("Auto-deleting \(targets.count) expired archived worktree(s).")
-        return .merge(
-          targets.map { worktreeID, repositoryID in
-            .send(.deleteSidebarItemConfirmed(worktreeID, repositoryID))
-          }
-        )
-
-      case .setMoveNotifiedWorktreeToTop(let isEnabled):
-        state.moveNotifiedWorktreeToTop = isEnabled
-        return .none
-
-      case .setInstalledOpenActions(let installed):
-        guard state.installedOpenActions != installed else { return .none }
-        state.installedOpenActions = installed
-        return .none
-
-      case .openActionSettingsChanged:
-        // The post-reduce hook arms the resolution effect from the invalidation bits.
-        return .none
-
-      case .resolveOpenActions:
-        state.seedUnresolvedOpenActions()
-        return Self.resolveOpenActionsEffect(state: state)
-
-      case .openActionsResolved(let resolved):
-        // A repository can leave the roster while the pass is in flight, and the
-        // post-reduce prune has already run by the time this lands. Merging its entry
-        // back would resurrect a key nothing prunes again.
-        let updates = resolved.filter {
-          state.repositories[id: $0.key] != nil && state.openActionByRepositoryID[$0.key] != $0.value
-        }
-        guard !updates.isEmpty else { return .none }
-        state.openActionByRepositoryID.merge(updates) { _, resolved in resolved }
-        return .none
-      default:
-        return .none
-      }
-    }
-  }
-
   /// Rebuilds the open-action map off the main actor. Every entry it resolves reads
   /// that repository's `supacode.json`, so this must stay an effect: the synchronous
   /// read on the reducer is what hung the sidebar's context menu.
@@ -3253,300 +780,6 @@ struct RepositoriesFeature {
     .cancellable(id: CancelID.resolveOpenActions, cancelInFlight: true)
   }
 
-  /// Pin / unpin / toast / notification / worktree-info-event handlers, split from `body` to keep
-  /// its `Reduce` closure under the type-checker's complexity limit.
-  var worktreeNotificationReducer: some Reducer<State, Action> {
-    Reduce { state, action in
-      switch action {
-      case .pinWorktree(let rawWorktreeID):
-        let worktreeID = state.resolvedWorktreeID(for: rawWorktreeID)
-        // A still-creating row carries pin intent on its transient PendingWorktree;
-        // the pin lands on the real id when the creation materializes.
-        if let index = state.pendingWorktrees.firstIndex(where: { $0.id == worktreeID }) {
-          let pending = state.pendingWorktrees[index]
-          // A repo mid-removal is about to drop the row; don't fake a successful pin.
-          if state.removingRepositoryIDs[pending.repositoryID] != nil {
-            repositoriesLogger.warning("Ignoring pin for pending worktree \(worktreeID) in a removing repository.")
-            return .none
-          }
-          guard !pending.pinned else { return .none }
-          state.pendingWorktrees[index].pinned = true
-          analyticsClient.capture("worktree_pinned", nil)
-          Self.syncSidebar(&state)
-          return .none
-        }
-        // Git main worktrees render in the main slot, never the pinned list, so pinning is a no-op.
-        // Scope the skip to git repos: folder synthetics are `isMainWorktree` by geometry but ARE pinnable.
-        guard let worktree = state.worktree(for: worktreeID),
-          let repositoryID = state.repositoryID(containing: worktreeID),
-          let repository = state.repositories[id: repositoryID]
-        else {
-          // Reachable when a menu snapshot outlives its row (e.g. a pending id
-          // whose creation just materialized under a new id).
-          repositoriesLogger.warning("Ignoring pin for unresolvable worktree \(worktreeID).")
-          return .none
-        }
-        if repository.isGitRepository, state.isMainWorktree(worktree) {
-          return .none
-        }
-        // Pin / unpin are unarchive-adjacent (the new bucket flow drops
-        // `archivedAt` via `removeAnywhere` + `insert`). Refuse to pin
-        // an archived row so a deeplink or programmatic dispatch can't
-        // silently resurrect it; the user must unarchive first.
-        if state.isWorktreeArchived(worktreeID) { return .none }
-        analyticsClient.capture("worktree_pinned", nil)
-        state.$sidebar.withLock { sidebar in
-          sidebar.pin(worktree: worktreeID, in: repositoryID)
-        }
-        RepositoriesFeature.syncSidebar(&state)
-        return .none
-
-      case .unpinWorktree(let rawWorktreeID):
-        let worktreeID = state.resolvedWorktreeID(for: rawWorktreeID)
-        // Mirror of the `pinWorktree` pending branch: drop the transient intent.
-        if let index = state.pendingWorktrees.firstIndex(where: { $0.id == worktreeID }) {
-          let pending = state.pendingWorktrees[index]
-          if state.removingRepositoryIDs[pending.repositoryID] != nil {
-            repositoriesLogger.warning("Ignoring unpin for pending worktree \(worktreeID) in a removing repository.")
-            return .none
-          }
-          guard pending.pinned else { return .none }
-          state.pendingWorktrees[index].pinned = false
-          analyticsClient.capture("worktree_unpinned", nil)
-          Self.syncSidebar(&state)
-          return .none
-        }
-        guard let repositoryID = state.repositoryID(containing: worktreeID),
-          state.repositories[id: repositoryID] != nil
-        else {
-          repositoriesLogger.warning("Ignoring unpin for unresolvable worktree \(worktreeID).")
-          return .none
-        }
-        // Mirrors the `pinWorktree` archive guard: don't let an archived
-        // row trip through the bucket machinery and lose its `archivedAt`
-        // timestamp as a side effect.
-        if state.isWorktreeArchived(worktreeID) { return .none }
-        analyticsClient.capture("worktree_unpinned", nil)
-        state.$sidebar.withLock { sidebar in
-          sidebar.unpin(worktree: worktreeID, in: repositoryID)
-        }
-        RepositoriesFeature.syncSidebar(&state)
-        return .none
-
-      case .presentAlert(let title, let message):
-        state.alert = messageAlert(title: title, message: message)
-        return .none
-
-      case .showToast(let toast):
-        state.statusToast = toast
-        switch toast {
-        case .inProgress:
-          return .cancel(id: CancelID.toastAutoDismiss)
-        case .success, .info:
-          let clock = clock
-          return .run { send in
-            try await clock.sleep(for: toastAutoDismissDelay)
-            await send(.dismissToast)
-          }
-          .cancellable(id: CancelID.toastAutoDismiss, cancelInFlight: true)
-        }
-
-      case .dismissToast:
-        state.statusToast = nil
-        return .none
-
-      case .toggleInspectorPane(let target):
-        if state.inspectorPresented, state.inspectorPane == target {
-          state.inspectorPresented = false
-        } else {
-          state.inspectorPane = target
-          state.inspectorPresented = true
-        }
-        return .none
-
-      case .setInspectorPresented(let presented):
-        state.inspectorPresented = presented
-        return .none
-
-      // Only scheduled after an explicit PR action, to catch the settled state
-      // once GitHub reflects the mutation, so it refreshes as a manual trigger.
-      case .delayedPullRequestRefresh(let worktreeID):
-        guard let worktree = state.worktree(for: worktreeID),
-          let repositoryID = state.repositoryID(containing: worktreeID),
-          let repository = state.repositories[id: repositoryID]
-        else {
-          return .none
-        }
-        let repositoryRootURL = worktree.repositoryRootURL
-        let worktreeIDs = repository.worktrees.map(\.id)
-        let clock = clock
-        return .run { send in
-          try await clock.sleep(for: delayedPullRequestRefreshDelay)
-          await send(
-            .worktreeInfoEvent(
-              .repositoryPullRequestRefresh(
-                repositoryRootURL: repositoryRootURL,
-                worktreeIDs: worktreeIDs,
-                trigger: .manual
-              )
-            )
-          )
-        }
-        .cancellable(id: CancelID.delayedPRRefresh(worktreeID), cancelInFlight: true)
-
-      case .worktreeInfoEvent(let event):
-        switch event {
-        case .branchChanged(let worktreeID):
-          guard let worktree = state.worktree(for: worktreeID) else {
-            return .none
-          }
-          let worktreeURL = worktree.workingDirectory
-          let gitClient = gitClient(for: worktree)
-          return .run { send in
-            if let name = await gitClient.branchName(worktreeURL) {
-              await send(.worktreeBranchNameLoaded(worktreeID: worktreeID, name: name))
-            }
-          }
-        case .filesChanged(let worktreeID):
-          guard let worktree = state.worktree(for: worktreeID) else {
-            return .none
-          }
-          let worktreeURL = worktree.workingDirectory
-          let gitClient = gitClient(for: worktree)
-          return .run { send in
-            if let changes = await gitClient.lineChanges(worktreeURL) {
-              await send(
-                .worktreeLineChangesLoaded(
-                  worktreeID: worktreeID,
-                  added: changes.added,
-                  removed: changes.removed
-                )
-              )
-            }
-          }
-          // Coalesce overlapping diffs for the same worktree: a burst of
-          // reconcile / FS events can't stack `git diff` processes.
-          .cancellable(id: CancelID.worktreeLineChanges(worktreeID), cancelInFlight: true)
-        case .repositoryPullRequestRefresh(let repositoryRootURL, let worktreeIDs, let trigger):
-          // An automatic refresh is suppressed while the user has background
-          // repository refresh off; a manual refresh always runs.
-          if trigger == .automatic {
-            @Shared(.settingsFile) var settingsFile
-            guard settingsFile.global.automaticRepositoryRefreshEnabled else {
-              return .none
-            }
-          }
-          let worktrees = worktreeIDs.compactMap { state.worktree(for: $0) }
-          guard let firstWorktree = worktrees.first,
-            let repositoryID = state.repositoryID(containing: firstWorktree.id)
-          else {
-            return .none
-          }
-          // PR refresh runs `gh` against the local repo; a remote-only repo has
-          // no local checkout to serve it. Skip (gh-over-ssh is out of scope).
-          guard state.repositories[id: repositoryID]?.host == nil else {
-            return .none
-          }
-          var seen = Set<String>()
-          let branches =
-            worktrees
-            .map(\.name)
-            .filter { !$0.isEmpty && seen.insert($0).inserted }
-          guard !branches.isEmpty else {
-            return .none
-          }
-          // A per-repo forge override of "none" disables forge integration for
-          // this repository; clear any lingering rows instead of refreshing.
-          let repositoryForgeSettings = RepositorySettingsKey(
-            rootURL: repositoryRootURL,
-            host: state.repositories[id: repositoryID]?.host
-          ).currentSettings()
-          if repositoryForgeSettings.forgeID == ForgeResolver.noneSettingsID {
-            state.resolvedForgeByRepositoryID.removeValue(forKey: repositoryID)
-            var clearedPullRequests: [Worktree.ID: ForgePullRequest?] = [:]
-            for worktree in worktrees {
-              clearedPullRequests[worktree.id] = ForgePullRequest?.none
-            }
-            return .send(
-              .repositoryPullRequestsLoaded(
-                repositoryID: repositoryID,
-                pullRequestsByWorktreeID: clearedPullRequests
-              )
-            )
-          }
-          switch state.githubIntegrationAvailability {
-          case .available:
-            if state.inFlightPullRequestRefreshRepositoryIDs.contains(repositoryID) {
-              state.queuedPullRequestRefreshByRepositoryID.queuePullRequestRefresh(
-                repositoryID: repositoryID,
-                repositoryRootURL: repositoryRootURL,
-                worktreeIDs: worktreeIDs,
-                trigger: trigger,
-              )
-              return .none
-            }
-            state.inFlightPullRequestRefreshRepositoryIDs.insert(repositoryID)
-            // Snapshot the row's `branchName` (canonical for the watermark)
-            // before the network kicks off so late results for a renamed
-            // branch drop in the row reducer.
-            var branchSnapshot: [Worktree.ID: String] = [:]
-            var armEffects: [Effect<Action>] = []
-            for worktree in worktrees {
-              guard let row = state.sidebarItems[id: worktree.id] else { continue }
-              branchSnapshot[worktree.id] = row.branchName
-              armEffects.append(
-                .send(
-                  .sidebarItems(
-                    .element(id: worktree.id, action: .pullRequestQueryStarted(branch: row.branchName))
-                  )
-                )
-              )
-            }
-            state.inFlightPullRequestBranchSnapshotsByRepositoryID[repositoryID] = branchSnapshot
-            return .merge(
-              .merge(armEffects),
-              refreshRepositoryPullRequests(
-                repositoryID: repositoryID,
-                repositoryRootURL: repositoryRootURL,
-                repositoryHost: state.repositories[id: repositoryID]?.host,
-                worktrees: worktrees,
-                branches: branches
-              )
-            )
-          case .unknown:
-            state.pendingPullRequestRefreshByRepositoryID.queuePullRequestRefresh(
-              repositoryID: repositoryID,
-              repositoryRootURL: repositoryRootURL,
-              worktreeIDs: worktreeIDs,
-              trigger: trigger,
-            )
-            return .send(.refreshGithubIntegrationAvailability)
-          case .checking:
-            state.pendingPullRequestRefreshByRepositoryID.queuePullRequestRefresh(
-              repositoryID: repositoryID,
-              repositoryRootURL: repositoryRootURL,
-              worktreeIDs: worktreeIDs,
-              trigger: trigger,
-            )
-            return .none
-          case .unavailable:
-            state.pendingPullRequestRefreshByRepositoryID.queuePullRequestRefresh(
-              repositoryID: repositoryID,
-              repositoryRootURL: repositoryRootURL,
-              worktreeIDs: worktreeIDs,
-              trigger: trigger,
-            )
-            return .none
-          case .disabled:
-            return .none
-          }
-        }
-      default:
-        return .none
-      }
-    }
-  }
-
   var body: some Reducer<State, Action> {
     Scope(state: \.fileExplorer, action: \.fileExplorer) {
       FileExplorerFeature()
@@ -3560,11 +793,6 @@ struct RepositoriesFeature {
         // the focus restore and kicks off the repository load.
         state.shouldRestoreLastFocusedWorktree = state.sidebar.focusedWorktreeID != nil
         return .send(.loadPersistedRepositories)
-
-      case .sidebarGroupingTogglesChanged:
-        // No-op handler: the post-reduce hook reads the grouping toggles and
-        // rebuilds `sidebarStructure`.
-        return .none
 
       case .sidebarNestByBranchChanged:
         // No-op handler: the post-reduce hook reads `sidebarNestWorktreesByBranch`
@@ -3800,7 +1028,6 @@ struct RepositoriesFeature {
         return .merge(resolvedEffects)
 
       case .openRepositories(let urls):
-        analyticsClient.capture("repository_added", ["count": urls.count])
         state.alert = nil
         return .run { send in
           let loadedPaths = await repositoryPersistence.loadRoots()
@@ -4040,13 +1267,7 @@ struct RepositoriesFeature {
           bucket.collapsedBranchPrefixes = next
           sidebar.sections[repositoryID]?.buckets[bucketID] = bucket
         }
-        state.nextPendingSidebarRevealID += 1
-        state.pendingSidebarReveal = .init(id: state.nextPendingSidebarRevealID, worktreeID: worktreeID)
-        return .none
-
-      case .revealHoistedWorktreeInSidebar(let worktreeID):
-        // The target lives in a highlight section, which is never collapsed,
-        // so no section / branch-prefix uncollapse is needed.
+        state.sidebarPane = .worktrees
         state.nextPendingSidebarRevealID += 1
         state.pendingSidebarReveal = .init(id: state.nextPendingSidebarRevealID, worktreeID: worktreeID)
         return .none
@@ -4056,531 +1277,27 @@ struct RepositoriesFeature {
         state.pendingSidebarReveal = nil
         return .none
 
-      case .createRandomWorktree:
-        guard let repository = state.repositoryForWorktreeCreation else {
-          let message: String
-          if state.repositories.isEmpty {
-            message = "Open a repository to create a worktree."
-          } else if state.selectedWorktreeID == nil && state.repositories.count > 1 {
-            message = "Select a worktree to choose which repository to use."
-          } else {
-            message = "Unable to resolve a repository for the new worktree."
-          }
-          state.alert = messageAlert(title: "Unable to create worktree", message: message)
-          return .none
-        }
-        return .send(.createRandomWorktreeInRepository(repository.id))
-
-      case .createRandomWorktreeInRepository(
-        let repositoryID, let upstream, let pendingID, let background, let pin):
-        // Drain a parked CLI ack when a guard rejects, so it can't only time out.
-        let cancelAck: Effect<Action> =
-          pendingID.map { .send(.cliWorktreeAckCancelled(pendingID: $0)) } ?? .none
-        guard let repository = state.repositories[id: repositoryID] else {
-          state.alert = messageAlert(
-            title: "Unable to create worktree",
-            message: "Unable to resolve a repository for the new worktree."
-          )
-          return cancelAck
-        }
-        // Worktree creation needs a git repository. Folder-kind entries
-        // surface the same menu / hotkey / deeplink path, so reject
-        // them up front with a clear alert instead of letting the
-        // request fall into `gitClient.createWorktreeStream` and fail
-        // with a raw subprocess error.
-        if !repository.isGitRepository {
-          state.alert = messageAlert(
-            title: "Unable to create worktree",
-            message: "Worktrees are only supported for git repositories."
-          )
-          return cancelAck
-        }
-        if state.removingRepositoryIDs[repository.id] != nil {
-          state.alert = messageAlert(
-            title: "Unable to create worktree",
-            message: "This repository is being removed."
-          )
-          return cancelAck
-        }
-        @Shared(.settingsFile) var settingsFile
-        if !settingsFile.global.promptForWorktreeCreation {
-          return .merge(
-            .cancel(id: CancelID.worktreePromptLoad),
-            .send(
-              .createWorktreeInRepository(
-                repositoryID: repository.id,
-                nameSource: .random,
-                baseRefSource: .repositorySetting,
-                upstream: upstream,
-                fetchOrigin: settingsFile.global.fetchOriginBeforeWorktreeCreation,
-                pendingID: pendingID,
-                background: background,
-                pin: pin
-              )
-            )
-          )
-        }
-        // The interactive prompt mints the worktree later; park the CLI ack id so
-        // the prompt's create threads it and a cancel / dismiss drains it. A new
-        // prompt supersedes any prior one (single slot), so drain a stale parked
-        // id first instead of orphaning it (covers a user prompt replacing a CLI
-        // one, and back-to-back CLI prompts).
-        let supersededAckEffects: [Effect<Action>] = state.parkedWorktreeRequests.values
-          .compactMap(\.pendingID)
-          .map { .send(.cliWorktreeAckCancelled(pendingID: $0)) }
-        state.parkedWorktreeRequests.removeAll()
-        // Parked even without an ack id, so a URL-scheme caller's opt-out still
-        // reaches the create the prompt eventually dispatches.
-        state.parkedWorktreeRequests[repository.id] = .init(
-          pendingID: pendingID, background: background, pin: pin, upstream: upstream)
-        // Seed an already-open prompt so its own create picks the flag up; only
-        // an explicit choice seeds, so a default request can't clobber a pick.
-        if upstream != .automatic, state.worktreeCreationPrompt?.repositoryID == repository.id {
-          state.worktreeCreationPrompt?.selectedUpstream = upstream
-        }
-        @Shared(.repositorySettings(repository.rootURL, host: repository.host)) var repositorySettings
-        let selectedBaseRef = repositorySettings.worktreeBaseRef
-        // Remote repos load the prompt's branch lists over ssh (host-aware
-        // client); local uses the injected client. The dialog loads these in
-        // the background, so the ssh round-trips (multiplexed over the warm
-        // ControlMaster) don't block presentation.
-        let gitClient = gitClient(for: repository)
-        let rootURL = repository.rootURL
-        // Resolve the cheap quick-picks (auto ref + matching local
-        // branch) and present the prompt right away, then load the
-        // full local / remote branch lists in the background so the
-        // dialog never blocks on `git for-each-ref`.
-        let loadEffect: Effect<Action> = .run { send in
-          let automaticBaseRef = await gitClient.automaticWorktreeBaseRef(rootURL) ?? "HEAD"
-          guard !Task.isCancelled else {
-            return
-          }
-          let remoteNames = (try? await gitClient.remoteNames(rootURL)) ?? []
-          let defaultBranch = GitReferenceQueries.localBranchName(
-            fromRemoteRef: automaticBaseRef,
-            remoteNames: remoteNames
-          )
-          guard !Task.isCancelled else {
-            return
-          }
-          await send(
-            .promptedWorktreeCreationDataLoaded(
-              repositoryID: repositoryID,
-              automaticBaseRef: automaticBaseRef,
-              defaultBranch: defaultBranch,
-              remoteNames: remoteNames,
-              selectedBaseRef: selectedBaseRef
-            )
-          )
-          let inventory =
-            (try? await gitClient.branchInventory(rootURL, remoteNames)) ?? GitBranchInventory()
-          guard !Task.isCancelled else {
-            return
-          }
-          await send(
-            .promptedWorktreeBranchesLoaded(repositoryID: repositoryID, inventory: inventory)
-          )
-        }
-        .cancellable(id: CancelID.worktreePromptLoad, cancelInFlight: true)
-        return .merge(supersededAckEffects + [loadEffect])
-
-      case .promptedWorktreeCreationDataLoaded(
-        let repositoryID,
-        let automaticBaseRef,
-        let defaultBranch,
-        let remoteNames,
-        let selectedBaseRef
-      ):
-        guard let repository = state.repositories[id: repositoryID] else {
-          // The repo vanished mid-load, so the prompt never opens; drain the
-          // parked ack instead of leaving it for the watchdog.
-          return Self.drainParkedRequest(repositoryID, state: &state)
-        }
-        @Shared(.settingsFile) var promptSettingsFile
-        @Shared(.repositorySettings(repository.rootURL, host: repository.host)) var promptRepositorySettings
-        let defaultWorktreeBaseDirectory = SupacodePaths.worktreeBaseDirectory(
-          for: repository.rootURL,
-          globalDefaultPath: promptSettingsFile.global.defaultWorktreeBaseDirectoryPath,
-          repositoryOverridePath: promptRepositorySettings.worktreeBaseDirectoryPath
-        )
-        .path(percentEncoded: false)
-        state.worktreeCreationPrompt = WorktreeCreationPromptFeature.State(
-          repositoryID: repository.id,
-          repositoryRootURL: repository.rootURL,
-          repositoryName: Repository.sidebarDisplayName(
-            custom: state.sidebar.customTitle(for: repository),
-            fallback: repository.name
-          ),
-          automaticBaseRef: automaticBaseRef,
-          defaultBranch: defaultBranch,
-          remoteNames: remoteNames,
-          branchMenu: nil,
-          branchName: "",
-          selectedBaseRef: selectedBaseRef,
-          // Seed a parked CLI / deeplink upstream so the flag survives the prompt.
-          selectedUpstream: state.parkedWorktreeRequests[repository.id]?.upstream ?? .automatic,
-          fetchOrigin: promptSettingsFile.global.fetchOriginBeforeWorktreeCreation,
-          defaultWorktreeBaseDirectory: defaultWorktreeBaseDirectory,
-          validationMessage: nil
-        )
-        return .none
-
-      case .promptedWorktreeBranchesLoaded(let repositoryID, let inventory):
-        guard var prompt = state.worktreeCreationPrompt, prompt.repositoryID == repositoryID else {
-          return .none
-        }
-        // Drop the default-branch quick pick if no local branch of that name
-        // actually exists (e.g. a fresh clone with only `origin/main`), so it
-        // can't submit a missing ref. Guard on a non-empty inventory so a
-        // failed load doesn't hide a valid quick pick.
-        if !inventory.isEmpty, let defaultBranch = prompt.defaultBranch,
-          !inventory.localBranches.contains(defaultBranch)
-        {
-          prompt.defaultBranch = nil
-        }
-        prompt.branchMenu = BaseRefBranchMenu(
-          inventory: inventory,
-          hoistedLocalBranch: prompt.defaultBranch
-        )
-        // A persisted base ref (from repository settings) can point at a branch
-        // that no longer exists. Fall back to Auto so the prompt doesn't show an
-        // invisible selection and submit a dead ref to `git worktree add`. Only
-        // reconcile against a non-empty inventory so a failed load doesn't wipe a
-        // still-valid ref.
-        if let selectedBaseRef = prompt.selectedBaseRef, !inventory.isEmpty,
-          selectedBaseRef != prompt.automaticBaseRef,
-          !inventory.contains(ref: selectedBaseRef)
-        {
-          prompt.selectedBaseRef = nil
-        }
-        // Same reconciliation for a seeded upstream, so a typo'd CLI --upstream
-        // falls back to Auto in the picker instead of dead-ending the submit.
-        // Qualified refs are skipped: the inventory only carries short names.
-        if case .branch(let upstreamRef) = prompt.selectedUpstream, !inventory.isEmpty,
-          !upstreamRef.hasPrefix("refs/"),
-          !inventory.contains(ref: upstreamRef)
-        {
-          prompt.selectedUpstream = .automatic
-        }
-        state.worktreeCreationPrompt = prompt
-        return .none
-
-      case .worktreeCreationPrompt(.presented(.delegate(.cancel))):
-        var cancelEffects: [Effect<Action>] = [
-          .cancel(id: CancelID.worktreePromptLoad),
-          .cancel(id: CancelID.worktreePromptValidation),
-        ]
-        if let repositoryID = state.worktreeCreationPrompt?.repositoryID {
-          state.dropPendingCustomization(repositoryID: repositoryID)
-          cancelEffects.append(Self.drainParkedRequest(repositoryID, state: &state))
-        }
-        state.worktreeCreationPrompt = nil
-        return .merge(cancelEffects)
-
-      case .worktreeCreationPrompt(
-        .presented(
-          .delegate(
-            .submit(
-              let repositoryID,
-              let branchName,
-              let baseRef,
-              let upstream,
-              let fetchOrigin,
-              let placement,
-              let title,
-              let color
-            )
-          )
-        )
-      ):
-        // Overwrite (or clear) any stale entry for the same (repo, branch) so a user who typed a
-        // title, hit a validation error, blanked the field, and re-submitted doesn't keep the
-        // dropped value alive.
-        if title != nil || color != nil {
-          state.pendingCreationCustomizations[repositoryID, default: [:]][branchName] =
-            PendingWorktree.Customization(title: title, color: color)
-        } else {
-          state.dropPendingCustomization(repositoryID: repositoryID, branchName: branchName)
-        }
-        return .send(
-          .startPromptedWorktreeCreation(
-            repositoryID: repositoryID,
-            branchName: branchName,
-            baseRef: baseRef,
-            upstream: upstream,
-            fetchOrigin: fetchOrigin,
-            placement: placement
-          )
-        )
-
-      case .startPromptedWorktreeCreation(
-        let repositoryID,
-        let branchName,
-        let baseRef,
-        let upstream,
-        let fetchOrigin,
-        let placement
-      ):
-        guard let repository = state.repositories[id: repositoryID] else {
-          state.worktreeCreationPrompt = nil
-          state.alert = messageAlert(
-            title: "Unable to create worktree",
-            message: "Unable to resolve a repository for the new worktree."
-          )
-          // Drain the just-stashed customization so a later retry with the same name doesn't pick
-          // up the orphaned entry.
-          state.dropPendingCustomization(repositoryID: repositoryID, branchName: branchName)
-          return Self.drainParkedRequest(repositoryID, state: &state)
-        }
-        state.worktreeCreationPrompt?.validationMessage = nil
-        state.worktreeCreationPrompt?.isValidating = true
-        let normalizedBranchName = branchName.lowercased()
-        if repository.worktrees.contains(where: { $0.name.lowercased() == normalizedBranchName }) {
-          state.worktreeCreationPrompt?.isValidating = false
-          state.worktreeCreationPrompt?.validationMessage = "Branch name already exists."
-          // Synchronous duplicate rejection. Drop the stashed customization so it can't be
-          // re-applied if the user retries with a different branch name.
-          state.dropPendingCustomization(repositoryID: repositoryID, branchName: branchName)
-          return .none
-        }
-        let gitClient = gitClient(for: repository)
-        let rootURL = repository.rootURL
-        return .run { send in
-          let localBranchNames = (try? await gitClient.localBranchNames(rootURL)) ?? []
-          let duplicateMessage =
-            localBranchNames.contains(normalizedBranchName)
-            ? "Branch name already exists."
-            : nil
-          await send(
-            .promptedWorktreeCreationChecked(
-              repositoryID: repositoryID,
-              branchName: branchName,
-              baseRef: baseRef,
-              upstream: upstream,
-              fetchOrigin: fetchOrigin,
-              placement: placement,
-              duplicateMessage: duplicateMessage
-            )
-          )
-        }
-        .cancellable(id: CancelID.worktreePromptValidation, cancelInFlight: true)
-
-      case .promptedWorktreeCreationChecked(
-        let repositoryID,
-        let branchName,
-        let baseRef,
-        // The submitted snapshot is authoritative; a prompt mutation racing the
-        // duplicate check must not replace what the user submitted.
-        let upstream,
-        let fetchOrigin,
-        let placement,
-        let duplicateMessage
-      ):
-        guard let prompt = state.worktreeCreationPrompt, prompt.repositoryID == repositoryID else {
-          return .none
-        }
-        state.worktreeCreationPrompt?.isValidating = false
-        if let duplicateMessage {
-          state.worktreeCreationPrompt?.validationMessage = duplicateMessage
-          // Async-validation duplicate rejection. Same drop reasoning as the sync path.
-          state.dropPendingCustomization(repositoryID: repositoryID, branchName: branchName)
-          return .none
-        }
-        state.worktreeCreationPrompt = nil
-        // Consume the parked CLI ack id so it threads into this creation and the
-        // subsequent success-path dismiss doesn't mistake it for a cancel.
-        let parked = state.parkedWorktreeRequests.removeValue(forKey: repositoryID)
-        return .send(
-          .createWorktreeInRepository(
-            repositoryID: repositoryID,
-            nameSource: .explicit(branchName),
-            baseRefSource: .explicit(baseRef),
-            upstream: upstream,
-            fetchOrigin: fetchOrigin,
-            placement: placement,
-            pendingID: parked?.pendingID,
-            background: parked?.background ?? false,
-            pin: parked?.pin ?? false
-          )
-        )
-
-      case .createWorktreeInRepository:
-        // Real handling lives in `worktreeCreateInRepoReducer` (combined below) to keep
-        // `body` under the type-checker's complexity limit.
+      case .createRandomWorktree, .createRandomWorktreeInRepository, .promptedWorktreeCreationDataLoaded,
+        .promptedWorktreeBranchesLoaded, .startPromptedWorktreeCreation, .promptedWorktreeCreationChecked,
+        .createWorktreeInRepository, .pendingWorktreeProgressUpdated, .cancelPendingWorktree,
+        .createRandomWorktreeSucceeded, .createRandomWorktreeFailed, .worktreeCreationSettled:
+        // Real handling lives in `worktreeCreationReducer` and `worktreeCreateInRepoReducer`
+        // (combined below) to keep `body` under the type-checker's complexity limit.
         return .none
 
       case .cliWorktreeAckCancelled:
         // Observed by AppFeature to drain the parked CLI ack; no local effect.
         return .none
 
-      case .worktreeCreationPrompt(.dismiss):
-        // Don't drain `pendingCreationCustomizations` here: `.dismiss` also fires on the success
-        // path (when the reducer nils the prompt after validation passes) and the in-flight
-        // creation still needs the customization. Only `.cancel` is an explicit user back-out.
-        var dismissEffects: [Effect<Action>] = [
-          .cancel(id: CancelID.worktreePromptLoad),
-          .cancel(id: CancelID.worktreePromptValidation),
-        ]
-        // A still-parked ack means this dismiss is a back-out (the success path
-        // consumes it first), so drain it instead of stranding it.
-        if let repositoryID = state.worktreeCreationPrompt?.repositoryID {
-          dismissEffects.append(Self.drainParkedRequest(repositoryID, state: &state))
-        }
-        state.worktreeCreationPrompt = nil
-        return .merge(dismissEffects)
-
       case .worktreeCreationPrompt:
         return .none
-
-      case .pendingWorktreeProgressUpdated(let id, let progress):
-        guard state.updatePendingWorktreeProgress(id, progress: progress) else { return .none }
-        Self.syncSidebar(&state)
-        return .none
-
-      case .cancelPendingWorktree(let worktreeID):
-        return cancelPendingWorktree(worktreeID, state: &state)
-
-      case .createRandomWorktreeSucceeded(
-        let worktree,
-        let repositoryID,
-        let pendingID
-      ):
-        if state.cancelRequestedPendingIDs.remove(pendingID) != nil {
-          return deleteCancelledCreation(worktree)
-        }
-        analyticsClient.capture("worktree_created", nil)
-        // Capture the pending row's cargo (customization, pin intent, background
-        // opt-out) BEFORE the pending drops so the bucketed Item reflects it from
-        // the first paint after the swap to the real worktree.
-        let carried = state.pendingWorktrees.first(where: { $0.id == pendingID })
-        if carried == nil {
-          // Either the roster-reload transfer already landed the pin / customization
-          // on the real id, or the row was pruned and the cargo is lost; log rather
-          // than silently stealing focus.
-          repositoriesLogger.warning("Pending worktree \(pendingID) vanished before its creation landed.")
-        }
-        let carriedCustomization = carried?.customization
-        let carriedBackground = carried?.background ?? false
-        state.resolvedPendingWorktrees[pendingID] = .init(
-          worktreeID: worktree.id,
-          repositoryID: repositoryID
-        )
-        state.removePendingWorktree(pendingID)
-        if state.selection == .worktree(pendingID) {
-          // History was already recorded when the pending row was
-          // selected (real → pending). Treat the swap into the real
-          // worktree id as a continuation of that same navigation
-          // so the back stack ends with the real id, not the
-          // throwaway pending id.
-          state.setSingleWorktreeSelection(worktree.id, recordHistory: false)
-        }
-        state.insertWorktree(worktree, repositoryID: repositoryID)
-        if carried?.pinned == true {
-          // Pin before the customization merge so the merged Item lands on the
-          // `.pinned` bucket instead of manufacturing an `.unpinned` sibling.
-          state.$sidebar.withLock { sidebar in
-            sidebar.pin(worktree: worktree.id, in: repositoryID)
-          }
-        }
-        if let carriedCustomization, carriedCustomization.hasContent {
-          // Seed customization into whatever bucket currently holds the row (falls back to
-          // `.unpinned` for a brand-new worktree). The bucket probe avoids manufacturing a
-          // phantom double-bucket entry against a persisted `.pinned` Item.
-          state.$sidebar.withLock { sidebar in
-            sidebar.mergeCustomization(
-              title: carriedCustomization.title,
-              color: carriedCustomization.color,
-              worktree: worktree.id,
-              in: repositoryID
-            )
-          }
-        }
-        Self.syncSidebar(&state)
-        // Synchronous so the detail body never observes a brief `.idle` window
-        // between the real-worktree swap and the setup-script path.
-        state.sidebarItems[id: worktree.id]?.lifecycle = .pending
-        return .merge(
-          carriedBackground
-            ? .none
-            : .send(.sidebarItems(.element(id: worktree.id, action: .focusTerminalRequested))),
-          .send(.reloadRepositories(animated: false)),
-          .send(.delegate(.repositoriesChanged(state.repositories))),
-          .send(.delegate(.selectedWorktreeChanged(state.worktree(for: state.selectedWorktreeID)))),
-          .send(.delegate(.worktreeCreated(worktree)))
-        )
-
-      case .createRandomWorktreeFailed(
-        let title,
-        let message,
-        let pendingID,
-        let previousSelection,
-        let repositoryID,
-        let name,
-        let baseDirectory
-      ):
-        let previousSelectedWorktree = state.worktree(for: previousSelection)
-        // A cancelled creation failing is the expected outcome, not an error
-        // worth alerting; the cleanup below still runs.
-        let wasCancelled = state.cancelRequestedPendingIDs.remove(pendingID) != nil
-        state.removePendingWorktree(pendingID)
-        // A roster reload can have resolved this pending just before the
-        // failure; the cleanup below deletes the directory, so the mapping
-        // must not retarget onto the doomed worktree.
-        state.resolvedPendingWorktrees.removeValue(forKey: pendingID)
-        state.restoreSelection(previousSelection, pendingID: pendingID)
-        let cleanup = state.cleanupFailedWorktree(
-          repositoryID: repositoryID,
-          name: name,
-          baseDirectory: baseDirectory,
-        )
-        if !wasCancelled {
-          state.alert = messageAlert(title: title, message: message)
-        }
-        let selectedWorktree = state.worktree(for: state.selectedWorktreeID)
-        let selectionChanged = state.hasSelectionChanged(
-          previousSelectionID: previousSelection,
-          previousSelectedWorktree: previousSelectedWorktree,
-          selectedWorktreeID: state.selectedWorktreeID,
-          selectedWorktree: selectedWorktree,
-        )
-        var effects: [Effect<Action>] = []
-        if cleanup.didRemoveWorktree {
-          effects.append(.send(.delegate(.repositoriesChanged(state.repositories))))
-        }
-        if selectionChanged {
-          effects.append(.send(.delegate(.selectedWorktreeChanged(selectedWorktree))))
-        }
-        // Sidebar-state mutations in `cleanupWorktreeState` already
-        // went through `$sidebar.withLock`, so no per-slice save
-        // effects are needed here.
-        if let cleanupWorktree = cleanup.worktree {
-          if wasCancelled {
-            // A cancelled creation must not fail silently (its alert was
-            // suppressed above); the verified reap surfaces a surviving
-            // directory instead of quietly re-adopting it.
-            effects.append(deleteCancelledCreation(cleanupWorktree))
-          } else {
-            let cleanupClient = gitClient(for: cleanupWorktree)
-            effects.append(
-              .run { send in
-                _ = try? await cleanupClient.removeWorktree(cleanupWorktree, true)
-                await send(.reloadRepositories(animated: true))
-              }
-            )
-          }
-        }
-        return .merge(effects)
-
-      case .worktreeCreationSettled(let id):
-        guard state.sidebarItems[id: id]?.lifecycle == .pending else { return .none }
-        return .send(.sidebarItems(.element(id: id, action: .lifecycleChanged(.idle))))
 
       case .consumeTerminalFocus(let id):
         return .send(.sidebarItems(.element(id: id, action: .focusTerminalConsumed)))
 
       case .requestArchiveWorktree, .requestArchiveWorktrees, .scriptCompleted, .archiveWorktreeConfirmed,
         .archiveScriptCompleted, .archiveWorktreeApply, .archiveWorktreeCommit, .archiveWorktreeApplied,
-        .archiveWorktreeApplyFailed, .unarchiveWorktree, .requestDeleteSidebarItems:
+        .archiveWorktreeApplyFailed, .unarchiveWorktree, .requestDeleteSidebarItems, .deletionRefused:
         // Real handling lives in `worktreeRemovalReducer` (combined below) so `body` stays under the
         // type-checker's complexity limit; the `.alert(.presented(.confirm…))` arms there are matched
         // here by the trailing `.alert` catch-all returning `.none`.
@@ -4595,11 +1312,27 @@ struct RepositoriesFeature {
         // reducer are matched here by the trailing `.alert` catch-all returning `.none`.
         return .none
 
-      case .pinWorktree, .unpinWorktree, .presentAlert, .showToast, .dismissToast, .delayedPullRequestRefresh,
+      case .pinWorktree, .unpinWorktree, .presentAlert, .delayedPullRequestRefresh,
         .toggleInspectorPane, .setInspectorPresented,
         .worktreeInfoEvent:
         // Real handling lives in `worktreeNotificationReducer` (combined below) to keep `body`
         // under the type-checker's complexity limit.
+        return .none
+
+      case .showMessage, .dismissMessage, .messageActionTapped, .toggleNotificationsPane:
+        // Handled by `messagesReducer`.
+        return .none
+
+      case .retryRepository:
+        // Handled by `retryReducer`.
+        return .none
+
+      case .reopenFailedCreation, .dismissFailedCreation, .unarchiveWorktrees,
+        .deletionQuestion, .archiveQuestion, .pullRequestQuestion:
+        // Handled by the creation, archive, removal and pull request reducers.
+        return .none
+
+      case .beginRename, .commitRename, .cancelRename, .setColor:
         return .none
 
       case .refreshGithubIntegrationAvailability, .githubIntegrationAvailabilityUpdated,
@@ -4607,7 +1340,8 @@ struct RepositoriesFeature {
         .repositoryPullRequestsLoaded, .repositoryForgeResolved, .worktreePullRequestDetailLoaded,
         .forgeIntegrationDisabled, .pullRequestAction, .setGithubIntegrationEnabled, .setMergedWorktreeAction,
         .openSelectedWorktreePullRequest, .pullRequestOpenFetchLoaded, .pullRequestOpenFetchFailed,
-        .setAutoDeleteArchivedWorktreesAfterDays, .autoDeleteExpiredArchivedWorktrees, .setMoveNotifiedWorktreeToTop,
+        .setAutoDeleteArchivedWorktreesAfterDays, .autoDeleteExpiredArchivedWorktrees,
+        .setShowAgentsThatNeedYouAtTop, .setStatusFilter, .agentStatus,
         .setInstalledOpenActions, .openActionSettingsChanged, .resolveOpenActions, .openActionsResolved:
         // Real handling lives in `githubIntegrationReducer` (combined below) to keep `body`
         // under the type-checker's complexity limit.
@@ -4751,6 +1485,9 @@ struct RepositoriesFeature {
       case .sidebarItems:
         return .none
 
+      case .fileExplorer(.delegate(.openDiff(let worktree, let title, let input))):
+        return .send(.delegate(.openDiff(worktree, title: title, input: input)))
+
       case .fileExplorer:
         return .none
       }
@@ -4762,15 +1499,16 @@ struct RepositoriesFeature {
     .forEach(\.sidebarItems, action: \.sidebarItems) {
       SidebarItemFeature()
     }
-    .ifLet(\.$worktreeCreationPrompt, action: \.worktreeCreationPrompt) {
-      WorktreeCreationPromptFeature()
-    }
     .ifLet(\.$repositoryCustomization, action: \.repositoryCustomization) {
       RepositoryCustomizationFeature()
     }
     .ifLet(\.$renameBranchPrompt, action: \.renameBranchPrompt) {
       RenameBranchFeature()
     }
+    worktreeCreationReducer
+      .ifLet(\.$worktreeCreationPrompt, action: \.worktreeCreationPrompt) {
+        WorktreeCreationPromptFeature()
+      }
     Self.worktreeCustomizationReducer
       .ifLet(\.$worktreeCustomization, action: \.worktreeCustomization) {
         WorktreeCustomizationFeature()
@@ -4788,10 +1526,21 @@ struct RepositoriesFeature {
         CloneRepositoryFormFeature()
       }
     worktreeArchiveReducer
+      .ifLet(\.$archiveQuestion, action: \.archiveQuestion) {
+        ArchiveQuestionFeature()
+      }
     worktreeRemovalReducer
+      .ifLet(\.$deletionQuestion, action: \.deletionQuestion) {
+        DeletionQuestionFeature()
+      }
     worktreeCreateInRepoReducer
     worktreeNotificationReducer
+    messagesReducer
+    retryReducer
     githubIntegrationReducer
+      .ifLet(\.$pullRequestQuestion, action: \.pullRequestQuestion) {
+        PullRequestQuestionFeature()
+      }
     // Targeted post-reduce hook: only the actions that demonstrably touch
     // structure inputs trigger a recompute. The Equatable diff inside the
     // helper suppresses no-op rebuilds at the SwiftUI layer. Gated on
@@ -4827,111 +1576,6 @@ struct RepositoriesFeature {
       }
       return .send(.fileExplorer(.contextChanged(context, isVisible: isVisible)))
     }
-  }
-
-  /// Cancels in-flight open-fetches so a late result can't re-cache or open after teardown.
-  private static func cancelPullRequestOpenFetches(_ state: inout State) -> [Effect<Action>] {
-    let cancels = state.inFlightPullRequestOpenFetchWorktreeIDs.map {
-      Effect<Action>.cancel(id: CancelID.pullRequestOpenFetch($0))
-    }
-    state.inFlightPullRequestOpenFetchWorktreeIDs.removeAll()
-    return cancels
-  }
-
-  private func openURLEffect(_ url: URL) -> Effect<Action> {
-    let urlOpener = urlOpener
-    return .run { _ in urlOpener.open(url) }
-  }
-
-  /// Detail tier: enrich only the selected worktree's open proposal, riding
-  /// the summary refresh that already carries the selection cooldown. `.none`
-  /// when the selection, state, or forge does not qualify.
-  private func pullRequestDetailEffect(
-    state: State,
-    repository: Repository,
-    dispatchIDs: Set<Worktree.ID>,
-    pullRequestsByWorktreeID: [Worktree.ID: ForgePullRequest?]
-  ) -> Effect<Action> {
-    guard
-      let selectedWorktreeID = state.selectedWorktreeID,
-      dispatchIDs.contains(selectedWorktreeID),
-      let selectedPullRequest = pullRequestsByWorktreeID[selectedWorktreeID] ?? nil,
-      selectedPullRequest.state == .open
-    else { return .none }
-    let forgeRegistry = forgeRegistry
-    let repositoryRootURL = repository.rootURL
-    let repositoryHost = repository.host
-    let number = selectedPullRequest.number
-    return .run { send in
-      guard
-        let forgeID = await forgeRegistry.resolveForgeID(repositoryRootURL, repositoryHost),
-        let capabilities = forgeRegistry.capabilities(forgeID),
-        capabilities.providesDetailTier,
-        let forge = forgeRegistry.client(forgeID),
-        let project = await forge.resolveProject(repositoryRootURL)
-      else { return }
-      do {
-        guard let detail = try await forge.fetchDetail(project, number) else { return }
-        await send(
-          .worktreePullRequestDetailLoaded(
-            selectedWorktreeID,
-            pullRequestNumber: number,
-            detail
-          )
-        )
-      } catch {
-        // Enrichment-only, so the UI degrades silently; the log is the one
-        // forensic trail for a systematically failing detail fetch.
-        repositoriesLogger.error("Detail fetch failed for \(project.path)!\(number): \(error)")
-      }
-    }
-    .cancellable(id: CancelID.pullRequestDetail, cancelInFlight: true)
-  }
-
-  private func refreshRepositoryPullRequests(
-    repositoryID: Repository.ID,
-    repositoryRootURL: URL,
-    repositoryHost: RemoteHost?,
-    worktrees: [Worktree],
-    branches: [String]
-  ) -> Effect<Action> {
-    let forgeRegistry = forgeRegistry
-    return .run { send in
-      guard
-        let forgeID = await forgeRegistry.resolveForgeID(repositoryRootURL, repositoryHost),
-        let forge = forgeRegistry.client(forgeID)
-      else {
-        repositoriesLogger.debug("No forge resolved for \(repositoryID); skipping refresh")
-        await send(.repositoryPullRequestRefreshCompleted(repositoryID))
-        return
-      }
-      await send(.repositoryForgeResolved(repositoryID, forgeID))
-      guard let project = await forge.resolveProject(repositoryRootURL) else {
-        repositoriesLogger.debug("No project resolved for \(repositoryID); skipping refresh")
-        await send(.repositoryPullRequestRefreshCompleted(repositoryID))
-        return
-      }
-      do {
-        let prsByBranch = try await forge.fetchSummaries(project, branches)
-        var pullRequestsByWorktreeID: [Worktree.ID: ForgePullRequest?] = [:]
-        for worktree in worktrees {
-          pullRequestsByWorktreeID[worktree.id] = prsByBranch[worktree.name]
-        }
-        await send(
-          .repositoryPullRequestsLoaded(
-            repositoryID: repositoryID,
-            pullRequestsByWorktreeID: pullRequestsByWorktreeID
-          )
-        )
-      } catch {
-        // Rows stay unchanged by design; the log is the only forensic trail.
-        repositoriesLogger.error("Pull request refresh failed for \(repositoryID): \(error)")
-        await send(.repositoryPullRequestRefreshCompleted(repositoryID))
-        return
-      }
-      await send(.repositoryPullRequestRefreshCompleted(repositoryID))
-    }
-    .cancellable(id: CancelID.pullRequestRefresh(repositoryID), cancelInFlight: true)
   }
 
   private func loadRepositories(_ roots: [URL], animated: Bool = false) -> Effect<Action> {
@@ -5136,13 +1780,13 @@ struct RepositoriesFeature {
 
   /// Result of a local repository load. A struct rather than a tuple so the
   /// three payloads travel together without tripping the `large_tuple` lint.
-  private struct RepositoriesLoadResult {
+  struct RepositoriesLoadResult {
     let repositories: [Repository]
     let failures: [LoadFailure]
     let environmentError: GitEnvironmentError?
   }
 
-  private func loadRepositoriesData(_ roots: [URL]) async -> RepositoriesLoadResult {
+  func loadRepositoriesData(_ roots: [URL]) async -> RepositoriesLoadResult {
     let fetchResults = await withTaskGroup(of: WorktreesFetchResult.self) { group in
       for root in roots {
         let gitClient = self.gitClient
@@ -5240,81 +1884,6 @@ struct RepositoriesFeature {
       repositories: loaded,
       failures: failures,
       environmentError: environmentError
-    )
-  }
-
-  /// Cancelled mid-flight but the add ran to completion: delete the
-  /// materialized worktree (branch included) instead of adopting it.
-  private func deleteCancelledCreation(_ worktree: Worktree) -> Effect<Action> {
-    let cleanupClient = gitClient(for: worktree)
-    return .run { send in
-      do {
-        _ = try await cleanupClient.removeWorktree(worktree, true)
-      } catch {
-        repositoriesLogger.error("Cancelled worktree \(worktree.name) survived cleanup: \(error.localizedDescription)")
-        await send(
-          .presentAlert(
-            title: "Unable to clean up cancelled worktree",
-            message: error.localizedDescription
-          )
-        )
-      }
-      await send(.reloadRepositories(animated: false))
-    }
-  }
-
-  /// Drops a still-creating row now and flags the id so the creation's
-  /// terminal action cleans up instead of adopting the result. Extracted from
-  /// `body` to stay under the type-checker's complexity limit.
-  private func cancelPendingWorktree(
-    _ worktreeID: Worktree.ID,
-    state: inout State
-  ) -> Effect<Action> {
-    guard let pending = state.pendingWorktrees.first(where: { $0.id == worktreeID }) else {
-      // Double-cancels are benign; anything else means a stale snapshot
-      // dispatched after the creation settled, which must not turn into a
-      // silent intent drop.
-      if !state.cancelRequestedPendingIDs.contains(worktreeID) {
-        repositoriesLogger.warning(
-          "Ignoring cancel for unresolvable pending worktree \(worktreeID); the creation may have finished."
-        )
-      }
-      return .none
-    }
-    analyticsClient.capture("worktree_creation_cancelled", nil)
-    // The git work may be past the point of no return; flag the id so the
-    // creation's terminal action cleans up instead of adopting the result.
-    state.cancelRequestedPendingIDs.insert(worktreeID)
-    let previousSelection = state.selectedWorktreeID
-    let previousSelectedWorktree = state.worktree(for: previousSelection)
-    withAnimation(.easeOut(duration: 0.2)) {
-      // Reset the leaf synchronously so the same-tick reconcile drops it
-      // instead of carrying it forward as an in-flight row.
-      state.resetRowLifecycleSyncBeforeReconcile(itemID: worktreeID)
-      state.removePendingWorktree(worktreeID)
-      if state.selection == .worktree(worktreeID) {
-        let nextWorktreeID = state.firstAvailableWorktreeID(in: pending.repositoryID)
-        state.setSingleWorktreeSelection(nextWorktreeID, recordHistory: false)
-        // Mirror `restoreSelection`: the pending selection pushed this entry,
-        // so restoring to it must not leave a self-referential top.
-        if let nextWorktreeID, state.worktreeHistoryBackStack.last == nextWorktreeID {
-          state.worktreeHistoryBackStack.removeLast()
-        }
-      }
-      Self.syncSidebar(&state)
-    }
-    let selectedWorktree = state.worktree(for: state.selectedWorktreeID)
-    let selectionChanged = state.hasSelectionChanged(
-      previousSelectionID: previousSelection,
-      previousSelectedWorktree: previousSelectedWorktree,
-      selectedWorktreeID: state.selectedWorktreeID,
-      selectedWorktree: selectedWorktree,
-    )
-    return .merge(
-      .send(.cliWorktreeAckCancelled(pendingID: worktreeID)),
-      selectionChanged
-        ? .send(.delegate(.selectedWorktreeChanged(selectedWorktree)))
-        : .none
     )
   }
 
@@ -5427,6 +1996,8 @@ struct RepositoriesFeature {
     }
     for resolved in resolvedIDs {
       state.resolvedPendingWorktrees[resolved.pendingID] = resolved.resolved
+      // It says that the worktree was not created.
+      state.messages.remove(id: Self.creationMessageID(resolved.pendingID))
     }
   }
 
@@ -5572,7 +2143,7 @@ struct RepositoriesFeature {
     return (removing, batches)
   }
 
-  private func blockingScriptFailureAlert(
+  func blockingScriptFailureAlert(
     kind: BlockingScriptKind,
     exitCode: Int,
     worktreeID: Worktree.ID,
@@ -5602,7 +2173,6 @@ struct RepositoriesFeature {
       TextState("\(subtitle)\n\n\(blockingScriptExitMessage(exitCode))")
     }
   }
-
 }
 
 extension RepositoriesFeature.State {
@@ -6258,31 +2828,11 @@ extension RepositoriesFeature.State {
 
 // MARK: - Mutation helpers on State.
 
-struct FailedWorktreeCleanup {
-  let didRemoveWorktree: Bool
-  let worktree: Worktree?
-}
-
 extension RepositoriesFeature.State {
   mutating func removePendingWorktree(_ id: Worktree.ID) {
     guard pendingWorktrees.contains(where: { $0.id == id }) else { return }
     pendingWorktrees.removeAll { $0.id == id }
     RepositoriesFeature.syncSidebar(&self)
-  }
-
-  /// Single source of truth for draining the in-flight customization parked by the New Worktree
-  /// prompt's `submit` delegate. `branchName == nil` drains every entry for the repo (used by the
-  /// removing-repo guard and prompt cancel); a non-nil `branchName` drains just that (repo, branch)
-  /// pair so concurrent creations don't lose unrelated customizations.
-  mutating func dropPendingCustomization(repositoryID: Repository.ID, branchName: String? = nil) {
-    if let branchName {
-      pendingCreationCustomizations[repositoryID]?.removeValue(forKey: branchName)
-    } else {
-      pendingCreationCustomizations.removeValue(forKey: repositoryID)
-    }
-    if pendingCreationCustomizations[repositoryID]?.isEmpty == true {
-      pendingCreationCustomizations.removeValue(forKey: repositoryID)
-    }
   }
 
   @discardableResult
@@ -6319,54 +2869,6 @@ extension RepositoriesFeature.State {
     return true
   }
 
-  mutating func cleanupFailedWorktree(
-    repositoryID: Repository.ID,
-    name: String?,
-    baseDirectory: URL,
-  ) -> FailedWorktreeCleanup {
-    guard let name, !name.isEmpty else {
-      return FailedWorktreeCleanup(didRemoveWorktree: false, worktree: nil)
-    }
-    let repositoryRootURL = URL(fileURLWithPath: repositoryID.rawValue).standardizedFileURL
-    let normalizedBaseDirectory = baseDirectory.standardizedFileURL
-    let worktreeURL =
-      normalizedBaseDirectory
-      .appending(path: name, directoryHint: .isDirectory)
-      .standardizedFileURL
-    guard worktreeURL.isInside(baseDirectory: normalizedBaseDirectory) else {
-      return FailedWorktreeCleanup(didRemoveWorktree: false, worktree: nil)
-    }
-    let worktreeID = WorktreeID(worktreeURL.path(percentEncoded: false))
-    let worktree =
-      repositories[id: repositoryID]?.worktrees[id: worktreeID]
-      ?? Worktree(
-        id: worktreeID,
-        kind: .git,
-        name: name,
-        detail: "",
-        workingDirectory: worktreeURL,
-        repositoryRootURL: repositoryRootURL,
-      )
-    let didRemoveWorktree = cleanupWorktreeState(worktreeID, repositoryID: repositoryID)
-    return FailedWorktreeCleanup(didRemoveWorktree: didRemoveWorktree, worktree: worktree)
-  }
-
-  @discardableResult
-  mutating func cleanupWorktreeState(
-    _ worktreeID: Worktree.ID,
-    repositoryID: Repository.ID
-  ) -> Bool {
-    let didRemoveWorktree = removeWorktree(worktreeID, repositoryID: repositoryID)
-    pendingWorktrees.removeAll { $0.id == worktreeID }
-    // Drop the worktree from every bucket in its section. The worktree is going
-    // away entirely so the current bucket doesn't matter.
-    _ = $sidebar.withLock { sidebar in
-      sidebar.removeAnywhere(worktree: worktreeID, in: repositoryID)
-    }
-    RepositoriesFeature.syncSidebar(&self)
-    return didRemoveWorktree
-  }
-
   /// Effect that clears a folder worktree row's lifecycle if it's still
   /// mid-delete. Folder removals run a one-row delete-script pipeline and
   /// never use the per-worktree git-delete codepath.
@@ -6374,15 +2876,6 @@ extension RepositoriesFeature.State {
     guard let lifecycle = sidebarItems[id: worktreeID]?.lifecycle else { return .none }
     guard lifecycle == .deleting || lifecycle == .deletingScript else { return .none }
     return .send(.sidebarItems(.element(id: worktreeID, action: .lifecycleChanged(.idle))))
-  }
-}
-
-extension URL {
-  fileprivate func isInside(baseDirectory: URL) -> Bool {
-    let normalizedPath = standardizedFileURL.pathComponents
-    let normalizedBase = baseDirectory.standardizedFileURL.pathComponents
-    guard normalizedPath.count >= normalizedBase.count else { return false }
-    return Array(normalizedPath.prefix(normalizedBase.count)) == normalizedBase
   }
 }
 
@@ -6394,56 +2887,6 @@ private nonisolated func blockingScriptExitMessage(_ exitCode: Int) -> String {
   case 129...: return "Script killed by signal \(exitCode - 128) (exit code \(exitCode))."
   default: return "Script exited with code \(exitCode)."
   }
-}
-
-// swiftlint:disable:next function_parameter_count
-private nonisolated func worktreeCreateCommand(
-  baseDirectoryURL: URL,
-  name: String,
-  copyFiles: (ignored: Bool, untracked: Bool),
-  baseRef: String,
-  upstream: WorktreeUpstreamPreference,
-  directoryOverride: URL?
-) -> String {
-  let baseDir = baseDirectoryURL.path(percentEncoded: false)
-  var parts = ["wt", "--base-dir", baseDir, "sw"]
-  if copyFiles.ignored {
-    parts.append("--copy-ignored")
-  }
-  if copyFiles.untracked {
-    parts.append("--copy-untracked")
-  }
-  if !baseRef.isEmpty {
-    parts.append("--from")
-    parts.append(baseRef)
-  }
-  if let directoryOverride {
-    parts.append("--path")
-    parts.append(directoryOverride.path(percentEncoded: false))
-  }
-  if copyFiles.ignored || copyFiles.untracked {
-    parts.append("--verbose")
-  }
-  parts.append(name)
-  switch upstream {
-  case .automatic:
-    break
-  case .unset:
-    parts.append(contentsOf: ["&&", "git", "branch", "--unset-upstream", name])
-  case .branch(let ref):
-    parts.append(contentsOf: ["&&", "git", "branch", "--set-upstream-to", ref, name])
-  }
-  return parts.map(shellQuote).joined(separator: " ")
-}
-
-private nonisolated func shellQuote(_ value: String) -> String {
-  let needsQuoting = value.contains { character in
-    character.isWhitespace || character == "\"" || character == "'" || character == "\\"
-  }
-  guard needsQuoting else {
-    return value
-  }
-  return "'\(value.replacing("'", with: "'\"'\"'"))'"
 }
 
 extension RepositoriesFeature.State {
@@ -6489,15 +2932,16 @@ extension RepositoriesFeature.State {
     )
   }
 
-  /// Always dispatches `pullRequestChanged` so the row reducer can clear
-  /// `pullRequestBranchAtQueryTime` even when the PR value is unchanged.
-  /// The row's own equality guard short-circuits the PR-value mutation.
+  /// Row action dispatch for the pull request. Every refresh covers all rows, so
+  /// skip the dispatch when the row would not change.
   func updateWorktreePullRequestEffect(
     worktreeID: Worktree.ID,
     pullRequest: ForgePullRequest?,
     branchAtQueryTime: String? = nil,
   ) -> Effect<RepositoriesFeature.Action> {
-    guard let row = sidebarItems[id: worktreeID] else { return .none }
+    guard let row = sidebarItems[id: worktreeID],
+      row.pullRequest != SidebarItemFeature.preservingEnrichment(of: pullRequest, over: row.pullRequest)
+    else { return .none }
     let branch = branchAtQueryTime ?? row.branchName
     return .send(
       .sidebarItems(
@@ -6507,34 +2951,6 @@ extension RepositoriesFeature.State {
         )
       )
     )
-  }
-}
-
-extension Dictionary where Key == Repository.ID, Value == RepositoriesFeature.PendingPullRequestRefresh {
-  mutating func queuePullRequestRefresh(
-    repositoryID: Repository.ID,
-    repositoryRootURL: URL,
-    worktreeIDs: [Worktree.ID],
-    trigger: WorktreeInfoWatcherClient.RefreshTrigger,
-  ) {
-    if var pending = self[repositoryID] {
-      var seenWorktreeIDs = Set(pending.worktreeIDs)
-      for worktreeID in worktreeIDs where seenWorktreeIDs.insert(worktreeID).inserted {
-        pending.worktreeIDs.append(worktreeID)
-      }
-      // A manual request anywhere in the merge wins, so the coalesced replay is
-      // never suppressed by the background-refresh gate.
-      if trigger == .manual {
-        pending.trigger = .manual
-      }
-      self[repositoryID] = pending
-    } else {
-      self[repositoryID] = RepositoriesFeature.PendingPullRequestRefresh(
-        repositoryRootURL: repositoryRootURL,
-        worktreeIDs: worktreeIDs,
-        trigger: trigger,
-      )
-    }
   }
 }
 
@@ -6997,7 +3413,7 @@ extension SidebarState {
 
 extension String {
   /// Returns the remote name if this ref starts with `<remote>/`, matched against known remotes.
-  fileprivate nonisolated func matchingRemote(from remotes: [String]) -> String? {
+  nonisolated func matchingRemote(from remotes: [String]) -> String? {
     GitReferenceQueries.remotePrefixMatch(ref: self, remoteNames: remotes)?.remote
   }
 }

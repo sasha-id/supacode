@@ -105,11 +105,11 @@ struct RemoteSidebarMergedListTests {
     let local = localRepository()
     let state = makeState(repositories: [local, remoteRepository(config: config)])
 
-    let structure = state.computeSidebarStructure(groupPinned: false, groupActive: false)
+    let structure = state.computeSidebarStructure()
 
     // Every section is a real repository section: no synthetic divider rows.
     let repoIDs: [Repository.ID] = structure.sections.compactMap { section in
-      if case .repository(let repositoryID, _) = section { return repositoryID }
+      if case .singleWorktree(let repositoryID, _) = section { return repositoryID }
       return nil
     }
     #expect(repoIDs.count == structure.sections.count)
@@ -149,7 +149,7 @@ struct RemoteSidebarMergedListTests {
     let remote = remoteRepository(config: config)
     let state = makeState(repositories: [local, remote])
 
-    let structure = state.computeSidebarStructure(groupPinned: false, groupActive: false)
+    let structure = state.computeSidebarStructure()
 
     // A remote repo is a first-class drag target, not pinned below the locals.
     #expect(structure.reorderableRepositoryIDs.contains(remote.id))
@@ -177,9 +177,9 @@ struct RemoteSidebarMergedListTests {
 
     #expect(state.orderedRepositoryIDs() == [remote.id, local.id])
 
-    let structure = state.computeSidebarStructure(groupPinned: false, groupActive: false)
+    let structure = state.computeSidebarStructure()
     let repoIDs: [Repository.ID] = structure.sections.compactMap { section in
-      if case .repository(let repositoryID, _) = section { return repositoryID }
+      if case .singleWorktree(let repositoryID, _) = section { return repositoryID }
       return nil
     }
     #expect(repoIDs == [remote.id, local.id])
@@ -217,9 +217,9 @@ struct RemoteSidebarMergedListTests {
     let local = localRepository()
     let state = makeState(repositories: [local])
 
-    let structure = state.computeSidebarStructure(groupPinned: false, groupActive: false)
+    let structure = state.computeSidebarStructure()
     let repoIDs: [Repository.ID] = structure.sections.compactMap { section in
-      if case .repository(let repositoryID, _) = section { return repositoryID }
+      if case .singleWorktree(let repositoryID, _) = section { return repositoryID }
       return nil
     }
     #expect(repoIDs == [local.id])
@@ -235,7 +235,7 @@ struct RemoteSidebarMergedListTests {
     let folderRepo = RepositoriesFeature.remoteFolderRepository(config: config)
     let state = makeState(repositories: [folderRepo])
 
-    let structure = state.computeSidebarStructure(groupPinned: false, groupActive: false)
+    let structure = state.computeSidebarStructure()
     // A remote folder's synthetic worktree id is its host-keyed repo id; git-vs-folder
     // is carried by `Worktree.kind`, so it never collides with a local folder at the same path.
     let folderRowID = WorktreeID(repoID.rawValue)
@@ -246,8 +246,10 @@ struct RemoteSidebarMergedListTests {
     #expect(rendersFolder)
     // Never a git repository section for a non-git remote path.
     let rendersRepository = structure.sections.contains { section in
-      if case .repository = section { return true }
-      return false
+      switch section {
+      case .repository, .singleWorktree: true
+      default: false
+      }
     }
     #expect(!rendersRepository)
   }
@@ -271,7 +273,7 @@ struct RemoteSidebarMergedListTests {
     var state = makeState(repositories: [placeholder])
     state.loadFailuresByID[repoID] = "Can't reach devbox."
 
-    let structure = state.computeSidebarStructure(groupPinned: false, groupActive: false)
+    let structure = state.computeSidebarStructure()
     let rendersFailedRemote = structure.sections.contains { section in
       if case .failedRepository(let id, _, _, _, let isRemote) = section { return id == repoID && isRemote }
       return false
@@ -279,8 +281,10 @@ struct RemoteSidebarMergedListTests {
     #expect(rendersFailedRemote)
     // It is not pruned, and not rendered as a normal repository / folder section.
     let rendersRepository = structure.sections.contains { section in
-      if case .repository = section { return true }
-      return false
+      switch section {
+      case .repository, .singleWorktree: true
+      default: false
+      }
     }
     #expect(!rendersRepository)
   }
@@ -389,7 +393,7 @@ struct RemoteDisconnectCurationTests {
     }
     state.loadFailuresByID[repoID] = "Can't reach devbox."
 
-    let structure = state.computeSidebarStructure(groupPinned: false, groupActive: false)
+    let structure = state.computeSidebarStructure()
     let failed = structure.sections.compactMap { section -> (String?, RepositoryColor?)? in
       guard case .failedRepository(let id, _, let title, let color, _) = section, id == repoID else { return nil }
       return (title, color)
@@ -887,15 +891,25 @@ struct RemotePathClassificationTests {
     #expect(loaded.failure?.message.contains("devbox/srv/repo") == true)
   }
 
-  @Test func emptyListingOnGitRepoFallsBackToSyntheticMain() async {
+  @Test func bareOnlyListingOnGitRepoFallsBackToSyntheticMain() async {
     let config = resolveConfig()
     let repoID = RepositoriesFeature.remoteRepositoryID(for: config)
-    // A clean but empty listing is genuine: a single synthetic main is correct.
-    let shell = routingShell(worktreeList: .success(""), classifyStdout: "supacode-git")
+    // A clean listing without worktrees is genuine: a single synthetic main is correct.
+    let shell = routingShell(worktreeList: .success("worktree /srv/repo\nbare"), classifyStdout: "supacode-git")
     let loaded = await RepositoriesFeature.loadRemoteRepository(config, repoID: repoID, shell: shell)
     #expect(loaded.failure == nil)
     #expect(loaded.repository.worktrees.count == 1)
     #expect(loaded.repository.worktrees.first?.id == RepositoriesFeature.remoteMainWorktree(config: config).id)
+  }
+
+  @Test func emptyOutputOnGitRepoSurfacesFailure() async {
+    let config = resolveConfig()
+    let repoID = RepositoriesFeature.remoteRepositoryID(for: config)
+    // Git always lists at least one entry, so no output means the listing failed.
+    let shell = routingShell(worktreeList: .success(""), classifyStdout: "supacode-git")
+    let loaded = await RepositoriesFeature.loadRemoteRepository(config, repoID: repoID, shell: shell)
+    #expect(loaded.repository.worktrees.isEmpty)
+    #expect(loaded.failure?.message.contains("couldn't list worktrees") == true)
   }
 
   @Test func missingPathSurfacesPathNotFoundRatherThanCantReach() async {

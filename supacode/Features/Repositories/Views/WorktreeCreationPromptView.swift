@@ -1,484 +1,282 @@
 import ComposableArchitecture
-import SupacodeSettingsFeature
 import SupacodeSettingsShared
 import SwiftUI
 
 struct WorktreeCreationPromptView: View {
   @Bindable var store: StoreOf<WorktreeCreationPromptFeature>
-  @FocusState private var isBranchFieldFocused: Bool
+  @FocusState private var isNameFocused: Bool
 
   var body: some View {
-    Form {
-      Section {
-        TextField("Branch name", text: $store.branchName)
-          .focused($isBranchFieldFocused)
-          .onSubmit {
-            store.send(.createButtonTapped)
+    KitDialog(
+      "New Worktree",
+      actions: [
+        .cancel { store.send(.cancelButtonTapped) },
+        .confirm(store.step.title, isDisabled: store.isStepDisabled) { store.send(.createButtonTapped) },
+      ]
+    ) {
+      if let creation = store.creation {
+        KitMessage(
+          creation.hasFailed ? "\(creation.name) was not created" : "Creating \(creation.name)",
+          mark: .status(creation.hasFailed ? .failed : .creating), isInline: true)
+      }
+      if let message = store.state.problem(under: nil) {
+        KitMessage(message, mark: .status(.failed), isInline: true)
+      }
+      KitForm {
+        KitFormRow("Repository") {
+          KitPicker(
+            "Repository", selection: $store.repositoryID.sending(\.repositorySelected),
+            options: store.repositories.map(\.id)
+          ) { id in
+            BranchPickerLabel.shortened(
+              store.repositories.first { $0.id == id }?.title ?? store.repositoryName)
           }
-      } header: {
-        // `NavigationStack` with title and subtitle is bugged inside
-        // sheets in macOS 26.*, and this is a nice enough fallback.
-        Text("New Worktree")
-        Text("Create a branch in `\(store.repositoryName)`.")
-      } footer: {
-        WorktreeCreationFooter(store: store)
+          .disabled(store.isRepositoryFixed)
+          .help(
+            store.isRepositoryFixed
+              ? "The command that opened this sheet chose the repository" : "The repository the worktree belongs to")
+        }
+        KitFormRow("Name") {
+          KitTextField(store.suggestedName, text: $store.branchName, isWrong: store.nameProblem != nil)
+            .focused($isNameFocused)
+            .onSubmit { store.send(.createButtonTapped) }
+        }
+        WorktreeNameNote(store: store)
+        if store.step != .openExistingBranch {
+          KitFormRow("Start from") {
+            BranchPicker(
+              "Start from", value: store.baseRefLabel,
+              selection: store.selectedBaseRef ?? store.automaticBaseRef,
+              branches: { store.branches?.baseRefs }, title: \.self,
+              onSelect: { store.send(.baseRefSelected($0)) }
+            )
+          }
+          if let message = store.baseRefProblem { KitFormNote(error: message) }
+        }
+        if store.showAdvancedOptions {
+          KitDisclosure("Advanced", isExpanded: $store.showAdvancedOptions).gridCellColumns(2)
+          WorktreeAdvancedRows(store: store)
+        }
       }
-      .headerProminence(.increased)
-
-      Section {
-        WorktreeBaseRefField(store: store)
-
-        Toggle(isOn: $store.fetchOrigin) {
-          Text("Fetch remote branch")
-          Text(
-            "Runs `git fetch` to ensure the base branch is up to date before creating the worktree."
-          )
-        }
-        .disabled(store.isSelectedBaseRefLocal)
+      .disabled(store.isValidating)
+      if !store.showAdvancedOptions {
+        KitDisclosure("Advanced", isExpanded: $store.showAdvancedOptions)
       }
-
-      WorktreeAppearanceSection(store: store)
-
-      WorktreeOptionsSection(store: store)
-    }
-    .formStyle(.grouped)
-    .scrollBounceBehavior(.basedOnSize)
-    .safeAreaInset(edge: .bottom, spacing: 0) {
-      HStack {
-        if store.isValidating {
-          ProgressView()
-            .controlSize(.small)
-        }
-        Spacer()
-        Button("Cancel") {
-          store.send(.cancelButtonTapped)
-        }
-        .keyboardShortcut(.cancelAction)
-        .help("Cancel (Esc)")
-        Button("Create") {
-          store.send(.createButtonTapped)
-        }
-        .keyboardShortcut(.defaultAction)
-        .help("Create (↩)")
+    } accessory: {
+      Toggle("Add another", isOn: $store.addsAnother)
+        .toggleStyle(.kitCheckbox)
         .disabled(store.isValidating)
-      }
-      .padding(.horizontal, 20)
-      .padding(.bottom, 20)
+        .help("Keep this sheet open for the next worktree")
     }
-    .frame(minWidth: 420)
-    .task { isBranchFieldFocused = true }
-    .dismissSystemColorPanelOnDisappear()
+    .task { isNameFocused = true }
+    // Being disabled took the focus from the field.
+    .onChange(of: store.isValidating) { if !store.isValidating { isNameFocused = true } }
   }
 }
 
-private struct WorktreeAppearanceSection: View {
-  @Bindable var store: StoreOf<WorktreeCreationPromptFeature>
-
-  var body: some View {
-    Section("Appearance", isExpanded: $store.showAppearanceOptions) {
-      TextField("Title", text: $store.title, prompt: Text(store.worktreeNamePlaceholder))
-      LabeledContent("Color") {
-        ColorSwatchRow(color: $store.color)
-      }
-    }
-  }
-}
-
-private struct WorktreeOptionsSection: View {
-  @Bindable var store: StoreOf<WorktreeCreationPromptFeature>
-
-  var body: some View {
-    Section("Advanced", isExpanded: $store.showAdvancedOptions) {
-      // Title-string fields so tapping the label focuses the field, matching
-      // the branch-name field above.
-      TextField("Worktree name", text: $store.worktreeNameOverride, prompt: Text(store.worktreeNamePlaceholder))
-      TextField("Parent folder", text: $store.worktreePathOverride, prompt: Text(store.defaultWorktreeBaseDirectory))
-      WorktreeUpstreamField(store: store)
-    }
-  }
-}
-
-private struct WorktreeCreationFooter: View {
+/// Under the name: what is wrong with it, what is known about the branch, or where the worktree goes.
+private struct WorktreeNameNote: View {
   let store: StoreOf<WorktreeCreationPromptFeature>
 
   var body: some View {
-    if let message = store.validationMessage ?? store.worktreeNameValidationError, !message.isEmpty {
-      Text(message)
-        .foregroundStyle(.red)
+    if let message = store.nameProblem {
+      KitFormNote(error: message)
     } else {
-      Text(store.resolvedWorktreeLocationPreview)
-        .monospaced()
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
+      switch store.step {
+      case .create: KitFormNote(store.locationPreview, isMonospaced: true)
+      case .openExistingBranch: KitFormNote("This branch exists and has no worktree yet.")
+      case .showWorktree: KitFormNote("This branch already has a worktree.")
+      }
     }
   }
 }
 
-private struct WorktreeBaseRefField: View {
+private struct WorktreeAdvancedRows: View {
   @Bindable var store: StoreOf<WorktreeCreationPromptFeature>
 
   var body: some View {
-    WorktreeRefPickerField(
-      title: "Base ref",
-      caption: "The branch or ref the new worktree will be created from.",
-      menuLabel: store.baseRefMenuLabel,
-      branchMenu: store.branchMenu,
-      remoteNames: store.remoteNames,
-      selectedRef: store.selectedBaseRef,
-      onSelect: { store.send(.baseRefSelected($0)) },
-      topRows: { WorktreeBaseRefTopRows(store: store) }
-    )
-  }
-}
-
-private struct WorktreeUpstreamField: View {
-  @Bindable var store: StoreOf<WorktreeCreationPromptFeature>
-
-  var body: some View {
-    WorktreeRefPickerField(
-      title: "Upstream",
-      caption: "The branch the new branch tracks. Auto leaves it to Git, which tracks a remote base ref by default.",
-      menuLabel: store.upstreamMenuLabel,
-      branchMenu: store.upstreamBranchMenu,
-      remoteNames: store.remoteNames,
-      selectedRef: store.selectedUpstreamBranch,
-      onSelect: { store.send(.upstreamSelected(.branch($0))) },
-      topRows: { WorktreeUpstreamTopRows(store: store) }
-    )
-  }
-}
-
-/// Shared search + browse picker over the branch inventory; the callers inject
-/// the non-branch top rows (Auto / None / quick picks) and the selection action.
-private struct WorktreeRefPickerField<TopRows: View>: View {
-  let title: String
-  let caption: String
-  let menuLabel: String
-  let branchMenu: BaseRefBranchMenu?
-  let remoteNames: [String]
-  let selectedRef: String?
-  let onSelect: (String) -> Void
-  @ViewBuilder let topRows: TopRows
-
-  private var isLoading: Bool {
-    branchMenu == nil
-  }
-  @State private var query = ""
-  @State private var highlightedIndex = 0
-  // Leading index of the rendered window; slides as the highlight crosses an edge so the list never scrolls.
-  @State private var windowStart = 0
-
-  // Render a fixed window and paginate the rest to keep the dialog compact.
-  private let pageSize = 8
-
-  private var matches: [String] {
-    branchMenu?.refs(matching: query) ?? []
-  }
-
-  var body: some View {
-    // Flatten once per render; the window derivations below all read this local.
-    let matches = matches
-    let windowEnd = min(windowStart + pageSize, matches.count)
-    let visibleMatches = windowStart < matches.count ? Array(matches[windowStart..<windowEnd]) : []
-    // Full-width row so the search field fills and the menu reaches the trailing edge.
-    VStack(alignment: .leading, spacing: 8) {
-      VStack(alignment: .leading, spacing: 2) {
-        Text(title)
-        Text(caption)
-          .appFont(.caption)
-          .foregroundStyle(.secondary)
-      }
-      HStack(spacing: 8) {
-        if isLoading {
-          ProgressView()
-            .controlSize(.small)
-        }
-        TextField("Search…", text: $query, prompt: Text("Search…"))
-          .labelsHidden()
-          .textFieldStyle(.plain)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .onKeyPress(.downArrow) { moveHighlight(by: 1) }
-          .onKeyPress(.upArrow) { moveHighlight(by: -1) }
-          .onKeyPress(.return) { commitHighlighted() }
-        // Browse: the hierarchical menu, kept for when you don't know the branch name up front.
-        Menu {
-          topRows
-
-          Divider()
-
-          if let branchMenu {
-            if !branchMenu.localBranches.isEmpty {
-              Menu("Local") {
-                ForEach(branchMenu.localBranches) { node in
-                  WorktreeBranchNodeMenu(node: node, selectedRef: selectedRef, onSelect: select)
-                }
-              }
-            }
-            ForEach(branchMenu.remotes) { remote in
-              WorktreeRemoteBranchMenu(remote: remote, selectedRef: selectedRef, onSelect: select)
-            }
-          } else {
-            Text("Loading branches…")
-          }
-        } label: {
-          Text(menuLabel)
-            .lineLimit(1)
-            .truncationMode(.middle)
-        }
-        // Cap and pin trailing so a long ref can't crowd the search field yet still grazes the right edge.
-        .frame(maxWidth: 160, alignment: .trailing)
-        .layoutPriority(1)
-        .help(menuLabel)
-      }
-      // Fill the row so the menu reaches the trailing edge.
-      .frame(maxWidth: .infinity)
-      if !query.isEmpty {
-        WorktreeRefFilterResults(
-          remoteNames: remoteNames,
-          selectedRef: selectedRef,
-          matches: visibleMatches,
-          highlightedIndex: highlightedIndex - windowStart,
-          rangeStart: windowStart + 1,
-          rangeEnd: windowEnd,
-          total: matches.count,
-          onSelect: select
+    KitFormRow("Folder name") {
+      KitTextField(
+        store.resolvedBranchName, text: $store.worktreeNameOverride, isWrong: store.folderProblem != nil)
+    }
+    if let message = store.folderProblem { KitFormNote(error: message) }
+    KitFormRow("Parent folder") {
+      KitTextField(store.parentFolderPlaceholder, text: $store.worktreePathOverride)
+    }
+    if store.step != .openExistingBranch {
+      KitFormRow("Tracks") {
+        BranchPicker(
+          "Tracks", value: store.selectedUpstream.title,
+          selection: store.selectedUpstream, others: [.automatic, .unset],
+          branches: { store.branches?.upstreams }, title: \.title,
+          onSelect: { store.send(.upstreamSelected($0)) }
         )
       }
+      if let message = store.upstreamProblem { KitFormNote(error: message) }
+      GridRow {
+        Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+        Toggle("Fetch the branch first", isOn: $store.fetchOrigin)
+          .toggleStyle(.kitCheckbox)
+          .disabled(store.isFetchOriginDisabled)
+          .help("Get the newest commits of the branch from the server before starting from it")
+      }
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .onChange(of: query) {
-      highlightedIndex = 0
-      windowStart = 0
-    }
-  }
-
-  private func moveHighlight(by delta: Int) -> KeyPress.Result {
-    let matches = matches
-    guard !query.isEmpty, !matches.isEmpty else { return .ignored }
-    let newIndex = max(0, min(matches.count - 1, highlightedIndex + delta))
-    highlightedIndex = newIndex
-    if newIndex < windowStart {
-      windowStart = newIndex
-    } else if newIndex >= windowStart + pageSize {
-      windowStart = newIndex - pageSize + 1
-    }
-    return .handled
-  }
-
-  private func commitHighlighted() -> KeyPress.Result {
-    // Let an empty query fall through to the form's default action; otherwise
-    // swallow Return so a no-match query never creates the worktree by accident.
-    guard !query.isEmpty else { return .ignored }
-    let matches = matches
-    if matches.indices.contains(highlightedIndex) {
-      select(matches[highlightedIndex])
-    }
-    return .handled
-  }
-
-  private func select(_ ref: String) {
-    onSelect(ref)
-    query = ""
   }
 }
 
-/// Inline matches under the filter field (#387). A flat row list rather than a
-/// popover, so there's no keyboard-focus juggling; the browse Menu still covers
-/// "I don't know the name yet".
-private struct WorktreeRefFilterResults: View {
-  let remoteNames: [String]
-  let selectedRef: String?
-  /// The rendered window of refs, not the full match set.
-  let matches: [String]
-  /// Highlighted row index within the window.
-  let highlightedIndex: Int
-  let rangeStart: Int
-  let rangeEnd: Int
-  let total: Int
-  let onSelect: (String) -> Void
+extension WorktreeUpstreamPreference {
+  fileprivate var title: String {
+    switch self {
+    case .automatic: "Automatic"
+    case .unset: "Nothing"
+    case .branch(let ref): ref
+    }
+  }
+}
+
+/// A button that shows a branch and opens a list to search in.
+private struct BranchPicker<Option: Hashable>: View {
+  @State private var isPresented = false
+  private let label: String
+  private let value: String
+  private let selection: Option
+  private let others: [Option]
+  private let branches: () -> [Option]?
+  private let title: (Option) -> String
+  private let onSelect: (Option) -> Void
+
+  /// `others` stand above the branches. `branches` is asked only while the list is open, and `nil` while they load.
+  init(
+    _ label: String, value: String, selection: Option, others: [Option] = [],
+    branches: @escaping () -> [Option]?, title: @escaping (Option) -> String,
+    onSelect: @escaping (Option) -> Void
+  ) {
+    self.label = label
+    self.value = value
+    self.selection = selection
+    self.others = others
+    self.branches = branches
+    self.title = title
+    self.onSelect = onSelect
+  }
 
   var body: some View {
-    if matches.isEmpty {
-      Text("No matching branches")
-        .appFont(.callout)
-        .foregroundStyle(.secondary)
-    } else {
-      VStack(alignment: .leading, spacing: 0) {
-        VStack(alignment: .leading, spacing: 0) {
-          ForEach(Array(matches.enumerated()), id: \.element) { index, ref in
-            WorktreeRefResultRow(
-              ref: ref,
-              remoteNames: remoteNames,
-              isSelected: selectedRef == ref,
-              isHighlighted: index == highlightedIndex
-            ) {
-              onSelect(ref)
-            }
+    Button {
+      isPresented = true
+    } label: {
+      BranchPickerLabel(value: value)
+    }
+    .buttonStyle(KitButtonStyle())
+    .help(value)
+    .accessibilityLabel(label)
+    .accessibilityValue(value)
+    .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+      BranchPickerList(selection: selection, others: others, branches: branches, title: title) { option in
+        isPresented = false
+        onSelect(option)
+      }
+    }
+  }
+}
+
+private struct BranchPickerLabel: View {
+  @Environment(\.kitTheme) private var theme
+  let value: String
+
+  var body: some View {
+    Text(Self.shortened(value))
+    KitIcon(.updown, size: 11).foregroundStyle(theme.text2)
+  }
+
+  /// Kit buttons are as wide as their words, and a long name would leave the sheet.
+  static func shortened(_ value: String) -> String {
+    value.count <= 40 ? value : "\(value.prefix(18))…\(value.suffix(21))"
+  }
+}
+
+private struct BranchPickerList<Option: Hashable>: View {
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+  @FocusState private var isSearchFocused: Bool
+  @State private var query = ""
+  @State private var highlighted = 0
+  /// Kept, as a long list would otherwise be searched again for every arrow key.
+  @State private var matches: [Option] = []
+  @State private var foundBranches = 0
+  let selection: Option
+  let others: [Option]
+  let branches: () -> [Option]?
+  let title: (Option) -> String
+  let onSelect: (Option) -> Void
+
+  var body: some View {
+    let branches = branches()
+    VStack(alignment: .leading, spacing: 0) {
+      KitSearchField("Find a branch", text: $query)
+        .focused($isSearchFocused)
+        .onKeyPress(.downArrow) { move(by: 1) }
+        .onKeyPress(.upArrow) { move(by: -1) }
+        .onKeyPress(.return) { choose() }
+      list
+        .padding(.top, metrics.space2)
+        .padding(.horizontal, -metrics.space1)
+      Text(branches.map { "\(foundBranches) of \($0.count) branches" } ?? "Loading branches…")
+        .foregroundStyle(theme.text2)
+        .padding(.top, metrics.scaled(6))
+        .padding(.horizontal, metrics.space1)
+    }
+    .kitFont(.body)
+    .foregroundStyle(theme.text)
+    .padding(metrics.scaled(12))
+    .frame(width: metrics.scaled(290))
+    .presentationBackground(theme.raised)
+    .task { isSearchFocused = true }
+    .onChange(of: query, initial: true) { search(branches ?? []) }
+    .onChange(of: branches) { search(branches ?? []) }
+  }
+
+  private var list: some View {
+    let current = matches.indices.contains(highlighted) ? matches[highlighted] : nil
+    return ScrollViewReader { proxy in
+      ScrollView {
+        LazyVStack(spacing: 0) {
+          ForEach(matches, id: \.self) { option in
+            KitMenuRow(
+              title(option), mark: option == selection ? .icon(.check) : .blank, isHighlighted: option == current
+            ) { onSelect(option) }
+            .help(title(option))
           }
         }
-        // Cancel the rows' inset so the text aligns with the form while the highlight bleeds into the margin.
-        .padding(.horizontal, -4)
-        if total > matches.count {
-          Text("\(rangeStart) to \(rangeEnd), out of \(total)")
-            .appFont(.caption)
-            .foregroundStyle(.secondary)
-            .padding(.top, 2)
-        }
+      }
+      .scrollBounceBehavior(.basedOnSize)
+      .frame(height: metrics.menuRow * CGFloat(min(matches.count, 10)))
+      .onChange(of: highlighted) {
+        if matches.indices.contains(highlighted) { proxy.scrollTo(matches[highlighted]) }
       }
     }
   }
-}
 
-private struct WorktreeRefResultRow: View {
-  let ref: String
-  let remoteNames: [String]
-  let isSelected: Bool
-  let isHighlighted: Bool
-  let action: () -> Void
-
-  private var display: (name: String, scope: String) {
-    BaseRefBranchMenu.rowDisplay(for: ref, remoteNames: remoteNames)
+  private func search(_ branches: [Option]) {
+    let found = matching(branches)
+    matches = matching(others) + found
+    foundBranches = found.count
+    highlighted = 0
   }
 
-  var body: some View {
-    Button(action: action) {
-      HStack(spacing: 6) {
-        Text(display.name)
-          .monospaced()
-          .underline(isSelected)
-          .lineLimit(1)
-          .truncationMode(.middle)
-        Spacer(minLength: 8)
-        Text(display.scope)
-          .appFont(.caption)
-          .foregroundStyle(.secondary)
-      }
-      .padding(.vertical, 3)
-      .padding(.horizontal, 4)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .contentShape(.rect)
-    }
-    .buttonStyle(.plain)
-    .background(isHighlighted ? Color.accentColor.opacity(0.18) : .clear, in: .rect(cornerRadius: 5))
-    .help(ref)
+  private func matching(_ options: [Option]) -> [Option] {
+    let query = query.trimmingCharacters(in: .whitespaces)
+    guard !query.isEmpty else { return options }
+    return options.filter { title($0).localizedCaseInsensitiveContains(query) }
   }
-}
 
-/// Non-branch rows atop the base-ref browse menu: the Auto ref and the
-/// matching local default branch quick pick.
-private struct WorktreeBaseRefTopRows: View {
-  @Bindable var store: StoreOf<WorktreeCreationPromptFeature>
-
-  var body: some View {
-    WorktreeRefMenuItem(
-      isSelected: store.selectedBaseRef == nil,
-      label: store.automaticBaseRef.isEmpty
-        ? Text("Auto")
-        : Text("\(store.automaticBaseRef) \(Text("Auto").foregroundStyle(.secondary))")
-    ) {
-      store.send(.baseRefSelected(nil))
-    }
-    if let defaultBranch = store.defaultBranch {
-      // Tagged "Local" to distinguish it from the remote-tracking Auto ref above.
-      WorktreeRefMenuItem(
-        isSelected: store.selectedBaseRef == defaultBranch,
-        label: Text("\(defaultBranch) \(Text("Local").foregroundStyle(.secondary))")
-      ) {
-        store.send(.baseRefSelected(defaultBranch))
-      }
-    }
+  private func move(by step: Int) -> KeyPress.Result {
+    guard !matches.isEmpty else { return .handled }
+    highlighted = min(max(highlighted + step, 0), matches.count - 1)
+    return .handled
   }
-}
 
-/// Non-branch rows atop the upstream browse menu: Git's automatic tracking and
-/// an explicit no-upstream choice.
-private struct WorktreeUpstreamTopRows: View {
-  @Bindable var store: StoreOf<WorktreeCreationPromptFeature>
-
-  var body: some View {
-    WorktreeRefMenuItem(
-      isSelected: store.selectedUpstream == .automatic,
-      label: Text("Auto")
-    ) {
-      store.send(.upstreamSelected(.automatic))
-    }
-    WorktreeRefMenuItem(
-      isSelected: store.selectedUpstream == .unset,
-      label: Text("None")
-    ) {
-      store.send(.upstreamSelected(.unset))
-    }
-  }
-}
-
-private struct WorktreeRemoteBranchMenu: View {
-  let remote: BaseRefBranchMenu.Remote
-  let selectedRef: String?
-  let onSelect: (String) -> Void
-
-  var body: some View {
-    Menu {
-      ForEach(remote.branches) { node in
-        WorktreeBranchNodeMenu(node: node, selectedRef: selectedRef, onSelect: onSelect)
-      }
-    } label: {
-      Text("\(remote.name) \(Text("Remote").foregroundStyle(.secondary))")
-    }
-  }
-}
-
-private struct WorktreeBranchNodeMenu: View {
-  let node: BranchMenuNode
-  let selectedRef: String?
-  let onSelect: (String) -> Void
-
-  var body: some View {
-    if node.children.isEmpty {
-      WorktreeBranchNodeMenuItem(node: node, selectedRef: selectedRef, onSelect: onSelect)
-    } else {
-      Menu(node.name) {
-        // A namespace segment that is also a branch (rare) stays selectable;
-        // the item renders nothing for a ref-less segment.
-        WorktreeBranchNodeMenuItem(node: node, selectedRef: selectedRef, onSelect: onSelect)
-        ForEach(node.children) { child in
-          WorktreeBranchNodeMenu(node: child, selectedRef: selectedRef, onSelect: onSelect)
-        }
-      }
-    }
-  }
-}
-
-private struct WorktreeBranchNodeMenuItem: View {
-  let node: BranchMenuNode
-  let selectedRef: String?
-  let onSelect: (String) -> Void
-
-  var body: some View {
-    if let ref = node.ref {
-      WorktreeRefMenuItem(isSelected: selectedRef == ref, label: Text(node.name)) {
-        onSelect(ref)
-      }
-    }
-  }
-}
-
-private struct WorktreeRefMenuItem: View {
-  let isSelected: Bool
-  let label: Text
-  let action: () -> Void
-
-  var body: some View {
-    Button(action: action) {
-      if isSelected {
-        Label {
-          label
-        } icon: {
-          Image(systemName: "checkmark")
-            .accessibilityHidden(true)
-        }
-      } else {
-        label
-      }
-    }
+  private func choose() -> KeyPress.Result {
+    if matches.indices.contains(highlighted) { onSelect(matches[highlighted]) }
+    return .handled
   }
 }

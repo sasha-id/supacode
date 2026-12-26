@@ -1,4 +1,5 @@
 import ComposableArchitecture
+import DependenciesTestSupport
 import Foundation
 import IdentifiedCollections
 import Testing
@@ -10,9 +11,7 @@ import Testing
 struct WorktreeCreationPromptParentTests {
   private let repoID: Repository.ID = "/tmp/create-wt-repo"
 
-  private func makeStateWithPrompt(
-    pendingFor branchNames: [String: PendingWorktree.Customization] = [:],
-  ) -> RepositoriesFeature.State {
+  private func makeStateWithPrompt(branchName: String = "") -> RepositoriesFeature.State {
     let mainWorktree = Worktree(
       id: WorktreeID("\(repoID)/main"),
       name: "main",
@@ -35,18 +34,12 @@ struct WorktreeCreationPromptParentTests {
       repositoryRootURL: URL(fileURLWithPath: repoID.rawValue),
       repositoryName: "create-wt-repo",
       automaticBaseRef: "main",
-      defaultBranch: "main",
       remoteNames: [],
-      branchMenu: nil,
-      branchName: "",
+      branchName: branchName,
       selectedBaseRef: nil,
       fetchOrigin: false,
       defaultWorktreeBaseDirectory: "/tmp/create-wt-repo/.worktrees",
-      validationMessage: nil,
     )
-    if !branchNames.isEmpty {
-      state.pendingCreationCustomizations[repoID] = branchNames
-    }
     return state
   }
 
@@ -60,56 +53,6 @@ struct WorktreeCreationPromptParentTests {
     }
     store.exhaustivity = .off
     return store
-  }
-
-  @Test func cancelClearsPendingCreationCustomizationsForRepo() async {
-    let store = makeStore(
-      initialState: makeStateWithPrompt(
-        pendingFor: ["feature/x": .init(title: "Test", color: .blue)]
-      ))
-
-    await store.send(.worktreeCreationPrompt(.presented(.delegate(.cancel)))) {
-      $0.worktreeCreationPrompt = nil
-      $0.pendingCreationCustomizations.removeValue(forKey: self.repoID)
-    }
-  }
-
-  @Test func dismissPreservesPendingCreationCustomizations() async {
-    // .dismiss also fires when the parent nils the prompt on the success path.
-    let store = makeStore(
-      initialState: makeStateWithPrompt(
-        pendingFor: ["feature/x": .init(title: "Test", color: .blue)]
-      ))
-
-    await store.send(.worktreeCreationPrompt(.dismiss)) {
-      $0.worktreeCreationPrompt = nil
-    }
-  }
-
-  @Test func submitWithoutCustomizationClearsStaleEntryForSameBranch() async {
-    let store = makeStore(
-      initialState: makeStateWithPrompt(
-        pendingFor: ["feature/x": .init(title: "Stale", color: .blue)]
-      ))
-
-    await store.send(
-      .worktreeCreationPrompt(
-        .presented(
-          .delegate(
-            .submit(
-              repositoryID: repoID,
-              branchName: "feature/x",
-              baseRef: nil,
-              upstream: .automatic,
-              fetchOrigin: false,
-              placement: WorktreePlacementOverride(name: nil, path: nil),
-              title: nil,
-              color: nil,
-            )
-          )))
-    ) {
-      $0.pendingCreationCustomizations.removeValue(forKey: self.repoID)
-    }
   }
 
   @Test func submitThreadsUpstreamThroughToTheCreatedWorktree() async {
@@ -164,8 +107,6 @@ struct WorktreeCreationPromptParentTests {
               upstream: .branch("origin/feature-x"),
               fetchOrigin: false,
               placement: WorktreePlacementOverride(name: nil, path: nil),
-              title: nil,
-              color: nil,
             )
           )))
     )
@@ -182,7 +123,7 @@ struct WorktreeCreationPromptParentTests {
     )
   }
 
-  @Test func failedUpstreamUpdateKeepsTheWorktreeAndAlerts() async {
+  @Test func failedUpstreamUpdateKeepsTheWorktreeAndSaysSo() async {
     let createdWorktree = Worktree(
       id: WorktreeID("\(repoID)/feature-x"),
       name: "feature/x",
@@ -228,17 +169,16 @@ struct WorktreeCreationPromptParentTests {
               upstream: .branch("origin/feature-x"),
               fetchOrigin: false,
               placement: WorktreePlacementOverride(name: nil, path: nil),
-              title: nil,
-              color: nil,
             )
           )))
     )
-    // The worktree still lands; the tracking failure only raises an alert.
+    // The worktree still lands; the tracking failure is only a message.
     await store.receive(\.createRandomWorktreeSucceeded)
-    await store.receive(\.presentAlert)
+    await store.receive(\.showMessage)
     await store.finish()
 
-    #expect(store.state.alert != nil)
+    #expect(store.state.alert == nil)
+    #expect(store.state.messages.first?.title == "Worktree created, upstream not updated")
   }
 
   @Test func failedUpstreamCheckAbortsWithoutCreatingOrCleaningUp() async {
@@ -282,8 +222,6 @@ struct WorktreeCreationPromptParentTests {
               upstream: .branch("origin/feature-x"),
               fetchOrigin: false,
               placement: WorktreePlacementOverride(name: nil, path: nil),
-              title: nil,
-              color: nil,
             )
           )))
     )
@@ -294,38 +232,11 @@ struct WorktreeCreationPromptParentTests {
 
     #expect(!streamStarted.value)
     #expect(!removeWorktreeCalled.value)
-    #expect(store.state.pendingWorktrees.isEmpty)
+    #expect(store.state.pendingWorktrees.first?.failure != nil)
   }
 
-  @Test func duplicateValidationFailureDropsPendingCustomization() async {
-    let store = makeStore(
-      initialState: makeStateWithPrompt(
-        pendingFor: ["feature/x": .init(title: "Old", color: .blue)]
-      ))
-
-    await store.send(
-      .promptedWorktreeCreationChecked(
-        repositoryID: repoID,
-        branchName: "feature/x",
-        baseRef: nil,
-        fetchOrigin: false,
-        placement: WorktreePlacementOverride(name: nil, path: nil),
-        duplicateMessage: "Branch name already exists.",
-      )
-    ) {
-      $0.worktreeCreationPrompt?.isValidating = false
-      $0.worktreeCreationPrompt?.validationMessage = "Branch name already exists."
-      $0.pendingCreationCustomizations.removeValue(forKey: self.repoID)
-    }
-  }
-
-  @Test func immediateDuplicateInStartPromptedClearsPendingCustomization() async {
-    // First-pass duplicate check (runs before the async branch-list fetch) is a normal
-    // prompt-flow rejection. The pending entry must be cleared.
-    var state = makeStateWithPrompt(
-      pendingFor: ["feature/x": .init(title: "Stale", color: .blue)]
-    )
-    // Add an existing worktree with the same name so the synchronous check trips.
+  @Test func aBranchOfAnotherWorktreeIsOfferedAtOnce() async {
+    var state = makeStateWithPrompt(branchName: "feature/x")
     let existing = Worktree(
       id: WorktreeID("\(repoID)/feature-x"),
       name: "feature/x",
@@ -333,16 +244,8 @@ struct WorktreeCreationPromptParentTests {
       workingDirectory: URL(fileURLWithPath: "\(repoID)/feature-x"),
       repositoryRootURL: URL(fileURLWithPath: repoID.rawValue),
     )
-    let repo = state.repositories[id: repoID]!
-    var worktrees = repo.worktrees
-    worktrees.append(existing)
-    state.repositories[id: repoID] = Repository(
-      id: repo.id,
-      rootURL: repo.rootURL,
-      name: repo.name,
-      worktrees: worktrees,
-      isGitRepository: true,
-    )
+    let repository = state.repositories[id: repoID]!
+    state.repositories[id: repoID] = repository.withWorktrees(repository.worktrees + [existing])
     let store = makeStore(initialState: state)
 
     await store.send(
@@ -353,64 +256,79 @@ struct WorktreeCreationPromptParentTests {
         fetchOrigin: false,
         placement: WorktreePlacementOverride(name: nil, path: nil),
       )
-    ) {
-      $0.worktreeCreationPrompt?.isValidating = false
-      $0.worktreeCreationPrompt?.validationMessage = "Branch name already exists."
-      $0.pendingCreationCustomizations.removeValue(forKey: self.repoID)
-    }
+    )
+    #expect(store.state.worktreeCreationPrompt?.step == .showWorktree)
+    #expect(store.state.worktreeCreationPrompt?.isValidating == false)
+
+    await store.send(.worktreeCreationPrompt(.presented(.createButtonTapped)))
+    await store.receive(\.selectWorktree)
+    #expect(store.state.worktreeCreationPrompt == nil)
+    #expect(store.state.selection == .worktree(existing.id))
   }
 
-  @Test func createWorktreeForRemovingRepositoryClearsPendingCustomization() async {
-    var initial = makeStateWithPrompt(
-      pendingFor: ["feature/x": .init(title: "Stale", color: .blue)]
-    )
-    initial.removingRepositoryIDs[repoID] = RepositoriesFeature.RepositoryRemovalRecord(
-      disposition: .gitWorktreeDelete,
-      batchID: UUID()
-    )
-    let store = makeStore(initialState: initial)
+  @Test(
+    arguments: [
+      (.reusable, .openExistingBranch), (.checkedOut(worktreePath: "/tmp/busy"), .showWorktree), (.absent, .create),
+    ] as [(GitBranchAvailability, WorktreeCreationPromptFeature.Step)])
+  func submitChecksTheBranchAgain(
+    _ availability: GitBranchAvailability, step: WorktreeCreationPromptFeature.Step
+  ) async {
+    let reuse = availability != .reusable
+    var state = makeStateWithPrompt(branchName: "feature/x")
+    state.worktreeCreationPrompt?.branchAvailability = reuse ? .reusable : nil
+    let store = makeStore(initialState: state)
+    store.dependencies.gitClient.localBranchNames = { _ in ["feature/x"] }
+    store.dependencies.gitClient.branchAvailability = { _, _ in availability }
 
     await store.send(
-      .createWorktreeInRepository(
-        repositoryID: repoID,
-        nameSource: .explicit("feature/x"),
-        baseRefSource: .explicit(nil),
-        fetchOrigin: false,
-      )
-    ) {
-      $0.pendingCreationCustomizations.removeValue(forKey: self.repoID)
-    }
+      .startPromptedWorktreeCreation(
+        repositoryID: repoID, branchName: "feature/x", baseRef: nil, fetchOrigin: false,
+        placement: WorktreePlacementOverride(name: nil, path: nil), reuseExistingBranch: reuse))
+    await store.receive(\.promptedWorktreeCreationChecked)
+
+    #expect(
+      store.state.worktreeCreationPrompt?.problem?.message
+        == (step == .create ? "No local branch named 'feature/x' exists." : nil))
+    #expect(store.state.worktreeCreationPrompt?.step == step)
+    #expect(store.state.worktreeCreationPrompt?.branchName == "feature/x")
+    #expect(store.state.pendingWorktrees.isEmpty)
   }
 
-  @Test func createWorktreeTransfersCustomizationFromMapToPendingRow() async {
-    // Phase-1 → phase-2 transition: when the explicit-name creation begins, the map
-    // entry for the branch must move onto the new `PendingWorktree.customization`.
-    let store = makeStore(
-      initialState: makeStateWithPrompt(
-        pendingFor: ["feature/x": .init(title: "Fresh", color: .red)]
-      ))
+  @Test func failedBranchCheckDoesNotReportAMissingBranch() async {
+    let store = makeStore(initialState: makeStateWithPrompt(branchName: "feature/x"))
+    store.exhaustivity = .off
+    store.dependencies.gitClient.localBranchNames = { _ in ["feature/x"] }
+    store.dependencies.gitClient.branchAvailability = { _, _ in throw CancellationError() }
 
     await store.send(
-      .createWorktreeInRepository(
-        repositoryID: repoID,
-        nameSource: .explicit("feature/x"),
-        baseRefSource: .explicit(nil),
-        fetchOrigin: false,
-      )
-    ) {
-      $0.pendingCreationCustomizations.removeValue(forKey: self.repoID)
-      $0.pendingWorktrees = [
-        PendingWorktree(
-          id: "pending:00000000-0000-0000-0000-000000000000",
-          repositoryID: self.repoID,
-          progress: WorktreeCreationProgress(
-            stage: .loadingLocalBranches,
-            worktreeName: "feature/x"
-          ),
-          customization: .init(title: "Fresh", color: .red)
-        )
-      ]
-    }
+      .startPromptedWorktreeCreation(
+        repositoryID: repoID, branchName: "feature/x", baseRef: nil, fetchOrigin: false,
+        placement: WorktreePlacementOverride(name: nil, path: nil), reuseExistingBranch: true))
+    await store.receive(\.promptedWorktreeCreationChecked)
+
+    #expect(
+      store.state.worktreeCreationPrompt?.problem?.message
+        == "Couldn't check whether the branch is available. Try again.")
+  }
+
+  @Test func chosenReuseStartsTheCreationWithReuse() async {
+    let store = makeStore(initialState: makeStateWithPrompt(branchName: "feature/x"))
+    store.exhaustivity = .off
+    store.dependencies.gitClient.localBranchNames = { _ in ["feature/x"] }
+    store.dependencies.gitClient.branchAvailability = { _, _ in .reusable }
+    // Ends the creation right after it starts.
+    store.dependencies.gitClient.isValidBranchName = { _, _ in false }
+
+    await store.send(
+      .startPromptedWorktreeCreation(
+        repositoryID: repoID, branchName: "feature/x", baseRef: nil, fetchOrigin: false,
+        placement: WorktreePlacementOverride(name: nil, path: nil), reuseExistingBranch: true))
+    await store.receive(\.promptedWorktreeCreationChecked)
+    #expect(store.state.worktreeCreationPrompt == nil)
+    await store.receive(\.createWorktreeInRepository)
+    #expect(store.state.pendingWorktrees.first?.reusesExistingBranch == true)
+    await store.receive(\.createRandomWorktreeFailed)
+    await store.finish()
   }
 
   @Test func reloadThatPrunesPendingRowTransfersCustomizationToDiscoveredWorktree() async {
@@ -567,7 +485,7 @@ struct WorktreeCreationPromptParentTests {
       .createRandomWorktreeSucceeded(
         createdWorktree,
         repositoryID: repoID,
-        pendingID: pendingID,
+        pendingID: pendingID
       )
     ) {
       $0.pendingWorktrees.removeAll()
@@ -583,31 +501,306 @@ struct WorktreeCreationPromptParentTests {
     }
   }
 
-  @Test func submitWithCustomizationOverwritesStaleEntryForSameBranch() async {
-    let store = makeStore(
-      initialState: makeStateWithPrompt(
-        pendingFor: ["feature/x": .init(title: "Stale", color: .blue)]
-      ))
+  // MARK: - A failed creation.
+
+  /// A creation Git refuses, in a repository that has `main` only.
+  private func makeFailingStore(_ state: RepositoriesFeature.State) -> TestStoreOf<RepositoriesFeature> {
+    let store = makeStore(initialState: state)
+    store.dependencies.date = .constant(Date(timeIntervalSince1970: 0))
+    store.dependencies.gitClient.localBranchNames = { _ in ["main"] }
+    store.dependencies.gitClient.isValidBranchName = { _, _ in true }
+    store.dependencies.gitClient.isBareRepository = { _ in false }
+    store.dependencies.gitClient.automaticWorktreeBaseRef = { _ in "origin/main" }
+    store.dependencies.gitClient.remoteNames = { _ in ["origin"] }
+    store.dependencies.gitClient.branchInventory = { _, _ in
+      GitBranchInventory(
+        localBranches: ["main"], remotes: [GitRemoteBranchGroup(name: "origin", branches: ["main"])])
+    }
+    store.dependencies.gitClient.ignoredFileCount = { _ in 0 }
+    store.dependencies.gitClient.untrackedFileCount = { _ in 0 }
+    store.dependencies.gitClient.removeWorktree = { worktree, _ in
+      Issue.record("A failed creation must delete nothing")
+      return worktree.workingDirectory
+    }
+    store.dependencies.gitClient.createWorktreeStream = { _, _, _, _, _, _, _ in
+      AsyncThrowingStream { $0.finish(throwing: GitClientError.commandFailed(command: "wt sw", message: "boom")) }
+    }
+    let worktrees = Array(state.repositories[id: repoID]!.worktrees)
+    store.dependencies.gitClient.worktrees = { _ in worktrees }
+    return store
+  }
+
+  @Test(.dependencies) func gitFailureKeepsInput() async throws {
+    var state = makeStateWithPrompt(branchName: "feature/print-view")
+    state.worktreeCreationPrompt?.automaticBaseRef = "origin/main"
+    state.worktreeCreationPrompt?.selectedBaseRef = "origin/release-9"
+    state.worktreeCreationPrompt?.worktreeNameOverride = "print"
+    let store = makeFailingStore(state)
+
+    await store.send(.worktreeCreationPrompt(.presented(.createButtonTapped)))
+    await store.receive(\.createRandomWorktreeFailed)
+    await store.finish()
+
+    #expect(store.state.alert == nil)
+    #expect(store.state.worktreeCreationPrompt == nil)
+    let failed = try #require(store.state.pendingWorktrees.first)
+    #expect(failed.failure?.title.contains("boom") == true)
+    #expect(store.state.selection == .worktree(failed.id))
+    #expect(failed.progress.titleText == "feature/print-view was not created")
+    let row = try #require(store.state.sidebarItems[id: failed.id])
+    #expect(row.activity == ActivityState(.failed, since: failed.failure?.since))
+    #expect(store.state.selectedWorktreeSlice?.isFailedCreation == true)
+    // Nothing offers to work on a worktree that is not there.
+    #expect(store.state.sidebarSelectionSlice.rows.map(\.isFailedCreation) == [true])
+    #expect(store.state.sidebarSelectionSlice.archiveTargets.isEmpty)
+    #expect(store.state.sidebarSelectionSlice.deleteTargets.isEmpty)
+    #expect(CommandPaletteFeature.renameBranchItem(from: store.state) == nil)
+    let title = WorktreeToolbarTitle(row: SelectedWorktreeSlice(row), worktree: nil, repositories: store.state)
+    #expect(title.isFailedCreation && !title.canOpen && !title.canRenameBranch && !title.canCustomize)
+    let message = try #require(store.state.messages.first)
+    #expect(message.title == "Worktree not created")
+    #expect(message.subject == "feature/print-view")
+    #expect(message.action == .editCreation(failed.id))
+
+    await store.send(.messageActionTapped(message.id))
+    await store.receive(\.reopenFailedCreation)
+    let prompt = store.state.worktreeCreationPrompt
+    #expect(prompt?.branchName == "feature/print-view")
+    #expect(prompt?.worktreeNameOverride == "print")
+    #expect(prompt?.selectedBaseRef == "origin/release-9")
+    #expect(prompt?.problem?.field == nil)
+    #expect(prompt?.problem?.message.contains("boom") == true)
+    #expect(store.state.messages.isEmpty)
+
+    // The branches tell that the chosen one is gone.
+    await store.receive(\.promptedWorktreeBranchesLoaded)
+    #expect(store.state.worktreeCreationPrompt?.selectedBaseRef == "origin/release-9")
+    #expect(store.state.worktreeCreationPrompt?.problem == nil)
+    #expect(
+      store.state.worktreeCreationPrompt?.baseRefProblem
+        == "This branch is no longer on the server. Pick another one.")
+    await store.finish()
+
+    // Closing the sheet keeps the row, and a new try uses the same one.
+    await store.send(.worktreeCreationPrompt(.presented(.cancelButtonTapped)))
+    await store.receive(\.worktreeCreationPrompt.delegate.cancel)
+    #expect(store.state.pendingWorktrees.map(\.id) == [failed.id])
+    await store.send(.reopenFailedCreation(failed.id))
+    await store.send(.worktreeCreationPrompt(.presented(.baseRefSelected("origin/main"))))
+    await store.send(.worktreeCreationPrompt(.presented(.createButtonTapped)))
+    await store.receive(\.createWorktreeInRepository)
+    #expect(store.state.pendingWorktrees.map(\.id) == [failed.id])
+    #expect(store.state.pendingWorktrees.first?.failure == nil)
+    #expect(store.state.sidebarItems[id: failed.id]?.activity.status == .creating)
+    await store.receive(\.createRandomWorktreeFailed)
+    await store.finish()
+  }
+
+  @Test(.dependencies) func dismissedFailureLeavesNothingBehind() async throws {
+    let store = makeFailingStore(makeStateWithPrompt(branchName: "feature/x"))
+    await store.send(.worktreeCreationPrompt(.presented(.createButtonTapped)))
+    await store.receive(\.createRandomWorktreeFailed)
+    await store.finish()
+
+    let id = try #require(store.state.pendingWorktrees.first).id
+    await store.send(.dismissFailedCreation(id))
+    #expect(store.state.pendingWorktrees.isEmpty)
+    #expect(store.state.sidebarItems[id: id] == nil)
+    #expect(store.state.messages.isEmpty)
+    // Nothing runs that would settle a cancel, so the name is free again.
+    #expect(store.state.cancelledPendingWorktrees.isEmpty)
+  }
+
+  @Test(.dependencies) func aFailedRowGoesWhenItsWorktreeIsFoundAfterAll() async throws {
+    let store = makeFailingStore(makeStateWithPrompt(branchName: "feature/x"))
+    await store.send(.worktreeCreationPrompt(.presented(.createButtonTapped)))
+    await store.receive(\.createRandomWorktreeFailed)
+    await store.finish()
+    let id = try #require(store.state.pendingWorktrees.first).id
+    #expect(store.state.sidebarItems[id: id]?.isFailedCreation == true)
+
+    let repository = store.state.repositories[id: repoID]!
+    let made = Worktree(
+      id: WorktreeID("\(repoID)/feature-x"),
+      name: "feature/x",
+      detail: "detail",
+      workingDirectory: URL(fileURLWithPath: "\(repoID)/feature-x"),
+      repositoryRootURL: repository.rootURL
+    )
+    await store.send(
+      .repositoriesLoaded(
+        [repository.withWorktrees(repository.worktrees + [made])], failures: [], roots: [repository.rootURL],
+        animated: false))
+    #expect(store.state.pendingWorktrees.isEmpty)
+    #expect(store.state.sidebarItems[id: id] == nil)
+    #expect(store.state.sidebarItems[id: made.id] != nil)
+    #expect(store.state.messages.isEmpty)
+    await store.finish()
+  }
+
+  @Test(.dependencies) func cliCreationHasNoDraft() async {
+    var state = makeStateWithPrompt()
+    state.worktreeCreationPrompt = nil
+    let store = makeFailingStore(state)
 
     await store.send(
-      .worktreeCreationPrompt(
-        .presented(
-          .delegate(
-            .submit(
-              repositoryID: repoID,
-              branchName: "feature/x",
-              baseRef: nil,
-              upstream: .automatic,
-              fetchOrigin: false,
-              placement: WorktreePlacementOverride(name: nil, path: nil),
-              title: "Fresh",
-              color: .red,
-            )
-          )))
-    ) {
-      $0.pendingCreationCustomizations[self.repoID] = [
-        "feature/x": .init(title: "Fresh", color: .red)
-      ]
+      .createWorktreeInRepository(
+        repositoryID: repoID, nameSource: .explicit("feature/x"), baseRefSource: .explicit(nil), fetchOrigin: false,
+        pendingID: "pending:cli-1"))
+    #expect(store.state.pendingWorktrees.first?.draft == nil)
+    await store.receive(\.createRandomWorktreeFailed)
+    #expect(store.state.pendingWorktrees.isEmpty)
+    #expect(store.state.messages.first?.action == nil)
+    await store.finish()
+  }
+
+  @Test(.dependencies) func addAnotherKeepsSheet() async {
+    var state = makeStateWithPrompt(branchName: "feature/print-view")
+    state.worktreeCreationPrompt?.addsAnother = true
+    state.worktreeCreationPrompt?.selectedBaseRef = "origin/main"
+    let store = makeFailingStore(state)
+    let (stream, continuation) = AsyncThrowingStream.makeStream(of: GitWorktreeCreateEvent.self)
+    store.dependencies.gitClient.createWorktreeStream = { _, _, _, _, _, _, _ in stream }
+
+    await store.send(.worktreeCreationPrompt(.presented(.createButtonTapped)))
+    await store.receive(\.promptedWorktreeCreationChecked)
+    let prompt = store.state.worktreeCreationPrompt
+    #expect(prompt?.creation?.name == "feature/print-view")
+    #expect(prompt?.branchName == "")
+    #expect(prompt?.suggestedName.isEmpty == false)
+    #expect(prompt?.selectedBaseRef == "origin/main")
+    #expect(prompt?.isValidating == false)
+    #expect(store.state.pendingWorktrees.first?.draft?.branchName == "feature/print-view")
+
+    continuation.finish(throwing: GitClientError.commandFailed(command: "wt sw", message: "boom"))
+    await store.receive(\.createRandomWorktreeFailed)
+    #expect(store.state.worktreeCreationPrompt?.creation?.hasFailed == true)
+    await store.finish()
+  }
+
+  @Test(.dependencies) func aTakenSuggestionIsReplaced() async {
+    var state = makeStateWithPrompt()
+    state.worktreeCreationPrompt?.suggestedName = "swift-otter"
+    let store = makeFailingStore(state)
+    store.dependencies.gitClient.localBranchNames = { _ in ["swift-otter"] }
+
+    await store.send(.worktreeCreationPrompt(.presented(.createButtonTapped)))
+    await store.receive(\.createWorktreeInRepository)
+    let name = store.state.pendingWorktrees.first?.progress.worktreeName
+    #expect(name != nil && name != "swift-otter")
+    await store.receive(\.createRandomWorktreeFailed)
+    await store.finish()
+  }
+
+  @Test(.dependencies, arguments: [true, false]) func aNameFromThePaletteIsCheckedLikeATypedOne(isOpen: Bool) async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.promptForWorktreeCreation = true }
+    var state = makeStateWithPrompt()
+    if !isOpen { state.worktreeCreationPrompt = nil }
+    let store = makeFailingStore(state)
+    store.dependencies.continuousClock = ImmediateClock()
+    store.dependencies.gitClient.branchAvailability = { _, _ in .reusable }
+
+    await store.send(.createRandomWorktreeInRepository(repoID, branchName: "feature/x"))
+    #expect(store.state.worktreeCreationPrompt?.branchName == "feature/x")
+    await store.receive(\.worktreeCreationPrompt.branchAvailabilityLoaded)
+    #expect(store.state.worktreeCreationPrompt?.step == .openExistingBranch)
+    await store.finish()
+  }
+
+  @Test(.dependencies) func anotherRepositoryKeepsWhatWasTyped() async {
+    var state = makeStateWithPrompt(branchName: "feature/x")
+    let otherID: Repository.ID = "/tmp/create-wt-other"
+    let other = Repository(
+      id: otherID, rootURL: URL(fileURLWithPath: otherID.rawValue), name: "other", worktrees: [])
+    state.repositories.append(other)
+    state.repositoryRoots.append(other.rootURL)
+    state.parkedWorktreeRequests[repoID] = .init(pendingID: nil, background: true)
+    let store = makeFailingStore(state)
+    store.dependencies.continuousClock = ImmediateClock()
+
+    await store.send(.worktreeCreationPrompt(.presented(.repositorySelected(otherID))))
+    await store.receive(\.worktreeCreationPrompt.delegate.selectRepository)
+    #expect(store.state.worktreeCreationPrompt?.repositoryID == otherID)
+    #expect(store.state.worktreeCreationPrompt?.branchName == "feature/x")
+    #expect(store.state.parkedWorktreeRequests[repoID] == nil)
+    #expect(store.state.parkedWorktreeRequests[otherID]?.background == true)
+    await store.finish()
+  }
+
+  @Test(.dependencies, arguments: ["feature/x", ""], ["pending:cli-1", nil] as [Worktree.ID?])
+  func aSheetInUseIsNotTakenOver(typed: String, pendingID: Worktree.ID?) async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.promptForWorktreeCreation = true }
+    var state = makeStateWithPrompt(branchName: typed)
+    state.worktreeCreationPrompt?.isValidating = typed.isEmpty
+    let prompt = state.worktreeCreationPrompt
+    let store = makeStore(initialState: state)
+
+    await store.send(
+      .createRandomWorktreeInRepository(repoID, branchName: "other", upstream: .unset, pendingID: pendingID))
+    if let pendingID {
+      await store.receive({
+        guard case .cliWorktreeAckCancelled(pendingID, let message) = $0 else { return false }
+        return message == "The New Worktree dialog is open. Finish or close it, then try again."
+      })
     }
+    #expect(store.state.worktreeCreationPrompt == prompt)
+    #expect(store.state.parkedWorktreeRequests.isEmpty)
+    await store.finish()
+  }
+
+  @Test(.dependencies) func aCommandKeepsItsRepositoryUntilItIsAnswered() async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.promptForWorktreeCreation = true }
+    var state = makeStateWithPrompt()
+    state.worktreeCreationPrompt = nil
+    let store = makeFailingStore(state)
+
+    await store.send(.createRandomWorktreeInRepository(repoID, pendingID: "pending:cli-1"))
+    #expect(store.state.worktreeCreationPrompt?.isRepositoryFixed == true)
+    await store.send(.worktreeCreationPrompt(.presented(.set(\.addsAnother, true))))
+    await store.send(.worktreeCreationPrompt(.presented(.createButtonTapped)))
+    await store.receive(\.promptedWorktreeCreationChecked)
+    #expect(store.state.worktreeCreationPrompt?.isRepositoryFixed == false)
+    #expect(store.state.pendingWorktrees.first?.id == "pending:cli-1")
+    #expect(store.state.pendingWorktrees.first?.draft?.isRepositoryFixed == false)
+    await store.finish()
+  }
+
+  // MARK: - Another computer.
+
+  private func makeRemoteState() -> RepositoriesFeature.State {
+    var state = makeStateWithPrompt(branchName: "feature/x")
+    state.repositories[id: repoID] = Repository(
+      id: repoID, rootURL: URL(fileURLWithPath: repoID.rawValue), name: "create-wt-repo", worktrees: [],
+      host: RemoteHost(alias: "build-box"))
+    state.worktreeCreationPrompt?.hostAlias = "build-box"
+    state.worktreeCreationPrompt?.isValidating = true
+    state.worktreeCreationPrompt?.creation = .init(id: "pending:1", name: "feature/x")
+    return state
+  }
+
+  @Test(.dependencies) func remoteFailureShowsInTheOpenSheet() async {
+    let store = makeStore(initialState: makeRemoteState())
+
+    await store.send(
+      .createRandomWorktreeFailed(
+        title: "Unable to create worktree", message: "boom", pendingID: "pending:1", previousSelection: nil,
+        repositoryID: repoID))
+    #expect(store.state.worktreeCreationPrompt?.branchName == "feature/x")
+    #expect(store.state.worktreeCreationPrompt?.problem == .init(message: "boom"))
+    #expect(store.state.worktreeCreationPrompt?.isValidating == false)
+    #expect(store.state.messages.isEmpty)
+    // The creation always ends with this; after a failure the sheet stays.
+    await store.send(.worktreeCreationSettled("pending:1"))
+    #expect(store.state.worktreeCreationPrompt != nil)
+  }
+
+  @Test(.dependencies) func remoteSuccessClosesTheSheet() async {
+    let store = makeStore(initialState: makeRemoteState())
+
+    await store.send(.worktreeCreationSettled("pending:1"))
+    #expect(store.state.worktreeCreationPrompt == nil)
   }
 }

@@ -1,23 +1,23 @@
-import SwiftUI
+import Observation
+import SupacodeSettingsShared
 
-/// Live, observable chrome a content contributes to its tab in the strip: an
-/// accessory view next to the icon slot, activity for the shimmer, progress
-/// for the stripe, and read-only input state. Owned by the content so
-/// content-specific state never leaks into the layout reducer; the strip
-/// reads it as an observable leaf, bounding invalidation to one tab.
+/// Live, observable chrome a content contributes to its tab in the strip: its
+/// mark, its agents, progress, title, and read-only input state. Owned by the
+/// content so content-specific state never leaks into the layout reducer; the
+/// strip reads it as an observable leaf, bounding invalidation to one tab.
 @MainActor
 protocol TabChrome: AnyObject {
-  /// Accessory rendered before the title (agent badges for terminals).
-  var accessory: AnyView? { get }
-  /// Whether the tab's title should shimmer.
-  var isWorking: Bool { get }
-  /// Drives the top-of-tab progress stripe.
-  var progress: TerminalTabProgressDisplay? { get }
-  /// Presentation-only activity; hidden strips must not observe live updates.
-  var presentedIsWorking: Bool { get }
+  /// The most urgent agent of the tab.
+  var agent: AgentStatus? { get }
+  /// The tab's mark: its agents and programs, most urgent first. The strip reads
+  /// it even while hidden, so it is written only when it changes.
+  var status: ActivityStatus { get }
+  /// The mark and since when.
+  var activity: ActivityState { get }
+  /// Progress of the tab's program; a hidden strip keeps the last one it showed.
   var presentedProgress: TerminalTabProgressDisplay? { get }
   /// Whether the terminal refuses input (a completed blocking script's parked
-  /// shell). The tab's own `isLocked` drives the visible lock marker.
+  /// shell).
   var isReadOnly: Bool { get }
   /// The title the content last reported, nil until it reports one. Agent TUIs
   /// rewrite it several times a second, which is why it lives here instead of
@@ -31,13 +31,20 @@ protocol TabChrome: AnyObject {
 }
 
 extension TabChrome {
+  var agent: AgentStatus? { nil }
+  var presentedProgress: TerminalTabProgressDisplay? { nil }
   // Content kinds that never report a title fall back to the layout's own.
   var reportedTitle: String? { nil }
   var presentedTitle: String? { reportedTitle }
-  var presentedIsWorking: Bool { isWorking }
-  var presentedProgress: TerminalTabProgressDisplay? { progress }
+  var status: ActivityStatus { activity.status }
+  var activity: ActivityState { .idle }
   // Chrome with no presentation of its own has nothing to pause.
   func setPresentation(active: Bool, selected: Bool) {}
+
+  /// The agent behind `status`, nil when the status comes from a program or the worktree.
+  func agentName(showing status: ActivityStatus) -> String? {
+    agent.flatMap { $0.state.status == status ? $0.agent.displayName : nil }
+  }
 }
 
 /// Resolves what a tab shows, and what the layout should store for it, from the
@@ -75,9 +82,17 @@ enum TabTitle {
 @MainActor
 @Observable
 final class TerminalTabChrome: TabChrome {
-  var agents: [AgentPresenceFeature.AgentInstance] = []
-  var isWorking = false
-  var progress: TerminalTabProgressDisplay?
+  var agent: AgentStatus? {
+    didSet { updateStatus() }
+  }
+  private(set) var status = ActivityStatus.idle
+  @ObservationIgnored var progress: TerminalTabProgressDisplay? {
+    didSet {
+      updateStatus()
+      if presentationActive { publishProgress() }
+    }
+  }
+  private(set) var presentedProgress: TerminalTabProgressDisplay?
   var isReadOnly = false
   @ObservationIgnored var reportedTitle: String? {
     didSet {
@@ -88,7 +103,7 @@ final class TerminalTabChrome: TabChrome {
   private(set) var presentedTitle: String?
   @ObservationIgnored private let clock: any Clock<Duration>
   @ObservationIgnored private var titlePublicationTask: Task<Void, Never>?
-  private var presentationActive = true
+  @ObservationIgnored private var presentationActive = true
   @ObservationIgnored private var titleSelected = false
 
   init(clock: any Clock<Duration> = ContinuousClock()) {
@@ -103,9 +118,9 @@ final class TerminalTabChrome: TabChrome {
   /// fields. Revealing a strip catches up immediately and restarts activity.
   func setPresentation(active: Bool, selected: Bool) {
     let shouldFlush = active && (!presentationActive || (selected && !titleSelected))
-    // Observed: an unconditional write invalidates the tab on every strip pass.
-    if presentationActive != active { presentationActive = active }
+    presentationActive = active
     titleSelected = selected
+    if active { publishProgress() }
     if !active {
       titlePublicationTask?.cancel()
       titlePublicationTask = nil
@@ -136,23 +151,19 @@ final class TerminalTabChrome: TabChrome {
     }
   }
 
-  var accessory: AnyView? {
-    guard presentationActive, !agents.isEmpty else { return nil }
-    return AnyView(TerminalAgentBadgeAccessory(agents: agents).equatable())
+  private func publishProgress() {
+    if presentedProgress != progress { presentedProgress = progress }
   }
 
-  var presentedIsWorking: Bool { presentationActive && isWorking }
-  var presentedProgress: TerminalTabProgressDisplay? { presentationActive ? progress : nil }
-}
+  private func updateStatus() {
+    let current = activity.status
+    if status != current { status = current }
+  }
 
-/// Equatable barrier under the type-erased accessory: the tab body re-runs on
-/// hover and interaction churn, and this keeps unchanged badges from
-/// rebuilding the avatar group each time.
-private struct TerminalAgentBadgeAccessory: View, Equatable {
-  let agents: [AgentPresenceFeature.AgentInstance]
-
-  var body: some View {
-    AgentAvatarGroupView(instances: agents, size: 14)
-      .padding(.trailing, 2)
+  // A running program counts as work, but nothing reports when it began.
+  var activity: ActivityState {
+    let agentState = agent?.state ?? .idle
+    guard let progress else { return agentState }
+    return .mostUrgent([agentState, ActivityState(progress.style == .error ? .failed : .working)])
   }
 }

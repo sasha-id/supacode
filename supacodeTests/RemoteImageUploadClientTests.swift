@@ -5,6 +5,7 @@ import Testing
 @testable import SupacodeSettingsShared
 @testable import supacode
 
+@Suite(.timeLimit(.minutes(10)))
 nonisolated struct RemoteImageUploadClientTests {
   // MARK: - Invocation.
 
@@ -305,10 +306,11 @@ nonisolated struct RemoteImageUploadClientTests {
     }
   }
 
+  /// No deadline of its own: with the other suites in parallel, a step can wait a
+  /// minute for its turn. The suite's time limit cancels a wait that never ends.
   private static func wait(until condition: () async -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(30)
     while await !condition() {
-      try #require(ContinuousClock.now < deadline, "gave up waiting")
+      try Task.checkCancellation()
       await Task.yield()
     }
   }

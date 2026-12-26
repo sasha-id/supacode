@@ -4,6 +4,7 @@ import CoreText
 import GhosttyKit
 import IOSurface
 import QuartzCore
+import Sharing
 import SupacodeSettingsShared
 import UniformTypeIdentifiers
 
@@ -169,6 +170,7 @@ final class GhosttySurfaceView: NSView, Identifiable {
   /// reference back to this view forms.
   private var ownedScrollWrapper: GhosttySurfaceScrollView?
   var onFocusChange: ((Bool) -> Void)?
+  var onSplitMenuSelection: ((TerminalSplitMenuDirection) -> Void)?
   /// Asks the owning state to re-derive activity because user input reached an
   /// occluded surface, passing the window's fresh key/visibility readings so
   /// input alone never stamps unproven visibility into the state.
@@ -1436,16 +1438,25 @@ final class GhosttySurfaceView: NSView, Identifiable {
       return true
     }
 
-    if let bindingFlags = bindingFlags(for: event, surface: surface) {
+    let bindingFlags = bindingFlags(for: event, surface: surface)
+    let menu = shouldAttemptMenu(for: bindingFlags) ? NSApp.mainMenu : nil
+    // Plain typing resolves no binding and must not walk the menu.
+    let isChord = bindingFlags != nil || !event.modifierFlags.isDisjoint(with: [.command, .control])
+    let item = isChord ? menu.flatMap { Self.forwardableMenuItem(for: event, in: $0) } : nil
+    // `NSMenu.performKeyEquivalent` refreshes every menu before it fires the item, which costs
+    // more than the switch it starts. An item with a constant action needs no refresh.
+    if let item, Self.isConstantMenuItem(item, for: event, overrides: Self.shortcutOverrides),
+      Self.performMenuItem(item)
+    {
+      return true
+    }
+
+    if bindingFlags != nil {
       // Forward to the menu only when the chord resolves to an app-owned item, so Ghostty-only
       // shortcuts like `⌘⇧,` aren't eaten by AppKit's menu-matching quirks. A chord with no
       // forwardable item (e.g. `⌘⌥H` Hide Others vs a `goto_split` binding) falls through to
       // Ghostty so the terminal binding wins.
-      if shouldAttemptMenu(for: bindingFlags),
-        let menu = NSApp.mainMenu,
-        let item = Self.forwardableMenuItem(for: event, in: menu),
-        Self.dispatchForwardableChord(item, for: event, in: menu)
-      {
+      if let menu, let item, Self.dispatchForwardableChord(item, for: event, in: menu) {
         return true
       }
       keyDown(with: event)
@@ -1652,36 +1663,23 @@ final class GhosttySurfaceView: NSView, Identifiable {
       return nil
     }
 
+    return makeContextMenu(hasSelection: ghostty_surface_has_selection(surface))
+  }
+
+  func makeContextMenu(hasSelection: Bool) -> NSMenu {
     let menu = NSMenu()
-    if ghostty_surface_has_selection(surface) {
+    if hasSelection {
       menu.addItem(NSMenuItem(title: "Copy", action: #selector(copy(_:)), keyEquivalent: ""))
     }
     menu.addItem(NSMenuItem(title: "Paste", action: #selector(paste(_:)), keyEquivalent: ""))
     menu.addItem(.separator())
-    menu.addItem(
-      menuItem(
-        title: "Split Right",
-        action: #selector(splitRight(_:)),
-        symbol: "rectangle.righthalf.inset.filled"
-      ))
-    menu.addItem(
-      menuItem(
-        title: "Split Left",
-        action: #selector(splitLeft(_:)),
-        symbol: "rectangle.leadinghalf.inset.filled"
-      ))
-    menu.addItem(
-      menuItem(
-        title: "Split Down",
-        action: #selector(splitDown(_:)),
-        symbol: "rectangle.bottomhalf.inset.filled"
-      ))
-    menu.addItem(
-      menuItem(
-        title: "Split Up",
-        action: #selector(splitUp(_:)),
-        symbol: "rectangle.tophalf.inset.filled"
-      ))
+    for direction in TerminalSplitMenuDirection.allCases {
+      let item = menuItem(title: direction.title, action: #selector(splitPane(_:)), symbol: direction.systemImage)
+      // The clicked terminal, not whichever one is first responder.
+      item.target = self
+      item.representedObject = direction
+      menu.addItem(item)
+    }
     menu.addItem(.separator())
     menu.addItem(
       menuItem(
@@ -1690,12 +1688,9 @@ final class GhosttySurfaceView: NSView, Identifiable {
         symbol: "arrow.trianglehead.2.clockwise"
       ))
     menu.addItem(.separator())
-    menu.addItem(
-      menuItem(
-        title: "Change Title...",
-        action: #selector(changeTitle(_:)),
-        symbol: "pencil.line"
-      ))
+    let changeTitle = menuItem(title: "Change Title...", action: #selector(changeTitle(_:)), symbol: "pencil.line")
+    changeTitle.target = self
+    menu.addItem(changeTitle)
     return menu
   }
 
@@ -1705,20 +1700,9 @@ final class GhosttySurfaceView: NSView, Identifiable {
     return item
   }
 
-  @IBAction func splitRight(_ sender: Any?) {
-    _ = bridge.onSplitAction?(.newSplit(direction: .right))
-  }
-
-  @IBAction func splitLeft(_ sender: Any?) {
-    _ = bridge.onSplitAction?(.newSplit(direction: .left))
-  }
-
-  @IBAction func splitDown(_ sender: Any?) {
-    _ = bridge.onSplitAction?(.newSplit(direction: .down))
-  }
-
-  @IBAction func splitUp(_ sender: Any?) {
-    _ = bridge.onSplitAction?(.newSplit(direction: .top))
+  @objc private func splitPane(_ sender: NSMenuItem) {
+    guard let direction = sender.representedObject as? TerminalSplitMenuDirection else { return }
+    onSplitMenuSelection?(direction)
   }
 
   @IBAction func resetTerminal(_ sender: Any?) {
@@ -1747,13 +1731,43 @@ final class GhosttySurfaceView: NSView, Identifiable {
     return systemManagedMenuActions.contains(action)
   }
 
+  /// The shortcuts of the menu items whose action never changes, by menu title. Every other item
+  /// may have captured state, so it stays on the native path, which refreshes the menu first.
+  static let constantMenuShortcuts: [String: AppShortcut] = {
+    let numbered = (AppShortcuts.tabSelection + AppShortcuts.worktreeSelection).map { ($0.displayName, $0) }
+    let relative = [
+      ("Select Previous Tab", AppShortcuts.selectPreviousTab), ("Select Next Tab", AppShortcuts.selectNextTab),
+      ("Select Previous", AppShortcuts.selectPreviousWorktree), ("Select Next", AppShortcuts.selectNextWorktree),
+    ]
+    return Dictionary(uniqueKeysWithValues: numbered + relative)
+  }()
+
+  private static var shortcutOverrides: [AppShortcutID: AppShortcutOverride] {
+    @Shared(.settingsFile) var settingsFile
+    return settingsFile.global.shortcutOverrides
+  }
+
+  /// Whether `item` can fire for `event` without refreshing the menu, instead of the native path.
+  /// An item can hold its old key equivalent for a while after the user changed or disabled the
+  /// chord, so the settings decide, not the item.
+  static func isConstantMenuItem(
+    _ item: NSMenuItem,
+    for event: NSEvent,
+    overrides: @autoclosure () -> [AppShortcutID: AppShortcutOverride]
+  ) -> Bool {
+    guard let shortcut = constantMenuShortcuts[item.title] else { return false }
+    return shortcut.effective(from: overrides())?.matches(event) == true
+  }
+
   /// True when `item`'s key equivalent and modifier mask match `event` exactly. An exact
   /// modifier match keeps a shortcut like `⌘,` (Settings) from eating `⌘⇧,` (Ghostty's
   /// `reload_config`). An uppercase `keyEquivalent` encodes shift implicitly (AppKit
   /// convention), so we fold that into the item's effective mask before comparing.
   static func menuItem(_ item: NSMenuItem, matches event: NSEvent) -> Bool {
     guard !item.keyEquivalent.isEmpty else { return false }
-    guard let characters = event.charactersIgnoringModifiers?.lowercased(), !characters.isEmpty else { return false }
+    guard var characters = event.charactersIgnoringModifiers?.lowercased(), !characters.isEmpty else { return false }
+    // Shift-Tab arrives as a back-tab, while the item holds a tab plus shift.
+    if characters == "\u{19}" { characters = "\t" }
     let itemKey = item.keyEquivalent
     guard itemKey.lowercased() == characters else { return false }
     let shortcutMask: NSEvent.ModifierFlags = [.shift, .control, .option, .command]
@@ -1804,9 +1818,10 @@ final class GhosttySurfaceView: NSView, Identifiable {
     return NSApp.sendAction(action, to: item.target, from: item)
   }
 
-  private func shouldAttemptMenu(for flags: ghostty_binding_flags_e) -> Bool {
+  private func shouldAttemptMenu(for flags: ghostty_binding_flags_e?) -> Bool {
     if bridge.state.keySequenceActive == true { return false }
     if bridge.state.keyTableDepth > 0 { return false }
+    guard let flags else { return true }
     let raw = flags.rawValue
     let isAll = (raw & GHOSTTY_BINDING_FLAGS_ALL.rawValue) != 0
     let isPerformable = (raw & GHOSTTY_BINDING_FLAGS_PERFORMABLE.rawValue) != 0
@@ -1889,9 +1904,23 @@ final class GhosttySurfaceView: NSView, Identifiable {
     performBindingAction("toggle_readonly")
   }
 
+  /// False without a Ghostty surface or once its program has exited: text
+  /// typed then goes nowhere.
+  var hasRunningProgram: Bool {
+    #if DEBUG
+      if let hasRunningProgramForTesting { return hasRunningProgramForTesting }
+    #endif
+    guard let surface else { return false }
+    return !ghostty_surface_process_exited(surface)
+  }
+
   #if DEBUG
-    /// Records every `performBindingAction` call so tests can assert the
-    /// binding was actually invoked (the C surface is nil under xctest).
+    /// Stands in for the C surface, which is nil under xctest.
+    var hasRunningProgramForTesting: Bool?
+
+    /// Records every `performBindingAction` call, and each `sendText` as
+    /// `paste:<text>`, so tests can assert what was invoked and in which order
+    /// (the C surface is nil under xctest).
     var recordedBindingActions: [String] = []
 
     /// Read-only responder-focus seam for the #757 activity tests.
@@ -2324,6 +2353,9 @@ extension GhosttySurfaceView: NSServicesMenuRequestor {
 
   /// Sends raw text directly to the terminal PTY, bypassing the text input system.
   func sendText(_ text: String) {
+    #if DEBUG
+      recordedBindingActions.append("paste:\(text)")
+    #endif
     guard let surface else {
       surfaceLogger.warning("sendText: surface not available, dropping \(text.count) chars.")
       return
@@ -2333,6 +2365,13 @@ extension GhosttySurfaceView: NSServicesMenuRequestor {
     text.withCString { ptr in
       ghostty_surface_text(surface, ptr, UInt(len - 1))
     }
+  }
+
+  /// Pastes text, then presses Return outside the paste: a program using
+  /// bracketed paste takes a Return inside it as content, not as submit.
+  func submitText(_ text: String) {
+    sendText(text)
+    performBindingAction("text:\\r")
   }
 
   func readSelection(from pboard: NSPasteboard) -> Bool {

@@ -23,26 +23,26 @@ struct LayoutsIncrementalWriterTests {
     return try? JSONDecoder().decode(LayoutsFile.self, from: data)
   }
 
-  @Test func identicalReflushKeepsASingleEntry() async {
+  @Test func identicalReflushKeepsASingleEntry() {
     let defaults = makeDefaults()
     let writer = makeWriter(defaults)
 
     let entry = record("/w1")
-    await writer.flush(records: ["w1": .record(entry)])
+    writer.flushSync(records: ["w1": .record(entry)])
     // Re-splicing the same record changes nothing; the writer skips the write.
-    await writer.flush(records: ["w1": .record(entry)])
+    writer.flushSync(records: ["w1": .record(entry)])
 
     #expect(Set(readFile(defaults)?.worktrees.keys.map { $0 } ?? []) == ["w1"])
   }
 
-  @Test func corruptBlobIsStashedAsideThenRecovers() async {
+  @Test func corruptBlobIsStashedAsideThenRecovers() {
     let defaults = makeDefaults()
     // A wholly-undecodable blob (genuine corruption, or a newer-schema downgrade).
     let garbage = Data("not json".utf8)
     defaults.set(garbage, forKey: LayoutsFile.userDefaultsKey)
     let writer = makeWriter(defaults)
 
-    await writer.flush(records: ["w1": .record(record("/w1"))])
+    writer.flushSync(records: ["w1": .record(record("/w1"))])
 
     // The blob is preserved under a sibling key, and the live store recovers to a
     // fresh value rather than wedging forever.
@@ -50,12 +50,12 @@ struct LayoutsIncrementalWriterTests {
     #expect(readFile(defaults)?.worktrees["w1"] != nil)
   }
 
-  @Test func emptyChangesIsNoOp() async {
+  @Test func emptyChangesIsNoOp() {
     let defaults = makeDefaults()
     let writer = makeWriter(defaults)
 
-    await writer.flush(records: ["w1": .record(record("/w1"))])
-    await writer.flush(records: [:])
+    writer.flushSync(records: ["w1": .record(record("/w1"))])
+    writer.flushSync(records: [:])
 
     #expect(Set(readFile(defaults)?.worktrees.keys.map { $0 } ?? []) == ["w1"])
   }
@@ -89,41 +89,41 @@ struct LayoutsIncrementalWriterTests {
     )
   }
 
-  @Test func recordFlushesStampAndMergeByWorktree() async {
+  @Test func recordFlushesStampAndMergeByWorktree() {
     let defaults = makeDefaults()
     let writer = makeWriter(defaults)
 
-    await writer.flush(records: ["w1": .record(record("/w1"))])
-    await writer.flush(records: ["w2": .record(record("/w2"))])
+    writer.flushSync(records: ["w1": .record(record("/w1"))])
+    writer.flushSync(records: ["w2": .record(record("/w2"))])
 
     let file = readFile(defaults)
     #expect(file?.schemaVersion == LayoutsFile.currentSchemaVersion)
     #expect(Set(file?.worktrees.keys.map { $0 } ?? []) == ["w1", "w2"])
   }
 
-  @Test func recordDeleteRemovesOnlyTargetKey() async {
+  @Test func recordDeleteRemovesOnlyTargetKey() {
     let defaults = makeDefaults()
     let writer = makeWriter(defaults)
 
-    await writer.flush(records: ["w1": .record(record("/w1")), "w2": .record(record("/w2"))])
-    await writer.flush(records: ["w1": .delete])
+    writer.flushSync(records: ["w1": .record(record("/w1")), "w2": .record(record("/w2"))])
+    writer.flushSync(records: ["w1": .delete])
 
     #expect(Set(readFile(defaults)?.worktrees.keys.map { $0 } ?? []) == ["w2"])
   }
 
-  @Test func recordFlushPreservesTheWriteOnceOrigin() async {
+  @Test func recordFlushPreservesTheWriteOnceOrigin() {
     let defaults = makeDefaults()
     let writer = makeWriter(defaults)
     let origin = TerminalLayoutSnapshot(tabs: [], selectedTabIndex: 0)
 
     // First write lands the migration origin; a later live re-save carries none.
-    await writer.flush(records: ["w1": .record(LayoutRecord(layout: record("/w1").layout, origin: origin))])
-    await writer.flush(records: ["w1": .record(record("/w1b"))])
+    writer.flushSync(records: ["w1": .record(LayoutRecord(layout: record("/w1").layout, origin: origin))])
+    writer.flushSync(records: ["w1": .record(record("/w1b"))])
 
     #expect(readFile(defaults)?.worktrees["w1"]?.origin != nil)
   }
 
-  @Test func recordFlushSkipsNewerSchema() async {
+  @Test func recordFlushSkipsNewerSchema() {
     let defaults = makeDefaults()
     let newer = LayoutsFile(schemaVersion: LayoutsFile.currentSchemaVersion + 1, worktrees: [:])
     if let data = try? JSONEncoder().encode(newer) {
@@ -131,7 +131,7 @@ struct LayoutsIncrementalWriterTests {
     }
     let writer = makeWriter(defaults)
 
-    await writer.flush(records: ["w1": .record(record("/w1"))])
+    writer.flushSync(records: ["w1": .record(record("/w1"))])
 
     #expect(readFile(defaults)?.worktrees.isEmpty == true)
   }

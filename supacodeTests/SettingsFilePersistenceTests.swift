@@ -787,6 +787,47 @@ struct SettingsFilePersistenceTests {
     #expect(reloaded.global.mergedWorktreeAction == .delete)
   }
 
+  @Test func filesFromBeforeTheSidebarGroupsStillLoad() throws {
+    // Written by an earlier version: a removed sorting setting, and no setting
+    // for the groups at the top.
+    var object = try #require(
+      JSONSerialization.jsonObject(with: JSONEncoder().encode(GlobalSettings.default)) as? [String: Any])
+    object["moveNotifiedWorktreeToTop"] = true
+    object["showAgentsThatNeedYouAtTop"] = nil
+    let old = try JSONSerialization.data(withJSONObject: object)
+
+    let settings = try JSONDecoder().decode(GlobalSettings.self, from: old)
+
+    #expect(settings == GlobalSettings.default)
+    #expect(settings.showAgentsThatNeedYouAtTop)
+  }
+
+  /// Settings files written while analytics and crash reporting existed still carry their switches.
+  @Test func ignoresRetiredTelemetrySwitches() throws {
+    var expected = SettingsFile.default
+    expected.global.appearanceMode = .light
+    expected.global.notificationSound = .never
+    expected.global.mergedWorktreeAction = .delete
+    expected.global.promptForWorktreeCreation = false
+    expected.global.terminalHibernationEnabled = false
+    expected.global.openFileScript = "open \"$SUPACODE_FILE_PATH\""
+    expected.repositoryRoots = ["/tmp/repo"]
+
+    var file = try #require(
+      JSONSerialization.jsonObject(with: JSONEncoder().encode(expected)) as? [String: Any]
+    )
+    var global = try #require(file["global"] as? [String: Any])
+    global["analyticsEnabled"] = false
+    global["crashReportsEnabled"] = false
+    file["global"] = global
+
+    let decoded = try JSONDecoder().decode(
+      SettingsFile.self, from: JSONSerialization.data(withJSONObject: file)
+    )
+
+    #expect(decoded == expected)
+  }
+
   @Test(.dependencies) func decodesMissingInAppNotificationsEnabled() throws {
     let legacy = LegacySettingsFile(
       global: LegacyGlobalSettings(
@@ -811,10 +852,6 @@ struct SettingsFilePersistenceTests {
     // Missing key (pre-feature file) decodes to the default sound.
     #expect(settings.global.notificationSound == .hero)
     #expect(settings.global.systemNotificationsEnabled == false)
-    // Missing key (pre-feature file) decodes to the default, now false.
-    #expect(settings.global.moveNotifiedWorktreeToTop == false)
-    #expect(settings.global.analyticsEnabled == true)
-    #expect(settings.global.crashReportsEnabled == true)
     #expect(settings.global.githubIntegrationEnabled == true)
     #expect(settings.global.deleteBranchOnDeleteWorktree == true)
     #expect(settings.global.mergedWorktreeAction == .ignore)
@@ -1347,52 +1384,6 @@ struct SettingsFilePersistenceTests {
     #expect(reloaded.global.remoteSessionPersistenceEnabled == false)
   }
 
-  @Test(.dependencies) func decodesMissingNotificationRetentionLimitAsDefault() throws {
-    let legacy = LegacySettingsFile(
-      global: LegacyGlobalSettings(
-        appearanceMode: .dark,
-        updatesAutomaticallyCheckForUpdates: false,
-        updatesAutomaticallyDownloadUpdates: true
-      ),
-      repositories: [:]
-    )
-    let data = try JSONEncoder().encode(legacy.global)
-    let storage = MutableTestStorage(initialData: data)
-
-    let settings: SettingsFile = withDependencies {
-      $0.settingsFileStorage = storage.storage
-    } operation: {
-      @Shared(.settingsFile) var settings: SettingsFile
-      return settings
-    }
-
-    #expect(settings.global.notificationRetentionLimit == .twoHundred)
-  }
-
-  @Test(.dependencies) func decodesUnrecognizedNotificationRetentionLimitAsDefault() throws {
-    // A hand-edited file carrying a count that is not one of the offered tiers.
-    var global = GlobalSettings.default
-    global.systemNotificationsEnabled = true
-
-    let encoded = try JSONEncoder().encode(global)
-    var globalDict = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-    globalDict["notificationRetentionLimit"] = 150
-    // `config.json` is the raw global object, no "global" wrapper.
-    let data = try JSONSerialization.data(withJSONObject: globalDict)
-    let storage = MutableTestStorage(initialData: data)
-
-    let settings: SettingsFile = withDependencies {
-      $0.settingsFileStorage = storage.storage
-    } operation: {
-      @Shared(.settingsFile) var settings: SettingsFile
-      return settings
-    }
-
-    // The out-of-range value falls back to the default without resetting siblings.
-    #expect(settings.global.notificationRetentionLimit == .twoHundred)
-    #expect(settings.global.systemNotificationsEnabled == true)
-  }
-
   @Test(.dependencies) func decodesMissingChromeTextSizeAsDefault() throws {
     // A file predating the accessibility text size has no `chromeTextSize` key
     // and must migrate to the system default size rather than failing to load.
@@ -1583,26 +1574,6 @@ struct SettingsFilePersistenceTests {
     // resets every user's choice on the next load.
     #expect(HoverFocusMode.never.rawValue == "never")
     #expect(HoverFocusMode.terminals.rawValue == "terminals")
-  }
-
-  @Test(.dependencies) func roundTripsExplicitNotificationRetentionLimit() throws {
-    let storage = SettingsTestStorage()
-
-    withDependencies {
-      $0.settingsFileStorage = storage.storage
-    } operation: {
-      @Shared(.settingsFile) var settings: SettingsFile
-      $settings.withLock { $0.global.notificationRetentionLimit = .oneThousand }
-    }
-
-    let reloaded: SettingsFile = withDependencies {
-      $0.settingsFileStorage = storage.storage
-    } operation: {
-      @Shared(.settingsFile) var reloaded: SettingsFile
-      return reloaded
-    }
-
-    #expect(reloaded.global.notificationRetentionLimit == .oneThousand)
   }
 }
 

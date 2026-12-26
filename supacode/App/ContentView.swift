@@ -14,7 +14,7 @@ struct ContentView: View {
   @Bindable var store: StoreOf<AppFeature>
   @Bindable var repositoriesStore: StoreOf<RepositoriesFeature>
   let terminalManager: WorktreeTerminalManager
-  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.kitTheme) private var theme
   @Environment(GhosttyShortcutManager.self) private var ghosttyShortcuts
   @State private var leftSidebarVisibility: NavigationSplitViewVisibility = .all
 
@@ -26,18 +26,18 @@ struct ContentView: View {
 
   var body: some View {
     return NavigationSplitView(columnVisibility: $leftSidebarVisibility) {
-      SidebarView(store: repositoriesStore, terminalManager: terminalManager)
-        .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 400)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-          SidebarBottomCardView(store: store)
-        }
-        // Applied outside the safe-area inset so the bottom card sits on the
-        // same ground as the rows. Only in dark appearance: light appearance
-        // keeps the translucent sidebar material, which its dark row text
-        // needs to stay legible.
-        .background {
-          if colorScheme == .dark { Color.sidebarInk }
-        }
+      SidebarView(
+        appStore: store, store: repositoriesStore, terminalManager: terminalManager, visibility: $leftSidebarVisibility
+      )
+      .navigationSplitViewColumnWidth(min: 220, ideal: 344, max: 480)
+      // Only a hidden sidebar needs the system's button: the way back for the pointer.
+      .toolbar(removing: leftSidebarVisibility == .detailOnly ? nil : .sidebarToggle)
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        SidebarBottomCardView(store: store)
+      }
+      // Applied outside the safe-area inset so the bottom card sits on the
+      // same ground as the rows.
+      .background(theme.frame)
     } detail: {
       WorktreeDetailView(store: store, terminalManager: terminalManager)
     }
@@ -64,6 +64,8 @@ struct ContentView: View {
     }
     .alert($repositoriesStore.scope(state: \.alert, action: \.alert))
     .alert($store.scope(state: \.alert, action: \.alert))
+    // An unanswered alert must not hold up a logout or shutdown.
+    .dialogPreventsAppTermination(false)
     .sheet(
       item: $store.scope(state: \.deeplinkInputConfirmation, action: \.deeplinkInputConfirmation)
     ) { confirmationStore in
@@ -98,11 +100,9 @@ struct ContentView: View {
     ) { renameStore in
       RenameBranchView(store: renameStore)
     }
-    .focusedSceneAction(\.toggleLeftSidebarAction, enabled: true) {
-      withAnimation(.easeOut(duration: 0.2)) {
-        leftSidebarVisibility = leftSidebarVisibility == .detailOnly ? .all : .detailOnly
-      }
-    }
+    .modifier(QuestionSheets(store: repositoriesStore))
+    .focusedSceneAction(\.toggleLeftSidebarAction, enabled: true) { toggleSidebar() }
+    .focusedSceneAction(\.toggleNotificationsPaneAction, enabled: true) { toggleNotifications() }
     .focusedSceneAction(
       \.terminateAllTerminalSessionsAction,
       enabled: store.hasAnyTerminalSurface
@@ -148,6 +148,38 @@ struct ContentView: View {
     )
     .background(OpenActionIconWarmHost(store: store))
   }
+
+  private func toggleSidebar() {
+    withAnimation(.easeOut(duration: 0.2)) {
+      leftSidebarVisibility = leftSidebarVisibility == .detailOnly ? .all : .detailOnly
+    }
+  }
+
+  /// In a hidden sidebar the notifications are not on screen, whatever its state says: it opens with them.
+  private func toggleNotifications() {
+    let isHidden = leftSidebarVisibility == .detailOnly
+    if isHidden { toggleSidebar() }
+    guard !isHidden || repositoriesStore.sidebarPane != .notifications else { return }
+    repositoriesStore.send(.toggleNotificationsPane)
+  }
+}
+
+/// Apart from `ContentView.body` to keep it within the type-checker's limit.
+private struct QuestionSheets: ViewModifier {
+  @Bindable var store: StoreOf<RepositoriesFeature>
+
+  func body(content: Content) -> some View {
+    content
+      .sheet(item: $store.scope(state: \.deletionQuestion, action: \.deletionQuestion)) {
+        DeletionQuestionView(store: $0)
+      }
+      .sheet(item: $store.scope(state: \.archiveQuestion, action: \.archiveQuestion)) {
+        ArchiveQuestionView(store: $0)
+      }
+      .sheet(item: $store.scope(state: \.pullRequestQuestion, action: \.pullRequestQuestion)) {
+        PullRequestQuestionView(store: $0)
+      }
+  }
 }
 
 /// Confines the `installedOpenActions` read so a resolved availability sweep
@@ -177,13 +209,15 @@ private struct CommandPaletteOverlayHost: View {
     let paletteStore = store.scope(state: \.commandPalette, action: \.commandPalette)
     return CommandPalettePanelHost(
       store: paletteStore,
-      items: CommandPaletteFeature.items(
-        in: paletteStore.mode,
-        from: repositoriesStore.state,
-        ghosttyCommands: ghosttyShortcuts.commandPaletteEntries,
-        scripts: store.allScripts,
-        runningScriptIDs: store.runningScriptIDs
-      ),
+      // Closed, it must neither build the items nor observe what they are made of.
+      items: paletteStore.isPresented
+        ? CommandPaletteFeature.items(
+          in: paletteStore.mode,
+          from: repositoriesStore.state,
+          ghosttyCommands: ghosttyShortcuts.commandPaletteEntries,
+          scripts: store.allScripts,
+          runningScriptIDs: store.runningScriptIDs
+        ) : .commands([]),
       isPresented: paletteStore.isPresented
     )
   }

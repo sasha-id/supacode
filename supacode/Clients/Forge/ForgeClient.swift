@@ -49,6 +49,22 @@ nonisolated struct ForgePullRequestDetail: Equatable, Sendable {
 }
 
 extension ForgePullRequest {
+  /// The project in the proposal's own URL. A fresh lookup could name another
+  /// repository (fork vs upstream), where the same number is another proposal.
+  nonisolated var project: ForgeProjectRef {
+    get throws {
+      if let match = url.wholeMatch(of: #/https?://([^/]+)/([^/]+)/([^/]+)/pull/\d+/#) {
+        return ForgeProjectRef(
+          forgeID: .github, host: String(match.1), pathSegments: [String(match.2), String(match.3)])
+      }
+      if let match = url.wholeMatch(of: #/https?://([^/]+)/([^/]+/.+?)(?:/-)?/merge_requests/\d+/#) {
+        return ForgeProjectRef(
+          forgeID: .gitlab, host: String(match.1), pathSegments: match.2.split(separator: "/").map(String.init))
+      }
+      throw URLError(.unsupportedURL)
+    }
+  }
+
   /// The detail-tier fields, exactly the set `applying(_:)` replaces.
   nonisolated var detail: ForgePullRequestDetail {
     ForgePullRequestDetail(
@@ -83,19 +99,83 @@ extension ForgePullRequest {
       statusCheckRollup: detail.statusCheckRollup,
       mergeQueueEntry: mergeQueueEntry,
       forgeBlockedReason: detail.forgeBlockedReason,
-      numberSigil: numberSigil
+      numberSigil: numberSigil,
+      headCommitID: headCommitID
     )
   }
 }
 
 nonisolated enum ForgeClientError: LocalizedError, Equatable {
   case unsupported(operation: String)
+  case unknownHeadCommit
 
   var errorDescription: String? {
     switch self {
     case .unsupported(let operation):
       return "This forge does not support \(operation)."
+    case .unknownHeadCommit:
+      return "Its latest commit is not known. Nothing was merged."
     }
+  }
+}
+
+/// How the last look for a worktree's pull request went, for the pull request pane. Not saved.
+nonisolated struct PullRequestLookup: Equatable, Sendable {
+  enum Outcome: Equatable, Sendable {
+    case loaded
+    /// The remote belongs to no code host the app knows.
+    case noHost
+    /// Git hosting is set to None for this repository.
+    case turnedOff
+    /// The code host's command line tool is missing.
+    case noTool
+    case signedOut
+    case failed(String)
+  }
+
+  var outcome: Outcome
+  /// The last time it worked.
+  var succeededAt: Date?
+
+  /// Writes only what changed, because a writer may repeat the same failure.
+  static func record(_ outcome: Outcome, for worktreeIDs: some Sequence<Worktree.ID>, now: Date = .now) {
+    @Shared(.pullRequestLookups) var lookups
+    var updated = lookups
+    for id in worktreeIDs {
+      let succeededAt = outcome == .loaded ? now : lookups[id]?.succeededAt
+      updated[id] = PullRequestLookup(outcome: outcome, succeededAt: succeededAt)
+    }
+    guard updated != lookups else { return }
+    $lookups.withLock { $0 = updated }
+  }
+
+  /// Forgets worktrees that are gone.
+  static func keep(_ worktreeIDs: Set<Worktree.ID>) {
+    @Shared(.pullRequestLookups) var lookups
+    guard lookups.keys.contains(where: { !worktreeIDs.contains($0) }) else { return }
+    $lookups.withLock { $0 = $0.filter { worktreeIDs.contains($0.key) } }
+  }
+}
+
+nonisolated extension PullRequestLookup.Outcome {
+  init(_ error: any Error) {
+    let message = error.localizedDescription
+    if ["auth login", "HTTP 401", "401 Unauthorized"].contains(where: message.localizedCaseInsensitiveContains) {
+      self = .signedOut
+      return
+    }
+    switch error {
+    case GithubCLIError.unavailable, GitLabCLIError.unavailable: self = .noTool
+    case GithubCLIError.outdated, GithubCLIError.gatewayTimeout: self = .failed(message)
+    // The rest is raw command output; the log has it.
+    default: self = .failed("The code host did not give a usable answer.")
+    }
+  }
+}
+
+nonisolated extension SharedReaderKey where Self == InMemoryKey<[Worktree.ID: PullRequestLookup]>.Default {
+  static var pullRequestLookups: Self {
+    Self[.inMemory("pullRequestLookups"), default: [:]]
   }
 }
 
@@ -111,7 +191,9 @@ struct ForgeClient: Sendable {
   /// Detail tier: enrich the selected worktree's proposal. Adapters whose
   /// summaries are already rich return nil.
   var fetchDetail: @MainActor @Sendable (ForgeProjectRef, Int) async throws -> ForgePullRequestDetail?
-  var mergePullRequest: @MainActor @Sendable (URL, ForgeProjectRef?, Int, PullRequestMergeStrategy) async throws -> Void
+  /// The last argument is the only head commit that may be merged.
+  var mergePullRequest:
+    @MainActor @Sendable (URL, ForgeProjectRef?, Int, PullRequestMergeStrategy, String) async throws -> Void
   var closePullRequest: @MainActor @Sendable (URL, ForgeProjectRef?, Int) async throws -> Void
   var markPullRequestReady: @MainActor @Sendable (URL, ForgeProjectRef?, Int) async throws -> Void
   var latestRun: @MainActor @Sendable (URL, String) async throws -> ForgeWorkflowRun?
@@ -122,6 +204,14 @@ struct ForgeClient: Sendable {
 }
 
 extension ForgeClient {
+  /// Without an explicit repository `gh` picks one itself.
+  nonisolated private static func requireGithubRemote(_ project: ForgeProjectRef?) throws -> GithubRemoteInfo {
+    guard let project, project.forgeID == .github, let remote = GithubRemoteInfo(project) else {
+      throw URLError(.unsupportedURL)
+    }
+    return remote
+  }
+
   /// GitHub adapter: dispatches to the gh-backed client resolved at call time,
   /// so dependency overrides in tests keep applying.
   nonisolated static var github: ForgeClient {
@@ -152,17 +242,18 @@ extension ForgeClient {
         // GitHub summaries already carry the full detail tier.
         nil
       },
-      mergePullRequest: { worktreeRoot, project, number, strategy in
+      mergePullRequest: { worktreeRoot, project, number, strategy, headCommitID in
         @Dependency(GithubCLIClient.self) var githubCLI
-        try await githubCLI.mergePullRequest(worktreeRoot, project.flatMap(GithubRemoteInfo.init), number, strategy)
+        try await githubCLI.mergePullRequest(
+          worktreeRoot, requireGithubRemote(project), number, strategy, headCommitID)
       },
       closePullRequest: { worktreeRoot, project, number in
         @Dependency(GithubCLIClient.self) var githubCLI
-        try await githubCLI.closePullRequest(worktreeRoot, project.flatMap(GithubRemoteInfo.init), number)
+        try await githubCLI.closePullRequest(worktreeRoot, requireGithubRemote(project), number)
       },
       markPullRequestReady: { worktreeRoot, project, number in
         @Dependency(GithubCLIClient.self) var githubCLI
-        try await githubCLI.markPullRequestReady(worktreeRoot, project.flatMap(GithubRemoteInfo.init), number)
+        try await githubCLI.markPullRequestReady(worktreeRoot, requireGithubRemote(project), number)
       },
       latestRun: { worktreeRoot, branch in
         @Dependency(GithubCLIClient.self) var githubCLI

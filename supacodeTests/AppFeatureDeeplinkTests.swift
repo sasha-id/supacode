@@ -897,13 +897,15 @@ struct AppFeatureDeeplinkTests {
     #expect(store.state.alert != nil)
   }
 
-  @Test(.dependencies) func deleteWorktreeDeeplinkShowsConfirmation() async {
+  @Test(.dependencies) func deleteWorktreeDeeplinkAsksTheDeletionQuestion() async {
     let worktree = makeWorktree()
     let store = makeStore(worktree: worktree)
+    store.dependencies.continuousClock = TestClock()
 
     await store.send(.deeplink(.worktree(id: worktree.id, action: .delete)))
-    #expect(store.state.deeplinkInputConfirmation?.message == .confirmation("Delete worktree \"wt-1\"?"))
-    #expect(store.state.deeplinkInputConfirmation?.action == .delete)
+    await store.receive(\.repositories.requestDeleteSidebarItems)
+    #expect(store.state.repositories.deletionQuestion?.title == "Delete wt-1?")
+    #expect(store.state.deeplinkInputConfirmation == nil)
   }
 
   @Test(.dependencies) func deeplinkConfirmationNamesCustomizedRepositoryTitle() async {
@@ -922,7 +924,7 @@ struct AppFeatureDeeplinkTests {
     }
     store.exhaustivity = .off
 
-    await store.send(.deeplink(.worktree(id: worktree.id, action: .delete)))
+    await store.send(.deeplink(.worktree(id: worktree.id, action: .archive)))
     #expect(store.state.deeplinkInputConfirmation?.repositoryName == "Backend")
   }
 
@@ -1651,6 +1653,15 @@ struct AppFeatureDeeplinkTests {
       return false
     })
     #expect(hasDestroy)
+  }
+
+  @Test(.dependencies) func tabSendFromAURLAsksBeforeTyping() async {
+    let worktree = makeWorktree()
+    let store = makeStore(worktree: worktree)
+
+    await store.send(
+      .deeplink(.worktree(id: worktree.id, action: .tabSend(tabID: UUID(), input: "run the tests"))))
+    #expect(store.state.deeplinkInputConfirmation?.message == .command("run the tests"))
   }
 
   @Test(.dependencies) func surfaceWithInputShowsConfirmation() async {
@@ -2682,6 +2693,70 @@ struct AppFeatureDeeplinkTests {
     )
     await store.receive(\.repositories.createWorktreeInRepository)
     await store.finish()
+  }
+
+  @Test(.dependencies) func repoWorktreeNewThreadsReuseExistingBranch() async {
+    let checkedBranch = LockIsolated<String?>(nil)
+    let store = TestStore(
+      initialState: AppFeature.State(
+        repositories: makeRepositoriesState(worktree: makeWorktree()),
+        settings: SettingsFeature.State()
+      )
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.uuid = .incrementing
+      $0.gitClient.localBranchNames = { _ in ["feature-x"] }
+      $0.gitClient.isValidBranchName = { _, _ in true }
+      $0.gitClient.branchAvailability = { branch, _ in
+        checkedBranch.setValue(branch)
+        return .checkedOut(worktreePath: "/tmp/elsewhere/feature-x")
+      }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.deeplink(reuseDeeplink(branch: "feature-x")))
+    await store.receive(\.repositories.createRandomWorktreeFailed)
+    await store.finish()
+
+    #expect(checkedBranch.value == "feature-x")
+    #expect(store.state.repositories.messages.first?.detail?.contains("already checked out") == true)
+  }
+
+  @Test(.dependencies, arguments: [nil, "", "  "])
+  func reuseWithoutABranchIsRefused(_ branch: String?) async {
+    let store = makeStore(worktree: makeWorktree())
+
+    await store.send(.deeplink(reuseDeeplink(branch: branch)))
+    await store.finish()
+
+    #expect(store.state.alert?.title == TextState("Branch name required"))
+    #expect(store.state.repositories.pendingWorktrees.isEmpty)
+  }
+
+  @Test(.dependencies) func reuseInARemoteRepositoryIsRefused() async {
+    var repositories = makeRepositoriesState(worktree: makeWorktree())
+    let repository = Repository(
+      id: "/tmp/repo", rootURL: URL(fileURLWithPath: "/tmp/repo"), name: "repo", worktrees: [],
+      host: RemoteHost(alias: "devbox"))
+    repositories.repositories = [repository]
+    let store = TestStore(
+      initialState: AppFeature.State(repositories: repositories, settings: SettingsFeature.State())
+    ) {
+      AppFeature()
+    }
+    store.exhaustivity = .off
+
+    await store.send(.deeplink(reuseDeeplink(branch: "feature-x", in: repository.id)))
+    await store.finish()
+
+    #expect(store.state.alert?.title == TextState("Unable to reuse branch"))
+  }
+
+  private func reuseDeeplink(branch: String?, in repositoryID: Repository.ID = "/tmp/repo") -> Deeplink {
+    .repoWorktreeNew(
+      repositoryID: repositoryID, branch: branch, baseRef: nil, fetchOrigin: false,
+      worktreeName: nil, worktreePath: nil, reuseExistingBranch: true)
   }
 
   @Test(.dependencies) func repoWorktreeNewForwardsNameAndLocationToStream() async {
@@ -3790,29 +3865,98 @@ struct AppFeatureDeeplinkTests {
     #expect(store.state.alert != nil)
   }
 
-  @Test(.dependencies) func requestTerminateAllTerminalSessionsShowsAlertAndConfirmInvokesTerminate() async {
+  @Test(.dependencies) func failedCreationDoesNotHoldUpQuitting() async {
     let worktree = makeWorktree()
-    let terminateCalled = LockIsolated(false)
+    var repositoriesState = makeRepositoriesState(worktree: worktree)
+    var failed = PendingWorktree(
+      id: "pending:1", repositoryID: repositoriesState.repositories[0].id,
+      progress: WorktreeCreationProgress(stage: .creatingWorktree, worktreeName: "feature/x"))
+    failed.failure = RowFailure(title: "boom", since: Date(timeIntervalSince1970: 0))
+    repositoriesState.pendingWorktrees = [failed]
+    repositoriesState.reconcileSidebarForTesting()
     let store = TestStore(
-      initialState: AppFeature.State(
-        repositories: makeRepositoriesState(worktree: worktree),
-        settings: SettingsFeature.State(),
-      )
+      initialState: AppFeature.State(repositories: repositoriesState, settings: SettingsFeature.State())
     ) {
       AppFeature()
     } withDependencies: {
-      $0.terminalClient.terminateAllSessions = { terminateCalled.setValue(true) }
+      $0.appLifecycleClient.terminate = {}
+      $0.terminalClient.hasInflightBlockingScripts = { false }
+    }
+    store.exhaustivity = .off
+
+    #expect(store.state.repositories.sidebarItems[id: failed.id]?.activity.status == .failed)
+    await store.send(.requestQuit)
+    await store.finish()
+    #expect(store.state.alert == nil)
+  }
+
+  @Test(.dependencies) func terminateAllTerminalSessionsClosesEveryTabAndNothingElse() async {
+    let worktree = makeWorktree()
+    let selected = Self.splitLayout(worktreeID: worktree.id)
+    // Restored from disk, never opened since launch.
+    let unopened = Self.splitLayout(worktreeID: WorktreeID("/tmp/repo/unopened"))
+    let contentIDs = Set([selected, unopened].flatMap(\.layout.allContentIDs))
+    var initialState = AppFeature.State(
+      repositories: makeRepositoriesState(worktree: worktree),
+      settings: SettingsFeature.State(),
+    )
+    initialState.terminals.layouts = [selected, unopened]
+    initialState.terminals.selectedWorktreeID = worktree.id
+    let repositories = initialState.repositories.repositories
+    let killed = LockIsolated<Set<ContentID>>([])
+    let spared = LockIsolated<Set<UUID>?>(nil)
+    let store = TestStore(initialState: initialState) {
+      AppFeature()
+    } withDependencies: {
+      $0.contentRuntime = ContentRuntime()
+      $0.continuousClock = TestClock()
+      $0[ContentSessionKiller.self] = ContentSessionKiller { contentID, _ in
+        killed.withValue { _ = $0.insert(contentID) }
+      }
+      $0.terminalClient.reapOrphanSessions = { spared.setValue($0) }
     }
     store.exhaustivity = .off
 
     await store.send(.requestTerminateAllTerminalSessions)
     #expect(store.state.alert != nil)
+    #expect(store.state.terminals.layouts.allSatisfy { !$0.layout.panes.isEmpty })
 
     await store.send(.alert(.presented(.confirmTerminateAllTerminalSessions)))
     await store.finish()
+    await store.skipReceivedActions()
 
-    #expect(terminateCalled.value)
     #expect(store.state.alert == nil)
+    // No tab is left to show "Restoring", and none is waking up again.
+    #expect(store.state.terminals.layouts.count == 2)
+    #expect(store.state.terminals.layouts.allSatisfy { $0.layout.panes.isEmpty && $0.wakingTabs.isEmpty })
+    #expect(killed.value == contentIDs)
+    // The sweep must not race the closes for the sessions they already kill.
+    #expect(spared.value == Set(contentIDs.map(\.rawValue)))
+    #expect(store.state.repositories.repositories == repositories)
+  }
+
+  /// Two panes side by side, the first with two tabs.
+  private static func splitLayout(worktreeID: Worktree.ID) -> LayoutFeature.State {
+    func pane(tabs count: Int) -> Pane {
+      let tabs = (0..<count).map { index in
+        TabItem(
+          id: TabID(),
+          title: "Tab \(index)",
+          content: ContentSnapshot(
+            id: ContentID(), state: .terminal(TerminalContentState(workingDirectory: nil)))
+        )
+      }
+      return Pane(id: PaneID(), tabs: IdentifiedArray(uniqueElements: tabs), selectedTabID: tabs.first?.id)
+    }
+    let first = pane(tabs: 2)
+    let second = pane(tabs: 1)
+    let tree = SplitTree(
+      root: .split(
+        .init(direction: .horizontal, ratio: 0.5, left: .leaf(view: first.id), right: .leaf(view: second.id))))
+    return LayoutFeature.State(
+      id: worktreeID,
+      layout: PaneLayout(tree: tree, panes: [first, second], focusedPaneID: first.id)
+    )
   }
 
   // MARK: - deeplinksOnly policy.

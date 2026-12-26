@@ -19,7 +19,7 @@ struct WorktreeMenuSnapshot: Equatable {
   var selectedPullRequestURL: URL?
   /// A git worktree (not a folder) is selected, so Open Pull Request can act.
   var hasSelectedGitWorktree: Bool = false
-  var notificationIndicatorCount: Int = 0
+  var canShowNextAgent: Bool = false
 }
 
 extension AppFeature.State {
@@ -38,7 +38,7 @@ extension AppFeature.State {
       isInitialLoadComplete: repositories.isInitialLoadComplete,
       selectedPullRequestURL: pullRequestURL,
       hasSelectedGitWorktree: repositories.selectedWorktreeSlice.map { !$0.isFolder } ?? false,
-      notificationIndicatorCount: notificationIndicatorCount
+      canShowNextAgent: !repositories.agentOverview.items.isEmpty
     )
   }
 
@@ -75,8 +75,8 @@ extension AppFeature.State {
       if old.hasSelectedGitWorktree != new.hasSelectedGitWorktree {
         diffs.append("hasSelectedGitWorktree")
       }
-      if old.notificationIndicatorCount != new.notificationIndicatorCount {
-        diffs.append("notificationIndicatorCount")
+      if old.canShowNextAgent != new.canShowNextAgent {
+        diffs.append("canShowNextAgent")
       }
       menuSnapshotLogger.info("MenuSnapshot mutated. Fields: \(diffs.joined(separator: ", "))")
     }
@@ -107,10 +107,10 @@ extension AppFeature.Action {
       switch event {
       case .notificationIndicatorChanged:
         return true
-      case .notificationReceived, .tabCreated, .tabClosed, .focusChanged,
+      case .notificationReceived, .tabCreated, .tabClosed, .focusChanged, .surfaceViewed, .tabMarkedRead,
         .taskStatusChanged, .blockingScriptCompleted, .commandPaletteToggleRequested,
         .setupScriptConsumed, .worktreeProjectionChanged, .surfaceCreated,
-        .tabRemoved, .tabRenamed, .worktreeStateTornDown,
+        .tabRemoved, .tabRenamed, .tabInputSent, .worktreeStateTornDown,
         .surfacesClosed, .agentHookEventReceived, .terminalHasAnySurfaceChanged,
         .surfaceCreationFailed, .initialTabCreationFailed, .remoteImagePasteStatusChanged:
         return false

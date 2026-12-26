@@ -255,8 +255,6 @@ struct WorktreeCustomizationParentTests {
     initial.applyPostReduceCacheRecomputes()
     let store = TestStore(initialState: initial) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -283,8 +281,6 @@ struct WorktreeCustomizationParentTests {
     initial.applyPostReduceCacheRecomputes()
     let store = TestStore(initialState: initial) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -322,8 +318,6 @@ struct WorktreeCustomizationParentTests {
     initial.applyPostReduceCacheRecomputes()
     let store = TestStore(initialState: initial) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -356,8 +350,6 @@ struct WorktreeCustomizationParentTests {
     initial.applyPostReduceCacheRecomputes()
     let store = TestStore(initialState: initial) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 

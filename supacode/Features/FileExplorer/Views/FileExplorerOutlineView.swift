@@ -1,12 +1,16 @@
 import AppKit
 import SupacodeSettingsShared
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// Callbacks the outline bridge fires back into SwiftUI / the reducer.
 struct FileExplorerOutlineActions {
   var toggleDirectory: (String) -> Void
   var select: (String?) -> Void
+  var focusChanged: (Bool) -> Void
+  /// Give the keyboard to the focused terminal of the selected worktree.
+  var focusTerminal: () -> Void
+  /// Open the diff of a changed file in a new tab; false when it cannot.
+  var showChanges: (String) -> Bool
   /// Primary open (double-click): runs the open-file script, else the system app. Distinct
   /// from `openFile`, which targets a chosen editor.
   var activateFile: (URL) -> Void
@@ -28,11 +32,17 @@ struct FileExplorerOutlineActions {
   var consumePendingRename: () -> Void
 }
 
-/// NSOutlineView-backed tree. AppKit owns selection, disclosure, keyboard,
-/// type-ahead, drag, and context menus; the reducer stays the source of truth
-/// for expansion, selection, and listings, applied here on every update.
+/// NSOutlineView-backed tree, or a flat list of files. AppKit owns selection,
+/// disclosure, keyboard, type-ahead, drag, and context menus; the reducer stays
+/// the source of truth for expansion, selection, and listings, applied here on
+/// every update.
 struct FileExplorerOutlineView: NSViewRepresentable {
   let tree: FileExplorerFeature.TreeState
+  /// Shown instead of the tree.
+  let flatPaths: [String]?
+  let showsIgnored: Bool
+  let isPaneVisible: Bool
+  let wantsFocus: Bool
   let fileOpenActions: [OpenWorktreeAction]
   let resolvedOpenAction: OpenWorktreeAction?
   /// Menu icon per open action: a baked app icon or an SF Symbol.
@@ -41,21 +51,6 @@ struct FileExplorerOutlineView: NSViewRepresentable {
   /// Chrome text size for the row cells; AppKit draws them, so they miss the
   /// SwiftUI `appChromeTextSize` environment and take the size explicitly.
   let chromeTextSize: ChromeTextSize
-  /// Height of the SwiftUI breadcrumb bar the outline draws under, so its rows
-  /// still clear the bar. SwiftUI zeroes the ignored safe area for this opaque
-  /// view, so we feed the inset in explicitly.
-  let bottomBarInset: CGFloat
-
-  /// Extra distance above the breadcrumb bar over which the blur fades out.
-  private static let blurFadeHeight: CGFloat = 20
-
-  /// `.default` at the system size keeps the shipped row metrics and lets the
-  /// table font the label; a scaled size needs `.custom` so the table stops
-  /// overriding the cell's font.
-  static func rowSizeStyle(for size: ChromeTextSize) -> NSTableView.RowSizeStyle {
-    size == .standard ? .default : .custom
-  }
-
   func makeCoordinator() -> Coordinator {
     Coordinator()
   }
@@ -64,13 +59,9 @@ struct FileExplorerOutlineView: NSViewRepresentable {
     let outlineView = FileExplorerNSOutlineView()
     outlineView.coordinator = context.coordinator
     outlineView.headerView = nil
-    // Inset style: rounded selection and side margins, matching the sidebar's
-    // modern look without source-list vibrancy fighting the forced appearance.
-    outlineView.style = .inset
-    outlineView.rowSizeStyle = Self.rowSizeStyle(for: chromeTextSize)
-    outlineView.usesAutomaticRowHeights = true
-    outlineView.intercellSpacing = NSSize(width: 0, height: 2)
-    outlineView.indentationPerLevel = 14
+    outlineView.style = .plain
+    outlineView.rowSizeStyle = .custom
+    outlineView.intercellSpacing = .zero
     outlineView.autoresizesOutlineColumn = false
     // Keep the single column pinned to the visible width so long names
     // truncate in place instead of running under the pane edge.
@@ -103,33 +94,28 @@ struct FileExplorerOutlineView: NSViewRepresentable {
 
     let scrollView = NSScrollView()
     scrollView.documentView = outlineView
-    scrollView.hasVerticalScroller = true
     scrollView.hasHorizontalScroller = false
     scrollView.horizontalScrollElasticity = .none
     scrollView.drawsBackground = false
     scrollView.translatesAutoresizingMaskIntoConstraints = false
     context.coordinator.outlineView = outlineView
-    context.coordinator.scrollView = scrollView
 
-    // Progressive bottom fade: a within-window blur overlay masked by a vertical
-    // gradient, approximating the toolbar's scroll-edge effect over the outline.
-    let blur = ProgressiveBlurView()
-    blur.translatesAutoresizingMaskIntoConstraints = false
+    let scrollLine = context.coordinator.scrollLine
+    scrollLine.translatesAutoresizingMaskIntoConstraints = false
+    scrollLine.attach(to: scrollView)
 
     let container = NSView()
     container.addSubview(scrollView)
-    container.addSubview(blur)
-    let blurHeight = blur.heightAnchor.constraint(equalToConstant: bottomBarInset + Self.blurFadeHeight)
-    context.coordinator.blurHeightConstraint = blurHeight
+    container.addSubview(scrollLine)
     NSLayoutConstraint.activate([
       scrollView.topAnchor.constraint(equalTo: container.topAnchor),
       scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
       scrollView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
       scrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-      blur.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-      blur.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-      blur.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-      blurHeight,
+      scrollLine.topAnchor.constraint(equalTo: container.topAnchor),
+      scrollLine.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+      scrollLine.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+      scrollLine.widthAnchor.constraint(equalToConstant: KitScrollLineView.width),
     ])
     return container
   }
@@ -139,22 +125,7 @@ struct FileExplorerOutlineView: NSViewRepresentable {
   }
 
   func updateNSView(_ nsView: NSView, context: Context) {
-    context.coordinator.apply(
-      tree: tree,
-      fileOpenActions: fileOpenActions,
-      resolvedOpenAction: resolvedOpenAction,
-      menuIcon: menuIcon,
-      actions: actions,
-      chromeTextSize: chromeTextSize
-    )
-    // Inset the rows past the breadcrumb bar the outline now draws under. Added
-    // to the safe area so it composes with the automatic titlebar inset up top.
-    if let scrollView = context.coordinator.scrollView,
-      scrollView.additionalSafeAreaInsets.bottom != bottomBarInset
-    {
-      scrollView.additionalSafeAreaInsets.bottom = bottomBarInset
-    }
-    context.coordinator.blurHeightConstraint?.constant = bottomBarInset + Self.blurFadeHeight
+    context.coordinator.apply(self, theme: context.environment.kitTheme)
   }
 
   /// One outline item. Reference type because NSOutlineView tracks items by
@@ -185,13 +156,16 @@ struct FileExplorerOutlineView: NSViewRepresentable {
     static let columnIdentifier = NSUserInterfaceItemIdentifier("fileExplorerColumn")
     private static let logger = SupaLogger("FileExplorer")
 
-    weak var outlineView: NSOutlineView?
-    weak var scrollView: NSScrollView?
-    var blurHeightConstraint: NSLayoutConstraint?
+    fileprivate weak var outlineView: FileExplorerNSOutlineView?
+    let scrollLine = KitScrollLineView()
+    private var wantsFocus = false
     private var keyMonitor: Any?
     private(set) var tree: FileExplorerFeature.TreeState?
-    /// Applied to every cell in `viewFor`; a change forces a rebuild so rows
-    /// re-measure at the new font.
+    private var flatPaths: [String]?
+    private var isFlat: Bool { flatPaths != nil }
+    private var showsIgnored = false
+    fileprivate private(set) var palette = FileExplorerPalette(theme: .system(.dark))
+    /// Applied to every cell in `viewFor`; a change forces a rebuild.
     private(set) var chromeTextSize: ChromeTextSize = .standard
     private var fileOpenActions: [OpenWorktreeAction] = []
     private var resolvedOpenAction: OpenWorktreeAction?
@@ -206,35 +180,33 @@ struct FileExplorerOutlineView: NSViewRepresentable {
     /// Suppresses delegate feedback while state is applied programmatically.
     private var isApplyingState = false
 
-    // swiftlint:disable:next function_parameter_count
-    func apply(
-      tree: FileExplorerFeature.TreeState,
-      fileOpenActions: [OpenWorktreeAction],
-      resolvedOpenAction: OpenWorktreeAction?,
-      menuIcon: @escaping (OpenWorktreeAction) -> NSImage?,
-      actions: FileExplorerOutlineActions,
-      chromeTextSize: ChromeTextSize
-    ) {
-      self.fileOpenActions = fileOpenActions
-      self.resolvedOpenAction = resolvedOpenAction
-      self.menuIcon = menuIcon
-      self.actions = actions
+    func apply(_ view: FileExplorerOutlineView, theme: KitTheme) {
+      fileOpenActions = view.fileOpenActions
+      resolvedOpenAction = view.resolvedOpenAction
+      menuIcon = view.menuIcon
+      actions = view.actions
+      wantsFocus = view.wantsFocus
       guard let outlineView else { return }
-      let sizeChanged = self.chromeTextSize != chromeTextSize
-      self.chromeTextSize = chromeTextSize
-      if sizeChanged {
-        outlineView.rowSizeStyle = FileExplorerOutlineView.rowSizeStyle(for: chromeTextSize)
+      let tree = view.tree
+      let lookChanged = self.tree == nil || chromeTextSize != view.chromeTextSize || palette.theme != theme
+      if lookChanged {
+        chromeTextSize = view.chromeTextSize
+        palette = FileExplorerPalette(theme: theme)
+        outlineView.metrics = KitMetrics(scale: view.chromeTextSize.scale)
+        outlineView.rowHeight = outlineView.metrics.control
+        scrollLine.update(theme: theme, marks: [])
       }
       let previous = self.tree
+      let listChanged = flatPaths != view.flatPaths
+      let ignoredShownChanged = showsIgnored != view.showsIgnored
       self.tree = tree
+      flatPaths = view.flatPaths
+      outlineView.isFlat = isFlat
+      showsIgnored = view.showsIgnored
+      // A flat list never pays for comparing the tree: this runs on every arrow key.
       let structureChanged =
-        sizeChanged
-        || previous?.root != tree.root
-        || previous?.directories != tree.directories
-        || previous?.expanded != tree.expanded
-        // Deletions add/remove tombstone rows, which only `refreshItems` builds,
-        // so a status-only tick that changes them still needs a structural pass.
-        || Self.deletedPaths(previous?.gitStatus) != Self.deletedPaths(tree.gitStatus)
+        lookChanged || listChanged || previous?.root != tree.root
+        || (!isFlat && (ignoredShownChanged || Self.rowsDiffer(previous, tree)))
       // A background re-list (the 5s sweep) reloads/expands/selects rows; those
       // must never yank first responder away from wherever the user is working,
       // e.g. a terminal surface.
@@ -243,7 +215,7 @@ struct FileExplorerOutlineView: NSViewRepresentable {
         isApplyingState = true
         refreshItems(for: tree)
         outlineView.reloadData()
-        applyExpansion(tree, outlineView: outlineView)
+        if !isFlat { applyExpansion(tree, outlineView: outlineView) }
         isApplyingState = false
       } else if previous?.gitStatus != tree.gitStatus {
         // Status-only tick (the steady state under an active agent): redraw just
@@ -253,9 +225,49 @@ struct FileExplorerOutlineView: NSViewRepresentable {
       }
       applySelection(tree, outlineView: outlineView)
       restoreFirstResponderIfStolen(from: priorResponder, outlineView: outlineView)
+      if view.isPaneVisible { takeFocusIfWanted() } else { giveFocusBack(fromPane: true) }
+      if structureChanged, outlineView.window?.firstResponder === outlineView { selectFirstRowIfNone() }
       // After focus is settled, a just-created entry claims it for its rename.
       startPendingRenameIfNeeded(tree, outlineView: outlineView)
     }
+
+    /// Gives the list the keyboard after the pane was opened or the search field left.
+    fileprivate func takeFocusIfWanted() {
+      guard wantsFocus, let outlineView, let window = outlineView.window else { return }
+      wantsFocus = false
+      guard window.makeFirstResponder(outlineView) else { return }
+      selectFirstRowIfNone()
+    }
+
+    /// Returns the keyboard when the list goes away, so typing goes on in the terminal. When
+    /// the whole pane closes, also from its search field.
+    fileprivate func giveFocusBack(fromPane: Bool = false) {
+      guard let outlineView, let window = outlineView.window else { return }
+      let pane = sequence(first: outlineView as NSView, next: \.superview).first { $0.superview is NSSplitView }
+      let area = fromPane ? pane ?? outlineView : outlineView
+      guard
+        let responder = window.firstResponder as? NSView, responder.isDescendant(of: area),
+        !(responder is GhosttySurfaceView)
+      else { return }
+      // Without a terminal the keyboard is nobody's.
+      window.makeFirstResponder(nil)
+      actions?.focusTerminal()
+    }
+
+    /// The new tab takes the keyboard by itself, but not from a list that holds it.
+    private func showChanges(_ path: String) {
+      guard actions?.showChanges(path) == true, let outlineView,
+        outlineView.window?.firstResponder === outlineView
+      else { return }
+      outlineView.window?.makeFirstResponder(nil)
+    }
+
+    private func selectFirstRowIfNone() {
+      guard let outlineView, outlineView.selectedRow < 0, outlineView.numberOfRows > 0 else { return }
+      outlineView.selectRowIndexes([0], byExtendingSelection: false)
+    }
+
+    fileprivate func focusChanged(_ hasFocus: Bool) { actions?.focusChanged(hasFocus) }
 
     /// Begins the inline rename of a freshly created entry once its row exists,
     /// then clears the one-shot request so a later refresh can't re-trigger it.
@@ -288,6 +300,19 @@ struct FileExplorerOutlineView: NSViewRepresentable {
 
     /// Rebuild item kinds in place so cached identities survive reloads.
     private func refreshItems(for tree: FileExplorerFeature.TreeState) {
+      if let flatPaths {
+        let items = flatPaths.map { path in
+          let name = (path as NSString).lastPathComponent
+          let kind = OutlineItem.Kind.entry(FileExplorerEntry(name: name, isDirectory: false, isSymbolicLink: false))
+          let item = entryItems[path] ?? OutlineItem(path: path, kind: kind)
+          item.kind = kind
+          return item
+        }
+        entryItems = Dictionary(items.map { ($0.path, $0) }) { first, _ in first }
+        showMoreItems = [:]
+        childrenCache = [FileExplorerFeature.TreeState.rootPath: items]
+        return
+      }
       var alivePaths: Set<String> = []
       var aliveShowMore: Set<String> = []
       for (directory, node) in tree.directories {
@@ -336,8 +361,9 @@ struct FileExplorerOutlineView: NSViewRepresentable {
       showMoreItems = showMoreItems.filter { aliveShowMore.contains($0.key) }
       childrenCache = tree.directories.reduce(into: [:]) { cache, element in
         guard let listing = element.value.listing else { return }
-        var items = listing.entries.compactMap {
-          entryItems[FileExplorerFeature.childPath(of: element.key, name: $0.name)]
+        var items = listing.entries.compactMap { entry -> OutlineItem? in
+          let path = FileExplorerFeature.childPath(of: element.key, name: entry.name)
+          return showsIgnored || !tree.gitStatus.isIgnored(path) ? entryItems[path] : nil
         }
         if listing.isTruncated, let showMore = showMoreItems[element.key] {
           items.append(showMore)
@@ -390,6 +416,17 @@ struct FileExplorerOutlineView: NSViewRepresentable {
       isApplyingState = false
     }
 
+    private static func rowsDiffer(
+      _ previous: FileExplorerFeature.TreeState?, _ tree: FileExplorerFeature.TreeState
+    ) -> Bool {
+      previous?.directories != tree.directories
+        || previous?.expanded != tree.expanded
+        || previous?.gitStatus.ignoredPrefixes != tree.gitStatus.ignoredPrefixes
+        // Deletions add/remove tombstone rows, which only `refreshItems` builds,
+        // so a status-only tick that changes them still needs a structural pass.
+        || deletedPaths(previous?.gitStatus) != deletedPaths(tree.gitStatus)
+    }
+
     /// Paths whose file is gone from disk (a staged or worktree deletion), which
     /// drive tombstone rows.
     private static func deletedPaths(_ snapshot: GitStatusSnapshot?) -> Set<String> {
@@ -398,24 +435,16 @@ struct FileExplorerOutlineView: NSViewRepresentable {
     }
 
     /// Redraws only the rows whose git decoration could differ between two
-    /// snapshots: files with a changed status and directories whose rollup
-    /// letter flipped. An ignored-set change affects whole subtrees by prefix
-    /// and is rare, so that case falls back to a full reload.
+    /// snapshots: files with a changed status and directories whose count differs.
     private func reloadChangedGitRows(
       previous: GitStatusSnapshot?,
       next: GitStatusSnapshot,
       outlineView: NSOutlineView
     ) {
       let previous = previous ?? .empty
-      guard previous.ignoredPrefixes == next.ignoredPrefixes else {
-        outlineView.reloadData()
-        return
-      }
       var changedPaths: Set<String> = []
-      // A directory row changes when its rollup appears, disappears, or flips
-      // between added and modified, so compare the mapped state, not just keys.
-      for key in Set(previous.changedAncestors.keys).union(next.changedAncestors.keys)
-      where previous.changedAncestors[key] != next.changedAncestors[key] {
+      for key in Set(previous.changedFileCounts.keys).union(next.changedFileCounts.keys)
+      where previous.changedFileCounts[key] != next.changedFileCounts[key] {
         changedPaths.insert(key)
       }
       for key in Set(previous.statuses.keys).union(next.statuses.keys)
@@ -454,18 +483,24 @@ struct FileExplorerOutlineView: NSViewRepresentable {
 
     // MARK: Activation.
 
-    /// Double-click: directories toggle, files run the open-file script (or the system app).
-    /// The context menu keeps the system-app and editor entries; Return renames.
+    /// Return and double-click: directories toggle, changed files show their diff, others
+    /// run the open-file script (or the system app).
     func activate(item: OutlineItem) {
       guard let entry = item.entry else { return }
       if entry.isDirectory {
         actions?.toggleDirectory(item.path)
+      } else if hasChanges(item.path) {
+        showChanges(item.path)
       } else if let url = url(for: item.path) {
         actions?.activateFile(url)
       }
     }
 
-    /// Starts an inline rename of the row, like pressing Return in the Finder.
+    private func hasChanges(_ path: String) -> Bool {
+      tree?.gitStatus.statuses[path]?.hasVisibleChange == true
+    }
+
+    /// Starts an inline rename of the row.
     func beginRename(item: OutlineItem) {
       guard
         let outlineView, item.entry != nil,
@@ -566,7 +601,7 @@ struct FileExplorerOutlineView: NSViewRepresentable {
         if let url = url(for: item.path) { copyToPasteboard(url.path(percentEncoded: false)) }
         return true
       case (_, 51, [.command]):  // Cmd+Delete: move the file or folder to the Trash.
-        if isTombstone(item.path) { NSSound.beep() } else { actions?.trash(item.path) }
+        if isTombstone(item.path) || isNestedRepository(item.path) { NSSound.beep() } else { actions?.trash(item.path) }
         return true
       case (_, 51, [.command, .shift]):  // Shift+Cmd+Delete: discard a tracked change.
         return discardSelected(item, matching: .restore)
@@ -597,6 +632,11 @@ struct FileExplorerOutlineView: NSViewRepresentable {
     }
 
     // MARK: Context menu actions.
+
+    @objc private func contextMenuShowChanges(_ sender: NSMenuItem) {
+      guard let path = sender.representedObject as? String else { return }
+      showChanges(path)
+    }
 
     @objc private func contextMenuOpen(_ sender: NSMenuItem) {
       guard let path = sender.representedObject as? String, let url = url(for: path) else { return }
@@ -759,7 +799,8 @@ extension FileExplorerOutlineView.Coordinator: NSOutlineViewDataSource {
     proposedItem item: Any?,
     proposedChildIndex index: Int
   ) -> NSDragOperation {
-    guard let destination = dropDestination(for: item) else { return [] }
+    // A flat list has no folders to drop into.
+    guard !isFlat, let destination = dropDestination(for: item) else { return [] }
     // An internal move whose sources would land in their own parent, or a folder
     // onto itself/a descendant, is a no-op or illegal, so refuse it.
     let localSources = draggedTreePaths(info, outlineView: outlineView)
@@ -844,7 +885,10 @@ extension FileExplorerOutlineView.Coordinator: NSOutlineViewDelegate {
         isShimmering: isFirstTimeLoading && !reduceMotion,
         failure: childNode?.failure,
         decoration: decoration,
-        chromeTextSize: chromeTextSize
+        path: item.path,
+        isFlat: isFlat,
+        chromeTextSize: chromeTextSize,
+        palette: palette
       )
       return cell
     case .showMore(let remaining, let isLoading):
@@ -853,11 +897,22 @@ extension FileExplorerOutlineView.Coordinator: NSOutlineViewDelegate {
           withIdentifier: FileExplorerShowMoreCellView.identifier, owner: nil
         ) as? FileExplorerShowMoreCellView ?? FileExplorerShowMoreCellView()
       let directory = item.path
-      cell.configure(remaining: remaining, isLoading: isLoading, chromeTextSize: chromeTextSize) { [weak self] in
+      cell.configure(
+        remaining: remaining, isLoading: isLoading, chromeTextSize: chromeTextSize, palette: palette
+      ) { [weak self] in
         self?.actions?.showMore(directory)
       }
       return cell
     }
+  }
+
+  func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+    let row =
+      outlineView.makeView(withIdentifier: FileExplorerRowView.identifier, owner: nil) as? FileExplorerRowView
+      ?? FileExplorerRowView()
+    row.palette = palette
+    row.inset = KitMetrics(scale: chromeTextSize.scale).scaled(6)
+    return row
   }
 
   func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
@@ -904,7 +959,7 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
 
     addGitMenuItems(to: menu, path: path)
 
-    // Open with the system default app, matching a double-click.
+    // Open with the system default app.
     menu.addItem(
       makeItem(
         "Open", action: #selector(contextMenuOpen(_:)), symbolName: "arrow.up.right.square", representing: path,
@@ -954,9 +1009,12 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
         representing: path, keyEquivalent: "r", modifiers: [.command, .option]
       )
     )
-    menu.addItem(
-      makeItem("Rename", action: #selector(contextMenuRename(_:)), symbolName: "pencil", representing: path)
-    )
+    let isNestedRepository = isNestedRepository(path)
+    if !isNestedRepository {
+      menu.addItem(
+        makeItem("Rename", action: #selector(contextMenuRename(_:)), symbolName: "pencil", representing: path)
+      )
+    }
     menu.addItem(.separator())
     menu.addItem(
       makeItem(
@@ -986,7 +1044,7 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
       )
     )
     // A tombstone's file is already gone, so trashing it can only error.
-    if !isTombstone(path) {
+    if !isTombstone(path), !isNestedRepository {
       menu.addItem(.separator())
       menu.addItem(
         makeItem(
@@ -995,6 +1053,7 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
         )
       )
     }
+    guard !isFlat else { return }
     // New Folder / New File at the tail, targeting the same directory as Paste,
     // so creating is one click away from any row without duplicating Paste.
     menu.addItem(.separator())
@@ -1004,15 +1063,18 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
   /// The off-row menu: create, paste, or reveal in the worktree root.
   private func addEmptyAreaMenuItems(to menu: NSMenu) {
     let root = FileExplorerFeature.TreeState.rootPath
-    addCreationMenuItems(to: menu, directory: root)
-    menu.addItem(.separator())
-    menu.addItem(
-      makeItem(
-        "Paste", action: #selector(contextMenuPaste(_:)), symbolName: "clipboard",
-        representing: root, keyEquivalent: "v", modifiers: .command
+    // The flat list would not show what is created here.
+    if !isFlat {
+      addCreationMenuItems(to: menu, directory: root)
+      menu.addItem(.separator())
+      menu.addItem(
+        makeItem(
+          "Paste", action: #selector(contextMenuPaste(_:)), symbolName: "clipboard",
+          representing: root, keyEquivalent: "v", modifiers: .command
+        )
       )
-    )
-    menu.addItem(.separator())
+      menu.addItem(.separator())
+    }
     menu.addItem(
       makeItem(
         "Reveal in Finder", action: #selector(contextMenuRevealInFinder(_:)), symbolName: "folder",
@@ -1032,6 +1094,12 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
     let name = (path as NSString).lastPathComponent
     let listed = tree?.directories[parent]?.listing?.entries.contains { $0.name == name } ?? false
     return !listed
+  }
+
+  /// A submodule or another repository inside this one: a single row in a flat
+  /// list, but a whole folder on disk, so it is neither renamed nor trashed there.
+  private func isNestedRepository(_ path: String) -> Bool {
+    isFlat && url(for: path).map(FileExplorerClient.isDirectory(at:)) == true
   }
 
   /// New Folder and New File, both creating in `directory` and starting an
@@ -1055,10 +1123,19 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
   }
 
   /// Git actions for the clicked entry, above the rest of the menu. Nothing for
-  /// a clean, conflicted, or non-git row. Discard reverts a tracked change; a
-  /// brand-new file has nothing to revert, so it is deleted via Move to Trash.
+  /// a clean or non-git row, only the diff for a conflicted one. Discard reverts a
+  /// tracked change; a brand-new file has nothing to revert, so it is deleted via
+  /// Move to Trash.
   private func addGitMenuItems(to menu: NSMenu, path: String) {
-    guard let status = tree?.gitStatus.statuses[path], !status.isConflicted else { return }
+    guard let status = tree?.gitStatus.statuses[path], status.hasVisibleChange else { return }
+    menu.addItem(
+      makeItem(
+        "Show Changes", action: #selector(contextMenuShowChanges(_:)), icon: .diff, representing: path,
+        keyEquivalent: "\r"
+      )
+    )
+    menu.addItem(.separator())
+    guard !status.isConflicted else { return }
     if status.hasUnstagedChange {
       menu.addItem(
         makeItem(
@@ -1086,7 +1163,8 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
   private func makeItem(
     _ title: String,
     action: Selector,
-    symbolName: String?,
+    symbolName: String? = nil,
+    icon: KitIcon.Name? = nil,
     representing path: String,
     keyEquivalent: String = "",
     modifiers: NSEvent.ModifierFlags = []
@@ -1094,15 +1172,67 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
     let item = NSMenuItem(title: title, action: action, keyEquivalent: keyEquivalent)
     item.keyEquivalentModifierMask = modifiers
     item.target = self
-    item.image = symbolName.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+    item.image =
+      icon.map(KitIcon.image)
+      ?? symbolName.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
     item.representedObject = path
     return item
   }
 }
 
-/// Outline subclass adding Return-to-rename and Space-to-Quick-Look.
+/// Outline subclass adding the drawn indentation and arrows, Return to open and
+/// Space to Quick Look.
 private final class FileExplorerNSOutlineView: NSOutlineView {
   weak var coordinator: FileExplorerOutlineView.Coordinator?
+  var metrics = KitMetrics()
+  var isFlat = false
+
+  private func indentation(ofRow row: Int) -> CGFloat { CGFloat(max(level(forRow: row), 0)) * metrics.scaled(14) }
+
+  override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
+    let frame = rect(ofRow: row).insetBy(dx: metrics.scaled(14), dy: 0)
+    guard !isFlat else { return frame }
+    return frame.divided(atDistance: metrics.scaled(13) + indentation(ofRow: row), from: .minXEdge).remainder
+  }
+
+  override func frameOfOutlineCell(atRow row: Int) -> NSRect {
+    guard !super.frameOfOutlineCell(atRow: row).isEmpty else { return .zero }
+    let frame = rect(ofRow: row)
+    return NSRect(
+      x: metrics.scaled(12) + indentation(ofRow: row), y: frame.minY, width: metrics.icon, height: frame.height)
+  }
+
+  override func makeView(withIdentifier identifier: NSUserInterfaceItemIdentifier, owner: Any?) -> NSView? {
+    let view = super.makeView(withIdentifier: identifier, owner: owner)
+    if identifier == NSOutlineView.disclosureButtonIdentifier, let button = view as? NSButton {
+      button.setButtonType(.toggle)
+      button.bezelStyle = .regularSquare
+      button.isBordered = false
+      button.imagePosition = .imageOnly
+      button.imageScaling = .scaleProportionallyDown
+      button.image = KitIcon.image(.right)
+      button.alternateImage = KitIcon.image(.down)
+      button.contentTintColor = coordinator?.palette.text2
+    }
+    return view
+  }
+
+  override func becomeFirstResponder() -> Bool {
+    let didBecome = super.becomeFirstResponder()
+    if didBecome { coordinator?.focusChanged(true) }
+    return didBecome
+  }
+
+  override func resignFirstResponder() -> Bool {
+    let didResign = super.resignFirstResponder()
+    if didResign { coordinator?.focusChanged(false) }
+    return didResign
+  }
+
+  override func viewWillMove(toWindow newWindow: NSWindow?) {
+    if newWindow == nil { coordinator?.giveFocusBack() }
+    super.viewWillMove(toWindow: newWindow)
+  }
 
   // Tie the app-global key monitor to window membership so it can't outlive the
   // view (which `dismantleNSView` alone doesn't guarantee) and accumulate.
@@ -1112,18 +1242,19 @@ private final class FileExplorerNSOutlineView: NSOutlineView {
       coordinator?.removeKeyMonitor()
     } else {
       coordinator?.installKeyMonitor()
+      coordinator?.takeFocusIfWanted()
     }
   }
 
   override func keyDown(with event: NSEvent) {
     switch event.keyCode {
-    case 36, 76:  // Return: rename the selected row, like the Finder.
+    case 36, 76:  // Return: open the selected row.
       guard
         let coordinator,
         selectedRow >= 0,
         let item = item(atRow: selectedRow) as? FileExplorerOutlineView.OutlineItem
       else { break }
-      coordinator.beginRename(item: item)
+      coordinator.activate(item: item)
       return
     case 49:
       guard coordinator?.quickLookSelection() == true else { break }
@@ -1135,64 +1266,70 @@ private final class FileExplorerNSOutlineView: NSOutlineView {
   }
 }
 
-/// A within-window blur overlay masked by a vertical gradient, so the effect
-/// fades from full blur at the bottom to clear going up: an approximation of
-/// the system scroll-edge effect for the AppKit outline behind it.
-private final class ProgressiveBlurView: NSVisualEffectView {
-  private var maskedSize: NSSize = .zero
+/// The kit's colours as AppKit takes them, converted once per theme.
+private struct FileExplorerPalette {
+  let theme: KitTheme
+  let text: NSColor
+  let text2: NSColor
+  let green: NSColor
+  let red: NSColor
+  let orange: NSColor
+  let hover: NSColor
+  let selected: NSColor
+
+  init(theme: KitTheme) {
+    self.theme = theme
+    text = NSColor(theme.text)
+    text2 = NSColor(theme.text2)
+    green = NSColor(theme.greenText)
+    red = NSColor(theme.redText)
+    orange = NSColor(theme.orange)
+    hover = NSColor(theme.hover)
+    selected = NSColor(theme.selected)
+  }
+}
+
+/// The ground of a row: selected, under the pointer, or nothing.
+private final class FileExplorerRowView: NSTableRowView {
+  static let identifier = NSUserInterfaceItemIdentifier("fileExplorerRow")
+
+  var palette: FileExplorerPalette?
+  var inset: CGFloat = 0
+  private var isHovered = false { didSet { if isHovered != oldValue { needsDisplay = true } } }
 
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
-    blendingMode = .withinWindow
-    material = .headerView
-    state = .active
+    identifier = Self.identifier
+    addTrackingArea(
+      NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
 
-  // Decorative only: let clicks, drags, and scroll reach the outline rows behind
-  // the fade instead of landing on the overlay.
-  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  // The ground stays quiet with the keyboard too, so the text keeps its colours.
+  override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
 
-  override func layout() {
-    super.layout()
-    // Regenerate only on a real size change; redrawing the gradient every layout
-    // pass would burn CPU while the outline scrolls. The gradient is opaque (full
-    // blur) at the bottom edge and clears toward the top.
-    guard bounds.size != maskedSize else { return }
-    maskedSize = bounds.size
-    maskImage = Self.gradientMask(size: bounds.size)
+  override func drawBackground(in dirtyRect: NSRect) {
+    if isHovered, !isSelected { fill(palette?.hover) }
   }
 
-  private static func gradientMask(size: NSSize) -> NSImage? {
-    guard size.width > 0, size.height > 0 else { return nil }
-    return NSImage(size: size, flipped: false) { rect in
-      guard let gradient = NSGradient(colors: [.black, .clear]) else { return false }
-      // 90°: the first color (opaque) sits at the bottom, fading up to clear.
-      gradient.draw(in: rect, angle: 90)
-      return true
-    }
+  override func drawSelection(in dirtyRect: NSRect) { fill(palette?.selected) }
+
+  override func mouseEntered(with event: NSEvent) { isHovered = true }
+
+  override func mouseExited(with event: NSEvent) { isHovered = false }
+
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    isHovered = false
   }
-}
 
-/// Finder's own document icons, resolved by content type and memoized per file
-/// extension so the tree reads as native macOS with nothing to bundle.
-@MainActor
-enum FileExplorerFileIcon {
-  private static let folderIcon = NSWorkspace.shared.icon(for: .folder)
-  private static var fileIcons: [String: NSImage] = [:]
-
-  static func folder() -> NSImage { folderIcon }
-
-  static func file(named name: String) -> NSImage {
-    let ext = (name as NSString).pathExtension.lowercased()
-    if let cached = fileIcons[ext] { return cached }
-    // No extension or an unknown one falls back to the generic document icon.
-    let type = ext.isEmpty ? nil : UTType(filenameExtension: ext)
-    let icon = NSWorkspace.shared.icon(for: type ?? .data)
-    fileIcons[ext] = icon
-    return icon
+  private func fill(_ color: NSColor?) {
+    color?.setFill()
+    NSBezierPath(
+      roundedRect: bounds.insetBy(dx: inset, dy: 0), xRadius: KitMetrics.rowRadius, yRadius: KitMetrics.rowRadius
+    ).fill()
   }
 }
 
@@ -1206,68 +1343,53 @@ enum FileExplorerCellFont {
     return .systemFont(ofSize: (base.pointSize * CGFloat(size.scale)).rounded())
   }
 
-  static func label(_ size: ChromeTextSize) -> NSFont {
-    scaled(.body, size)
-  }
+  /// The kit's `body`.
+  static func label(_ size: ChromeTextSize) -> NSFont { scaled(.callout, size) }
 
-  static func badge(_ size: ChromeTextSize, weight: NSFont.Weight) -> NSFont {
-    let base = NSFont.preferredFont(forTextStyle: .caption1).pointSize
-    let point = size == .standard ? base : (base * CGFloat(size.scale)).rounded()
-    return .monospacedSystemFont(ofSize: point, weight: weight)
+  /// The kit's `small`.
+  static func small(_ size: ChromeTextSize) -> NSFont { scaled(.subheadline, size) }
+
+  /// The kit's `mono`.
+  static func badge(_ size: ChromeTextSize) -> NSFont {
+    .monospacedSystemFont(ofSize: small(size).pointSize, weight: .regular)
   }
 }
 
-/// Entry cell: the file's native Finder icon beside a body-sized label with
-/// middle truncation.
+/// Entry cell: in the tree an icon and the name, in a flat list the name and its
+/// folder; at the end what changed.
 private final class FileExplorerEntryCellView: NSTableCellView {
   static let identifier = NSUserInterfaceItemIdentifier("fileExplorerEntryCell")
 
   private let iconView = NSImageView()
   private let label = NSTextField(labelWithString: "")
+  /// The folder of a file in a flat list; gives way before the name does.
+  private let directoryLabel = NSTextField(labelWithString: "")
+  private let stagedView = NSImageView()
   private let badge = NSTextField(labelWithString: "")
   private let spinner = NSProgressIndicator()
   private let warningView = NSImageView()
-  /// Trailing alias arrow, shown left of the git badge for a symbolic link.
+  /// Trailing alias mark, shown left of the git badge for a symbolic link.
   private let aliasView = NSImageView()
   /// Sweeps the label while its directory loads for the first time.
   private var shimmerLayer: CAGradientLayer?
-  /// Last rendered row, replayed when the selection emphasis flips so the git
-  /// tint can yield to the selected-text color.
+  /// Last rendered name, restored after an inline rename.
   private var renderedName = ""
   private var renderedDecoration: GitRowDecoration?
-  private var renderedIsSymbolicLink = false
-  /// Set per row so the badge redraw on selection uses the same scaled size.
-  private var chromeTextSize: ChromeTextSize = .standard
+  private var isStruck = false
+  private var palette: FileExplorerPalette?
+  private var iconSizes: [NSLayoutConstraint] = []
+  private var smallIconSizes: [NSLayoutConstraint] = []
   /// Inline-rename callbacks and state, live only while the label is editable.
   private var renameCommit: ((String) -> Void)?
   private var renameCancelled = false
   /// Read by the coordinator so a git-status reload skips a row mid-rename.
   private(set) var isRenaming = false
 
-  /// A focused, selected row draws its text over the accent fill; the fixed git
-  /// tints (yellow/green/red) would clash, so defer to the selected-text color.
-  private var isEmphasized: Bool { backgroundStyle == .emphasized }
-
-  override var backgroundStyle: NSView.BackgroundStyle {
-    didSet {
-      // While renaming, the label draws editable text on a white field, so the
-      // emphasized selected-text color would be white-on-white; leave it be.
-      guard backgroundStyle != oldValue, !isRenaming else { return }
-      applyLabel(name: renderedName, decoration: renderedDecoration)
-      applyBadge(renderedDecoration)
-      applyAlias()
-    }
-  }
-
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
     identifier = Self.identifier
-    let bodyFont = NSFont.preferredFont(forTextStyle: .body)
-
-    // Full-color Finder icons, scaled down to the row's icon slot.
     iconView.imageScaling = .scaleProportionallyDown
 
-    label.font = bodyFont
     label.lineBreakMode = .byTruncatingMiddle
     label.maximumNumberOfLines = 1
     // Layer-backed so a gradient mask can drive the loading shimmer.
@@ -1275,54 +1397,48 @@ private final class FileExplorerEntryCellView: NSTableCellView {
     // Truncation must win over widening the cell past the visible column.
     label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-    // Trailing git status glyph; font (and weight) are set per row in `configure`.
-    badge.alignment = .center
+    directoryLabel.lineBreakMode = .byTruncatingTail
+    directoryLabel.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
+
+    stagedView.image = KitIcon.image(.check)
+    stagedView.toolTip = "Staged"
+    // The letter beside it says it to VoiceOver.
+    stagedView.setAccessibilityElement(false)
+
     badge.setContentHuggingPriority(.required, for: .horizontal)
     badge.setContentCompressionResistancePriority(.required, for: .horizontal)
     badge.isHidden = true
 
     spinner.style = .spinning
     spinner.controlSize = .small
-    spinner.isDisplayedWhenStopped = false
 
-    warningView.image = NSImage(
-      systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "Unreadable"
-    )
-    warningView.symbolConfiguration = NSImage.SymbolConfiguration(textStyle: .caption1)
-    warningView.contentTintColor = .secondaryLabelColor
-
-    aliasView.image = NSImage(systemSymbolName: "arrow.up.right", accessibilityDescription: "Alias")
-    aliasView.symbolConfiguration = NSImage.SymbolConfiguration(textStyle: .caption1)
+    warningView.image = KitIcon.image(.warning)
+    aliasView.image = KitIcon.image(.link)
     aliasView.toolTip = "Alias"
-    aliasView.setContentHuggingPriority(.required, for: .horizontal)
-    aliasView.setContentCompressionResistancePriority(.required, for: .horizontal)
-    aliasView.isHidden = true
+    aliasView.setAccessibilityLabel("Alias")
 
     let stack = NSStackView()
     stack.orientation = .horizontal
-    stack.spacing = 6
+    stack.spacing = 5
     stack.alignment = .centerY
     stack.translatesAutoresizingMaskIntoConstraints = false
-    // Icon, name, and any load spinner pack at the leading edge; the trailing
-    // gravity holds the git badge and the read-failure warning (mutually
-    // exclusive), so whichever shows pins to the row's trailing edge.
-    stack.addView(iconView, in: .leading)
-    stack.addView(label, in: .leading)
-    stack.addView(spinner, in: .leading)
-    stack.addView(warningView, in: .trailing)
-    // The alias arrow sits left of the git badge, so a symlink reads as an alias
-    // even when it also carries a change.
-    stack.addView(aliasView, in: .trailing)
-    stack.addView(badge, in: .trailing)
+    // The name leads and what changed ends the row, whatever stands between them.
+    for view in [iconView, label, directoryLabel, spinner] { stack.addView(view, in: .leading) }
+    for view in [iconView, label, directoryLabel] { stack.setCustomSpacing(8, after: view) }
+    for view in [warningView, aliasView, stagedView, badge] { stack.addView(view, in: .trailing) }
     addSubview(stack)
     NSLayoutConstraint.activate([
       stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-      stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-      stack.topAnchor.constraint(equalTo: topAnchor, constant: 5),
-      stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
-      iconView.widthAnchor.constraint(equalToConstant: 16),
-      iconView.heightAnchor.constraint(equalToConstant: 16),
+      stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+      stack.centerYAnchor.constraint(equalTo: centerYAnchor),
     ])
+    iconSizes = [
+      iconView.widthAnchor.constraint(equalToConstant: 0), iconView.heightAnchor.constraint(equalToConstant: 0),
+    ]
+    smallIconSizes = [warningView, aliasView, stagedView].flatMap {
+      [$0.widthAnchor.constraint(equalToConstant: 0), $0.heightAnchor.constraint(equalToConstant: 0)]
+    }
+    NSLayoutConstraint.activate(iconSizes + smallIconSizes)
     textField = label
     imageView = iconView
   }
@@ -1337,27 +1453,35 @@ private final class FileExplorerEntryCellView: NSTableCellView {
     isShimmering: Bool,
     failure: FileExplorerListingError?,
     decoration: GitRowDecoration?,
-    chromeTextSize: ChromeTextSize
+    path: String,
+    isFlat: Bool,
+    chromeTextSize: ChromeTextSize,
+    palette: FileExplorerPalette
   ) {
-    self.chromeTextSize = chromeTextSize
+    self.palette = palette
+    let metrics = KitMetrics(scale: chromeTextSize.scale)
+    for constraint in iconSizes { constraint.constant = metrics.icon }
+    for constraint in smallIconSizes { constraint.constant = metrics.scaled(12) }
     label.font = FileExplorerCellFont.label(chromeTextSize)
-    iconView.image = entry.isDirectory ? FileExplorerFileIcon.folder() : FileExplorerFileIcon.file(named: entry.name)
+    directoryLabel.font = FileExplorerCellFont.small(chromeTextSize)
+    badge.font = FileExplorerCellFont.badge(chromeTextSize)
+    iconView.isHidden = isFlat
+    iconView.image = KitIcon.image(entry.isDirectory ? .folder : .file)
     iconView.setAccessibilityLabel(entry.isDirectory ? "Folder" : "File")
+    directoryLabel.isHidden = !isFlat
+    directoryLabel.stringValue = FileExplorerFeature.parentDirectory(of: path)
+    for view in [iconView, warningView, aliasView, stagedView] { view.contentTintColor = palette.text2 }
+    directoryLabel.textColor = palette.text2
+    toolTip = path
     // A read failure owns the trailing slot, so its warning wins over a badge.
     let effective = failure == nil ? decoration : nil
     renderedName = entry.name
     renderedDecoration = effective
-    renderedIsSymbolicLink = entry.isSymbolicLink
-    applyLabel(name: entry.name, decoration: effective)
+    isStruck = !isFlat
+    applyLabel()
     applyBadge(effective)
-    applyAlias()
-    // Gitignored and deleted rows fade the whole row; the deletion is already
-    // called out by the strikethrough, so no distinct color is needed.
-    let opacity: CGFloat = Self.isDimmed(effective) ? 0.6 : 1
-    iconView.alphaValue = opacity
-    label.alphaValue = opacity
-    badge.alphaValue = opacity
-    aliasView.alphaValue = opacity
+    aliasView.isHidden = !entry.isSymbolicLink
+    spinner.isHidden = !isLoading
     if isLoading {
       spinner.startAnimation(nil)
     } else {
@@ -1369,23 +1493,22 @@ private final class FileExplorerEntryCellView: NSTableCellView {
     warningView.setAccessibilityLabel(failure.map(Self.failureHelp))
   }
 
-  /// Tints the name by git state (green add, yellow modify, red conflict) and
-  /// strikes through a deletion; ignored and deleted rows also fade via alpha.
-  /// The tint and the trailing letter share one source of truth.
-  private func applyLabel(name: String, decoration: GitRowDecoration?) {
-    if case .file(.deleted, _)? = decoration {
-      label.attributedStringValue = NSAttributedString(
-        string: name,
-        attributes: [
-          .strikethroughStyle: NSUnderlineStyle.single.rawValue,
-          .foregroundColor: isEmphasized ? NSColor.alternateSelectedControlTextColor : .labelColor,
-          .font: label.font ?? NSFont.preferredFont(forTextStyle: .body),
-        ]
-      )
+  /// A deleted file is struck through in the tree, where its row would otherwise
+  /// look like one that exists; deleted and ignored names are dimmed.
+  private func applyLabel() {
+    var attributes: [NSAttributedString.Key: Any] = [.font: label.font ?? FileExplorerCellFont.label(.standard)]
+    var isDimmed = renderedDecoration == .ignored
+    if isStruck, case .file(.deleted, _)? = renderedDecoration {
+      attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+      isDimmed = true
+    }
+    guard isDimmed else {
+      label.stringValue = renderedName
+      label.textColor = palette?.text
       return
     }
-    label.stringValue = name
-    label.textColor = labelColor(for: decoration)
+    attributes[.foregroundColor] = palette?.text2
+    label.attributedStringValue = NSAttributedString(string: renderedName, attributes: attributes)
   }
 
   /// Turns the name label into an inline editor and focuses it. `commit` fires
@@ -1426,79 +1549,38 @@ private final class FileExplorerEntryCellView: NSTableCellView {
     label.focusRingType = .none
     label.delegate = nil
     // Restore the rendered name and tint (a cancel keeps the edited text otherwise).
-    applyLabel(name: renderedName, decoration: renderedDecoration)
+    applyLabel()
   }
 
-  private static func isDimmed(_ decoration: GitRowDecoration?) -> Bool {
-    switch decoration {
-    case .ignored, .file(.deleted, _): true
-    default: false
-    }
-  }
-
-  /// The trailing glyph: a state letter for a file (heavier weight when staged)
-  /// or a collapsed directory's rollup, hidden otherwise. The tooltip spells out
-  /// the state for hover and VoiceOver.
+  /// The letter of a changed file with a check once it is staged, or the number of
+  /// changed files in a closed folder. The tooltip spells it out for VoiceOver too.
   private func applyBadge(_ decoration: GitRowDecoration?) {
+    var help: String?
+    var isStaged = false
     switch decoration {
-    case .file(let state, let isStaged):
-      badge.isHidden = false
-      badge.stringValue = Self.letter(for: state)
-      badge.textColor = isEmphasized ? .alternateSelectedControlTextColor : Self.tint(for: state)
-      badge.font = FileExplorerCellFont.badge(chromeTextSize, weight: isStaged ? .semibold : .regular)
-      let help = Self.badgeHelp(state: state, isStaged: isStaged)
-      badge.toolTip = help
-      badge.setAccessibilityLabel(help)
+    case .file(let state, let staged):
+      isStaged = staged
+      let (letter, word, color) =
+        switch state {
+        case .added: ("A", "New", palette?.green)
+        case .modified: ("M", "Modified", palette?.text2)
+        case .deleted: ("D", "Deleted", palette?.red)
+        case .conflicted: ("C", "Conflict", palette?.orange)
+        }
+      badge.stringValue = letter
+      badge.textColor = color
+      help = word
+    case .folder(let changes):
+      badge.stringValue = "\(changes)"
+      badge.textColor = palette?.text2
+      help = changes == 1 ? "1 changed file inside" : "\(changes) changed files inside"
     case .ignored, nil:
-      badge.isHidden = true
-      badge.toolTip = nil
-      badge.setAccessibilityLabel(nil)
+      break
     }
-  }
-
-  /// The alias arrow for a symbolic link; like the badge it yields to the
-  /// selected-text color on an emphasized row so it reads over the accent fill.
-  private func applyAlias() {
-    aliasView.isHidden = !renderedIsSymbolicLink
-    aliasView.contentTintColor = isEmphasized ? .alternateSelectedControlTextColor : .secondaryLabelColor
-    aliasView.setAccessibilityLabel(renderedIsSymbolicLink ? "Alias" : nil)
-  }
-
-  private func labelColor(for decoration: GitRowDecoration?) -> NSColor {
-    // An emphasized row draws over the accent fill, so every row (even clean or
-    // ignored) yields to the selected-text color, not just the git-tinted ones.
-    if isEmphasized { return .alternateSelectedControlTextColor }
-    guard case .file(let state, _) = decoration else { return .labelColor }
-    return Self.tint(for: state)
-  }
-
-  private static func letter(for state: GitRowDecoration.FileState) -> String {
-    switch state {
-    case .added: "A"
-    case .modified: "M"
-    case .deleted: "D"
-    case .conflicted: "C"
-    }
-  }
-
-  private static func tint(for state: GitRowDecoration.FileState) -> NSColor {
-    switch state {
-    case .added: .systemGreen
-    case .modified: .systemYellow
-    // Deletion reads through the strikethrough and row fade, not a color.
-    case .deleted: .labelColor
-    case .conflicted: .systemRed
-    }
-  }
-
-  private static func badgeHelp(state: GitRowDecoration.FileState, isStaged: Bool) -> String {
-    let staged = isStaged ? "staged" : "unstaged"
-    return switch state {
-    case .added: "Added, \(staged)."
-    case .modified: "Modified, \(staged)."
-    case .deleted: "Deleted, \(staged)."
-    case .conflicted: "Merge conflict."
-    }
+    badge.isHidden = help == nil
+    badge.toolTip = help
+    badge.setAccessibilityLabel(help.map { isStaged ? "\($0), staged" : $0 })
+    stagedView.isHidden = !isStaged
   }
 
   override func layout() {
@@ -1578,16 +1660,13 @@ private final class FileExplorerShowMoreCellView: NSTableCellView {
     identifier = Self.identifier
     button.bezelStyle = .inline
     button.isBordered = false
-    button.font = NSFont.preferredFont(forTextStyle: .body)
-    button.contentTintColor = .secondaryLabelColor
     button.target = self
     button.action = #selector(buttonTapped)
     button.translatesAutoresizingMaskIntoConstraints = false
     addSubview(button)
     NSLayoutConstraint.activate([
       button.leadingAnchor.constraint(equalTo: leadingAnchor),
-      button.topAnchor.constraint(equalTo: topAnchor, constant: 5),
-      button.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
+      button.centerYAnchor.constraint(equalTo: centerYAnchor),
     ])
   }
 
@@ -1595,8 +1674,10 @@ private final class FileExplorerShowMoreCellView: NSTableCellView {
   required init?(coder: NSCoder) { nil }
 
   func configure(
-    remaining: Int, isLoading: Bool, chromeTextSize: ChromeTextSize, onTap: @escaping () -> Void
+    remaining: Int, isLoading: Bool, chromeTextSize: ChromeTextSize, palette: FileExplorerPalette,
+    onTap: @escaping () -> Void
   ) {
+    button.contentTintColor = palette.text2
     button.font = FileExplorerCellFont.label(chromeTextSize)
     button.title = "Show \(remaining) More"
     button.isEnabled = !isLoading

@@ -257,15 +257,17 @@ nonisolated private func runProcessRawData(
     exitContinuation.finish()
   }
   try process.run()
+  let exit = Task.detached { await exitEvents.first { _ in true } ?? EXIT_FAILURE }
   // Drain concurrently with the exit wait; the deadline is a stall backstop, not
-  // an expected path (a blob read closes the pipe on exit).
+  // an expected path. It starts at the exit, so a slow command is never cut short.
   async let stdoutData = ShellClient.readToEndOrDeadline(
-    from: outputPipe.fileHandleForReading, deadlineSeconds: rawDataReadDeadlineSeconds)
+    from: outputPipe.fileHandleForReading, deadlineSeconds: rawDataReadDeadlineSeconds, after: exit)
   async let stderrData = ShellClient.readToEndOrDeadline(
-    from: errorPipe.fileHandleForReading, deadlineSeconds: rawDataReadDeadlineSeconds)
-  var exitCode: Int32 = EXIT_FAILURE
-  for await status in exitEvents {
-    exitCode = status
+    from: errorPipe.fileHandleForReading, deadlineSeconds: rawDataReadDeadlineSeconds, after: exit)
+  let exitCode = await withTaskCancellationHandler {
+    await exit.value
+  } onCancel: {
+    process.terminate()
   }
   let stdout = await stdoutData
   let stderr = await stderrData
@@ -583,7 +585,7 @@ extension ShellClient {
   /// holds the pipe past the deadline can't pin a cooperative-pool thread, and
   /// buffered bytes are still returned rather than dropped (#504).
   nonisolated static func readToEndOrDeadline(
-    from handle: FileHandle, deadlineSeconds: UInt64
+    from handle: FileHandle, deadlineSeconds: UInt64, after exit: Task<Int32, Never>? = nil
   ) async -> Data {
     let buffer = LockIsolated(Data())
     let pending = LockIsolated<CheckedContinuation<Data, Never>?>(nil)
@@ -598,6 +600,7 @@ extension ShellClient {
         Self.finishDrain(pending: pending, buffer: buffer, handle: handle)
       }
       Task {
+        _ = await exit?.value
         try? await Task.sleep(nanoseconds: deadlineSeconds * 1_000_000_000)
         Self.finishDrain(pending: pending, buffer: buffer, handle: handle)
       }

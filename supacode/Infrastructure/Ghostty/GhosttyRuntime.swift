@@ -499,15 +499,21 @@ final class GhosttyRuntime {
     stateBits: UInt?,
     request: ghostty_clipboard_request_e
   ) {
-    _ = request
     let userdata = userdataBits.flatMap { UnsafeMutableRawPointer(bitPattern: $0) }
     let state = stateBits.flatMap { UnsafeMutableRawPointer(bitPattern: $0) }
     guard let bridge = surfaceBridge(fromUserdata: userdata), let surface = bridge.surface else {
       return
     }
-    value.withCString { ptr in
+    confirmedClipboardText(value, for: request).withCString { ptr in
+      // Stays `true` for a refused read too: `false` makes Ghostty ask again, forever.
       ghostty_surface_complete_clipboard_request(surface, ptr, state, true)
     }
+  }
+
+  /// Ghostty asks before an unsafe paste and, under `clipboard-read = ask`, before a program reads
+  /// the clipboard (OSC 52). There is no prompt, so the program's read is answered with nothing.
+  static func confirmedClipboardText(_ text: String, for request: ghostty_clipboard_request_e) -> String {
+    request == GHOSTTY_CLIPBOARD_REQUEST_OSC_52_READ ? "" : text
   }
 
   private static func writeClipboard(
@@ -907,18 +913,6 @@ final class GhosttyRuntime {
     return nil
   }
 
-  // The user's `split-divider-color`, or nil when unset so the caller keeps
-  // Supacode's asset divider. Ghostty leaves the key null unless set explicitly.
-  func splitDividerColor() -> Color? {
-    guard let config else { return nil }
-    var color = ghostty_config_color_s()
-    let key = "split-divider-color"
-    guard ghostty_config_get(config, &color, key, UInt(key.lengthOfBytes(using: .utf8))) else {
-      return nil
-    }
-    return Color(nsColor: NSColor(ghostty: color))
-  }
-
   func backgroundColor() -> NSColor {
     backgroundColorFromConfig() ?? NSColor.windowBackgroundColor
   }
@@ -941,10 +935,20 @@ final class GhosttyRuntime {
     backgroundColor().isLightColor ? .aqua : .darkAqua
   }
 
+  /// The kit's colours for the terminal theme; nil when Ghostty names none.
+  func kitTheme() -> KitTheme? {
+    guard let background = backgroundColorFromConfig(), let foreground = colorFromConfig("foreground")
+    else { return nil }
+    return KitTheme(background: background, foreground: foreground)
+  }
+
   private func backgroundColorFromConfig() -> NSColor? {
+    colorFromConfig("background")
+  }
+
+  private func colorFromConfig(_ key: String) -> NSColor? {
     guard let config else { return nil }
     var color: ghostty_config_color_s = .init()
-    let key = "background"
     if !ghostty_config_get(config, &color, key, UInt(key.lengthOfBytes(using: .utf8))) {
       return nil
     }

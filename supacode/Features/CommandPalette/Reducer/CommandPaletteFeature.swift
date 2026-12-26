@@ -4,19 +4,23 @@ import OrderedCollections
 import Sharing
 import SupacodeSettingsShared
 
-private nonisolated let commandPaletteLogger = SupaLogger("CommandPalette")
-
 @Reducer
 struct CommandPaletteFeature {
   /// Two narrow surfaces sharing one palette UI. `.commands` is the full
   /// command palette (scripts, ghostty actions, PR actions, settings);
-  /// `.worktreeSwitcher` shows only worktrees, sorted by
-  /// `RepositoriesFeature.State.worktreeMRU`. Mode lives in State so the
+  /// `.worktreeSwitcher` shows only worktrees (see `WorktreeSwitcher`). Mode lives in State so the
   /// items builder, the view, and the dismiss handler all read the same
   /// source of truth.
   enum PaletteMode: Equatable, Sendable {
     case commands
     case worktreeSwitcher
+  }
+
+  /// What the open panel shows of the app's live state.
+  enum PanelContent: Equatable {
+    case commands([CommandPaletteItem])
+    /// The state of every worktree; the rows themselves are in `State.switcher`.
+    case worktrees([Worktree.ID: ActivityState])
   }
 
   @ObservableState
@@ -26,6 +30,8 @@ struct CommandPaletteFeature {
     var query = ""
     var selectedIndex: Int?
     var recencyByItemID: [CommandPaletteItem.ID: TimeInterval] = [:]
+    /// Filled by `AppFeature` when the switcher opens.
+    var switcher = WorktreeSwitcher()
   }
 
   enum SelectionMove: Equatable {
@@ -42,6 +48,8 @@ struct CommandPaletteFeature {
     /// `supacodeApp.swift` and to the palette panel's key monitor.
     case togglePresentInMode(PaletteMode)
     case activateItem(CommandPaletteItem)
+    /// The place in the switcher's list; the one after the last match is the new worktree.
+    case activateSwitcherRow(Int)
     case updateSelection(itemsCount: Int, defaultIndex: Int)
     case resetSelection(itemsCount: Int, defaultIndex: Int)
     case moveSelection(SelectionMove, itemsCount: Int)
@@ -54,6 +62,7 @@ struct CommandPaletteFeature {
     case selectWorktree(Worktree.ID)
     case openSettings
     case newWorktree
+    case newWorktreeNamed(String)
     case openRepository
     case addRemoteRepository
     case removeWorktree(Worktree.ID, Repository.ID)
@@ -82,7 +91,7 @@ struct CommandPaletteFeature {
     /// focus" invariant.
     case dismissedWithoutSelection
     #if DEBUG
-      case debugTestToast(RepositoriesFeature.StatusToast)
+      case debugTestMessage(SidebarMessage)
     #endif
   }
 
@@ -92,6 +101,11 @@ struct CommandPaletteFeature {
     BindingReducer()
     Reduce { state, action in
       switch action {
+      case .binding(\.query) where state.mode == .worktreeSwitcher:
+        state.switcher.search(state.query)
+        state.selectedIndex = state.switcher.count == 0 ? nil : 0
+        return .none
+
       case .binding:
         return .none
 
@@ -119,9 +133,9 @@ struct CommandPaletteFeature {
         // query is dropped because the two modes filter disjoint item sets.
         state.isPresented = true
         state.mode = mode
-        loadRecency(into: &state)
+        if mode == .commands { loadRecency(into: &state) }
         state.query = ""
-        state.selectedIndex = nil
+        state.selectedIndex = mode == .commands || state.switcher.count == 0 ? nil : 0
         return .none
 
       case .activateItem(let item):
@@ -132,6 +146,20 @@ struct CommandPaletteFeature {
         // No `.dismissedWithoutSelection` here: every activation delegate
         // resolves to a destination that owns its own focus transition.
         return .send(.delegate(delegateAction(for: item.kind)))
+
+      case .activateSwitcherRow(let index):
+        let matches = state.switcher.matches
+        let delegate: Delegate
+        if matches.indices.contains(index) {
+          delegate = .selectWorktree(matches[index].id)
+        } else if index == matches.count, let name = state.switcher.newWorktreeName {
+          delegate = .newWorktreeNamed(name)
+        } else {
+          return .none
+        }
+        state.isPresented = false
+        state.resetForDismiss()
+        return .send(.delegate(delegate))
 
       case .updateSelection(let itemsCount, let defaultIndex):
         if itemsCount == 0 {
@@ -185,38 +213,18 @@ struct CommandPaletteFeature {
     }
   }
 
-  /// Where the cursor lands when there's no prior selection. Normally the top
-  /// row (0). In the worktree switcher with an empty query, the current-worktree
-  /// row sits at index 0, so skip to 1 (⌘P then Enter switches to the previous
-  /// worktree instead of being a no-op). Once the user types, the top match wins.
-  static func defaultSelectionIndex(rows: [CommandPaletteItem], query: String) -> Int {
-    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard trimmed.isEmpty, rows.count > 1, rows.first?.isCurrentWorktree == true else {
-      return 0
-    }
-    return 1
-  }
-
   static func filterItems(
     items: [CommandPaletteItem],
     query: String,
-    mode: PaletteMode = .commands,
     recencyByID: [CommandPaletteItem.ID: TimeInterval] = [:],
     now: Date = .now
   ) -> [CommandPaletteItem] {
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else {
-      switch mode {
-      case .commands:
-        // The empty-query commands palette shows only the non-root global
-        // actions; scripts and PR actions surface once you type.
-        let visibleItems = items.filter { $0.isGlobal && !$0.isRootAction }
-        return prioritizeItems(items: visibleItems, recencyByID: recencyByID, now: now)
-      case .worktreeSwitcher:
-        // The switcher is a navigation surface: every worktree row is visible
-        // with no query, already ordered MRU-first via `priorityTier`.
-        return prioritizeItems(items: items, recencyByID: recencyByID, now: now)
-      }
+      // The empty-query commands palette shows only the non-root global
+      // actions; merging and closing a PR surface once you type.
+      let visibleItems = items.filter { $0.isGlobal && !$0.isRootAction }
+      return prioritizeItems(items: visibleItems, recencyByID: recencyByID, now: now)
     }
     let scorer = CommandPaletteFuzzyScorer(query: trimmed, recencyByID: recencyByID, now: now)
     return scorer.rankedItems(from: items)
@@ -315,7 +323,7 @@ struct CommandPaletteFeature {
       items.append(renameBranchItem)
     }
     items.append(contentsOf: customizeAppearanceItems(from: repositories))
-    // Worktree navigation is the ⌘P switcher's job (see `worktreeSwitcherItems`);
+    // Worktree navigation is the ⌘P switcher's job (see `WorktreeSwitcher`);
     // the ⌘⇧P command palette lists actions only, not worktree rows.
     return items
   }
@@ -426,7 +434,6 @@ struct CommandPaletteFeature {
       ids.append(contentsOf: CommandPaletteItemID.pullRequestIDs(repositoryID: repository.id))
       ids.append(CommandPaletteItemID.customizeRepositoryAppearance(repository.id))
       for worktree in repository.worktrees {
-        ids.append(CommandPaletteItemID.worktreeSelect(worktree.id))
         ids.append(CommandPaletteItemID.renameBranch(worktree.id))
         ids.append(CommandPaletteItemID.customizeWorktreeAppearance(worktree.id))
       }
@@ -438,112 +445,26 @@ struct CommandPaletteFeature {
     return ids
   }
 
-  /// Mode-aware item dispatch. The palette overlay calls this once per
-  /// re-render; the mode comes from `State.mode` and the per-mode
-  /// builders own all selection / ranking / subtitle decisions.
+  /// The live part of the panel, for the mode in `State.mode`. Called again
+  /// whenever what it reads changes, so the switcher reads the states alone.
   static func items(
     in mode: PaletteMode,
     from repositories: RepositoriesFeature.State,
     ghosttyCommands: [GhosttyCommand] = [],
     scripts: [ScriptDefinition] = [],
     runningScriptIDs: Set<UUID> = []
-  ) -> [CommandPaletteItem] {
+  ) -> PanelContent {
     switch mode {
     case .commands:
-      return commandPaletteItems(
-        from: repositories,
-        ghosttyCommands: ghosttyCommands,
-        scripts: scripts,
-        runningScriptIDs: runningScriptIDs
-      )
+      return .commands(
+        commandPaletteItems(
+          from: repositories,
+          ghosttyCommands: ghosttyCommands,
+          scripts: scripts,
+          runningScriptIDs: runningScriptIDs
+        ))
     case .worktreeSwitcher:
-      return worktreeSwitcherItems(from: repositories)
-    }
-  }
-
-  /// Worktree switcher items. Order: `worktreeMRU` entries first in recency
-  /// order (most-recent-first), then any remaining idle worktree in sidebar
-  /// order. `priorityTier` carries the ordinal so `prioritizeItems` keeps MRU
-  /// order with an empty query; a typed query then hits the worktree-name title
-  /// or the repo-name subtitle. The current worktree is rendered but flagged
-  /// `isCurrentWorktree` so the overlay skips it for the default selection.
-  static func worktreeSwitcherItems(
-    from repositories: RepositoriesFeature.State
-  ) -> [CommandPaletteItem] {
-    let mruRank: [Worktree.ID: Int] = Dictionary(
-      repositories.worktreeMRU.enumerated().map { ($1, $0) },
-      uniquingKeysWith: { first, _ in first }
-    )
-    let currentWorktreeID = repositories.selectedWorktreeID
-    let idleRows = repositories.orderedSidebarItems().filter { $0.lifecycle == .idle }
-    let ordered =
-      idleRows.enumerated().sorted { lhs, rhs in
-        switch (mruRank[lhs.element.id], mruRank[rhs.element.id]) {
-        case (let lhsRank?, let rhsRank?): return lhsRank < rhsRank
-        case (_?, nil): return true
-        case (nil, _?): return false
-        case (nil, nil): return lhs.offset < rhs.offset
-        }
-      }
-      .map(\.element)
-
-    return ordered.enumerated().map { index, row in
-      let section = repositories.sidebar.sections[row.repositoryID]
-      let resolvedRepositoryName = repositories.repositoryName(for: row.repositoryID)
-      if resolvedRepositoryName == nil {
-        commandPaletteLogger.warning(
-          "Worktree switcher row \(row.id) resolved no repository name for \(row.repositoryID)."
-        )
-      }
-      // Mirror the sidebar: the repo's custom color / title live on the sidebar
-      // section (`repositoryAccent` is unused), a per-worktree override on the
-      // row. Git rows tint the worktree name over the repo name; folders collapse
-      // to their own name with no subtitle; the host stays a distinct badge.
-      let repoColor = section?.color
-      let repositoryName = resolvedRepositoryName ?? "Repository"
-      let hostInfo = row.host?.displayAuthority
-      // Mirror the sidebar's leading glyph. Missing wins over folder wins over
-      // the pull-request icon, matching `IconContent`; rows are idle-only here.
-      // A pull request whose head branch no longer matches the worktree is
-      // treated as none, mirroring `WorktreePullRequestDisplay`'s stale guard.
-      let matchedPullRequest = row.pullRequest.flatMap { pullRequest in
-        pullRequest.headRefName == nil || pullRequest.headRefName == row.branchName ? pullRequest : nil
-      }
-      let icon: CommandPaletteItem.WorktreeRowIcon =
-        row.isMissing
-        ? .missing
-        : row.isFolder
-          ? .folder
-          : .pullRequest(
-            SidebarPullRequestIcon.resolve(matchedPullRequest),
-            checkBadge: SidebarCheckBadgeState.resolve(matchedPullRequest)
-          )
-      let title: String
-      let subtitle: String?
-      let style: CommandPaletteItem.WorktreeRowStyle
-      if row.isFolder {
-        // Fall back to the row's own name (never a generic constant) so a
-        // not-yet-loaded remote folder stays identifiable as its whole title.
-        title = Repository.sidebarDisplayName(
-          custom: row.customTitle ?? section?.title,
-          fallback: resolvedRepositoryName ?? row.name
-        )
-        subtitle = nil
-        style = .init(titleTint: repoColor ?? row.customTint, repoTint: nil, hostInfo: hostInfo, icon: icon)
-      } else {
-        title = SidebarDisplayName.resolved(custom: row.customTitle, fallback: row.name) ?? row.name
-        subtitle = repositoryName
-        style = .init(titleTint: row.customTint, repoTint: repoColor, hostInfo: hostInfo, icon: icon)
-      }
-      return CommandPaletteItem(
-        id: CommandPaletteItemID.worktreeSelect(row.id),
-        title: title,
-        subtitle: subtitle,
-        kind: .worktreeSelect(row.id),
-        priorityTier: index,
-        isCurrentWorktree: row.id == currentWorktreeID,
-        worktreeStyle: style
-      )
+      return .worktrees(WorktreeSwitcher.activities(in: repositories))
     }
   }
 }
@@ -725,13 +646,13 @@ private func makeClosePullRequestItem(
         id: "debug.toast.inProgress",
         title: "[Debug] Toast: In Progress",
         subtitle: "Simulates an in-progress toast",
-        kind: .debugTestToast(.inProgress("Merging pull request…"))
+        kind: .debugTestMessage(.progress("Merging pull request…"))
       ),
       CommandPaletteItem(
         id: "debug.toast.success",
         title: "[Debug] Toast: Success",
         subtitle: "Simulates a success toast",
-        kind: .debugTestToast(.success("Pull request merged"))
+        kind: .debugTestMessage(.success("Pull request merged"))
       ),
     ]
   }
@@ -760,10 +681,6 @@ private enum CommandPaletteItemID {
       globalRefreshWorktrees,
       globalViewArchivedWorktrees,
     ]
-  }
-
-  static func worktreeSelect(_ worktreeID: Worktree.ID) -> CommandPaletteItem.ID {
-    "worktree.\(worktreeID).select"
   }
 
   static func renameBranch(_ worktreeID: Worktree.ID) -> CommandPaletteItem.ID {
@@ -870,8 +787,6 @@ private func commandPaletteRecencyScore(
 
 private func delegateAction(for kind: CommandPaletteItem.Kind) -> CommandPaletteFeature.Delegate {
   switch kind {
-  case .worktreeSelect(let id):
-    return .selectWorktree(id)
   case .openSettings:
     return .openSettings
   case .newWorktree:
@@ -905,8 +820,8 @@ private func delegateAction(for kind: CommandPaletteItem.Kind) -> CommandPalette
   case .runScript, .stopScript:
     return scriptDelegateAction(for: kind)!
   #if DEBUG
-    case .debugTestToast(let toast):
-      return .debugTestToast(toast)
+    case .debugTestMessage(let message):
+      return .debugTestMessage(message)
   #endif
   }
 }
@@ -928,14 +843,14 @@ private func selectedEntryDelegateAction(
     return .toggleWindowMode
   case .layoutCommand(let command):
     return .layoutCommand(command)
-  case .openRepository, .addRemoteRepository, .worktreeSelect, .openSettings,
-    .newWorktree, .removeWorktree, .archiveWorktree, .viewArchivedWorktrees, .refreshWorktrees,
+  case .openRepository, .addRemoteRepository, .openSettings, .newWorktree, .removeWorktree, .archiveWorktree,
+    .viewArchivedWorktrees, .refreshWorktrees,
     .ghosttyCommand, .openPullRequest, .markPullRequestReady, .mergePullRequest,
     .closePullRequest, .copyFailingJobURL, .copyCiFailureLogs, .rerunFailedJobs,
     .openFailingCheckDetails, .runScript, .stopScript:
     return nil
   #if DEBUG
-    case .debugTestToast:
+    case .debugTestMessage:
       return nil
   #endif
   }
@@ -975,7 +890,6 @@ private func pullRequestDelegateAction(
   case .openFailingCheckDetails(let worktreeID):
     return .openFailingCheckDetails(worktreeID)
   case .layoutCommand,
-    .worktreeSelect,
     .openSettings,
     .newWorktree,
     .openRepository,
@@ -993,7 +907,7 @@ private func pullRequestDelegateAction(
     .stopScript:
     return nil
   #if DEBUG
-    case .debugTestToast:
+    case .debugTestMessage:
       return nil
   #endif
   }
@@ -1064,11 +978,12 @@ private func ghosttyCommandItems(_ commands: [GhosttyCommand]) -> [CommandPalett
 }
 
 extension CommandPaletteFeature.State {
-  /// Resets to the closed-palette invariant: no query, no selection, back to
+  /// Resets to the closed-palette invariant: no query, no selection, no rows, back to
   /// `.commands`. Callers own the `isPresented` transition.
   mutating func resetForDismiss() {
     query = ""
     selectedIndex = nil
+    switcher = WorktreeSwitcher()
     mode = .commands
   }
 }

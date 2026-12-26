@@ -56,6 +56,20 @@ struct AntigravitySettingsInstallerTests {
     #expect(supacodeHooks["Stop"] != nil)
   }
 
+  @Test(arguments: ["PreInvocation", "PreToolUse", "PostToolUse", "PostInvocation"])
+  func aTurnStaysBusyUntilStop(event: String) throws {
+    let commands = try #require(AntigravityHookSettings.hooksByEvent()[event])
+      .compactMap { $0.objectValue?["command"]?.stringValue }
+    #expect(commands.count == 1)
+    #expect(commands.allSatisfy { $0.contains("event=busy") && !$0.contains("event=idle") })
+  }
+
+  @Test func stopEndsTheTurn() throws {
+    let commands = try #require(AntigravityHookSettings.hooksByEvent()["Stop"])
+      .compactMap { $0.objectValue?["command"]?.stringValue }
+    #expect(commands.contains { $0.contains("event=idle") })
+  }
+
   @Test func installIsIdempotent() throws {
     let homeURL = makeTempHomeURL()
     defer { try? fileManager.removeItem(at: homeURL) }
@@ -386,14 +400,14 @@ struct AntigravitySettingsInstallerTests {
     try installer.installAllHooks()
     #expect(try installer.installState() == .installed)
 
-    // Swap PreToolUse's managed command for PostInvocation's (idle). The flattened command set is
+    // Swap PreToolUse's managed command for SessionStart's. The flattened command set is
     // unchanged, so only a per-event comparison can tell PreToolUse now carries the wrong command.
     let settingsURL = AntigravitySettingsInstaller.settingsURL(homeDirectoryURL: homeURL)
     var root = try decodeObject(at: settingsURL)
     var supacodeHooks = try #require(root["supacode-hooks"]?.objectValue)
-    let idleCommand = try #require(
-      supacodeHooks["PostInvocation"]?.arrayValue?.first?.objectValue?["command"]?.stringValue)
-    supacodeHooks["PreToolUse"] = .array([.object(["command": .string(idleCommand)])])
+    let otherCommand = try #require(
+      supacodeHooks["SessionStart"]?.arrayValue?.first?.objectValue?["command"]?.stringValue)
+    supacodeHooks["PreToolUse"] = .array([.object(["command": .string(otherCommand)])])
     root["supacode-hooks"] = .object(supacodeHooks)
     try encode(root, to: settingsURL)
 

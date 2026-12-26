@@ -699,6 +699,9 @@ final class AgentHookSocketServer {
     guard
       setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         == 0
+        // EINVAL: the client has already hung up (`nc -w1` leaves after a second).
+        // What it sent is still readable and a read can no longer block.
+        || errno == EINVAL
     else {
       socketLogger.warning("setsockopt(SO_RCVTIMEO) failed: \(String(cString: strerror(errno)))")
       return false

@@ -47,8 +47,6 @@ private nonisolated struct KimiHooksPayload {
 
   private static let busy = AgentHookSettingsCommand.compositeCommand(
     events: [.busy], forwardStdinAsNotification: false, agent: .kimi, )
-  private static let idle = AgentHookSettingsCommand.compositeCommand(
-    events: [.idle], forwardStdinAsNotification: false, agent: .kimi, )
   private static let awaitingInputAndNotify = AgentHookSettingsCommand.compositeCommand(
     events: [.awaitingInput], forwardStdinAsNotification: true, agent: .kimi, )
   private static let awaitingInput = AgentHookSettingsCommand.compositeCommand(
@@ -67,7 +65,8 @@ private nonisolated struct KimiHooksPayload {
     KimiHookEntry(
       event: "PreToolUse", command: Self.awaitingInput,
       matcher: Self.awaitingInputToolMatcher, timeout: Self.timeout, ),
-    KimiHookEntry(event: "PostToolUse", command: Self.idle, timeout: Self.timeout),
+    // Still inside the turn, so not `idle`: only Stop ends it.
+    KimiHookEntry(event: "PostToolUse", command: Self.busy, timeout: Self.timeout),
     KimiHookEntry(event: "Notification", command: Self.awaitingInputAndNotify, timeout: Self.timeout),
     KimiHookEntry(event: "Stop", command: Self.idleAndNotify, timeout: Self.timeout),
     KimiHookEntry(event: "SessionEnd", command: Self.sessionEndAndIdle, timeout: Self.timeout),

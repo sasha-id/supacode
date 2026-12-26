@@ -81,9 +81,7 @@ struct SidebarItemFeature {
       case deletingScript
       case deleting
 
-      /// True for the wind-down states that should drop out of the Active
-      /// rail. `.pending` stays eligible: a row running its setup script is
-      /// exactly what Active is meant to surface.
+      /// True for the wind-down states.
       var isTerminating: Bool {
         switch self {
         case .archiving, .deletingScript, .deleting: return true
@@ -95,10 +93,6 @@ struct SidebarItemFeature {
     var addedLines: Int?
     var removedLines: Int?
     var pullRequest: ForgePullRequest?
-    /// Branch name at PR-query start; on result land, mismatched results are dropped.
-    /// Cleared by the next row dispatch or reconcile; may linger after a refresh
-    /// that failed before dispatching rows.
-    var pullRequestBranchAtQueryTime: String?
 
     var runningScripts: IdentifiedArrayOf<RunningScript> = []
 
@@ -111,9 +105,33 @@ struct SidebarItemFeature {
     var agentSnapshot: AgentPresenceFeature.RowSnapshot = .init()
     var agents: [AgentPresenceFeature.AgentInstance] { agentSnapshot.agents }
     var hasAgentActivity: Bool { agentSnapshot.isWorking }
-    /// An agent on this row stopped on an error. Sticky until it restarts or the
-    /// user focuses the surface, and the top-priority Active-rail bucket.
-    var hasAgentError: Bool { agentSnapshot.hasError }
+    /// What the row shows as its mark, and since when. Derived, so a row can never
+    /// disagree with its own agents, programs or lifecycle.
+    var activity: ActivityState {
+      switch lifecycle {
+      case .pending:
+        guard isFailedCreation, let failure else { return ActivityState(.creating) }
+        return ActivityState(.failed, since: failure.since)
+      case .archiving: return ActivityState(.archiving)
+      case .deletingScript, .deleting: return ActivityState(.deleting)
+      case .idle: break
+      }
+      if isMissing { return ActivityState(.missing) }
+      if let failure { return ActivityState(.failed, since: failure.since) }
+      // Read for every row on every tick; `statuses` is sorted, so the first leads.
+      let agents = agentSnapshot.statuses.first?.state ?? .idle
+      guard hasRunningProgram else { return agents }
+      return .mostUrgent([agents, ActivityState(.working, since: programSince)])
+    }
+    /// A script, or a program that reports progress.
+    fileprivate var hasRunningProgram: Bool { isProgressBusy || !runningScripts.isEmpty }
+    /// When the first of the programs running now began.
+    var programSince: Date?
+
+    /// What went wrong outside an agent, such as a script. Wins over the agents while set.
+    var failure: RowFailure?
+    /// There is no worktree behind this row, only what was typed for it.
+    var isFailedCreation: Bool { id.isPending && failure != nil }
 
     var surfaceIDs: [UUID] = []
     /// Sticky once `terminalProjectionChanged` arrives, so a subsequent
@@ -141,11 +159,11 @@ struct SidebarItemFeature {
   enum Action: Equatable, Sendable {
     case lifecycleChanged(State.Lifecycle)
     case diffStatsChanged(added: Int?, removed: Int?)
-    case pullRequestQueryStarted(branch: String)
     case pullRequestChanged(ForgePullRequest?, branchAtQueryTime: String)
     case pullRequestDetailApplied(pullRequestNumber: Int, ForgePullRequestDetail)
     case agentSnapshotChanged(AgentPresenceFeature.RowSnapshot)
     case terminalProjectionChanged(WorktreeRowProjection)
+    case failureChanged(RowFailure?)
     case dragSessionChanged(isDragging: Bool)
     case focusTerminalRequested
     case focusTerminalConsumed
@@ -165,28 +183,16 @@ struct SidebarItemFeature {
         state.removedLines = removed
         return .none
 
-      case .pullRequestQueryStarted(let branch):
-        guard state.pullRequestBranchAtQueryTime != branch else { return .none }
-        state.pullRequestBranchAtQueryTime = branch
-        return .none
-
       case .pullRequestChanged(let pullRequest, let branchAtQueryTime):
         // Drop late results for a branch the row no longer represents.
         guard branchAtQueryTime == state.branchName else { return .none }
         let incoming = Self.preservingEnrichment(of: pullRequest, over: state.pullRequest)
-        guard state.pullRequest != incoming else {
-          if state.pullRequestBranchAtQueryTime != nil {
-            state.pullRequestBranchAtQueryTime = nil
-          }
-          return .none
-        }
+        guard state.pullRequest != incoming else { return .none }
         state.pullRequest = incoming
-        state.pullRequestBranchAtQueryTime = nil
         return .none
 
       case .pullRequestDetailApplied(let pullRequestNumber, let detail):
-        // Detail enrichment never arms or clears the branch watermark, and its
-        // payload type carries no state or merge timestamp, so it can never
+        // The detail payload type carries no state or merge timestamp, so it can never
         // influence the merged-worktree transition.
         guard let pullRequest = state.pullRequest, pullRequest.number == pullRequestNumber else {
           return .none
@@ -202,6 +208,7 @@ struct SidebarItemFeature {
         return .none
 
       case .terminalProjectionChanged(let projection):
+        let hadRunningProgram = state.hasRunningProgram
         if !state.hasTerminalProjection { state.hasTerminalProjection = true }
         if state.surfaceIDs != projection.surfaceIDs { state.surfaceIDs = projection.surfaceIDs }
         if state.isProgressBusy != projection.isProgressBusy {
@@ -220,6 +227,15 @@ struct SidebarItemFeature {
         if state.runningScripts != projection.runningScripts {
           state.runningScripts = projection.runningScripts
         }
+        if state.hasRunningProgram != hadRunningProgram {
+          @Dependency(\.date) var date
+          state.programSince = state.hasRunningProgram ? date.now : nil
+        }
+        return .none
+
+      case .failureChanged(let failure):
+        guard state.failure != failure else { return .none }
+        state.failure = failure
         return .none
 
       case .dragSessionChanged(let isDragging):
@@ -257,9 +273,6 @@ extension SidebarItemFeature.State {
     SidebarDisplayName.resolved(custom: customTitle, fallback: sidebarDisplayName)
   }
   var accent: WorktreeAccent { WorktreeAccent.derive(isMainWorktree: isMainWorktree, isPinned: isPinned) }
-  /// True iff any tracked agent on this row is awaiting user input.
-  /// Drives the Active section's classification ("agent awaiting input").
-  var hasAgentAwaitingInput: Bool { agents.contains(where: \.awaitingInput) }
 }
 
 /// Shared cascade used by both `SidebarItemFeature.State` (row) and
@@ -357,6 +370,7 @@ struct SelectedWorktreeSlice: Equatable, Sendable {
   let customTitle: String?
   let customTint: RepositoryColor?
   let lifecycle: SidebarItemFeature.State.Lifecycle
+  let isFailedCreation: Bool
   let pullRequest: ForgePullRequest?
   let runningScripts: IdentifiedArrayOf<SidebarItemFeature.State.RunningScript>
 
@@ -372,6 +386,7 @@ struct SelectedWorktreeSlice: Equatable, Sendable {
     self.customTitle = row.customTitle
     self.customTint = row.customTint
     self.lifecycle = row.lifecycle
+    self.isFailedCreation = row.isFailedCreation
     self.pullRequest = row.pullRequest
     self.runningScripts = row.runningScripts
   }
@@ -401,6 +416,7 @@ struct SidebarContextRow: Equatable, Sendable, Identifiable {
   let repositoryID: Repository.ID
   let kind: SidebarItemFeature.State.Kind
   let lifecycle: SidebarItemFeature.State.Lifecycle
+  let isFailedCreation: Bool
   let isPinned: Bool
   let isMainWorktree: Bool
   let name: String
@@ -414,6 +430,7 @@ struct SidebarContextRow: Equatable, Sendable, Identifiable {
     self.repositoryID = row.repositoryID
     self.kind = row.kind
     self.lifecycle = row.lifecycle
+    self.isFailedCreation = row.isFailedCreation
     self.isPinned = row.isPinned
     self.isMainWorktree = row.isMainWorktree
     self.name = row.name
@@ -463,6 +480,7 @@ extension SidebarItemFeature {
       existing.state == summary.state,
       summary.state == .open,
       existing.updatedAt == summary.updatedAt,
+      existing.headCommitID == summary.headCommitID,
       summary.detail == ForgePullRequestDetail(statusCheckRollup: summary.statusCheckRollup)
     else {
       return summary

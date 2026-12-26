@@ -4,6 +4,8 @@ import SwiftUI
 
 /// Settings sub-section for managing scripts shared across every repository.
 public struct GlobalScriptsSettingsView: View {
+  public static let searchEntries: [SettingsSearchEntry] = []
+
   @Bindable var store: StoreOf<SettingsFeature>
 
   public init(store: StoreOf<SettingsFeature>) {

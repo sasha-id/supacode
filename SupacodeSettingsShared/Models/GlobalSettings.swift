@@ -26,37 +26,6 @@ public nonisolated enum AutoDeletePeriod: Int, Codable, CaseIterable, Comparable
   }
 }
 
-/// Per-worktree ceiling on retained notifications. Bounds memory and the
-/// inspector's render cost so a long-lived worktree can't accumulate an
-/// unbounded backlog. Finite tiers store the count as their raw value;
-/// `.unlimited` is a sentinel (see below).
-public nonisolated enum NotificationRetentionLimit: Int, Codable, CaseIterable, Sendable {
-  case oneHundred = 100
-  case twoHundred = 200
-  case fiveHundred = 500
-  case oneThousand = 1000
-  /// No cap. The raw value is only the on-disk token (an enum case can't be
-  /// `= .max`, which isn't a literal); `limit` maps it to `Int.max`.
-  case unlimited = 0
-
-  /// Maximum notifications kept per worktree; `.unlimited` maps to `Int.max`,
-  /// so trimming's `count > limit` guard is a no-op with no special-casing.
-  public var limit: Int { self == .unlimited ? .max : rawValue }
-
-  /// The value new installs get; the picker tags it with "Default".
-  public static let defaultValue: NotificationRetentionLimit = .twoHundred
-
-  public var label: String {
-    switch self {
-    case .oneHundred: "100"
-    case .twoHundred: "200"
-    case .fiveHundred: "500"
-    case .oneThousand: "1,000"
-    case .unlimited: "Unlimited"
-    }
-  }
-}
-
 /// How Supacode combines the user's own Ghostty config with the optional
 /// Supacode-specific config at `~/.supacode/ghostty.config`.
 public nonisolated enum GhosttyUserConfigMode: String, Codable, CaseIterable, Sendable {
@@ -106,10 +75,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
   public var notificationSound: NotificationSound
   public var systemNotificationsEnabled: Bool
   public var muteNotificationsForActiveSurface: Bool
-  public var moveNotifiedWorktreeToTop: Bool
-  public var notificationRetentionLimit: NotificationRetentionLimit
-  public var analyticsEnabled: Bool
-  public var crashReportsEnabled: Bool
   public var githubIntegrationEnabled: Bool
   /// Per-forge integration enablement keyed by forge id. GitHub stays on the
   /// legacy flag above so downgraded builds keep their setting.
@@ -140,7 +105,8 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
   /// `SUPACODE_FILE_PATH`. Empty uses the system default app. A hook, never in the script menu.
   public var openFileScript: String
   public var richAgentNotificationsEnabled: Bool
-  public var agentPresenceBadgesEnabled: Bool
+  /// Lifts worktrees whose agent waits or failed into groups at the top of the sidebar.
+  public var showAgentsThatNeedYouAtTop: Bool
   public var confirmQuitMode: ConfirmQuitMode
   /// When true, user-initiated closes ask for confirmation when a terminal
   /// surface has foreground work that Ghostty considers unsafe to interrupt.
@@ -192,10 +158,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     notificationSound: .hero,
     systemNotificationsEnabled: false,
     muteNotificationsForActiveSurface: true,
-    moveNotifiedWorktreeToTop: false,
-    notificationRetentionLimit: .defaultValue,
-    analyticsEnabled: true,
-    crashReportsEnabled: true,
     githubIntegrationEnabled: true,
     forgeEnabledByID: [:],
     deleteBranchOnDeleteWorktree: true,
@@ -215,7 +177,7 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     globalScripts: [],
     openFileScript: "",
     richAgentNotificationsEnabled: true,
-    agentPresenceBadgesEnabled: true,
+    showAgentsThatNeedYouAtTop: true,
     confirmQuitMode: .auto,
     confirmCloseSurface: true,
     confirmCloseTab: .busy,
@@ -234,10 +196,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     notificationSound: NotificationSound = .hero,
     systemNotificationsEnabled: Bool = false,
     muteNotificationsForActiveSurface: Bool = true,
-    moveNotifiedWorktreeToTop: Bool,
-    notificationRetentionLimit: NotificationRetentionLimit = .defaultValue,
-    analyticsEnabled: Bool,
-    crashReportsEnabled: Bool,
     githubIntegrationEnabled: Bool,
     forgeEnabledByID: [String: Bool] = [:],
     deleteBranchOnDeleteWorktree: Bool,
@@ -257,7 +215,7 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     globalScripts: [ScriptDefinition] = [],
     openFileScript: String = "",
     richAgentNotificationsEnabled: Bool = true,
-    agentPresenceBadgesEnabled: Bool = true,
+    showAgentsThatNeedYouAtTop: Bool = true,
     confirmQuitMode: ConfirmQuitMode = .auto,
     confirmCloseSurface: Bool = true,
     confirmCloseTab: ConfirmCloseTabMode = .busy,
@@ -278,10 +236,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     self.notificationSound = notificationSound
     self.systemNotificationsEnabled = systemNotificationsEnabled
     self.muteNotificationsForActiveSurface = muteNotificationsForActiveSurface
-    self.moveNotifiedWorktreeToTop = moveNotifiedWorktreeToTop
-    self.notificationRetentionLimit = notificationRetentionLimit
-    self.analyticsEnabled = analyticsEnabled
-    self.crashReportsEnabled = crashReportsEnabled
     self.githubIntegrationEnabled = githubIntegrationEnabled
     self.forgeEnabledByID = forgeEnabledByID
     self.deleteBranchOnDeleteWorktree = deleteBranchOnDeleteWorktree
@@ -301,7 +255,7 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     self.globalScripts = globalScripts
     self.openFileScript = openFileScript
     self.richAgentNotificationsEnabled = richAgentNotificationsEnabled
-    self.agentPresenceBadgesEnabled = agentPresenceBadgesEnabled
+    self.showAgentsThatNeedYouAtTop = showAgentsThatNeedYouAtTop
     self.confirmQuitMode = confirmQuitMode
     self.confirmCloseSurface = confirmCloseSurface
     self.confirmCloseTab = confirmCloseTab
@@ -354,20 +308,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     muteNotificationsForActiveSurface =
       try container.decodeIfPresent(Bool.self, forKey: .muteNotificationsForActiveSurface)
       ?? Self.default.muteNotificationsForActiveSurface
-    moveNotifiedWorktreeToTop =
-      try container.decodeIfPresent(Bool.self, forKey: .moveNotifiedWorktreeToTop)
-      ?? Self.default.moveNotifiedWorktreeToTop
-    // Reject unrecognized values from corrupted or hand-edited settings files.
-    notificationRetentionLimit =
-      (try container.decodeIfPresent(Int.self, forKey: .notificationRetentionLimit))
-      .flatMap(NotificationRetentionLimit.init(rawValue:))
-      ?? Self.default.notificationRetentionLimit
-    analyticsEnabled =
-      try container.decodeIfPresent(Bool.self, forKey: .analyticsEnabled)
-      ?? Self.default.analyticsEnabled
-    crashReportsEnabled =
-      try container.decodeIfPresent(Bool.self, forKey: .crashReportsEnabled)
-      ?? Self.default.crashReportsEnabled
     githubIntegrationEnabled =
       try container.decodeIfPresent(Bool.self, forKey: .githubIntegrationEnabled)
       ?? Self.default.githubIntegrationEnabled
@@ -472,9 +412,9 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     richAgentNotificationsEnabled =
       try container.decodeIfPresent(Bool.self, forKey: .richAgentNotificationsEnabled)
       ?? Self.default.richAgentNotificationsEnabled
-    agentPresenceBadgesEnabled =
-      try container.decodeIfPresent(Bool.self, forKey: .agentPresenceBadgesEnabled)
-      ?? Self.default.agentPresenceBadgesEnabled
+    showAgentsThatNeedYouAtTop =
+      try container.decodeIfPresent(Bool.self, forKey: .showAgentsThatNeedYouAtTop)
+      ?? Self.default.showAgentsThatNeedYouAtTop
     // Reject unrecognized values from corrupted or hand-edited settings files.
     // Legacy `confirmBeforeQuit: false` users explicitly opted out of the
     // dialog; `.auto` would silently re-enable it. Map `false` to `.never`

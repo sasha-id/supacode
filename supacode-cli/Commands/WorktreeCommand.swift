@@ -256,7 +256,7 @@ extension WorktreeCommand {
   struct Archive: ParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Archive the worktree.")
 
-    @Option(name: [.short, .long], help: "Worktree ID. Defaults to $SUPACODE_WORKTREE_ID.")
+    @Option(name: [.short, .long], help: "Worktree ID (required).")
     var worktree: String?
 
     @OptionGroup var backgroundOption: BackgroundOption
@@ -264,7 +264,7 @@ extension WorktreeCommand {
     @OptionGroup var timeoutOption: TimeoutOption
 
     func run() throws {
-      let id = try IDResolvers.resolveWorktreeID(worktree)
+      let id = try IDResolvers.requireWorktreeID(worktree, verb: "archive")
       try Dispatcher.dispatch(
         deeplinkURL: backgroundOption.applied(
           to: DeeplinkURLBuilder.worktreeAction("archive", worktreeID: id)),
@@ -296,7 +296,7 @@ extension WorktreeCommand {
   struct Delete: ParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Delete the worktree.")
 
-    @Option(name: [.short, .long], help: "Worktree ID. Defaults to $SUPACODE_WORKTREE_ID.")
+    @Option(name: [.short, .long], help: "Worktree ID (required).")
     var worktree: String?
 
     @OptionGroup var backgroundOption: BackgroundOption
@@ -304,7 +304,7 @@ extension WorktreeCommand {
     @OptionGroup var timeoutOption: TimeoutOption
 
     func run() throws {
-      let id = try IDResolvers.resolveWorktreeID(worktree)
+      let id = try IDResolvers.requireWorktreeID(worktree, verb: "delete")
       try Dispatcher.dispatch(
         deeplinkURL: backgroundOption.applied(
           to: DeeplinkURLBuilder.worktreeAction("delete", worktreeID: id)),

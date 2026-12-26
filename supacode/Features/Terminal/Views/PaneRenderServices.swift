@@ -11,15 +11,16 @@ import Foundation
 final class PaneRenderServices {
   private let worktreeID: Worktree.ID
   private weak var manager: WorktreeTerminalManager?
+  /// The worktree's tab drag, shared by its layout and its pane windows.
+  let dragModel = PaneTabDragModel()
 
   init(worktreeID: Worktree.ID, manager: WorktreeTerminalManager) {
     self.worktreeID = worktreeID
     self.manager = manager
   }
 
-  /// The observable unseen-notification counter for a content id.
-  func surfaceState(_ surfaceID: UUID) -> WorktreeSurfaceState? {
-    manager?.hostIfExists(for: worktreeID)?.surfaceStates[surfaceID]
+  func markTabRead(_ surfaceID: UUID) {
+    manager?.markTabRead(worktreeID: worktreeID, surfaceID: surfaceID)
   }
 
   /// Brings a windowed pane's window to the front.

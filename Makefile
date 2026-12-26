@@ -18,9 +18,13 @@ TUIST_INSTALL_STAMP := $(TUIST_GENERATION_STAMP_DIR)/.installed
 TUIST_DEVELOPMENT_GENERATION_STAMP := $(TUIST_GENERATION_STAMP_DIR)/development
 TUIST_SOURCE_GENERATION_STAMP := $(TUIST_GENERATION_STAMP_DIR)/none
 TUIST_RELEASE_GENERATION_STAMP := $(TUIST_GENERATION_STAMP_DIR)/development-release
-# Test targets use explicit source globs expanded at generation time, so a new
-# test file must trigger a regen or it would silently run in no bundle.
-TUIST_GENERATION_INPUTS := Project.swift Workspace.swift Tuist.swift Tuist/Package.swift $(wildcard Tuist/Package.resolved) $(PROJECT_CONFIG_PATH) mise.toml scripts/build-ghostty.sh scripts/build-zmx.sh $(wildcard supacodeTests/*.swift)
+# Test targets use explicit source globs expanded at generation time, so an added
+# or removed test file must trigger a regen or it would silently run in no bundle.
+# Depend on the list of names, rewritten only when it changes: an edited test must
+# not regenerate the project and wipe DerivedData.
+TEST_SOURCES_LIST := $(CURRENT_MAKEFILE_DIR)/.build/.tuist-test-sources
+$(shell mkdir -p "$(dir $(TEST_SOURCES_LIST))"; names="$$(find supacodeTests -name '*.swift' | LC_ALL=C sort)"; echo "$$names" | cmp -s - "$(TEST_SOURCES_LIST)" || echo "$$names" > "$(TEST_SOURCES_LIST)")
+TUIST_GENERATION_INPUTS := Project.swift Workspace.swift Tuist.swift Tuist/Package.swift $(wildcard Tuist/Package.resolved) $(PROJECT_CONFIG_PATH) mise.toml scripts/build-ghostty.sh scripts/build-zmx.sh $(TEST_SOURCES_LIST)
 TUIST_GENERATE_CACHE_PROFILE ?= development
 TUIST_CACHE_CONFIGURATION ?= Debug
 VERSION ?=
@@ -95,6 +99,9 @@ doctor: # Diagnose build prerequisites and print the fix for each failure
 preflight:
 	@[ -n "$(SUPACODE_SKIP_PREFLIGHT)" ] || ./scripts/doctor.sh --quiet
 
+# Xcode only tracks the script and mise.toml as inputs of the GhosttyKit phase, so
+# every build runs this first. The script exits early unless its fingerprint
+# (submodule commit, patches, script, mise.toml) changed.
 build-ghostty-xcframework: | preflight # Build ghostty framework
 	./scripts/build-ghostty.sh
 
@@ -107,7 +114,7 @@ inspect-dependencies: $(TUIST_INSTALL_STAMP) # Check for implicit Tuist dependen
 warm-cache: $(TUIST_INSTALL_STAMP) # Warm the full Tuist cacheable graph
 	mise exec -- tuist cache warm --configuration $(TUIST_CACHE_CONFIGURATION)
 
-build-app: $(TUIST_DEVELOPMENT_GENERATION_STAMP) # Build the macOS app (Debug)
+build-app: $(TUIST_DEVELOPMENT_GENERATION_STAMP) build-ghostty-xcframework # Build the macOS app (Debug)
 	$(SELECT_DEVELOPER_DIR); \
 	bash -o pipefail -c 'xcodebuild -workspace "$(PROJECT_WORKSPACE)" -scheme "$(APP_SCHEME)" -configuration Debug -derivedDataPath "$(DERIVED_DATA_PATH)" build -skipMacroValidation $(XCODEBUILD_FLAGS) 2>&1 | { mise exec -- xcbeautify --disable-logging || cat; }'
 
@@ -135,7 +142,7 @@ install-dev-build: build-app # install dev build to /Applications
 	ditto "$$src" "$$dst"; \
 	echo "installed $$dst"
 
-archive: $(TUIST_RELEASE_GENERATION_STAMP) # Archive Release build for distribution
+archive: $(TUIST_RELEASE_GENERATION_STAMP) build-ghostty-xcframework # Archive Release build for distribution
 	mkdir -p build
 	$(SELECT_DEVELOPER_DIR); \
 	bash -o pipefail -c 'xcodebuild -workspace "$(PROJECT_WORKSPACE)" -scheme "$(APP_SCHEME)" -configuration Release -destination "generic/platform=macOS" -derivedDataPath "$(DERIVED_DATA_PATH)" -archivePath build/supacode.xcarchive archive CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="$$APPLE_TEAM_ID" CODE_SIGN_IDENTITY="$$DEVELOPER_ID_IDENTITY_SHA" OTHER_CODE_SIGN_FLAGS="--timestamp" -skipMacroValidation $(XCODEBUILD_FLAGS) 2>&1 | { mise exec -- xcbeautify --quiet --disable-logging || cat; }'
@@ -144,7 +151,7 @@ export-archive: # Export xarchive
 	$(SELECT_DEVELOPER_DIR); \
 	bash -o pipefail -c 'xcodebuild -exportArchive -archivePath build/supacode.xcarchive -exportPath build/export -exportOptionsPlist build/ExportOptions.plist 2>&1 | { mise exec -- xcbeautify --quiet --disable-logging || cat; }'
 
-test: $(TUIST_DEVELOPMENT_GENERATION_STAMP) # Run all tests
+test: $(TUIST_DEVELOPMENT_GENERATION_STAMP) build-ghostty-xcframework # Run all tests
 	@$(SELECT_DEVELOPER_DIR); \
 	rm -rf "$(TEST_RESULT_BUNDLE)"; \
 	status=0; \

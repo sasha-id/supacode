@@ -21,10 +21,10 @@ extension WorktreePlacementOverride {
       return nil
     }
     guard !trimmed.contains("/"), !trimmed.contains("\\") else {
-      return "Worktree name can't contain slashes."
+      return "A folder name cannot contain slashes."
     }
     guard trimmed != ".", trimmed != "..", trimmed.lowercased() != ".git" else {
-      return "Worktree name is invalid."
+      return "This folder name is not allowed."
     }
     return nil
   }
