@@ -173,8 +173,21 @@ struct PullRequestMergeReadinessTests {
     #expect(signedOut.title == "Could not load the pull request")
     #expect(signedOut.text == "You are signed out of the code host. Last checked 2h ago.")
     #expect(signedOut.actions == [.signIn, .tryAgain])
+    #expect(page(.turnedOff).actions == [.repositorySettings])
     #expect(PullRequestEmptyPage(isRemote: true, lookup: nil, now: now).actions.isEmpty)
     #expect(PullRequestEmptyPage(isDisabled: true, lookup: nil, now: now).actions == [.settings])
+  }
+
+  @Test func runIDComesFromTheChecksOwnLink() throws {
+    let github = try makePullRequest().project
+    let gitlab = ForgeProjectRef(forgeID: .gitlab, host: "gitlab.com", pathSegments: ["group", "sub", "proj"])
+    func runID(_ link: String, _ project: ForgeProjectRef) -> Int? {
+      ForgeDispatch.runID(ofCheckAt: link, project: project)
+    }
+    #expect(runID("https://github.com/acme/atlas-web/actions/runs/123/job/456", github) == 123)
+    #expect(runID("https://gitlab.com/group/sub/proj/-/pipelines/777", gitlab) == 777)
+    #expect(runID("https://github.com/other/repo/actions/runs/123", github) == nil)
+    #expect(runID("https://ci.example.com/pipelines/9", github) == nil)
   }
 
   @Test func signedOutIsToldFromOtherFailures() {
@@ -214,7 +227,7 @@ struct PullRequestMergeReadinessTests {
     #expect(question.title == "Close pull request #1 without merging?")
     #expect(
       question.text
-        == "“PR” in atlas-web. Its branch and worktree stay, and it can be opened again in the browser.")
+        == "“PR” in acme/atlas-web. Its branch and worktree stay, and it can be opened again in the browser.")
     #expect(question.confirmTitle == "Close #1")
   }
 
@@ -232,8 +245,9 @@ struct PullRequestMergeReadinessTests {
     capabilities: ForgeCapabilities = .github
   ) -> PullRequestQuestionFeature.State {
     PullRequestQuestionFeature.State(
-      kind: kind, worktreeID: "/tmp/repo/feature", pullRequest: makePullRequest(checks: checks),
-      repositoryName: "atlas-web", method: .merge, capabilities: capabilities)
+      kind: kind, worktreeID: "/tmp/repo/feature", repositoryID: "/tmp/repo", branch: "feature",
+      pullRequest: makePullRequest(checks: checks),
+      method: .merge, capabilities: capabilities)
   }
 
   private func checks(failed: Int = 0, running: Int = 0, passed: Int = 0) -> [ForgePullRequestStatusCheck] {
@@ -266,7 +280,7 @@ private func makePullRequest(
     mergeStateStatus: mergeStateStatus,
     updatedAt: nil,
     mergedAt: mergedAt,
-    url: "https://example.com/pull/1",
+    url: "https://github.com/acme/atlas-web/pull/1",
     headRefName: "feature",
     baseRefName: "main",
     commitsCount: 1,

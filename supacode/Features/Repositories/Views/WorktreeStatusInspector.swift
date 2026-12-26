@@ -93,15 +93,13 @@ struct WorktreeGitInspectorView: View {
   @Environment(\.kitMetrics) private var metrics
 
   var body: some View {
-    let repositoryID = repositoriesStore.selectedWorktreeID.flatMap {
-      repositoriesStore.state.repositoryID(containing: $0)
-    }
+    let row = repositoriesStore.selectedWorktreeSlice
     if isFolder {
       KitEmptyState("Not a Git repository", text: "This folder has no branches and no pull requests.", icon: .folder)
     } else if let pullRequest {
       let verdict = PullRequestVerdict(pullRequest: pullRequest, now: .now)
       VStack(spacing: 0) {
-        header(pullRequest, repositoryID: repositoryID)
+        header(pullRequest, worktreeID: row?.id)
         ScrollView {
           VStack(alignment: .leading, spacing: metrics.space4) {
             PullRequestAbout(pullRequest: pullRequest)
@@ -123,17 +121,20 @@ struct WorktreeGitInspectorView: View {
     } else {
       PullRequestEmptyPane(
         noun: capabilities.vocabulary.noun.lowercased(),
-        repositoryID: repositoryID,
-        isRemote: repositoryID.flatMap { repositoriesStore.repositories[id: $0]?.host } != nil,
+        worktreeID: row?.id,
+        isRemote: row.flatMap { repositoriesStore.repositories[id: $0.repositoryID]?.host } != nil,
         isDisabled: repositoriesStore.githubIntegrationAvailability == .disabled,
         isChecking: isCheckingPullRequest || repositoriesStore.githubIntegrationAvailability == .checking,
         checkAgain: checkAgain,
+        openRepositorySettings: {
+          if let row { repositoriesStore.send(.openRepositorySettings(row.repositoryID)) }
+        },
         onOpenForgeSettings: onOpenForgeSettings
       )
     }
   }
 
-  private func header(_ pullRequest: ForgePullRequest, repositoryID: Repository.ID?) -> some View {
+  private func header(_ pullRequest: ForgePullRequest, worktreeID: Worktree.ID?) -> some View {
     HStack(spacing: metrics.scaled(7)) {
       KitIcon(pullRequest.state == .merged ? .merge : .pull).foregroundStyle(theme.text2)
       Text(stateTitle(pullRequest)).kitFont(.body, weight: .semibold).lineLimit(1)
@@ -142,7 +143,7 @@ struct WorktreeGitInspectorView: View {
         .kitFont(.mono).foregroundStyle(theme.text2).lineLimit(1)
       Spacer(minLength: 0)
       HStack(spacing: metrics.scaled(7)) {
-        PullRequestRefreshButton(repositoryID: repositoryID, checkAgain: checkAgain)
+        PullRequestRefreshButton(worktreeID: worktreeID, checkAgain: checkAgain)
         KitToolButton(.external, label: "Open in Browser", key: openShortcut) { onPullRequestAction(.openOnGithub) }
       }
     }
@@ -183,13 +184,10 @@ struct WorktreeGitInspectorView: View {
         KitButton("Close…", kind: .plain, help: "Close without merging, asks first") { onPullRequestAction(.close) }
       }
     case .merged:
-      if let id = repositoriesStore.selectedWorktreeID,
-        let worktree = repositoriesStore.state.worktree(for: id), !worktree.isMainWorktree,
-        let repositoryID = repositoriesStore.state.repositoryID(containing: id)
-      {
+      if let row = repositoriesStore.selectedWorktreeSlice, !row.isMainWorktree {
         footerBar {
           KitButton("Archive Worktree…", icon: .archive) {
-            repositoriesStore.send(.requestArchiveWorktree(id, repositoryID))
+            repositoriesStore.send(.requestArchiveWorktree(row.id, row.repositoryID))
           }
           Spacer(minLength: 0)
         }
@@ -209,9 +207,9 @@ struct WorktreeGitInspectorView: View {
 
   private func checkAgain() {
     let state = repositoriesStore.state
-    guard let id = state.selectedWorktreeID, let repositoryID = state.repositoryID(containing: id),
-      let repository = state.repositories[id: repositoryID]
-    else { return }
+    guard let row = state.selectedWorktreeSlice, let repository = state.repositories[id: row.repositoryID] else {
+      return
+    }
     if state.githubIntegrationAvailability == .unavailable {
       repositoriesStore.send(.refreshGithubIntegrationAvailability)
     }
@@ -224,13 +222,13 @@ struct WorktreeGitInspectorView: View {
 
 /// Reads the time of the last look, so that a look in the background redraws this button and not the pane.
 private struct PullRequestRefreshButton: View {
-  let repositoryID: Repository.ID?
+  let worktreeID: Worktree.ID?
   let checkAgain: () -> Void
   @SharedReader(.pullRequestLookups) private var lookups
   @State private var now = Date.now
 
   var body: some View {
-    let last = repositoryID.flatMap { lookups[$0]?.succeededAt }
+    let last = worktreeID.flatMap { lookups[$0]?.succeededAt }
     KitToolButton(
       .refresh,
       label: "Check again" + (last.map { ", last checked \(PullRequestLookup.ago($0, now: now))" } ?? ""),
@@ -243,18 +241,19 @@ private struct PullRequestRefreshButton: View {
 
 private struct PullRequestEmptyPane: View {
   let noun: String
-  let repositoryID: Repository.ID?
+  let worktreeID: Worktree.ID?
   let isRemote: Bool
   let isDisabled: Bool
   let isChecking: Bool
   let checkAgain: () -> Void
+  let openRepositorySettings: () -> Void
   let onOpenForgeSettings: (() -> Void)?
   @SharedReader(.pullRequestLookups) private var lookups
   @State private var wasAsked = false
 
   var body: some View {
     // Asked for by hand, a look shows "Checking" again.
-    let lookup = wasAsked && isChecking ? nil : repositoryID.flatMap { lookups[$0] }
+    let lookup = wasAsked && isChecking ? nil : worktreeID.flatMap { lookups[$0] }
     let page = PullRequestEmptyPage(
       noun: noun, isRemote: isRemote, isDisabled: isDisabled, isChecking: isChecking, lookup: lookup, now: .now)
     KitEmptyState(page.title, text: page.text, icon: page.isWarning ? .warning : .pull) {
@@ -271,6 +270,8 @@ private struct PullRequestEmptyPane: View {
       if let onOpenForgeSettings {
         KitButton("Sign In…", kind: .primary, help: "Open the Git Hosting settings", action: onOpenForgeSettings)
       }
+    case .repositorySettings:
+      KitButton("Settings…", help: "Open this repository's settings", action: openRepositorySettings)
     case .settings:
       if let onOpenForgeSettings {
         KitButton("Settings…", help: "Open the Git Hosting settings", action: onOpenForgeSettings)

@@ -160,7 +160,7 @@ nonisolated struct PullRequestVerdict: Equatable {
 /// What the pane says when there is no pull request to show.
 nonisolated struct PullRequestEmptyPage: Equatable {
   enum Action: Equatable {
-    case checkAgain, tryAgain, signIn, settings
+    case checkAgain, tryAgain, signIn, settings, repositorySettings
   }
 
   let title: String
@@ -197,6 +197,9 @@ nonisolated struct PullRequestEmptyPage: Equatable {
       return
     case .noHost:
       self.init(title: none, text: "This repository has no code host the app knows.", actions: [.checkAgain])
+      return
+    case .turnedOff:
+      self.init(title: none, text: "Git hosting is turned off for this repository.", actions: [.repositorySettings])
       return
     case .noTool:
       problem = "The command line tool of the code host was not found."

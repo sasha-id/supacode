@@ -99,28 +99,34 @@ extension ForgePullRequest {
       statusCheckRollup: detail.statusCheckRollup,
       mergeQueueEntry: mergeQueueEntry,
       forgeBlockedReason: detail.forgeBlockedReason,
-      numberSigil: numberSigil
+      numberSigil: numberSigil,
+      headCommitID: headCommitID
     )
   }
 }
 
 nonisolated enum ForgeClientError: LocalizedError, Equatable {
   case unsupported(operation: String)
+  case unknownHeadCommit
 
   var errorDescription: String? {
     switch self {
     case .unsupported(let operation):
       return "This forge does not support \(operation)."
+    case .unknownHeadCommit:
+      return "Its latest commit is not known. Nothing was merged."
     }
   }
 }
 
-/// How the last look for a repository's pull requests went, for the pull request pane. Not saved.
+/// How the last look for a worktree's pull request went, for the pull request pane. Not saved.
 nonisolated struct PullRequestLookup: Equatable, Sendable {
   enum Outcome: Equatable, Sendable {
     case loaded
     /// The remote belongs to no code host the app knows.
     case noHost
+    /// Git hosting is set to None for this repository.
+    case turnedOff
     /// The code host's command line tool is missing.
     case noTool
     case signedOut
@@ -132,15 +138,22 @@ nonisolated struct PullRequestLookup: Equatable, Sendable {
   var succeededAt: Date?
 
   /// Writes only what changed, because a writer may repeat the same failure.
-  static func record(_ outcome: Outcome, for repositoryIDs: [Repository.ID], now: Date = .now) {
+  static func record(_ outcome: Outcome, for worktreeIDs: some Sequence<Worktree.ID>, now: Date = .now) {
     @Shared(.pullRequestLookups) var lookups
     var updated = lookups
-    for id in repositoryIDs {
+    for id in worktreeIDs {
       let succeededAt = outcome == .loaded ? now : lookups[id]?.succeededAt
       updated[id] = PullRequestLookup(outcome: outcome, succeededAt: succeededAt)
     }
     guard updated != lookups else { return }
     $lookups.withLock { $0 = updated }
+  }
+
+  /// Forgets worktrees that are gone.
+  static func keep(_ worktreeIDs: Set<Worktree.ID>) {
+    @Shared(.pullRequestLookups) var lookups
+    guard lookups.keys.contains(where: { !worktreeIDs.contains($0) }) else { return }
+    $lookups.withLock { $0 = $0.filter { worktreeIDs.contains($0.key) } }
   }
 }
 
@@ -160,7 +173,7 @@ nonisolated extension PullRequestLookup.Outcome {
   }
 }
 
-nonisolated extension SharedReaderKey where Self == InMemoryKey<[Repository.ID: PullRequestLookup]>.Default {
+nonisolated extension SharedReaderKey where Self == InMemoryKey<[Worktree.ID: PullRequestLookup]>.Default {
   static var pullRequestLookups: Self {
     Self[.inMemory("pullRequestLookups"), default: [:]]
   }
@@ -178,7 +191,9 @@ struct ForgeClient: Sendable {
   /// Detail tier: enrich the selected worktree's proposal. Adapters whose
   /// summaries are already rich return nil.
   var fetchDetail: @MainActor @Sendable (ForgeProjectRef, Int) async throws -> ForgePullRequestDetail?
-  var mergePullRequest: @MainActor @Sendable (URL, ForgeProjectRef?, Int, PullRequestMergeStrategy) async throws -> Void
+  /// The last argument is the only head commit that may be merged.
+  var mergePullRequest:
+    @MainActor @Sendable (URL, ForgeProjectRef?, Int, PullRequestMergeStrategy, String) async throws -> Void
   var closePullRequest: @MainActor @Sendable (URL, ForgeProjectRef?, Int) async throws -> Void
   var markPullRequestReady: @MainActor @Sendable (URL, ForgeProjectRef?, Int) async throws -> Void
   var latestRun: @MainActor @Sendable (URL, String) async throws -> ForgeWorkflowRun?
@@ -227,9 +242,10 @@ extension ForgeClient {
         // GitHub summaries already carry the full detail tier.
         nil
       },
-      mergePullRequest: { worktreeRoot, project, number, strategy in
+      mergePullRequest: { worktreeRoot, project, number, strategy, headCommitID in
         @Dependency(GithubCLIClient.self) var githubCLI
-        try await githubCLI.mergePullRequest(worktreeRoot, requireGithubRemote(project), number, strategy)
+        try await githubCLI.mergePullRequest(
+          worktreeRoot, requireGithubRemote(project), number, strategy, headCommitID)
       },
       closePullRequest: { worktreeRoot, project, number in
         @Dependency(GithubCLIClient.self) var githubCLI

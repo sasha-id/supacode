@@ -28,7 +28,7 @@ struct PullRequestQuestionView: View {
       alignment: .leadingFirstTextBaseline, horizontalSpacing: metrics.space3, verticalSpacing: metrics.scaled(6)
     ) {
       row("Title") { Text(store.pullRequest.title) }
-      row("Repository") { Text(store.repositoryName) }
+      row("Repository") { Text(store.state.projectName) }
       if let branch = store.pullRequest.headRefName { row("Branch") { Text(branch) } }
       row("Method") { Text(store.state.methodTitle) }
       if let checks = store.state.checks {

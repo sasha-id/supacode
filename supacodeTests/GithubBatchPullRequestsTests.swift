@@ -55,6 +55,7 @@ struct GithubBatchPullRequestsTests {
                   "updatedAt": "2025-01-02T00:00:00Z",
                   "url": "https://github.com/octo/repo/pull/2",
                   "headRefName": "feature-a",
+                  "headRefOid": "abc123",
                   "headRepository": {
                     "name": "repo",
                     "owner": { "login": "octo" }
@@ -79,6 +80,7 @@ struct GithubBatchPullRequestsTests {
       repo: "repo"
     )
     #expect(prs["feature-a"]?.number == 2)
+    #expect(prs["feature-a"]?.headCommitID == "abc123")
     #expect(prs["feature-a"]?.title == "Primary PR")
     #expect(prs["feature-b"] == nil)
   }

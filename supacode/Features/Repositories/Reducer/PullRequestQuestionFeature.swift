@@ -13,9 +13,10 @@ struct PullRequestQuestionFeature {
 
     let kind: Kind
     let worktreeID: Worktree.ID
+    let repositoryID: Repository.ID
+    let branch: String
     /// As it was when the question opened.
     let pullRequest: ForgePullRequest
-    let repositoryName: String
     let method: PullRequestMergeStrategy
     var capabilities: ForgeCapabilities = .github
   }
@@ -40,6 +41,27 @@ struct PullRequestQuestionFeature {
 }
 
 extension PullRequestQuestionFeature.State {
+  /// Whether the answer still fits: it is the same pull request, and for a merge nothing got worse since. More
+  /// passed checks are fine.
+  func stillHolds(for current: ForgePullRequest) -> Bool {
+    guard current.url == pullRequest.url, current.state == pullRequest.state,
+      current.baseRefName == pullRequest.baseRefName
+    else { return false }
+    guard kind == .merge else { return true }
+    let checks = PullRequestCheckBreakdown(checks: current.statusCheckRollup?.checks ?? [])
+    let known = PullRequestMergeReadiness(pullRequest: pullRequest).reasons
+    return current.headCommitID == pullRequest.headCommitID
+      && current.isDraft == pullRequest.isDraft
+      && checks.failed <= breakdown.failed
+      && (isUnfinished || checks.unfinished == 0)
+      && PullRequestMergeReadiness(pullRequest: current).reasons.allSatisfy {
+        if case .checksFailed = $0 { true } else { known.contains($0) }
+      }
+  }
+
+  /// The project on the forge that changes, as in "owner/name".
+  var projectName: String { (try? pullRequest.project)?.path ?? pullRequest.url }
+
   var title: String {
     let name = "\(capabilities.vocabulary.noun.lowercased()) \(number)"
     switch kind {
@@ -53,7 +75,7 @@ extension PullRequestQuestionFeature.State {
     case .merge:
       return [unfinished, "This cannot be undone from Supacode."].compactMap(\.self).joined(separator: " ")
     case .close:
-      return "“\(pullRequest.title)” in \(repositoryName). "
+      return "“\(pullRequest.title)” in \(projectName). "
         + "Its branch and worktree stay, and it can be opened again in the browser."
     }
   }
