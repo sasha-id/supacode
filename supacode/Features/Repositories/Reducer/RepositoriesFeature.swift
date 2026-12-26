@@ -215,7 +215,7 @@ struct RepositoriesFeature {
     /// drives forge vocabulary and capability gating in synchronous UI builds.
     var resolvedForgeByRepositoryID: [Repository.ID: ForgeID] = [:]
     /// Branch snapshot per worktree at query-start time; consumed when the result lands
-    /// so `pullRequestChanged.branchAtQueryTime` matches the branch the watermark armed.
+    /// so `pullRequestChanged.branchAtQueryTime` matches the branch that was queried.
     var inFlightPullRequestBranchSnapshotsByRepositoryID: [Repository.ID: [Worktree.ID: String]] = [:]
     var queuedPullRequestRefreshByRepositoryID: [Repository.ID: PendingPullRequestRefresh] = [:]
     /// Worktrees with an in-flight open-fetch; dedups repeated presses to one query.
@@ -2664,7 +2664,7 @@ struct RepositoriesFeature {
         var archiveWorktreeIDs: [Worktree.ID] = []
         var deleteWorktreeIDs: [Worktree.ID] = []
         var rowEffects: [Effect<Action>] = []
-        // Queried-but-missing worktrees must still clear their row watermark.
+        // Queried-but-missing worktrees must still clear their row's pull request.
         let dispatchIDs = Set(branchSnapshot.keys).union(pullRequestsByWorktreeID.keys)
         for worktreeID in dispatchIDs.sorted(by: { $0.rawValue < $1.rawValue }) {
           guard let worktree = repository.worktrees[id: worktreeID] else {
@@ -2674,7 +2674,6 @@ struct RepositoriesFeature {
           let previousPullRequest = state.sidebarItems[id: worktreeID]?.pullRequest
           let previousMerged = previousPullRequest?.state == .merged
           let nextMerged = pullRequest?.state == .merged
-          // Dispatch unconditionally so an identical-PR result still clears the row's watermark.
           rowEffects.append(
             state.updateWorktreePullRequestEffect(
               worktreeID: worktreeID,
@@ -3509,32 +3508,20 @@ struct RepositoriesFeature {
               return .none
             }
             state.inFlightPullRequestRefreshRepositoryIDs.insert(repositoryID)
-            // Snapshot the row's `branchName` (canonical for the watermark)
-            // before the network kicks off so late results for a renamed
-            // branch drop in the row reducer.
+            // Snapshot the row's `branchName` before the network kicks off so
+            // late results for a renamed branch drop in the row reducer.
             var branchSnapshot: [Worktree.ID: String] = [:]
-            var armEffects: [Effect<Action>] = []
             for worktree in worktrees {
               guard let row = state.sidebarItems[id: worktree.id] else { continue }
               branchSnapshot[worktree.id] = row.branchName
-              armEffects.append(
-                .send(
-                  .sidebarItems(
-                    .element(id: worktree.id, action: .pullRequestQueryStarted(branch: row.branchName))
-                  )
-                )
-              )
             }
             state.inFlightPullRequestBranchSnapshotsByRepositoryID[repositoryID] = branchSnapshot
-            return .merge(
-              .merge(armEffects),
-              refreshRepositoryPullRequests(
-                repositoryID: repositoryID,
-                repositoryRootURL: repositoryRootURL,
-                repositoryHost: state.repositories[id: repositoryID]?.host,
-                worktrees: worktrees,
-                branches: branches
-              )
+            return refreshRepositoryPullRequests(
+              repositoryID: repositoryID,
+              repositoryRootURL: repositoryRootURL,
+              repositoryHost: state.repositories[id: repositoryID]?.host,
+              worktrees: worktrees,
+              branches: branches
             )
           case .unknown:
             state.pendingPullRequestRefreshByRepositoryID.queuePullRequestRefresh(
@@ -6547,15 +6534,16 @@ extension RepositoriesFeature.State {
     )
   }
 
-  /// Always dispatches `pullRequestChanged` so the row reducer can clear
-  /// `pullRequestBranchAtQueryTime` even when the PR value is unchanged.
-  /// The row's own equality guard short-circuits the PR-value mutation.
+  /// Row action dispatch for the pull request. Every refresh covers all rows, so
+  /// skip the dispatch when the row would not change.
   func updateWorktreePullRequestEffect(
     worktreeID: Worktree.ID,
     pullRequest: ForgePullRequest?,
     branchAtQueryTime: String? = nil,
   ) -> Effect<RepositoriesFeature.Action> {
-    guard let row = sidebarItems[id: worktreeID] else { return .none }
+    guard let row = sidebarItems[id: worktreeID],
+      row.pullRequest != SidebarItemFeature.preservingEnrichment(of: pullRequest, over: row.pullRequest)
+    else { return .none }
     let branch = branchAtQueryTime ?? row.branchName
     return .send(
       .sidebarItems(

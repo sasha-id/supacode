@@ -78,10 +78,6 @@ extension RepositoriesFeature {
         let customization = storedCustomization(for: id, in: repository.id, sidebar: sidebar)
         item.customTitle = customization.title
         item.customTint = customization.color
-        // Clear the PR query branch when the worktree was renamed.
-        if let existing, existing.branchName != worktree.name {
-          item.pullRequestBranchAtQueryTime = nil
-        }
         // Stale leftover scripts would render as misleading running-state dots
         // in the archived bucket (see `stripsArchivedRunningScripts`).
         if sidebar.isArchived(id, in: repository.id), item.lifecycle != .deletingScript,
