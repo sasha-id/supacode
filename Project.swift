@@ -100,6 +100,7 @@ let gitTestSources: [Path] = [
 let featureTestSources: [Path] = [
   "supacodeTests/AppFeature*.swift",
   "supacodeTests/ArchiveQuestionTests.swift",
+  "supacodeTests/BackgroundFailureTests.swift",
   "supacodeTests/DeeplinkInputConfirmationFeatureTests.swift",
   "supacodeTests/QuitQuestionTests.swift",
   "supacodeTests/RemoveRepositoryQuestionTests.swift",
