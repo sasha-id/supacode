@@ -168,6 +168,22 @@ struct WorktreeContentHostTests {
     #expect(actions == [.wakeTab(id: tabID)])
   }
 
+  @Test func sentInputNeverOvertakesInputLatchedDuringAWake() {
+    let view = makeSurfaceView(id: UUID())
+    let content = makeContent(view)
+    let runtime = ContentRuntime()
+    let host = makeHost(layout: singleTabLayout(contentID: view.id), runtime: runtime)
+    host.setWorktreeSelected(true)
+    host.focusAndInsertText("first", submit: true)
+    // The wake lands, but the focus claim that delivers the held input still waits.
+    #expect(runtime.provision(content, at: .fallback))
+    defer { runtime.remove(content.id, tombstone: false) }
+
+    #expect(host.sendInput("second", toTab: TabID(rawValue: view.id), focusing: false) == .delivered)
+
+    #expect(view.recordedBindingActions == ["paste:first", "text:\\r", "paste:second", "text:\\r"])
+  }
+
   @Test func sentInputToAHibernatedTabWakesItWithoutTypingOrShowingIt() {
     let contentID = UUID()
     let host = makeHost(layout: singleTabLayout(contentID: contentID))
