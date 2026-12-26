@@ -199,8 +199,9 @@ struct WorktreeStatusCLITests {
         #expect(refused.exitCode != 0)
         #expect(
           refused.standardError.contains(
-            "Name the worktree to \(verb): supacode worktree \(verb) -w <id>. "
-              + "This terminal's own worktree is $SUPACODE_WORKTREE_ID."
+            "Name the worktree to \(verb). Run `supacode worktree list` to find its ID, "
+              + "then `supacode worktree \(verb) -w <id>`. "
+              + "Naming this terminal's own worktree also closes this terminal."
           )
         )
       }

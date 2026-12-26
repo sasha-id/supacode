@@ -19,7 +19,7 @@ struct CLIReferenceView: View {
         )
         .foregroundStyle(.secondary)
         Text(
-          "Pane and tab commands resolve an omitted \(code("-w")) / \(code("-p")) / \(code("-t")) from the focused target. The \(code("$SUPACODE_*_ID")) environment variables (still read by \(code("worktree")), \(code("repo")), \(code("settings repo")), and \(code("surface")) commands) and the \(code("surface")) commands are deprecated and will be removed in the next release."
+          "Pane and tab commands resolve an omitted \(code("-w")) / \(code("-p")) / \(code("-t")) from the focused target, but \(code("pane focus")) needs \(code("-p")) or \(code("-d")). The \(code("$SUPACODE_*_ID")) environment variables (still read by \(code("worktree")), \(code("repo")), \(code("settings repo")), and \(code("surface")) commands) and the \(code("surface")) commands are deprecated and will be removed in the next release."
         )
         .foregroundStyle(.secondary)
         // swiftlint:enable line_length
@@ -182,8 +182,12 @@ struct CLIReferenceView: View {
         "Worktree ID. Worktree commands default to the calling worktree (archive and delete require it); "
         + "pane / tab commands to the focused one."
     ),
-    .init(command: "-p, --pane", description: "Pane, tab, or content UUID. Defaults to the focused pane."),
-    .init(command: "-t, --tab", description: "Tab UUID. Defaults to the focused tab."),
+    .init(
+      command: "-p, --pane",
+      description: "Pane, tab, or content UUID. Defaults to the focused pane; pane focus needs -p or -d."),
+    .init(
+      command: "-t, --tab",
+      description: "Tab UUID. Tab commands default to the focused tab, surface commands to $SUPACODE_TAB_ID."),
     .init(command: "-c, --script", description: "Script UUID (for `worktree run`/`stop`)."),
     .init(
       command: "--title",

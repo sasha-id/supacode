@@ -60,7 +60,7 @@ supacode pane split -d v -i "npm test"
 `supacode worktree archive` and `supacode worktree delete` remove the worktree
 from Supacode's active terminals. Run against the worktree you are working in,
 they close your own terminal: commands after the call do not run. Both require
-`-w <id>`; your own worktree is `$SUPACODE_WORKTREE_ID`. Worktrees
+`-w <id>`. Worktrees
 removed directly through Git disappear the same way once Supacode refreshes.
 `--background` does not change this; it only leaves focus untouched.
 
@@ -99,7 +99,8 @@ Today they are still read:
   variables.
 
 Pane and tab commands ignore them and resolve an omitted worktree/pane/tab from
-the focused target instead.
+the focused target instead. `pane focus` has no default pane: it needs `-p` or
+`-d`.
 
 ## Commands
 
@@ -130,8 +131,8 @@ supacode worktree appearance [-w <id>] [--title <title>] [--color <value>]  # Re
 ### Pane
 
 A pane is a split-tree leaf holding a strip of tabs. `-w` defaults to the
-focused worktree; `-p` defaults to the focused pane. `-p` accepts a pane, tab,
-or content UUID.
+focused worktree; `-p` defaults to the focused pane, except for `pane focus`,
+which needs `-p` or `-d`. `-p` accepts a pane, tab, or content UUID.
 
 ```
 supacode pane list [-w <id>] [-f]                                   # List pane UUIDs (-f = focused only).
@@ -231,9 +232,9 @@ For those two the flag governs only the script tab they may open.
 
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
-| `--worktree` | `-w` | `worktree`: `$SUPACODE_WORKTREE_ID`; pane/tab: focused worktree | Worktree ID. Required by `worktree archive` and `delete`. |
-| `--pane` | `-p` | focused pane | Pane token: a pane, tab, or content UUID. |
-| `--tab` | `-t` | focused tab | Tab UUID. |
+| `--worktree` | `-w` | `worktree`/`surface`: `$SUPACODE_WORKTREE_ID`; pane/tab: focused worktree | Worktree ID. Required by `worktree archive` and `delete`. |
+| `--pane` | `-p` | focused pane | Pane token: a pane, tab, or content UUID. `pane focus` has no default: pass `-p` or `-d`. |
+| `--tab` | `-t` | `tab`: focused tab; `surface`: `$SUPACODE_TAB_ID` | Tab UUID. |
 | `--script` | `-c` | - | Script UUID (for `worktree run`/`stop`). |
 | `--title` | - | - | Tab title for `tab new`/`rename`, or sidebar title for `worktree appearance`; an empty string clears it for `rename` and `appearance` (rejected by `tab new`). |
 | `--color` | - | - | Sidebar tint override; pass `none` to clear. |

@@ -19,8 +19,9 @@ enum IDResolvers {
   nonisolated static func requireWorktreeID(_ explicit: String?, verb: String) throws -> String {
     guard let id = Self.nonEmpty(explicit) else {
       throw ValidationError(
-        "Name the worktree to \(verb): supacode worktree \(verb) -w <id>. "
-          + "This terminal's own worktree is $SUPACODE_WORKTREE_ID."
+        "Name the worktree to \(verb). Run `supacode worktree list` to find its ID, "
+          + "then `supacode worktree \(verb) -w <id>`. "
+          + "Naming this terminal's own worktree also closes this terminal."
       )
     }
     return id
