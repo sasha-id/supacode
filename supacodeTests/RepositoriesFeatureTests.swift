@@ -2188,7 +2188,9 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
 
   @Test func selectNextWorktreeAllCollapsedIsNoOp() async {
     let wt1 = makeWorktree(id: "/tmp/repo1/wt1", name: "alpha", repoRoot: "/tmp/repo1")
-    let repo1 = makeRepository(id: "/tmp/repo1", worktrees: [wt1])
+    let other = makeWorktree(id: "/tmp/repo1/other", name: "beta", repoRoot: "/tmp/repo1")
+    // Two worktrees: a repository with one has no heading to collapse.
+    let repo1 = makeRepository(id: "/tmp/repo1", worktrees: [wt1, other])
     var state = makeState(repositories: [repo1])
     state.selection = .worktree(wt1.id)
     state.$sidebar.withLock { sidebar in
@@ -2204,7 +2206,9 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
 
   @Test func selectPreviousWorktreeAllCollapsedIsNoOp() async {
     let wt1 = makeWorktree(id: "/tmp/repo1/wt1", name: "alpha", repoRoot: "/tmp/repo1")
-    let repo1 = makeRepository(id: "/tmp/repo1", worktrees: [wt1])
+    let other = makeWorktree(id: "/tmp/repo1/other", name: "beta", repoRoot: "/tmp/repo1")
+    // Two worktrees: a repository with one has no heading to collapse.
+    let repo1 = makeRepository(id: "/tmp/repo1", worktrees: [wt1, other])
     var state = makeState(repositories: [repo1])
     state.selection = .worktree(wt1.id)
     state.$sidebar.withLock { sidebar in
@@ -2223,7 +2227,9 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     let wt2 = makeWorktree(id: "/tmp/repo2/wt2", name: "beta", repoRoot: "/tmp/repo2")
     let wt3 = makeWorktree(id: "/tmp/repo3/wt3", name: "gamma", repoRoot: "/tmp/repo3")
     let repo1 = makeRepository(id: "/tmp/repo1", worktrees: [wt1])
-    let repo2 = makeRepository(id: "/tmp/repo2", worktrees: [wt2])
+    let other = makeWorktree(id: "/tmp/repo2/other", name: "delta", repoRoot: "/tmp/repo2")
+    // Two worktrees: a repository with one has no heading to collapse.
+    let repo2 = makeRepository(id: "/tmp/repo2", worktrees: [wt2, other])
     let repo3 = makeRepository(id: "/tmp/repo3", worktrees: [wt3])
     var state = makeState(repositories: [repo1, repo2, repo3])
     state.selection = .worktree(wt3.id)

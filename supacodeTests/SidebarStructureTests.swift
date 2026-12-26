@@ -360,20 +360,6 @@ struct SidebarStructureTests {
       worktrees: IdentifiedArray(uniqueElements: [main, charlie, alpha, bravo])
     )
     var state = makeState(repositories: [repository])
-    state.$sidebar.withLock { sidebar in
-      var section = sidebar.sections[repository.id] ?? .init()
-      var pinnedBucket = section.buckets[.pinned] ?? .init()
-      pinnedBucket.items[charlie.id] = .init()
-      pinnedBucket.items[alpha.id] = .init()
-      pinnedBucket.items[bravo.id] = .init()
-      section.buckets[.pinned] = pinnedBucket
-      var unpinnedBucket = section.buckets[.unpinned] ?? .init()
-      unpinnedBucket.items.removeValue(forKey: charlie.id)
-      unpinnedBucket.items.removeValue(forKey: alpha.id)
-      unpinnedBucket.items.removeValue(forKey: bravo.id)
-      section.buckets[.unpinned] = unpinnedBucket
-      sidebar.sections[repository.id] = section
-    }
     for id in [alpha.id, bravo.id, charlie.id] {
       let name = state.sidebarItems[id: id]?.name ?? id.rawValue
       state.sidebarItems[id: id]?.branchName = name

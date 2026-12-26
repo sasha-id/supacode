@@ -291,8 +291,9 @@ struct AgentPresenceFeature {
   /// surface alone.
   ///
   /// Agents repeat `sessionStart` for the process we already know, so only a new
-  /// process clears an error, and one whose predecessor is dead starts afresh. Compaction ends on any of them: that event is the
-  /// one Claude sends when it is done.
+  /// process clears an error, and one whose predecessor is dead starts afresh.
+  /// Compaction ends on any of them: that event is the one Claude sends when it is
+  /// done.
   private static func applySessionStart(
     event: AgentHookEvent, key: PresenceKey, into state: inout State
   ) -> Set<UUID> {

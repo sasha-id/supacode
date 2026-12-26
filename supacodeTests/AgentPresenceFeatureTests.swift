@@ -733,7 +733,8 @@ struct AgentPresenceFeatureTests {
 
   @Test func livenessSweepPartialPidEvictionPreservesActivity() {
     // When only some of a multi-pid record's pids die (a second process in the
-    // same surface, where SessionStart union-inserts its pid), the surviving record's activity must NOT be wiped to .idle.
+    // same surface, where SessionStart union-inserts its pid), the surviving record's
+    // activity must NOT be wiped to .idle.
     var harness = Harness()
     let surfaceID = UUID()
     let alivePid: pid_t = getpid()

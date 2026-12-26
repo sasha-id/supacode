@@ -144,6 +144,7 @@ struct AppFeatureSettingsChangedTests {
     ) {
       $0.repositories.sidebarItems[id: worktree.id]?.agentSnapshot = .init(
         agents: [agent],
+        statuses: [AgentStatus(agent: .claude, surfaceID: changedSurfaceID, state: ActivityState(.working))],
         isWorking: true
       )
     }
