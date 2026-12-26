@@ -3,16 +3,14 @@ import SupacodeSettingsShared
 import SwiftUI
 
 struct DeletionQuestionView: View {
-  /// More rows than this scroll, so the buttons stay on the screen.
-  private static let visibleRows = 10
-
   @Environment(\.kitTheme) private var theme
   @Environment(\.kitMetrics) private var metrics
   let store: StoreOf<DeletionQuestionFeature>
 
   var body: some View {
+    let facts = facts
     KitDialog(
-      store.title, text: store.text, width: single?.losesWork == true ? 460 : 420, actions: Self.actions(store)
+      store.title, text: store.text, width: facts.isEmpty ? 420 : 460, actions: Self.actions(store)
     ) {
       if store.isChecking {
         HStack(spacing: metrics.space2) {
@@ -21,18 +19,14 @@ struct DeletionQuestionView: View {
         }
         .foregroundStyle(theme.text2)
         .accessibilityElement(children: .combine)
-      } else if let single {
-        // The text of a missing folder already names its commits.
-        DeletionLossesView(
-          details: single.worktree.isMissing ? nil : single.details, agents: single.agents,
-          otherTerminals: single.otherTerminals)
-      } else if store.items.count > Self.visibleRows {
+      } else if !facts.isEmpty {
+        KitFactList(facts)
+      } else if store.items.count > 1 {
+        // Many rows scroll, so the buttons stay on the screen.
         ScrollView { rows }
           .kitScrollLine()
-          .frame(height: metrics.scaled(380))
+          .frame(height: min(rowsHeight, metrics.scaled(380)))
           .padding(.horizontal, -metrics.space2)
-      } else if !store.items.isEmpty {
-        rows.padding(.horizontal, -metrics.space2)
       }
       if let note = store.note {
         Text(note).foregroundStyle(theme.text2).fixedSize(horizontal: false, vertical: true)
@@ -40,11 +34,26 @@ struct DeletionQuestionView: View {
     }
   }
 
-  private var single: DeletionQuestionFeature.Item? { store.items.count == 1 ? store.items[0] : nil }
+  /// What one worktree loses; several get a row each.
+  private var facts: [KitFact] {
+    guard store.items.count == 1, !store.isChecking else { return [] }
+    let item = store.items[0]
+    // The text of a missing folder already names its commits.
+    return DeletionLossesView.facts(
+      details: item.worktree.isMissing ? nil : item.details, agents: item.agents, otherTerminals: item.otherTerminals)
+  }
+
+  private var hasHeadings: Bool { store.harmless.count < store.items.count }
+
+  private var rowsHeight: CGFloat {
+    let headings = hasHeadings ? [store.losing, store.unchecked, store.harmless].count { !$0.isEmpty } : 0
+    return store.items.reduce(CGFloat(headings) * metrics.heading) { height, item in
+      height + (item.summary == nil ? metrics.row : metrics.tallRow)
+    }
+  }
 
   private var rows: some View {
-    let hasHeadings = store.harmless.count < store.items.count
-    return VStack(alignment: .leading, spacing: 0) {
+    VStack(alignment: .leading, spacing: 0) {
       group("Will be lost", store.losing, hasHeading: hasHeadings)
       group("Could not be checked", store.unchecked, hasHeading: hasHeadings)
       group("Nothing to lose", store.harmless, hasHeading: hasHeadings)
