@@ -100,7 +100,8 @@ extension RepositoriesFeature.State {
         target: target,
         rowID: rows.count == 1 ? rows.first?.id : nil,
         name: Repository.sidebarDisplayName(custom: sidebar.sections[id]?.title, fallback: repository.name),
-        placeholder: repository.name
+        placeholder: repository.name,
+        activity: rows.count == 1 ? rows.first?.activity : nil
       )
     case .worktree(let id, let repositoryID):
       guard let row = sidebarItems[id: id], row.lifecycle == .idle, row.isFolder || !row.isMainWorktree,
@@ -108,7 +109,7 @@ extension RepositoriesFeature.State {
       else { return nil }
       return SidebarRenaming(
         target: target, rowID: id, name: row.customTitle ?? "",
-        placeholder: row.isFolder ? repository.name : row.branchName)
+        placeholder: row.isFolder ? repository.name : row.branchName, activity: row.activity)
     }
   }
 

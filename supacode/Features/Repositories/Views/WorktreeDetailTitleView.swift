@@ -290,16 +290,15 @@ private struct WorktreeToolbarTitleMenu: View {
       }
       .disabled(!title.canRenameBranch)
     }
-    SidebarColourMenu(current: colour) { color in
-      guard let selected else { return }
+    SidebarColourMenu(
+      current: colour, store: store.scope(state: \.repositories, action: \.repositories)
+    ) {
+      guard let selected else { return nil }
       let isRepository = selected.isMainWorktree && !selected.isFolder
       let target = RepositoriesFeature.DeleteWorktreeTarget(
         worktreeID: selected.worktreeID, repositoryID: selected.repositoryID)
-      store.send(
-        .repositories(
-          .setColor(
-            color, worktrees: isRepository ? [] : [target],
-            repositoryID: isRepository ? selected.repositoryID : nil)))
+      return SidebarColourTarget(
+        worktrees: isRepository ? [] : [target], repositoryID: isRepository ? selected.repositoryID : nil)
     }
     .disabled(!title.canCustomize)
   }

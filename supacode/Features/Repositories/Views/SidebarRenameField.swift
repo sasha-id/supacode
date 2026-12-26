@@ -33,8 +33,15 @@ struct SidebarRenameField: View {
         // A click elsewhere keeps the keyboard where it went.
         if !isFocused { commit() }
       }
-      // The row can go while its name is edited.
-      .onDisappear { commit() }
+      .onDisappear {
+        // Another field took over: like a click elsewhere. Without one the row is gone, and half a name is not kept.
+        if let current = store.renaming, current != renaming {
+          commit()
+        } else if !isOver {
+          isOver = true
+          store.send(.cancelRename)
+        }
+      }
       .task { isFocused = true }
   }
 

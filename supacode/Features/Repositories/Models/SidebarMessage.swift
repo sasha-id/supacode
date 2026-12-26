@@ -85,6 +85,8 @@ struct SidebarRenaming: Equatable {
   let name: String
   /// What a blank field gives back.
   let placeholder: String
+  /// The row stays where this puts it, so that an agent's new status does not take the field away.
+  var activity: ActivityState?
 
   func ofHeading(_ repositoryID: Repository.ID) -> Self? {
     rowID == nil && target == .repository(repositoryID) ? self : nil

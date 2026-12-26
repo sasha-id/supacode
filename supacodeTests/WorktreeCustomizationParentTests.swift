@@ -69,7 +69,8 @@ struct WorktreeCustomizationParentTests {
     #expect(
       store.state.renaming
         == SidebarRenaming(
-          target: .worktree(worktreeID, repoID), rowID: worktreeID, name: "Old", placeholder: "feature/x"))
+          target: .worktree(worktreeID, repoID), rowID: worktreeID, name: "Old", placeholder: "feature/x",
+          activity: store.state.sidebarItems[id: worktreeID]?.activity))
     await store.send(.commitRename("  ", for: .worktree(worktreeID, repoID)))
     #expect(store.state.renaming == nil)
     #expect(store.state.sidebarItems[id: worktreeID]?.customTitle == nil)

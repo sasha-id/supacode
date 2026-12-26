@@ -371,6 +371,7 @@ struct SidebarStructureInputs: Equatable {
   let statusFilter: StatusFilter
   let sectionSort: SidebarSectionSort
   let isPinnedClosed: Bool
+  let renaming: SidebarRenaming?
 
   init(state: RepositoriesFeature.State, sectionSort: SidebarSectionSort, isPinnedClosed: Bool) {
     self.rows = state.sidebarItems.map(Row.init)
@@ -387,6 +388,7 @@ struct SidebarStructureInputs: Equatable {
     self.statusFilter = state.statusFilter
     self.sectionSort = sectionSort
     self.isPinnedClosed = isPinnedClosed
+    self.renaming = state.renaming
   }
 
   /// Whether the headings and shortened names built from `other` still hold. False for every status an agent reports.
@@ -501,12 +503,11 @@ extension RepositoriesFeature.State {
   /// observation surface. Kept off `sidebarStructure` so an arrow-key selection
   /// move recomputes a `|selection|`-sized value, not the whole render plan.
   mutating func recomputeSidebarSelectionSliceIfChanged() {
-    // Nobody archives or deletes what they do not see. A single one is open beside the list, so it may be in a closed
-    // group.
-    let listed: Set<Worktree.ID>? =
-      sidebarSelectedWorktreeIDs.count > 1 && sidebarStructure != .placeholder
-      ? Set(sidebarStructure.hotkeySlots.map(\.id)) : nil
-    let new = computeSidebarSelectionSlice { isHiddenByFilter($0) || listed?.contains($0) == false }
+    // Nobody archives, deletes or colours what they do not see. A single one is open beside the list, so it may be in a
+    // closed group.
+    let needsRow = sidebarSelectedWorktreeIDs.count > 1 || statusFilter != .all
+    let visible = needsRow && sidebarStructure != .placeholder ? Set(sidebarStructure.hotkeySlots.map(\.id)) : nil
+    let new = computeSidebarSelectionSlice { visible?.contains($0) == false }
     if new != sidebarSelectionSlice {
       sidebarSelectionSlice = new
     }
@@ -724,8 +725,8 @@ extension RepositoriesFeature.Action {
     // Titles and colours reach the rows, the repository tags and the notification groups.
     case .setWorktreeAppearance, .setColor, .commitRename:
       return .allSidebar
-    // Opens what hides the row, and resets a filter that does.
-    case .beginRename, .collapseOtherRepositories:
+    // The first opens what hides the row and holds it in its place, the second lets it go.
+    case .beginRename, .cancelRename, .collapseOtherRepositories:
       return .sidebarStructure
     // Ends the failure of a script; the agents answer for themselves.
     case .agentStatus(.markWorktreesRead):
@@ -792,7 +793,7 @@ extension RepositoriesFeature.Action {
       .pullRequestAction,
       .openSelectedWorktreePullRequest, .pullRequestOpenFetchFailed,
       .showMessage, .dismissMessage, .messageActionTapped,
-      .retryRepository, .cancelRename, .pullRequestQuestion,
+      .retryRepository, .pullRequestQuestion,
       .toggleInspectorPane, .setInspectorPresented,
       .fileExplorer,
       .delayedPullRequestRefresh,
@@ -921,6 +922,9 @@ extension RepositoriesFeature.State {
       hoisted: hoisted,
       sections: sections
     )
+    // A remote repository that is not connected has pins without rows.
+    let numberedIDs = orderedHighlightPinnedIDs().filter { sidebarItems[id: $0] != nil }
+      .prefix(AppShortcuts.worktreeSelection.count)
     let headingByID = previous?.headingByID ?? repositoryHeadings()
     let missing = Dictionary(grouping: items.filter { $0.activity.status == .missing }, by: \.repositoryID)
 
@@ -928,7 +932,7 @@ extension RepositoriesFeature.State {
       sections: sections,
       hoistedRowIDs: hoisted,
       hotkeySlots: hotkeySlots,
-      numberedRowIDs: Array(orderedHighlightPinnedIDs().prefix(AppShortcuts.worktreeSelection.count)),
+      numberedRowIDs: Array(numberedIDs),
       missingRowIDs: missing.filter { $0.value.count > 1 }.mapValues { $0.map(\.id) },
       repositoryHighlightByID: repositoryHighlights(for: hoistedIDs),
       reorderableRepositoryIDs: repoSections.reorderableRepositoryIDs,
@@ -1010,7 +1014,8 @@ extension RepositoriesFeature.State {
   ) -> [Worktree.ID] {
     SidebarHighlightOrdering.byLongest(
       items.compactMap { item in
-        let activity = item.activity
+        // While its name is typed the row stays where it is.
+        let activity = (renaming?.rowID == item.id ? renaming?.activity : nil) ?? item.activity
         guard filter.includes(activity.status) else { return nil }
         return .init(id: item.id, branchName: item.branchName, since: activity.since)
       }

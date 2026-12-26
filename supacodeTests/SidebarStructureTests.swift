@@ -1270,6 +1270,10 @@ struct SidebarStructureTests {
       // Its number still leads there.
       #expect(state.sidebarStructure.numberedRowIDs == [pinned])
       #expect(state.sidebarStructure.scrollMarks.isEmpty)
+      // Nor is it a target beside others.
+      state.sidebarSelectedWorktreeIDs = [pinned, "/tmp/repo/quiet"]
+      state.applyCacheRecomputes(.sidebarSelectionSlice)
+      #expect(state.sidebarSelectionSlice.rows.map(\.id) == ["/tmp/repo/quiet"])
       state.selection = .worktree("/tmp/repo/quiet")
       #expect(state.worktreeID(byOffset: 1) == "/tmp/repo")
       #expect(state.worktreeID(byOffset: -1) == "/tmp/repo")
@@ -1298,6 +1302,31 @@ struct SidebarStructureTests {
     #expect(store.state.selectedWorktreeID == pins[1])
     await store.send(.setStatusFilter(.failed))
     #expect(store.state.sidebarStructure.numberedRowIDs == Array(pins.prefix(9)))
+  }
+
+  @Test func aPinWithoutARowHasNoNumber() {
+    var state = makeState(["a": .idle])
+    state.$sidebar.withLock { sidebar in
+      sidebar.pin(worktree: "/tmp/repo/a", in: "/tmp/repo")
+      sidebar.pin(worktree: "/tmp/repo/gone", in: "/tmp/repo")
+    }
+    state.reconcileSidebarForTesting()
+    #expect(state.sidebarStructure.numberedRowIDs == ["/tmp/repo/a"])
+  }
+
+  @Test func aNewStatusLeavesTheRenamedRowInItsPlace() async {
+    let row = WorktreeID("/tmp/repo/a")
+    let store = TestStore(initialState: makeState(["a": .waiting, "b": .idle])) { RepositoriesFeature() }
+    store.exhaustivity = .off
+    let needsYou = SidebarStructure.Section.highlight(kind: .needsYou, rowIDs: [row])
+
+    await store.send(.beginRename(.worktree(row, "/tmp/repo")))
+    await store.send(.sidebarItems(.element(id: row, action: .agentSnapshotChanged(.init()))))
+    #expect(store.state.sidebarItems[id: row]?.activity.status == .idle)
+    #expect(store.state.sidebarStructure.sections.first == needsYou)
+
+    await store.send(.cancelRename)
+    #expect(!store.state.sidebarStructure.hoistedRowIDs.contains(row))
   }
 
   @Test func colourForThree() async {

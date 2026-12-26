@@ -98,8 +98,8 @@ private struct SidebarSingleRowMenu: View {
       } label: {
         Label("Rename in Sidebar", kitIcon: .edit)
       }
-      SidebarColourMenu(current: row.customTint) {
-        store.send(.setColor($0, worktrees: [row.deleteTarget], repositoryID: nil))
+      SidebarColourMenu(current: row.customTint, store: store) {
+        SidebarColourTarget(worktrees: [row.deleteTarget])
       }
     }
     SidebarCopyMenu(path: row.workingDirectoryPath, branch: row.isFolder ? nil : row.name)
@@ -135,8 +135,8 @@ private struct SidebarSelectionMenu: View {
     SidebarMarkReadButton(rows: rows, store: store)
     SidebarPinButton(rows: actions.pins, store: store)
     if !actions.colours.isEmpty {
-      SidebarColourMenu(current: tints.count == 1 ? actions.colours[0].customTint : nil) {
-        store.send(.setColor($0, worktrees: actions.colours.map(\.deleteTarget), repositoryID: nil))
+      SidebarColourMenu(current: tints.count == 1 ? actions.colours[0].customTint : nil, store: store) {
+        SidebarColourTarget(worktrees: actions.colours.map(\.deleteTarget))
       }
     }
     Divider()
@@ -314,11 +314,19 @@ private struct SidebarCopyMenu: View {
   }
 }
 
+/// What a colour is for.
+struct SidebarColourTarget {
+  var worktrees: [RepositoriesFeature.DeleteWorktreeTarget] = []
+  var repositoryID: Repository.ID?
+}
+
 /// None, the fixed colours, and the system's colour panel for any other.
 struct SidebarColourMenu: View {
   @Environment(\.kitTheme) private var theme
   let current: RepositoryColor?
-  let choose: (RepositoryColor?) -> Void
+  let store: StoreOf<RepositoriesFeature>
+  /// Asked when an item is chosen. The colour panel stays open and keeps the answer.
+  let target: () -> SidebarColourTarget?
 
   var body: some View {
     Menu {
@@ -342,12 +350,18 @@ struct SidebarColourMenu: View {
   }
 
   private func item(_ color: RepositoryColor?, @ViewBuilder label: () -> some View) -> some View {
-    Toggle(isOn: Binding(get: { current == color }, set: { _ in choose(color) }), label: label)
+    Toggle(isOn: Binding(get: { current == color }, set: { _ in choose(color, for: target()) }), label: label)
+  }
+
+  private func choose(_ color: RepositoryColor?, for target: SidebarColourTarget?) {
+    guard let target else { return }
+    store.send(.setColor(color, worktrees: target.worktrees, repositoryID: target.repositoryID))
   }
 
   private func showPanel() {
+    let chosen = target()
     SidebarColourPanel.shared.show(current?.color ?? .accentColor) { color in
-      if let custom = RepositoryColor.custom(from: color) { choose(custom) }
+      if let custom = RepositoryColor.custom(from: color) { choose(custom, for: chosen) }
     }
   }
 }
@@ -438,8 +452,8 @@ struct SidebarRepositoryMenuItems: View {
       Label("Rename in Sidebar", kitIcon: .edit)
     }
     .disabled(isRemoving)
-    SidebarColourMenu(current: heading?.color) {
-      store.send(.setColor($0, worktrees: [], repositoryID: repositoryID))
+    SidebarColourMenu(current: heading?.color, store: store) {
+      SidebarColourTarget(repositoryID: repositoryID)
     }
     .disabled(isRemoving)
     SidebarCopyMenu(

@@ -155,13 +155,15 @@ private struct SidebarRowNumber: View {
 
   var body: some View {
     if let hint = commandKeyObserver?.visibleHint(hint) {
-      // Beside the mark there is room for the key alone.
-      Text(hint.suffix(1))
+      // Beside the mark there is room for a digit alone. Other keys are shown whole, over the mark.
+      let isDigit = hint.count == 2 && hint.first == "⌃" && hint.last?.isNumber == true
+      Text(isDigit ? String(hint.suffix(1)) : hint)
         .kitFont(.mono)
         .foregroundStyle(theme.text)
         .fixedSize()
-        .frame(width: metrics.scaled(7))
-        .offset(x: -metrics.space1)
+        .frame(minWidth: metrics.scaled(7))
+        .background(isDigit ? Color.clear : theme.frame)
+        .offset(x: isDigit ? -metrics.space1 : 0)
         .help(hint)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -201,8 +203,8 @@ private struct SidebarRowEnd: View {
 
   private func send(_ retry: RowFailure.Retry, for id: Worktree.ID) {
     switch retry {
-    case .archive: store.send(.archiveWorktreeConfirmed(id, row.repositoryID))
-    // Asks again: what would be lost can have changed since.
+    // Both ask again: what would be lost can have changed since.
+    case .archive: store.send(.requestArchiveWorktree(id, row.repositoryID))
     case .delete: store.send(.requestDeleteSidebarItems([.init(worktreeID: id, repositoryID: row.repositoryID)]))
     }
   }
