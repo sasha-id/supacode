@@ -824,25 +824,9 @@ private struct PaneTabStripe: View {
   let tintColor: RepositoryColor?
   let progressDisplay: TerminalTabProgressDisplay?
 
-  /// One phase of the breathing cycle, so a full pulse runs ~2.4s.
-  private static let pulseDuration: TimeInterval = 1.2
-  private static let pulseFloorOpacity: Double = 0.35
-
   @Environment(\.pixelLength) private var pixelLength
 
   var body: some View {
-    if isPulsing {
-      stripe.phaseAnimator([false, true]) { view, dimmed in
-        view.opacity(dimmed ? Self.pulseFloorOpacity : 1)
-      } animation: { _ in
-        .easeInOut(duration: Self.pulseDuration)
-      }
-    } else {
-      stripe
-    }
-  }
-
-  private var stripe: some View {
     ZStack(alignment: .leading) {
       Rectangle()
         .fill(isDeterminate ? color.opacity(0.3) : color)
@@ -859,13 +843,6 @@ private struct PaneTabStripe: View {
     .padding(.horizontal, -pixelLength)
     .opacity(stripeOpacity)
     .allowsHitTesting(false)
-  }
-
-  /// Only the indeterminate form breathes: a determinate stripe already moves
-  /// as its fill grows, and a paused one is meant to sit still.
-  private var isPulsing: Bool {
-    guard case .indeterminate = progressDisplay?.style else { return false }
-    return !MotionPreference.reduceMotion
   }
 
   private var stripeOpacity: Double {
