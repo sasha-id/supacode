@@ -1282,11 +1282,13 @@ extension AppFeature {
     clientFD: Int32,
     ok succeeded: Bool,
     error: String? = nil,
-    resourceID: String? = nil
+    resourceID: String? = nil,
+    told messageID: SidebarMessage.ID? = nil
   ) -> Effect<Action> {
-    .run { _ in
-      AgentHookSocketServer.sendCommandResponse(
+    .run { send in
+      let isAnswered = AgentHookSocketServer.sendCommandResponse(
         clientFD: clientFD, ok: succeeded, error: error, resourceID: resourceID)
+      if isAnswered, let messageID { await send(.repositories(.dismissMessage(messageID))) }
     }
   }
 
@@ -1384,18 +1386,20 @@ extension AppFeature {
 
   /// Drains every pending ack whose match satisfies `predicate`, sending each a
   /// response and cancelling its watchdog. `resourceID` is echoed to the CLI so
-  /// a creation command can print the created resource.
+  /// a creation command can print the created resource. `messageID` is what tells the same failure in the
+  /// app: it leaves once a caller that still waited has it.
   func resolveCommandAcks(
     ok succeeded: Bool,
     error: String? = nil,
     resourceID: String? = nil,
+    told messageID: SidebarMessage.ID? = nil,
     state: inout State,
     where predicate: (CompletionMatch) -> Bool
   ) -> Effect<Action> {
     let matched = state.pendingCommandAcks.filter { predicate($0.match) }
     guard !matched.isEmpty else { return .none }
     for ack in matched { state.pendingCommandAcks.remove(id: ack.id) }
-    return .merge(matched.map { drainAck($0, ok: succeeded, error: error, resourceID: resourceID) })
+    return .merge(matched.map { drainAck($0, ok: succeeded, error: error, resourceID: resourceID, told: messageID) })
   }
 
   /// Answers the command behind a deletion question that will not lead to a deletion.
@@ -1408,11 +1412,12 @@ extension AppFeature {
 
   /// Sends a response on a pending ack's fd and cancels its watchdog.
   private func drainAck(
-    _ ack: PendingCommandAck, ok succeeded: Bool, error: String?, resourceID: String? = nil
+    _ ack: PendingCommandAck, ok succeeded: Bool, error: String?, resourceID: String? = nil,
+    told messageID: SidebarMessage.ID? = nil
   ) -> Effect<Action> {
     .merge(
       sendSocketResponse(
-        clientFD: ack.responseFD, ok: succeeded, error: error, resourceID: resourceID),
+        clientFD: ack.responseFD, ok: succeeded, error: error, resourceID: resourceID, told: messageID),
       .cancel(id: CancelID.commandAck(ack.responseFD, ack.token))
     )
   }

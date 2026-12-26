@@ -126,7 +126,7 @@ extension RepositoriesFeature {
               // rather than silently picking a path.
               state.show(
                 .failure(
-                  "Folder is now a git repository",
+                  "Folder is now a git repository", id: .init("delete", worktreeID),
                   detail: "Supacode stopped the removal because \(owningRepo.name) became a git "
                     + "repository while the delete script was running. Review it and try again."
                 ))
@@ -204,7 +204,7 @@ extension RepositoriesFeature {
         let deleteClient = gitClient(for: worktree)
         return .merge(
           state.setRowLifecycleEffect(worktree.id, .deleting),
-          .run { [order, uuid] send in
+          .run { [order] send in
             do {
               let verdict = try await deleteClient.deletionVerdict(order)
               guard case .proceed(let checked, let deletesBranch, let keptBranch) = verdict else {
@@ -232,7 +232,8 @@ extension RepositoriesFeature {
                 await send(
                   .showMessage(
                     SidebarMessage(
-                      id: uuid(), kind: .success, title: "Deleted the worktree", subject: keptBranch,
+                      id: .init("delete", worktree.id), kind: .success, title: "Deleted the worktree",
+                      subject: keptBranch,
                       detail: "Its local branch stays, because it is not as it was when deleting began.")))
               }
             } catch {
@@ -249,6 +250,7 @@ extension RepositoriesFeature {
       ):
         let previousSelection = state.selectedWorktreeID
         let previousSelectedWorktree = state.worktree(for: previousSelection)
+        state.forgetFailures(of: [worktreeID])
         withAnimation(.easeOut(duration: 0.2)) {
           state.pendingWorktrees.removeAll { $0.id == worktreeID }
           state.approvedExpiries[worktreeID] = nil
@@ -350,7 +352,7 @@ extension RepositoriesFeature {
         }
         state.show(
           .failure(
-            "Unable to delete worktree", subject: worktree?.name, detail: message,
+            "Unable to delete worktree", id: .init("delete", worktreeID), subject: worktree?.name, detail: message,
             action: worktree.map { .showTab($0.id, nil) }))
         return isDeleting ? state.setRowLifecycleEffect(worktreeID, .idle) : .none
 
@@ -467,7 +469,7 @@ extension RepositoriesFeature {
           case .failureWithMessage(let message):
             state.show(
               .failure(
-                "Delete from disk failed", detail: message
+                "Delete from disk failed", id: .init("delete", repositoryID.rawValue), detail: message
               ))
             return state.clearFolderRowLifecycleEffect(orphanFolderWorktreeID)
           }
@@ -537,6 +539,8 @@ extension RepositoriesFeature {
         // the reload race.
         guard !repositoryIDs.isEmpty else { return .none }
         let idSet = Set(repositoryIDs)
+        let worktreeIDs = idSet.flatMap { state.repositories[id: $0]?.worktrees.map(\.id) ?? [] }
+        state.forgetFailures(of: worktreeIDs)
         let endTerminals = Effect<Action>.merge(idSet.map { state.endRemoteTerminals(of: $0) })
         for id in repositoryIDs {
           state.removingRepositoryIDs[id] = nil

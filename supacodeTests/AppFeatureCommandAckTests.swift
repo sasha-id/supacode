@@ -1606,6 +1606,36 @@ struct AppFeatureCommandAckTests {
     #expect(readPipeJSON(store.readFD)?["ok"] as? Bool == false)
   }
 
+  /// The caller sees it on stderr, unless it is gone.
+  @Test(.dependencies, arguments: [true, false]) func aFailedArchiveScriptIsToldOnce(callerWaits: Bool) async {
+    let worktree = makeWorktree()
+    let (readFD, writeFD) = makePipe()
+    if !callerWaits {
+      _ = fcntl(writeFD, F_SETNOSIGPIPE, 1)
+      close(readFD)
+    }
+    defer { if callerWaits { close(readFD) } }
+    var repositories = makeRepositoriesState(worktree: worktree)
+    repositories.reconcileSidebarForTesting()
+    repositories.sidebarItems[id: worktree.id]?.lifecycle = .archiving
+    var initial = AppFeature.State(repositories: repositories, settings: SettingsFeature.State())
+    initial.pendingCommandAcks[id: writeFD] = AppFeature.PendingCommandAck(
+      responseFD: writeFD, token: 1, match: .worktreeArchived(worktreeID: worktree.id))
+    let store = TestStore(initialState: initial) {
+      AppFeature()
+    } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
+    }
+    store.exhaustivity = .off
+
+    await store.send(.repositories(.archiveScriptCompleted(worktreeID: worktree.id, exitCode: 1, tabId: nil)))
+    await store.finish()
+    await store.skipReceivedActions(strict: false)
+
+    #expect(store.state.repositories.messages.isEmpty == callerWaits)
+    #expect(store.state.repositories.sidebarItems[id: worktree.id]?.failure?.retry == .archive)
+  }
+
   @Test(.dependencies) func archiveAckFailsOnScriptFailure() async {
     let store = makeArchiveAckStore(worktree: makeWorktree())
     defer { close(store.readFD) }

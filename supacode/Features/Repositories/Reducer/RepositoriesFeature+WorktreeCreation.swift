@@ -7,7 +7,6 @@ import SwiftUI
 private nonisolated let worktreeCreationProgressLineLimit = 200
 private nonisolated let worktreeCreationProgressUpdateStride = 20
 /// For a creation whose id carries no UUID.
-private nonisolated let fallbackCreationMessageID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3))
 
 nonisolated struct WorktreeCreationProgressUpdateThrottle {
   private let stride: Int
@@ -1143,7 +1142,7 @@ extension RepositoriesFeature {
 
   /// One message per creation, so that a new try replaces it.
   nonisolated static func creationMessageID(_ pendingID: Worktree.ID) -> SidebarMessage.ID {
-    UUID(uuidString: String(pendingID.rawValue.dropFirst(WorktreeID.pendingPrefix.count))) ?? fallbackCreationMessageID
+    .init("create", pendingID)
   }
 
   /// The one check of what the sheet, the command line or a link asks for, before any git runs.
@@ -1267,7 +1266,7 @@ extension RepositoriesFeature {
           await send(
             .showMessage(
               .failure(
-                "Cancelled worktree kept",
+                "Cancelled worktree kept", id: .init("clean up", worktree.id),
                 detail: "\(worktree.name) already has its own commits. Delete it in the sidebar if you don't need them."
               ))
           )
@@ -1280,7 +1279,7 @@ extension RepositoriesFeature {
         await send(
           .showMessage(
             .failure(
-              "Unable to clean up cancelled worktree",
+              "Unable to clean up cancelled worktree", id: .init("clean up", worktree.id),
               detail: error.localizedDescription
             ))
         )

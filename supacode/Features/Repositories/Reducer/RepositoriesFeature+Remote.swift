@@ -531,7 +531,10 @@ extension RepositoriesFeature {
           }
         } catch {
           await send(
-            .showMessage(.failure("Worktree created, upstream not updated", detail: error.localizedDescription)))
+            .showMessage(
+              .failure(
+                "Worktree created, upstream not updated", id: .init("set upstream", name),
+                detail: error.localizedDescription)))
         }
         await send(.loadPersistedRepositories)
       } catch {

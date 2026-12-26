@@ -49,7 +49,7 @@ extension AppFeature {
         return .merge(
           .send(
             .repositories(
-              .showMessage(.failure("Another worktree is selected now. Nothing was done.", id: UUID())))),
+              .showMessage(.failure("Another worktree is selected now. Nothing was done.")))),
           .send(.commandPalette(.delegate(.dismissedWithoutSelection)))
         )
 

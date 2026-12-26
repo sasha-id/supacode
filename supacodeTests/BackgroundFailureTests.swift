@@ -21,7 +21,12 @@ struct BackgroundFailureTests: RepositoriesFeatureTestSupport {
     var state = makeState(repositories: names.map { makeRepository(id: "/tmp/\($0)", worktrees: [worktree($0)]) })
     state.selection = open.map { .worktree(worktree($0).id) }
     state.reconcileSidebarForTesting()
-    let store = TestStore(initialState: state) { RepositoriesFeature() }
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.gitClient.worktrees = { _ in [] }
+    }
     store.exhaustivity = .off
     return store
   }
@@ -41,7 +46,7 @@ struct BackgroundFailureTests: RepositoriesFeatureTestSupport {
     await fail("fox", in: store)
 
     #expect(store.state.messages.map(\.kind) == [.failure])
-    #expect(store.state.messages.first?.subject == "in fox")
+    #expect(store.state.messages.first?.subject == "in fox (repo)")
     #expect(store.state.messages.first?.action == .showTab(worktree("fox").id, nil))
     #expect(failure("fox", in: store)?.scriptID == Self.script.id)
     #expect(!store.state.isShowingDialog)
@@ -50,6 +55,14 @@ struct BackgroundFailureTests: RepositoriesFeatureTestSupport {
     await fail("owl", in: store)
     #expect(store.state.messages.count == 2)
     #expect(failure("owl", in: store) == nil)
+
+    // The same script again, in a new tab: its latest result.
+    let tabID = TabID()
+    await store.send(
+      .scriptCompleted(worktreeID: worktree("fox").id, kind: .script(Self.script), exitCode: 2, tabId: tabID))
+    await store.receive(\.showMessage)
+    #expect(store.state.messages.map(\.action).contains(.showTab(worktree("fox").id, tabID)))
+    #expect(store.state.messages.count == 2)
   }
 
   @Test(.dependencies) func threeFailuresBecomeOne() async {
@@ -59,13 +72,84 @@ struct BackgroundFailureTests: RepositoriesFeatureTestSupport {
     #expect(store.state.messages.count == 2)
 
     await fail("elk", in: store)
-    #expect(store.state.messages.map(\.title) == ["3 worktrees failed"])
-    #expect(store.state.messages.first?.detail == "In 3 repositories")
-    #expect(store.state.messages.first?.action == .showFailed)
+    #expect(store.state.shownMessages.map(\.title) == ["3 worktrees failed"])
+    #expect(store.state.shownMessages.first?.detail == "In 3 repositories")
+    #expect(store.state.shownMessages.first?.action == .showFailed)
 
     await fail("bat", in: store)
-    #expect(store.state.messages.map(\.title) == ["4 worktrees failed"])
+    #expect(store.state.shownMessages.map(\.title) == ["4 worktrees failed"])
     #expect(failure("owl", in: store) != nil)
+
+    // A run that ends well takes its failure away, and so does deleting the worktree.
+    await store.send(
+      .scriptCompleted(worktreeID: worktree("bat").id, kind: .script(Self.script), exitCode: 0, tabId: nil))
+    #expect(store.state.shownMessages.map(\.title) == ["3 worktrees failed"])
+    await store.send(
+      .worktreeDeleted(worktree("elk").id, repositoryID: "/tmp/elk", selectionWasRemoved: false, nextSelection: nil))
+    #expect(store.state.shownMessages.map(\.title) == ["Tests failed", "Tests failed"])
+    await store.skipInFlightEffects(strict: false)
+  }
+
+  @Test(.dependencies) func showInListLeavesTheNotifications() async {
+    let store = makeStore(["owl", "fox", "elk"])
+    for name in ["owl", "fox", "elk"] { await fail(name, in: store) }
+    await store.send(.toggleNotificationsPane)
+    await store.send(.messageActionTapped(SidebarMessage.failedWorktreesID))
+    await store.receive(\.setStatusFilter)
+    #expect(store.state.statusFilter == .failed)
+    #expect(store.state.sidebarPane == .worktrees)
+    #expect(store.state.messages.isEmpty)
+  }
+
+  @Test(.dependencies, arguments: [true, false]) func showStaysHereWhenTheWorktreeIsGone(isArchived: Bool) async {
+    let store = makeStore(["owl", "fox"], open: "owl")
+    let fox = worktree("fox").id
+    await fail("fox", in: store)
+    if isArchived {
+      await store.send(.archiveWorktreeCommit(fox, "/tmp/fox"))
+    } else {
+      // Gone without a word from here, so its message is still there.
+      await store.send(.repositoriesLoaded([], failures: [], roots: [], animated: false))
+    }
+    let selection = store.state.selection
+
+    let messageID = SidebarMessage.ID("script \(Self.script.id.uuidString)", fox)
+    await store.send(.messageActionTapped(messageID))
+    #expect(store.state.selection == selection)
+    #expect(
+      store.state.messages[id: messageID]?.detail
+        == (isArchived ? "This worktree is archived." : "This worktree is not in the sidebar now."))
+    #expect(store.state.messages[id: messageID]?.action == nil)
+    await store.skipInFlightEffects(strict: false)
+  }
+
+  @Test(.dependencies) func theFailedNumberAlwaysLeadsSomewhere() async {
+    let store = makeStore(["owl", "fox"], open: "owl")
+    #expect(store.state.attentionTarget(isSidebarHidden: true) == .agent)
+    await fail("fox", in: store)
+    #expect(store.state.attentionTarget(isSidebarHidden: true) == .messages)
+
+    // Its message is closed, and a script is no agent to go to.
+    for message in store.state.messages { await store.send(.dismissMessage(message.id)) }
+    #expect(store.state.attentionTarget(isSidebarHidden: true) == .failedList)
+    #expect(store.state.attentionTarget(isSidebarHidden: false) == .failedList)
+  }
+
+  @Test(.dependencies) func aFailedMergeMarksItsRowUntilItIsTriedAgain() async {
+    let store = makeStore(["owl", "fox"], open: "owl")
+    let messageID = SidebarMessage.ID("merge", worktree("fox").id)
+    await store.send(ForgeDispatch.failure("#12 was not merged", "A review is missing.", id: messageID))
+    await store.receive(\.sidebarItems)
+    #expect(failure("fox", in: store)?.title == "#12 was not merged")
+
+    await store.send(.showMessage(.progress("Merging pull request…", id: messageID)))
+    await store.receive(\.sidebarItems)
+    #expect(failure("fox", in: store) == nil)
+    #expect(store.state.messages.count == 2)
+
+    await store.send(.showMessage(.success("Pull request merged", id: messageID)))
+    #expect(store.state.messages.map(\.title) == ["Pull request merged"])
+    await store.skipInFlightEffects(strict: false)
   }
 
   @Test(.dependencies) func openingTheRowClearsIt() async {
@@ -114,12 +198,18 @@ struct BackgroundFailureTests: RepositoriesFeatureTestSupport {
       .deleteWorktreeFailed("The folder is locked.", worktreeID: owl),
       .deleteWorktreeFailed("The folder is locked.", worktreeID: worktree("fox").id),
       .archiveWorktreeCommit("/tmp/owl/gone", RepositoryID("/tmp/owl")),
-      .fileExplorer(.delegate(.failed(.failure("Couldn't update \"a.txt\"", detail: nil)))),
+      .fileExplorer(.delegate(.failed(.failure("Couldn't update \"a.txt\"", action: .showWorktree(owl))))),
+      .fileExplorer(
+        .delegate(.failed(.failure("Couldn't update \"a.txt\"", action: .showWorktree(worktree("fox").id))))),
       .showMessage(.failure("#318 was not merged", detail: "A review is missing.", action: .showWorktree(owl))),
       .showMessage(.failure("Upload failed", id: SidebarMessage.imageUploadID)),
     ]
     for action in actions { await store.send(action) }
     #expect(store.state.messages.count == actions.count)
+    #expect(
+      store.state.messages.filter { $0.title.hasPrefix("Couldn't") }.map(\.subject) == [
+        "in owl (repo)", "in fox (repo)",
+      ])
 
     // The same one again is told once.
     await store.send(actions[0])
@@ -155,14 +245,18 @@ struct BackgroundFailureTests: RepositoriesFeatureTestSupport {
     #expect(store.state.sidebarItems[id: worktree("owl").id]?.activity.status == .failed)
   }
 
-  @Test(.dependencies) func aNewCommandKeepsTheUnreadFailure() async {
-    let store = makeStore([])
-    await store.send(.showMessage(.failure("No pull request found")))
-    await store.send(.showMessage(.progress("Checking…")))
-    #expect(store.state.messages.map(\.title) == ["Checking…", "No pull request found"])
+  @Test(.dependencies) func checkingAnotherPullRequestKeepsTheUnreadFailure() async {
+    let store = makeStore(["owl", "fox"], open: "fox")
+    let ids = ["owl", "fox"].map { SidebarMessage.ID("check pull request", worktree($0).id) }
+    await store.send(.pullRequestOpenFetchFailed(worktreeID: worktree("owl").id, hasRemote: true))
+    await store.receive(\.showMessage)
 
-    // The same failure again is told once.
-    await store.send(.showMessage(.failure("No pull request found")))
-    #expect(store.state.messages == [.failure("No pull request found")])
+    await store.send(.showMessage(.progress("Checking for pull request…", id: ids[1])))
+    #expect(store.state.messages.ids == [ids[0], ids[1].running])
+    // A late answer takes only its own progress away.
+    await store.send(
+      .pullRequestOpenFetchLoaded(worktreeID: worktree("fox").id, branch: "renamed", pullRequest: nil))
+    await store.receive(\.dismissMessage)
+    #expect(store.state.messages.ids == [ids[0]])
   }
 }

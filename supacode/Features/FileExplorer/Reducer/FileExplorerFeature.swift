@@ -71,6 +71,7 @@ struct FileExplorerFeature {
   /// the alert shows; the full error is logged.
   nonisolated struct FileMutationError: Error, Equatable, Sendable {
     let message: String
+    var action = "open"
   }
 
   nonisolated enum FileList: Hashable, Sendable {
@@ -755,7 +756,8 @@ struct FileExplorerFeature {
       path: path, isUntracked: status.isOnlyUntracked, root: tree.root.path(percentEncoded: false))
     guard let input else {
       return Self.failureEffect(
-        FileMutationError(message: "The path contains characters that are not safe to type into a terminal."))
+        FileMutationError(message: "The path contains characters that are not safe to type into a terminal."),
+        in: worktree.id)
     }
     let name = (path as NSString).lastPathComponent
     return .send(.delegate(.openDiff(worktree, title: "Diff: \(name)", input: input)))
@@ -870,7 +872,7 @@ struct FileExplorerFeature {
               "Couldn't update \"\(name)\"",
               detail: error.kind == .locked
                 ? "Another git process is running. Try again in a moment."
-                : "The operation couldn't be completed."))))
+                : "The operation couldn't be completed.", action: .showWorktree(worktreeID)))))
     }
   }
 
@@ -1033,7 +1035,7 @@ struct FileExplorerFeature {
         checkEffect(state)
       )
     case .failure(let error):
-      return Self.failureEffect(error)
+      return Self.failureEffect(error, in: worktreeID)
     }
   }
 
@@ -1043,7 +1045,8 @@ struct FileExplorerFeature {
     refresh: [String],
     result: Result<Void, FileMutationError>
   ) -> Effect<Action> {
-    let failure = if case .failure(let error) = result { Self.failureEffect(error) } else { Effect<Action>.none }
+    let failure =
+      if case .failure(let error) = result { Self.failureEffect(error, in: worktreeID) } else { Effect<Action>.none }
     // A completion for a worktree the user already left must not relist over the now-active one.
     guard worktreeID == state.activeWorktreeID else { return failure }
     // A failure still refreshes: a partial batch may have moved some files
@@ -1053,7 +1056,7 @@ struct FileExplorerFeature {
 
   private nonisolated static func mutationError(_ error: Error, action: String) -> FileMutationError {
     logger.error("File \(action) failed: \(error.localizedDescription)")
-    return FileMutationError(message: error.localizedDescription)
+    return FileMutationError(message: error.localizedDescription, action: action)
   }
 
   private static func transferConflictAlert(plan: FileTransferPlan) -> AlertState<Action.Alert> {
@@ -1071,8 +1074,13 @@ struct FileExplorerFeature {
     }
   }
 
-  private static func failureEffect(_ error: FileMutationError) -> Effect<Action> {
-    .send(.delegate(.failed(.failure("The operation couldn't be completed", detail: error.message))))
+  private static func failureEffect(_ error: FileMutationError, in worktreeID: Worktree.ID) -> Effect<Action> {
+    .send(
+      .delegate(
+        .failed(
+          .failure(
+            "The operation couldn't be completed", id: .init("\(error.action) file", worktreeID),
+            detail: error.message, action: .showWorktree(worktreeID)))))
   }
 
   private nonisolated static func operationError(_ error: Error, path: String) -> GitOperationError {

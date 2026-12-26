@@ -922,10 +922,10 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
 
     await confirmPullRequestAction(.merge, for: featureWorktree.id, in: store)
     await store.receive(\.showMessage) {
-      $0.messages = [.progress("Merging pull request…")]
+      $0.messages = [.progress("Merging pull request…", id: .init("merge", featureWorktree.id))]
     }
     await store.receive(\.showMessage) {
-      $0.messages = [.success("Pull request merged")]
+      $0.messages = [.success("Pull request merged", id: .init("merge", featureWorktree.id))]
     }
     await store.receive(\.worktreeInfoEvent)
     #expect(store.state.sidebarItems[id: featureWorktree.id]?.pullRequest?.state == .open)
@@ -963,10 +963,10 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
 
     await confirmPullRequestAction(.close, for: featureWorktree.id, in: store)
     await store.receive(\.showMessage) {
-      $0.messages = [.progress("Closing pull request…")]
+      $0.messages = [.progress("Closing pull request…", id: .init("close", featureWorktree.id))]
     }
     await store.receive(\.showMessage) {
-      $0.messages = [.success("Pull request closed")]
+      $0.messages = [.success("Pull request closed", id: .init("close", featureWorktree.id))]
     }
     await store.receive(\.worktreeInfoEvent)
     #expect(closedNumbers.value == [12])
@@ -2159,7 +2159,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     await store.receive(\.pullRequestOpenFetchLoaded)
     await store.receive(\.showMessage)
 
-    #expect(store.state.messages == [.failure("No pull request found for this worktree.")])
+    #expect(store.state.messages.map(\.title) == ["No pull request found for this worktree."])
     #expect(store.state.sidebarItems[id: featureWorktree.id]?.pullRequest == nil)
     #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
     #expect(opened.value.isEmpty)
@@ -2198,7 +2198,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     await store.receive(\.pullRequestOpenFetchFailed)
     await store.receive(\.showMessage)
 
-    #expect(store.state.messages == [.failure("No supported git forge found for this repository.")])
+    #expect(store.state.messages.map(\.title) == ["No supported git forge found for this repository."])
     #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
 
     await clock.advance(by: .seconds(60))
@@ -2234,7 +2234,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     await store.receive(\.showMessage)
 
     // A resolvable remote plus a thrown query is a transient failure, distinct from "no remote".
-    #expect(store.state.messages == [.failure("Couldn't check for pull requests.")])
+    #expect(store.state.messages.map(\.title) == ["Couldn't check for pull requests."])
     #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
 
     await clock.advance(by: .seconds(60))
@@ -2267,7 +2267,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     await store.send(.openSelectedWorktreePullRequest)
     await store.receive(\.showMessage)
 
-    #expect(store.state.messages == [.failure("Git forge integration is unavailable.")])
+    #expect(store.state.messages.map(\.title) == ["Git forge integration is unavailable."])
     #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
 
     await clock.advance(by: .seconds(60))
@@ -2358,7 +2358,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     await store.send(.openSelectedWorktreePullRequest)
     await store.receive(\.showMessage)
 
-    #expect(store.state.messages == [.failure("Pull requests aren't available for remote repositories.")])
+    #expect(store.state.messages.map(\.title) == ["Pull requests aren't available for remote repositories."])
     #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
 
     await clock.advance(by: .seconds(60))

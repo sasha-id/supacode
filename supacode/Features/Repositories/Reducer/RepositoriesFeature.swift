@@ -868,6 +868,8 @@ struct RepositoriesFeature {
 
       case .removeRemoteRepository(let repositoryID):
         state.resolvedForgeByRepositoryID.removeValue(forKey: repositoryID)
+        let worktreeIDs = state.repositories[id: repositoryID]?.worktrees.map(\.id) ?? []
+        state.forgetFailures(of: worktreeIDs)
         @Shared(.remoteRepositoryRoots) var remoteRepositoryRoots
         $remoteRepositoryRoots.withLock { roots in
           roots.removeAll { $0 == repositoryID.rawValue }
@@ -1451,7 +1453,8 @@ struct RepositoriesFeature {
       case .fileExplorer(.delegate(.reloadWorktrees)):
         return .send(.reloadRepositories(animated: false, sweepsExpired: false))
 
-      case .fileExplorer(.delegate(.failed(let message))):
+      case .fileExplorer(.delegate(.failed(var message))):
+        message.subject = message.id.worktreeID.flatMap { state.place(of: $0) }
         state.show(message)
         return .none
 
@@ -2128,8 +2131,9 @@ struct RepositoriesFeature {
     tabId: TabID?,
     state: State
   ) -> SidebarMessage {
-    .failure(
-      "\(kind.tabTitle) failed", subject: state.worktree(for: worktreeID).map { "in \($0.name)" },
+    let work = if case .archive = kind { "archive" } else { "delete" }
+    return .failure(
+      "\(kind.tabTitle) failed", id: .init(work, worktreeID), subject: state.place(of: worktreeID),
       detail: blockingScriptExitMessage(exitCode), action: .showTab(worktreeID, tabId))
   }
 }

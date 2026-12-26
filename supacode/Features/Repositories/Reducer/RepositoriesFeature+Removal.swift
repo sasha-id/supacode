@@ -178,10 +178,12 @@ extension RepositoriesFeature {
       let fallback = URL(fileURLWithPath: id.rawValue).lastPathComponent
       return fallback.isEmpty ? id.rawValue : fallback
     }
+    let messageID = SidebarMessage.ID(
+      "delete", failureMessagesByRepositoryID.keys.map(\.rawValue).sorted().joined(separator: "\n"))
     let count = failureMessagesByRepositoryID.count
     if count == 1, let (id, message) = failureMessagesByRepositoryID.first {
       return .failure(
-        "Delete from disk failed",
+        "Delete from disk failed", id: messageID,
         detail: "Couldn't move \(displayName(for: id)) to the Trash: \(message)"
       )
     }
@@ -191,7 +193,7 @@ extension RepositoriesFeature {
       .sorted()
       .joined(separator: "\n")
     return .failure(
-      "Delete from disk failed for \(count) folders",
+      "Delete from disk failed for \(count) folders", id: messageID,
       detail: "These folders stayed on disk:\n\(lines)"
     )
   }

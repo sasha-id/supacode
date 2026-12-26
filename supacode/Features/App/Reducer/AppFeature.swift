@@ -1240,7 +1240,8 @@ struct AppFeature {
         return .none
 
       case .repositories(.createRandomWorktreeFailed(_, let message, let pendingID, _, _)):
-        return resolveCommandAcks(ok: false, error: message, state: &state) { match in
+        let messageID = RepositoriesFeature.creationMessageID(pendingID)
+        return resolveCommandAcks(ok: false, error: message, told: messageID, state: &state) { match in
           if case .worktreeNew(let ackPendingID, _) = match { return ackPendingID == pendingID }
           return false
         }
@@ -1297,7 +1298,7 @@ struct AppFeature {
       case .repositories(.archiveWorktreeApplyFailed(let worktreeID)):
         return resolveCommandAcks(
           ok: false, error: "The worktree could not be found. It may have already been removed.",
-          state: &state
+          told: .init("archive", worktreeID), state: &state
         ) { match in
           if case .worktreeArchived(let ackWorktree) = match { return ackWorktree == worktreeID }
           return false
@@ -1315,7 +1316,8 @@ struct AppFeature {
         guard lifecycle == .archiving || lifecycle == nil else { return .none }
         let message =
           exitCode.map { "Archive script failed (exit code \($0))." } ?? "Archive cancelled."
-        return resolveCommandAcks(ok: false, error: message, state: &state) { match in
+        let messageID = exitCode.map { _ in SidebarMessage.ID("archive", worktreeID) }
+        return resolveCommandAcks(ok: false, error: message, told: messageID, state: &state) { match in
           if case .worktreeArchived(let ackWorktree) = match { return ackWorktree == worktreeID }
           return false
         }
@@ -1357,7 +1359,9 @@ struct AppFeature {
           succeeded = false
           error = message
         }
-        return resolveCommandAcks(ok: succeeded, error: error, state: &state) { match in
+        return resolveCommandAcks(
+          ok: succeeded, error: error, told: .init("delete", repoID.rawValue), state: &state
+        ) { match in
           if case .folderRemoved(let ackRepoID) = match { return ackRepoID == repoID }
           return false
         }
@@ -1384,7 +1388,9 @@ struct AppFeature {
           state: &state)
 
       case .repositories(.deleteWorktreeFailed(let message, let worktreeID)):
-        return resolveCommandAcks(ok: false, error: message, state: &state) { match in
+        return resolveCommandAcks(
+          ok: false, error: message, told: .init("delete", worktreeID), state: &state
+        ) { match in
           if case .worktreeRemoved(let ackWorktree) = match { return ackWorktree == worktreeID }
           return false
         }
@@ -1395,7 +1401,8 @@ struct AppFeature {
         guard exitCode != 0 else { return .none }
         let message =
           exitCode.map { "Delete script failed (exit code \($0))." } ?? "Delete cancelled."
-        return resolveCommandAcks(ok: false, error: message, state: &state) { match in
+        let messageID = exitCode.map { _ in SidebarMessage.ID("delete", worktreeID) }
+        return resolveCommandAcks(ok: false, error: message, told: messageID, state: &state) { match in
           if case .worktreeRemoved(let ackWorktree) = match { return ackWorktree == worktreeID }
           return false
         }
@@ -1446,7 +1453,7 @@ struct AppFeature {
         case .uploading:
           return .send(.repositories(.showMessage(.progress("Uploading image…", id: id))))
         case .finished:
-          return .send(.repositories(.dismissMessage(id)))
+          return .send(.repositories(.dismissMessage(id.running)))
         case .failed(let message):
           return .send(.repositories(.showMessage(.failure(message, id: id))))
         }

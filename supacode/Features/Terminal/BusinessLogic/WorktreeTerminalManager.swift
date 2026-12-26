@@ -957,8 +957,9 @@ final class WorktreeTerminalManager {
   func runScriptAgain(in tabID: TabID, worktreeID: Worktree.ID) {
     guard let host = hosts[worktreeID], let ran = host.finishedScript(in: tabID) else { return }
     guard let script = host.scriptToRunAgain(in: tabID) else {
-      var message = SidebarMessage.failure("Script not found", id: ran.id)
-      message.detail = "It may have been removed."
+      let message = SidebarMessage.failure(
+        "Script not found", id: .init("script \(ran.id.uuidString)", worktreeID), detail: "It may have been removed.",
+        action: .showTab(worktreeID, tabID))
       appStore?.send(.repositories(.showMessage(message)))
       return
     }

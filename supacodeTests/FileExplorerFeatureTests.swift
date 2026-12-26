@@ -1192,7 +1192,9 @@ struct FileExplorerFeatureTests {
     await store.send(.stageRequested(path: "a.txt", stages: true))
     await store.receive(
       \.delegate.failed,
-      .failure("Couldn't update \"a.txt\"", detail: "Another git process is running. Try again in a moment."))
+      .failure(
+        "Couldn't update \"a.txt\"", detail: "Another git process is running. Try again in a moment.",
+        action: .showWorktree(worktree.id)))
 
     await store.send(.contextChanged(nil, isVisible: false))
   }
@@ -1218,7 +1220,9 @@ struct FileExplorerFeatureTests {
     await store.send(.stageRequested(path: "a.txt", stages: true))
     await store.receive(
       \.delegate.failed,
-      .failure("Couldn't update \"a.txt\"", detail: "The operation couldn't be completed."))
+      .failure(
+        "Couldn't update \"a.txt\"", detail: "The operation couldn't be completed.",
+        action: .showWorktree(worktree.id)))
 
     await store.send(.contextChanged(nil, isVisible: false))
   }

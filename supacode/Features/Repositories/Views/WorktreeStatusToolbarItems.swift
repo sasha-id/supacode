@@ -49,25 +49,26 @@ struct ToolbarAttentionButton: View {
   var body: some View {
     let isHidden = sidebarVisibility == .detailOnly
     let counts = isHidden ? repositoriesStore.state.statusCountsWithMessages : repositoriesStore.statusCounts
-    let opensSidebar = isHidden && repositoriesStore.messages.contains { $0.kind == .failure }
+    let target = repositoriesStore.state.attentionTarget(isSidebarHidden: isHidden)
     if counts[.waiting] + counts[.failed] > 0 {
       let key = AppShortcuts.jumpToLatestUnread.effective(from: settingsFile.global.shortcutOverrides)
       Button {
-        if opensSidebar {
-          withAnimation(.easeOut(duration: 0.2)) { sidebarVisibility = .all }
-        } else {
+        guard target != .agent else {
           repositoriesStore.send(.agentStatus(.showNext))
+          return
         }
+        if isHidden { withAnimation(.easeOut(duration: 0.2)) { sidebarVisibility = .all } }
+        if target == .failedList { repositoriesStore.send(.setStatusFilter(.failed)) }
       } label: {
         KitStatusCounts(counts, showing: [.waiting, .failed])
       }
       .buttonStyle(KitChipButtonStyle())
       .fixedSize()
       .help(
-        opensSidebar
+        target != .agent
           ? "Show what failed in the sidebar" : "Next agent that needs you\(key.map { " (\($0.display))" } ?? "")"
       )
-      .accessibilityHint(opensSidebar ? "Opens the sidebar" : "Goes to the next agent that needs you")
+      .accessibilityHint(target != .agent ? "Opens the sidebar" : "Goes to the next agent that needs you")
     }
   }
 }

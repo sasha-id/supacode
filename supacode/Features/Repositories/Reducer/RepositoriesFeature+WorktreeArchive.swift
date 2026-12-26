@@ -43,13 +43,15 @@ extension RepositoriesFeature {
       case .scriptCompleted(let worktreeID, let kind, let exitCode, let tabId):
         // `runningScripts` reconciles from the terminal's row projection
         // (sole populator), so completion here only surfaces failures.
-        guard case .script(let script) = kind, let exitCode, exitCode != 0 else { return .none }
-        // One message per script and worktree: a second failure replaces the first.
+        guard case .script(let script) = kind, let exitCode else { return .none }
+        let messageID = SidebarMessage.ID("script \(script.id.uuidString)", worktreeID)
+        guard exitCode != 0 else {
+          state.messages.remove(id: messageID)
+          return .none
+        }
         let name = script.displayName.split(whereSeparator: \.isNewline).joined(separator: " ").prefix(60)
-        let messageID = SidebarMessage.id(for: [worktreeID.rawValue, script.id.uuidString])
-        var message = SidebarMessage.failure("\(name) failed", id: messageID)
-        message.subject = state.worktree(for: worktreeID).map { "in \($0.name)" }
-        message.action = .showTab(worktreeID, tabId)
+        let message = SidebarMessage.failure(
+          "\(name) failed", id: messageID, subject: state.place(of: worktreeID), action: .showTab(worktreeID, tabId))
         // The open worktree shows it in its tab.
         if worktreeID != state.selectedWorktreeID {
           state.sidebarItems[id: worktreeID]?.failure = RowFailure(
@@ -129,7 +131,7 @@ extension RepositoriesFeature {
             )
             state.show(
               .failure(
-                "Archive failed",
+                "Archive failed", id: .init("archive", worktreeID),
                 detail: "The archive script completed successfully, but the worktree could not be found."
                   + " It may have been removed."
               ))
@@ -171,7 +173,7 @@ extension RepositoriesFeature {
           )
           state.show(
             .failure(
-              "Archive failed",
+              "Archive failed", id: .init("archive", worktreeID),
               detail: "The worktree could not be found. It may have already been removed."
             ))
           return .send(.archiveWorktreeApplyFailed(worktreeID))
@@ -180,6 +182,7 @@ extension RepositoriesFeature {
           // End state already reached, so a pending CLI ack resolves as success.
           return .send(.archiveWorktreeApplied(worktreeID))
         }
+        state.messages.remove(id: .init("archive", worktreeID))
         let previousSelection = state.selectedWorktreeID
         let previousSelectedWorktree = state.worktree(for: previousSelection)
         let selectionWasRemoved = state.selectedWorktreeID == worktree.id
@@ -246,7 +249,8 @@ extension RepositoriesFeature {
         let title = SidebarDisplayName.resolved(custom: row?.customTitle, fallback: row?.name) ?? "Worktree"
         let name = isSingle ? DeeplinkQuestion.oneLine(title) : "\(unarchived.count) worktrees"
         var message = SidebarMessage(
-          id: uuid(), kind: .success, title: "Unarchived", detail: name, action: .undoUnarchive(unarchived))
+          id: .init("unarchive", first.worktreeID), kind: .success, title: "Unarchived", detail: name,
+          action: .undoUnarchive(unarchived))
         if first.place != nil {
           // Undone: that needs no Undo of its own.
           let hadTerminals = unarchived.contains { $0.place?.hadTerminals == true }

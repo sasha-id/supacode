@@ -318,7 +318,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     }
 
     let expected = SidebarMessage.failure(
-      "Unable to delete worktree",
+      "Unable to delete worktree", id: .init("delete", "/tmp/repo/gone"),
       detail: "The delete script completed successfully, but the worktree could not be found."
         + " It may have been removed.")
 

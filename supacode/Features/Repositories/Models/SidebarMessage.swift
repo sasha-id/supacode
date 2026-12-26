@@ -1,5 +1,4 @@
 import ComposableArchitecture
-import CryptoKit
 import Foundation
 import SupacodeSettingsShared
 
@@ -20,9 +19,45 @@ struct SidebarMessage: Equatable, Identifiable {
     case delete(RepositoriesFeature.DeleteWorktreeTarget)
     case undoArchive([RepositoriesFeature.ArchiveWorktreeTarget])
     case undoUnarchive([RepositoriesFeature.ArchiveWorktreeTarget])
+
+    /// The row it is about.
+    var worktreeID: Worktree.ID? {
+      switch self {
+      case .showTab(let id, _), .showWorktree(let id), .editCreation(let id): id
+      case .archive(let target): target.worktreeID
+      case .delete(let target): target.worktreeID
+      case .showFailed, .undoArchive, .undoUnarchive: nil
+      }
+    }
   }
 
-  let id: UUID
+  /// Which work on what. The same work on the same target has one message: the latest result replaces the one before.
+  nonisolated struct Identity: Hashable, Sendable {
+    let work: String
+    /// A worktree or a repository, where there is one.
+    let target: String?
+    private var isRunning = false
+
+    init(_ work: String, _ target: String? = nil) {
+      self.work = work
+      self.target = target
+    }
+
+    init(_ work: String, _ target: Worktree.ID) {
+      self.init(work, target.rawValue)
+    }
+
+    var worktreeID: Worktree.ID? { target.map { WorktreeID($0) } }
+
+    /// Of its progress, which has a place of its own: a new try hides no failure.
+    var running: Self {
+      var id = self
+      id.isRunning = true
+      return id
+    }
+  }
+
+  let id: Identity
   var kind: Kind
   var title: String
   var subject: String?
@@ -30,7 +65,7 @@ struct SidebarMessage: Equatable, Identifiable {
   var action: Action?
 
   init(
-    id: UUID, kind: Kind, title: String, subject: String? = nil, detail: String? = nil,
+    id: Identity, kind: Kind, title: String, subject: String? = nil, detail: String? = nil,
     action: Action? = nil
   ) {
     self.id = id
@@ -41,35 +76,25 @@ struct SidebarMessage: Equatable, Identifiable {
     self.action = action
   }
 
-  /// Shared by the pull request and forge commands, so that a result replaces its own progress.
-  static let operationID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1))
-  static let archiveID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4))
-  static let failedWorktreesID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5))
-  static let imageUploadID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2))
+  static let archiveID = Identity("archived")
+  static let failedWorktreesID = Identity("failed worktrees")
+  static let imageUploadID = Identity("image upload")
 
-  static func progress(_ title: String, id: UUID = operationID) -> Self {
-    Self(id: id, kind: .progress, title: title)
+  static func progress(_ title: String, id: Identity = Identity("command")) -> Self {
+    Self(id: id.running, kind: .progress, title: title)
   }
 
-  static func success(_ title: String, id: UUID = operationID) -> Self {
+  static func success(_ title: String, id: Identity = Identity("command")) -> Self {
     Self(id: id, kind: .success, title: title)
   }
 
-  static func failure(_ title: String, id: UUID = operationID) -> Self {
-    Self(id: id, kind: .failure, title: title)
-  }
-
-  /// A failure with a place of its own: no other one replaces it, and the same one is told once.
-  static func failure(_ title: String, subject: String? = nil, detail: String?, action: Action? = nil) -> Self {
+  /// Without an `id` the title says which work it was. So a title with a changing part needs one.
+  static func failure(
+    _ title: String, id: Identity? = nil, subject: String? = nil, detail: String? = nil, action: Action? = nil
+  ) -> Self {
     Self(
-      id: id(for: [title, subject ?? "", detail ?? "", String(describing: action)]),
-      kind: .failure, title: title, subject: subject, detail: detail, action: action)
-  }
-
-  static func id(for parts: [String]) -> UUID {
-    Insecure.MD5.hash(data: Data(parts.joined(separator: "\u{0}").utf8)).withUnsafeBytes {
-      UUID(uuid: $0.load(as: uuid_t.self))
-    }
+      id: id ?? Identity(title, action?.worktreeID?.rawValue), kind: .failure, title: title, subject: subject,
+      detail: detail, action: action)
   }
 }
 
@@ -86,6 +111,8 @@ struct RowFailure: Equatable, Sendable {
   var retry: Retry?
   /// The script that failed; a new run of it ends the failure.
   var scriptID: UUID?
+  /// The work on the code host that failed; a new try ends the failure.
+  var work: SidebarMessage.ID?
 
   /// Git can answer with a page; a row has room for a line.
   var firstLine: String {

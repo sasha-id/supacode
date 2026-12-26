@@ -230,11 +230,11 @@ struct ArchiveQuestionTests: RepositoriesFeatureTestSupport {
     let failure = store.state.messages
     #expect(failure.map(\.kind) == [.failure])
 
-    // Nor is a later one from outside, and the failure stays to be read.
+    // Nor is a later one from outside. That takes the failure away.
     await store.receive(\.sidebarItems)
     await store.send(.archiveWorktreeConfirmed(worktree("owl").id, RepositoryID(Self.root)))
     await store.receive(\.archiveWorktreeApplied)
-    #expect(store.state.messages == failure)
+    #expect(store.state.messages.isEmpty)
     await store.skipInFlightEffects(strict: false)
   }
 

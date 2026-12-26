@@ -1219,10 +1219,9 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
         title: "Run failed", since: Date(timeIntervalSince1970: 0), scriptID: definition.id)
       $0.applyPostReduceCacheRecomputes()
     }
-    let messageID = SidebarMessage.id(for: [worktree.id.rawValue, definition.id.uuidString])
-    var message = SidebarMessage.failure("Run failed", id: messageID)
-    message.subject = "in feature"
-    message.action = .showTab(worktree.id, nil)
+    let message = SidebarMessage.failure(
+      "Run failed", id: .init("script \(definition.id.uuidString)", worktree.id), subject: "in feature (repo)",
+      action: .showTab(worktree.id, nil))
     await store.receive(\.showMessage) { $0.messages = [message] }
   }
 
@@ -1376,7 +1375,7 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     )
     await store.receive(\.showMessage)
 
-    let messageID = SidebarMessage.id(for: [worktree.id.rawValue, definition.id.uuidString])
+    let messageID = SidebarMessage.ID("script \(definition.id.uuidString)", worktree.id)
     await store.send(.messageActionTapped(messageID))
     await store.receive(\.dismissMessage)
     await store.receive(\.selectWorktree)
@@ -1988,7 +1987,7 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     await store.finish()
   }
 
-  @Test func progressMessageCancelsAPendingSuccessAutoDismiss() async {
+  @Test func progressMessageLeavesTheSuccessBeforeItAlone() async {
     var state = makeState(repositories: [])
     state.reconcileSidebarForTesting()
     let clock = TestClock()
@@ -2002,10 +2001,11 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
       $0.messages = [.success("Pull request merged")]
     }
     await store.send(.showMessage(.progress("Closing pull request…"))) {
-      $0.messages = [.progress("Closing pull request…")]
+      $0.messages = [.success("Pull request merged"), .progress("Closing pull request…")]
     }
-    // A progress message schedules no auto-dismiss and cancels the success timer, so it never self-dismisses.
+    // Only the success leaves by itself.
     await clock.advance(by: .seconds(5))
+    await store.receive(\.dismissMessage) { $0.messages = [.progress("Closing pull request…")] }
     #expect(store.state.messages == [.progress("Closing pull request…")])
     await store.finish()
   }
