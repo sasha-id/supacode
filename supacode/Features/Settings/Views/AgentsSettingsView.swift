@@ -35,7 +35,7 @@ struct AgentsSettingsView: View {
         SettingsRow(
           "Commands and links", id: "commandReference", note: "All commands and supacode:// links, with examples."
         ) {
-          KitButton("Open Reference") { openWindow(id: WindowID.cliReference) }
+          KitButton("Open Reference") { openWindow(id: WindowID.reference) }
         }
       }
       permissions

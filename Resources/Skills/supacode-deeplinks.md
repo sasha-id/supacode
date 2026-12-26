@@ -27,7 +27,7 @@ follow-up commands after it.
 
 ## Environment
 
-Each Supacode terminal session still exposes `SUPACODE_REPO_ID`, `SUPACODE_WORKTREE_ID`, `SUPACODE_TAB_ID`, and `SUPACODE_SURFACE_ID`, but these id variables are **deprecated and will be removed in the next release** (only `SUPACODE_SOCKET_PATH` is not). Prefer the `supacode` CLI, whose pane/tab commands resolve the focused target for you.
+Each Supacode terminal session still exposes `SUPACODE_REPO_ID`, `SUPACODE_WORKTREE_ID`, `SUPACODE_TAB_ID`, and `SUPACODE_SURFACE_ID`, but these id variables are **deprecated and will be removed in the next release** (only `SUPACODE_SOCKET_PATH` is not). Prefer the `supacode` CLI, and pass `-w`, `-t` and `-p`: without them its pane/tab commands use the focused target, not yours.
 
 Worktree and repository IDs must be percent-encoded (e.g. `/tmp/repo` becomes `%2Ftmp%2Frepo`); `SUPACODE_REPO_ID` and `SUPACODE_WORKTREE_ID` already are.
 
@@ -39,7 +39,7 @@ Any worktree action, and `repo/<repo_id>/worktree/new`, accepts `background=true
 
 ```
 supacode://                                   # Bring app to front.
-supacode://help                               # Open the deeplink reference window.
+supacode://help                               # Open the command and link reference.
 ```
 
 ## Worktree
