@@ -185,7 +185,7 @@ private struct WorktreeFolderRow: View {
   private func save() {
     guard typed != Self.shortened(store.defaultWorktreeBaseDirectoryPath) else { return }
     let path = SupacodePaths.normalizedWorktreeBaseDirectoryPath(typed) ?? ""
-    store.send(.binding(.set(\.defaultWorktreeBaseDirectoryPath, path)))
+    store.defaultWorktreeBaseDirectoryPath = path
     typed = Self.shortened(path)
   }
 
