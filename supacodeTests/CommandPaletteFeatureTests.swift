@@ -45,7 +45,8 @@ struct CommandPaletteFeatureTests {
     palette.add([makeGhosttyCommand("Reload Configuration", action: "reload_config")])
 
     #expect(palette.worktreeID == nil)
-    #expect(palette.rows.map(\.group) == Array(repeating: .app, count: 5))
+    #expect(palette.rows.count == 5)
+    #expect(palette.rows.allSatisfy { $0.group == .app })
     #expect(palette.firstChoice == 0)
     palette.search("reload")
     #expect(palette.rows.isEmpty)
@@ -53,7 +54,7 @@ struct CommandPaletteFeatureTests {
 
   @Test(.dependencies) func recentSkipsDanger() {
     var palette = CommandPalette(makeState(pullRequest: makePullRequest()))
-    let careful = ["merge", "close", "archive worktree"].flatMap { query in
+    let careful = ["merge", "close", "archive worktree…"].flatMap { query -> [String] in
       palette.search(query)
       return palette.rows.map(\.id)
     }
@@ -321,7 +322,7 @@ struct CommandPaletteFeatureTests {
     state.setRepoScriptsForTesting([script])
     var palette = CommandPalette(state)
     // Every title has a vowel.
-    let listed = ["a", "e", "i", "o"].flatMap { letter in
+    let listed = ["a", "e", "i", "o"].flatMap { letter -> [String] in
       palette.search(letter)
       return palette.rows.filter { $0.item.care <= .remembered && !$0.id.hasPrefix("debug") }.map(\.id)
     }
