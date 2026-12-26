@@ -115,6 +115,28 @@ struct WorktreeContentHostTests {
         })
   }
 
+  @Test func contextMenuChangeTitleRenamesTheClickedTerminalsTab() throws {
+    let view = makeSurfaceView(id: UUID())
+    let content = makeContent(view)
+    let runtime = ContentRuntime()
+    let host = makeHost(layout: singleTabLayout(contentID: view.id), runtime: runtime)
+    #expect(runtime.provision(content, at: .fallback))
+    defer { runtime.remove(content.id, tombstone: false) }
+    LayoutSurfaceConduit(host: host, runtime: runtime, handleUnexpectedZmxClose: { _ in })
+      .wire(view, contentID: content.id)
+    var actions: [LayoutFeature.Action] = []
+    host.sendLayoutAction = { actions.append($0) }
+
+    let item = try #require(view.makeContextMenu(hasSelection: false).items.last)
+    #expect(item.title == "Change Title...")
+    #expect(item.target === view)
+    // Ghostty answers the item's binding with this action.
+    var prompt = ghostty_action_s(tag: GHOSTTY_ACTION_PROMPT_TITLE, action: .init())
+    prompt.action.prompt_title = GHOSTTY_PROMPT_TITLE_SURFACE
+    _ = view.bridge.handleAction(target: ghostty_target_s(), action: prompt)
+    #expect(actions == [.beginTabRename(id: TabID(rawValue: view.id))])
+  }
+
   @Test func submittedInputIsPastedThenReturnIsPressedOutsideThePaste() {
     let view = makeSurfaceView(id: UUID())
     let content = makeContent(view)

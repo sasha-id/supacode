@@ -1678,12 +1678,9 @@ final class GhosttySurfaceView: NSView, Identifiable {
         symbol: "arrow.trianglehead.2.clockwise"
       ))
     menu.addItem(.separator())
-    menu.addItem(
-      menuItem(
-        title: "Change Title...",
-        action: #selector(changeTitle(_:)),
-        symbol: "pencil.line"
-      ))
+    let changeTitle = menuItem(title: "Change Title...", action: #selector(changeTitle(_:)), symbol: "pencil.line")
+    changeTitle.target = self
+    menu.addItem(changeTitle)
     return menu
   }
 
