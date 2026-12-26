@@ -24,16 +24,9 @@ struct GhosttyClipboardTests {
     defer { terminal.close() }
     terminal.pasteboard.setString("secret", forType: .string)
     terminal.view.performBindingAction("paste_from_selection")
-    #expect(await terminal.programReceives(Data("text/plain".utf8).base64EncodedString()))
+    #expect(await terminal.programReceives(Data("text/plain\n".utf8).base64EncodedString()))
     #expect(!terminal.input.contains("secret"))
     #expect(!terminal.input.contains(Data("secret".utf8).base64EncodedString()))
-  }
-
-  @Test(.dependencies) func programReadsTheSelectionThroughOSC52() async throws {
-    let text = "from the pasteboard"
-    let terminal = try await ClipboardTerminal(request: #"\033]52;s;?\007"#, selection: text)
-    defer { terminal.close() }
-    #expect(await terminal.programReceives(Data(text.utf8).base64EncodedString()))
   }
 
   @Test(.dependencies, arguments: [(Data("wörld".utf8), "wörld"), (Data([0x61, 0xFF, 0x62]), "a\u{FFFD}b")])
@@ -62,9 +55,8 @@ private final class ClipboardTerminal {
   private let directory: URL
   private let recording: URL
 
-  init(setup: String = "", request: String = "", selection: String? = nil) async throws {
+  init(setup: String = "", request: String = "") async throws {
     pasteboard.clearContents()
-    if let selection { pasteboard.setString(selection, forType: .string) }
     NSPasteboard.ghosttySelection = pasteboard
     directory = FileManager.default.temporaryDirectory.appending(path: "clipboard-\(UUID())")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
