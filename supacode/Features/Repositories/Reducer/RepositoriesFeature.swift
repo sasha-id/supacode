@@ -5226,24 +5226,11 @@ struct RepositoriesFeature {
         }
         _ = try await cleanupClient.removeWorktree(worktree, true)
       } catch {
+        repositoriesLogger.error("Cancelled worktree \(worktree.name) survived cleanup: \(error.localizedDescription)")
         await send(
           .presentAlert(
             title: "Unable to clean up cancelled worktree",
             message: error.localizedDescription
-          )
-        )
-      }
-      // `removeWorktree` swallows most git failures internally; verify the
-      // directory is gone so a failed cleanup surfaces instead of being
-      // silently re-adopted by the reload below. Cancellable creations are
-      // local-only, so the filesystem check is authoritative.
-      let path = worktree.workingDirectory.path(percentEncoded: false)
-      if FileManager.default.fileExists(atPath: path) {
-        repositoriesLogger.error("Cancelled worktree \(worktree.name) survived cleanup at \(path).")
-        await send(
-          .presentAlert(
-            title: "Unable to clean up cancelled worktree",
-            message: "\(worktree.name) could not be removed and will reappear in the sidebar. Delete it manually."
           )
         )
       }

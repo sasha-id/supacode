@@ -40,6 +40,7 @@ enum GitOperation: String {
 
 enum GitClientError: LocalizedError {
   case commandFailed(command: String, message: String)
+  case symlinkedWorktree(path: String)
 
   var errorDescription: String? {
     switch self {
@@ -48,6 +49,8 @@ enum GitClientError: LocalizedError {
         return "Git command failed: \(command)"
       }
       return "Git command failed: \(command)\n\(message)"
+    case .symlinkedWorktree(let path):
+      return "Nothing was deleted: \(path) is a symbolic link to another folder. Remove the link, then try again."
     }
   }
 }
@@ -1328,6 +1331,16 @@ struct GitClient {
     // `gitWorktreeURL` feeds the git command, which runs over `shell` (ssh for a
     // remote worktree), so it's the display path for either kind.
     var gitWorktreeURL = worktree.workingDirectory.standardizedFileURL
+    // A worktree directory replaced by a symlink: unlocking, relocating and
+    // `git worktree remove` would all act on the directory it points to.
+    // Trailing slash stripped, or the link itself would not be seen.
+    let directoryPath = RepositoryLocation.normalizedRemotePath(gitWorktreeURL.path(percentEncoded: false))
+    if worktree.localWorkingDirectory != nil,
+      let attributes = try? FileManager.default.attributesOfItem(atPath: directoryPath),
+      attributes[.type] as? FileAttributeType == .typeSymbolicLink
+    {
+      throw GitClientError.symlinkedWorktree(path: directoryPath)
+    }
     // The lock release / relocate / trash steps are *local* filesystem work, so
     // they run only when a local URL exists. A remote worktree's
     // `localWorkingDirectory` is nil, so a coincidental local path at the same
@@ -1359,15 +1372,19 @@ struct GitClient {
     do {
       try await runGitWorktreeRemove(rootPath: rootPath, worktreePath: worktreePath)
     } catch {
-      // A local worktree's directory was already relocated to the trash above,
-      // so failing the git bookkeeping is non-fatal. A remote worktree has no
-      // such fallback: the host remove is the only deletion, so surface the
-      // failure unless git reports the entry was already gone.
-      if worktree.localWorkingDirectory == nil, !Self.isWorktreeAlreadyRemoved(error) {
+      // A local worktree's directory was normally relocated to the trash above,
+      // so failing the git bookkeeping is non-fatal. When it is still in place,
+      // or the worktree is remote, this remove was the only deletion, so surface
+      // the failure (for a remote, unless git reports the entry was already gone).
+      if let localWorktreeURL = worktree.localWorkingDirectory {
+        if FileManager.default.fileExists(atPath: localWorktreeURL.path(percentEncoded: false)) {
+          throw error
+        }
+      } else if !Self.isWorktreeAlreadyRemoved(error) {
         throw error
       }
     }
-    if deleteBranch, !worktree.name.isEmpty {
+    if deleteBranch, worktree.isAttached, !worktree.name.isEmpty {
       // Don't leak the relocated trash dir below if the branch lookup throws.
       let names = (try? await localBranchNames(for: worktree.repositoryRootURL)) ?? []
       if names.contains(worktree.name.lowercased()) {
@@ -1642,38 +1659,28 @@ struct GitClient {
       .path(percentEncoded: false)
   }
 
-  nonisolated private static func relocateWorktreeDirectory(_ worktreeURL: URL) -> URL? {
+  nonisolated static func relocateWorktreeDirectory(_ worktreeURL: URL) -> URL? {
     let fileManager = FileManager.default
     let worktreePath = worktreeURL.path(percentEncoded: false)
     guard fileManager.fileExists(atPath: worktreePath) else {
       return nil
     }
-    let candidates = [
-      URL(filePath: "/tmp", directoryHint: .isDirectory),
-      fileManager.temporaryDirectory,
-    ]
-    for baseURL in candidates {
-      let trashBaseURL = baseURL.appending(
-        path: "supacode-worktree-trash",
-        directoryHint: URL.DirectoryHint.isDirectory
-      )
-      do {
-        try fileManager.createDirectory(at: trashBaseURL, withIntermediateDirectories: true)
-      } catch {
-        continue
-      }
-      let destinationURL = trashBaseURL.appending(
-        path: "\(worktreeURL.lastPathComponent)-\(UUID().uuidString)",
-        directoryHint: URL.DirectoryHint.isDirectory
-      )
-      do {
-        try fileManager.moveItem(at: worktreeURL, to: destinationURL)
-        return destinationURL
-      } catch {
-        continue
-      }
+    // Trash on the worktree's own volume and move with rename(2): across volumes
+    // `moveItem` silently falls back to copying the whole tree before git runs.
+    guard
+      let trashURL = try? fileManager.url(
+        for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: worktreeURL, create: true)
+    else {
+      return nil
     }
-    return nil
+    let destinationPath = trashURL.appending(path: worktreeURL.lastPathComponent).path(percentEncoded: false)
+    // `URL.path` drops the trailing slash, which would make rename(2) follow a
+    // symlink that appeared after `removeWorktree`'s check.
+    guard rename(worktreeURL.path, destinationPath) == 0 else {
+      try? fileManager.removeItem(at: trashURL)
+      return nil
+    }
+    return trashURL
   }
 
   nonisolated static func parseGithubRemoteInfo(_ remoteURL: String) -> GithubRemoteInfo? {
