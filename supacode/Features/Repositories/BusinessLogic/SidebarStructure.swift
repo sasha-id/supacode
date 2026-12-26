@@ -343,8 +343,10 @@ struct SidebarStructureInputs: Equatable {
     let isMainWorktree: Bool
     let lifecycle: SidebarItemFeature.State.Lifecycle
     let activity: ActivityState
+    /// False while the setting is off, so that a notification then rebuilds nothing.
+    let comesFirst: Bool
 
-    init(_ state: SidebarItemFeature.State) {
+    init(_ state: SidebarItemFeature.State, unreadFirst: Bool) {
       self.id = state.id
       self.repositoryID = state.repositoryID
       self.name = state.name
@@ -353,6 +355,7 @@ struct SidebarStructureInputs: Equatable {
       self.isMainWorktree = state.isMainWorktree
       self.lifecycle = state.lifecycle
       self.activity = state.activity
+      self.comesFirst = unreadFirst && state.hasUnseenNotifications
     }
   }
 
@@ -375,7 +378,8 @@ struct SidebarStructureInputs: Equatable {
   let renaming: SidebarRenaming?
 
   init(state: RepositoriesFeature.State, sectionSort: SidebarSectionSort, isPinnedClosed: Bool) {
-    self.rows = state.sidebarItems.map(Row.init)
+    let unreadFirst = state.moveNotifiedWorktreeToTop
+    self.rows = state.sidebarItems.map { Row($0, unreadFirst: unreadFirst) }
     self.repositories = state.repositories
     self.repositoryRoots = state.repositoryRoots
     self.loadFailuresByID = state.loadFailuresByID
@@ -613,7 +617,7 @@ extension RepositoriesFeature.Action {
       .sidebarSectionSortChanged,
       .repositoryExpansionChanged, .branchNestExpansionChanged,
       .setAllSidebarGroupsExpanded,
-      .setShowAgentsThatNeedYouAtTop, .setStatusFilter,
+      .setShowAgentsThatNeedYouAtTop, .setMoveNotifiedWorktreeToTop, .setStatusFilter,
       .worktreeLineChangesLoaded,
       .consumeTerminalFocus:
       return .sidebarStructure
@@ -979,10 +983,17 @@ extension RepositoriesFeature.State {
     return [
       HighlightHoist(kind: .needsYou, rowIDs: needsYou),
       HighlightHoist(kind: .failed, rowIDs: failed),
-      HighlightHoist(kind: .pinned, rowIDs: pinned),
-      HighlightHoist(kind: .working, rowIDs: working),
+      HighlightHoist(kind: .pinned, rowIDs: unreadFirst(pinned)),
+      HighlightHoist(kind: .working, rowIDs: unreadFirst(working)),
     ]
     .filter { !$0.rowIDs.isEmpty }
+  }
+
+  /// The order is kept among the unread ones and among the others.
+  private func unreadFirst(_ ids: [Worktree.ID]) -> [Worktree.ID] {
+    guard moveNotifiedWorktreeToTop else { return ids }
+    let unread = ids.filter { sidebarItems[id: $0]?.hasUnseenNotifications == true }
+    return unread + ids.filter { !unread.contains($0) }
   }
 
   private func longestFirst(

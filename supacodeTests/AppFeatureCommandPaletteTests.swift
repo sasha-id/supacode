@@ -13,6 +13,17 @@ import Testing
 @MainActor
 @Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 0))))
 struct AppFeatureCommandPaletteTests {
+  @Test(.dependencies) func settingsPageOpensFromThePalette() async {
+    let store = TestStore(initialState: AppFeature.State()) {
+      AppFeature()
+    }
+    store.exhaustivity = .off
+
+    await store.send(.commandPalette(.delegate(.run(.openSettingsPage(.forges)))))
+    await store.receive(\.settings.setSelection)
+    #expect(store.state.settings.selection == .forges)
+  }
+
   @Test(.dependencies) func openSettingsSetsSelection() async {
     var state = AppFeature.State()
     state.settings.selection = .shortcuts

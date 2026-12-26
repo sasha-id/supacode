@@ -91,6 +91,8 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
   public var richAgentNotificationsEnabled: Bool
   /// Lifts worktrees whose agent waits or failed into groups at the top of the sidebar.
   public var showAgentsThatNeedYouAtTop: Bool
+  /// Inside Pinned and Working, worktrees with unread notifications come first.
+  public var moveNotifiedWorktreeToTop: Bool
   public var confirmQuitMode: ConfirmQuitMode
   /// When true, user-initiated closes ask for confirmation when a terminal
   /// surface has foreground work that Ghostty considers unsafe to interrupt.
@@ -162,6 +164,7 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     openFileScript: "",
     richAgentNotificationsEnabled: true,
     showAgentsThatNeedYouAtTop: true,
+    moveNotifiedWorktreeToTop: false,
     confirmQuitMode: .auto,
     confirmCloseSurface: true,
     confirmCloseTab: .busy,
@@ -200,6 +203,7 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     openFileScript: String = "",
     richAgentNotificationsEnabled: Bool = true,
     showAgentsThatNeedYouAtTop: Bool = true,
+    moveNotifiedWorktreeToTop: Bool = false,
     confirmQuitMode: ConfirmQuitMode = .auto,
     confirmCloseSurface: Bool = true,
     confirmCloseTab: ConfirmCloseTabMode = .busy,
@@ -240,6 +244,7 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     self.openFileScript = openFileScript
     self.richAgentNotificationsEnabled = richAgentNotificationsEnabled
     self.showAgentsThatNeedYouAtTop = showAgentsThatNeedYouAtTop
+    self.moveNotifiedWorktreeToTop = moveNotifiedWorktreeToTop
     self.confirmQuitMode = confirmQuitMode
     self.confirmCloseSurface = confirmCloseSurface
     self.confirmCloseTab = confirmCloseTab
@@ -399,6 +404,9 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     showAgentsThatNeedYouAtTop =
       try container.decodeIfPresent(Bool.self, forKey: .showAgentsThatNeedYouAtTop)
       ?? Self.default.showAgentsThatNeedYouAtTop
+    moveNotifiedWorktreeToTop =
+      try container.decodeIfPresent(Bool.self, forKey: .moveNotifiedWorktreeToTop)
+      ?? Self.default.moveNotifiedWorktreeToTop
     // Reject unrecognized values from corrupted or hand-edited settings files.
     // Legacy `confirmBeforeQuit: false` users explicitly opted out of the
     // dialog; `.auto` would silently re-enable it. Map `false` to `.never`

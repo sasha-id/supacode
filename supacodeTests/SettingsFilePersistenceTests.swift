@@ -788,8 +788,8 @@ struct SettingsFilePersistenceTests {
   }
 
   @Test func filesFromBeforeTheSidebarGroupsStillLoad() throws {
-    // Written by an earlier version: a removed sorting setting, and no setting
-    // for the groups at the top.
+    // Written by an earlier version: unread worktrees first, and no setting for
+    // the groups at the top.
     var object = try #require(
       JSONSerialization.jsonObject(with: JSONEncoder().encode(GlobalSettings.default)) as? [String: Any])
     object["moveNotifiedWorktreeToTop"] = true
@@ -798,7 +798,9 @@ struct SettingsFilePersistenceTests {
 
     let settings = try JSONDecoder().decode(GlobalSettings.self, from: old)
 
-    #expect(settings == GlobalSettings.default)
+    var expected = GlobalSettings.default
+    expected.moveNotifiedWorktreeToTop = true
+    #expect(settings == expected)
     #expect(settings.showAgentsThatNeedYouAtTop)
   }
 

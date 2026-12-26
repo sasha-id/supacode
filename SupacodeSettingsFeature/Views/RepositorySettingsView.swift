@@ -16,7 +16,7 @@ public struct RepositorySettingsView: View {
 
   public var body: some View {
     RepositoryPage(store: store, settings: settings) {
-      RepositoryFileLine(store: store)
+      if store.file?.isBroken != true { RepositoryFileLine(store: store) }
       KitSettingsSection("Creating") {
         BaseBranchRow(store: store)
         if store.host == nil { RepositoryFolderRow(store: store) }
@@ -168,7 +168,7 @@ private struct RepositoryFileLine: View {
       if store.hasFailedToSave {
         KitIcon(.warning)
         Text("The last change could not be saved in supacode.json.").foregroundStyle(theme.redText)
-      } else if let file = store.file, !file.isBroken {
+      } else if let file = store.file {
         KitIcon(.file)
         Text(file == .shared ? "Saved in supacode.json and shared through git." : "Saved on this Mac only.")
       }
@@ -204,7 +204,7 @@ private struct OverrideRow<Control: View>: View {
 
   var body: some View {
     let isSet = setting.isSet(in: store.settings)
-    KitSettingsRow(setting.label, note: isSet ? "Global: \(global)" : nil, error: error) {
+    SettingsRow(setting.label, id: setting.settingID, note: isSet ? "Global: \(global)" : nil, error: error) {
       if isSet {
         Text("Overridden").kitFont(.small)
         control

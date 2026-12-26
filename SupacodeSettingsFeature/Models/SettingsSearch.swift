@@ -7,6 +7,7 @@ public enum SettingsSearch {
   public enum Place: Hashable {
     case pages
     case page(SettingsSection)
+    case repository(SettingsRepositorySummary)
     case repositories
   }
 
@@ -30,7 +31,7 @@ public enum SettingsSearch {
 
   public static func groups(
     for query: String, entries: [SettingsSearchEntry], shortcuts: ShortcutList,
-    repositories: [SettingsRepositorySummary]
+    repositories: [SettingsRepositorySummary], repositorySettings: [String: RepositorySettings] = [:]
   ) -> [Group] {
     let typed = ShortcutRow.Query(query)
     let words = typed.words
@@ -48,6 +49,10 @@ public enum SettingsSearch {
       }
       groups.append(Group(place: .page(page), results: results))
     }
+    for repository in repositories {
+      guard let settings = repositorySettings[repository.id] else { continue }
+      groups.append(Group(place: .repository(repository), results: results(for: words, in: repository, settings)))
+    }
     let named = repositories.filter { matches(words, in: [$0.name]) }
       .map { Result(title: $0.name, section: $0.section, settingID: nil) }
     groups.append(Group(place: .repositories, results: named))
@@ -60,6 +65,25 @@ public enum SettingsSearch {
 
   private static func matches(_ words: [String], in texts: [String]) -> Bool {
     words.allSatisfy { word in texts.contains { $0.localizedStandardContains(word) } }
+  }
+
+  /// What a repository has of its own. The rest follows the global value, which its page has.
+  private static func results(
+    for words: [String], in repository: SettingsRepositorySummary, _ settings: RepositorySettings
+  ) -> [Result] {
+    let isRemote = repository.host != nil
+    var results: [Result] = []
+    if repository.isGitRepository {
+      results = SettingOverride.overridden(in: settings, isRemote: isRemote)
+        .filter { matches(words, in: [$0.label] + $0.searchWords(in: settings)) }
+        .map { Result(title: $0.label, section: .repository(repository.id), settingID: $0.settingID) }
+    }
+    let hooks = ScriptHook.all(isGitRepository: repository.isGitRepository, isRemote: isRemote).filter { hook in
+      hook.runs && !settings[keyPath: hook.command].allSatisfy(\.isWhitespace)
+        && matches(words, in: [hook.title, "script"] + hook.words)
+    }
+    return results
+      + hooks.map { Result(title: $0.title, section: .repositoryScripts(repository.id), settingID: $0.settingID) }
   }
 
   private static func result(for entry: SettingsSearchEntry, in section: SettingsSection) -> Result {

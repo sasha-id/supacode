@@ -65,6 +65,8 @@ struct ScriptsSection<Add: View>: View {
         if open == slot { editor($script, key: key) }
       }
     }
+    // Without scripts it is only as wide as its note.
+    .frame(maxWidth: .infinity, alignment: .leading)
     .overlay(alignment: .topTrailing) { SectionEnd { add } }
     // A new script opens.
     .onChange(of: scripts.map(\.id)) { old, new in
@@ -157,6 +159,7 @@ struct ScriptHookRow: View {
       icon: hook.icon, name: hook.title, command: hook.runs ? command : "",
       placeholder: hook.runs ? "Not set" : "Does not run on another machine", isOpen: open == slot
     ) { open = open == slot ? nil : slot }
+    .id(hook.settingID)
     if open == slot {
       ScriptEditor(
         command: $command, name: hook.title, saving: saving,

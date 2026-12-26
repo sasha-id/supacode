@@ -6,6 +6,7 @@ import SwiftUI
 public struct RepositoryScriptsSettingsView: View {
   @Bindable var store: StoreOf<RepositorySettingsFeature>
   let settings: StoreOf<SettingsFeature>
+  @Environment(\.markedSettingID) private var markedSettingID
   @State private var open: ScriptSlot?
 
   public init(store: StoreOf<RepositorySettingsFeature>, settings: StoreOf<SettingsFeature>) {
@@ -16,7 +17,6 @@ public struct RepositoryScriptsSettingsView: View {
   public var body: some View {
     RepositoryPage(store: store, settings: settings) {
       KitSettingsSection("Runs automatically") {
-        let hooks = ScriptHook.all(isGitRepository: store.isGitRepository, isRemote: store.host != nil)
         ForEach(hooks, id: \.self) { hook in
           ScriptHookRow(hook: hook, note: hook.note, command: command(of: hook), saving: store.saving, open: $open)
         }
@@ -28,6 +28,14 @@ public struct RepositoryScriptsSettingsView: View {
       global
     }
     .onChange(of: open) { store.send(.saveTypedText) }
+    // The script a search led to opens.
+    .onChange(of: markedSettingID, initial: true) {
+      if let hook = hooks.first(where: { $0.settingID == markedSettingID }) { open = .hook(hook) }
+    }
+  }
+
+  private var hooks: [ScriptHook] {
+    ScriptHook.all(isGitRepository: store.isGitRepository, isRemote: store.host != nil)
   }
 
   private func command(of hook: ScriptHook) -> Binding<String> {

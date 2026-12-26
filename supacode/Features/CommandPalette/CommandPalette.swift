@@ -60,7 +60,10 @@ struct CommandPalette: Equatable {
       place = [title.repositoryName, title.branchName ?? title.name].compactMap(\.self).joined(separator: " / ")
       all = makeRows(Self.worktreeItems(state, title: title, isMissing: isMissing), in: .worktree)
     }
-    all += makeRows(Self.appItems(hasAgents: !state.repositories.agentOverview.items.isEmpty), in: .app)
+    let repositoryID = state.repositories.repositoryID(for: worktreeID)?.rawValue
+    let repository = state.settings.repositorySummaries.first { $0.id == repositoryID }
+    all += makeRows(
+      Self.appItems(hasAgents: !state.repositories.agentOverview.items.isEmpty, repository: repository), in: .app)
     open(recency: [:])
   }
 
@@ -129,7 +132,10 @@ struct CommandPalette: Equatable {
 // MARK: - Commands
 
 extension CommandPalette {
-  fileprivate static func appItems(hasAgents: Bool) -> [CommandPaletteItem] {
+  /// `repository` is that of the selected worktree.
+  fileprivate static func appItems(
+    hasAgents: Bool, repository: SettingsRepositorySummary? = nil
+  ) -> [CommandPaletteItem] {
     var items: [CommandPaletteItem] = [
       .init(id: "global.new-worktree", title: "New Worktree…", kind: .newWorktree, isInOpeningList: true),
       .init(id: "global.go-to-worktree", title: "Go to Worktree…", kind: .goToWorktree, isInOpeningList: true),
@@ -139,6 +145,19 @@ extension CommandPalette {
       .init(
         id: "global.show-notifications", title: "Show Notifications", kind: .showNotifications, isInOpeningList: true),
       .init(id: "global.open-settings", title: "Settings…", kind: .openSettings, isInOpeningList: true),
+    ]
+    if let repository {
+      items.append(
+        .init(
+          id: CommandID.settings(RepositoryID(repository.id)), title: "Settings for \(repository.name)",
+          kind: .openSettingsPage(repository.section)))
+    }
+    // "Settings…" already opens General.
+    items += SettingsSection.pages.filter { $0 != .general }.map { page in
+      CommandPaletteItem(
+        id: "global.settings.\(page)", title: "Settings: \(page.title)", kind: .openSettingsPage(page))
+    }
+    items += [
       .init(id: "global.add-remote-repository", title: "Add Remote Repository…", kind: .addRemoteRepository),
       .init(id: "global.refresh-worktrees", title: "Refresh Worktrees", kind: .refreshWorktrees),
       .init(id: "global.view-archived-worktrees", title: "View Archived Worktrees", kind: .viewArchivedWorktrees),
@@ -315,6 +334,7 @@ extension CommandPalette {
     static func renameBranch(_ id: Worktree.ID) -> String { "worktree.\(id).rename-branch" }
     static func customize(_ id: Worktree.ID) -> String { "worktree.\(id).customize-appearance" }
     static func customize(_ id: Repository.ID) -> String { "repository.\(id).customize-appearance" }
+    static func settings(_ id: Repository.ID) -> String { "repository.\(id).settings" }
     static func pullRequest(_ id: Repository.ID, _ name: String) -> String { "pr.\(id).\(name)" }
     static func runScript(_ id: UUID) -> String { "script.\(id).run" }
   }
@@ -331,7 +351,7 @@ extension CommandPaletteFeature {
     ids += [CommandID.open, CommandID.openPullRequest, CommandID.reveal, CommandID.files, CommandID.windowMode]
     ids += LayoutPaletteCommand.allCases.map(CommandID.layout)
     for repository in repositories {
-      ids.append(CommandID.customize(repository.id))
+      ids += [CommandID.customize(repository.id), CommandID.settings(repository.id)]
       ids += [CommandID.copyURL, CommandID.copyLogs, CommandID.openCheck].map {
         CommandID.pullRequest(repository.id, $0)
       }

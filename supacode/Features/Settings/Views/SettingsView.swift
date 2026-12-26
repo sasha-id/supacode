@@ -139,7 +139,8 @@ private struct SettingsSidebarView: View {
       return
     }
     groups = SettingsSearch.groups(
-      for: query, entries: Self.searchEntries, shortcuts: shortcuts, repositories: store.repositorySummaries)
+      for: query, entries: Self.searchEntries, shortcuts: shortcuts, repositories: store.repositorySummaries,
+      repositorySettings: store.repositorySettingsByID)
     highlighted = groups.first?.results.first?.id
   }
 
@@ -261,12 +262,16 @@ private struct SettingsResultsList: View {
   @ViewBuilder private func heading(of place: SettingsSearch.Place) -> some View {
     switch place {
     case .pages: KitHeading("Pages")
-    case .page(let page):
-      HStack(alignment: .bottom, spacing: 0) {
-        KitMarkView(.icon(page.icon)).padding(.leading, metrics.space2).padding(.bottom, metrics.space1)
-        KitHeading(page.title)
-      }
+    case .page(let page): heading(page.title, mark: .icon(page.icon))
+    case .repository(let repository): heading(repository.name, mark: .stripe(repository.color))
     case .repositories: KitHeading("Repositories")
+    }
+  }
+
+  private func heading(_ title: String, mark: KitMark) -> some View {
+    HStack(alignment: .bottom, spacing: 0) {
+      KitMarkView(mark).padding(.leading, metrics.space2).padding(.bottom, metrics.space1)
+      KitHeading(title)
     }
   }
 

@@ -55,6 +55,14 @@ public struct AppearanceSettingsView: View {
           "Show Supacode in", selection: $store.appVisibility.sending(\.setAppVisibility),
           options: AppVisibility.allCases, title: \.title)
       }
+      // The search finds the row of the Shortcuts page, where the keys are changed.
+      KitSettingsRow("Show Supacode from any app") {
+        KitKeyHint(store.globalToggleVisibilityHotkey?.displayString ?? "Not set")
+        KitButton("Change…", help: "Open the Shortcuts page") {
+          store.send(
+            .searchResultSelected(.init(title: "", section: .shortcuts, settingID: ShortcutRow.anyAppID)))
+        }
+      }
     }
   }
 }

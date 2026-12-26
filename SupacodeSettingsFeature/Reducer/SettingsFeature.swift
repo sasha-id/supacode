@@ -69,6 +69,7 @@ public struct SettingsFeature {
     public var openFileScript: String
     public var richAgentNotificationsEnabled: Bool
     public var showAgentsThatNeedYouAtTop: Bool
+    public var moveNotifiedWorktreeToTop: Bool
     public var confirmQuitMode: ConfirmQuitMode
     public var confirmCloseSurface: Bool
     public var confirmCloseTab: ConfirmCloseTabMode
@@ -186,6 +187,7 @@ public struct SettingsFeature {
       openFileScript = settings.openFileScript
       richAgentNotificationsEnabled = settings.richAgentNotificationsEnabled
       showAgentsThatNeedYouAtTop = settings.showAgentsThatNeedYouAtTop
+      moveNotifiedWorktreeToTop = settings.moveNotifiedWorktreeToTop
       confirmQuitMode = settings.confirmQuitMode
       confirmCloseSurface = settings.confirmCloseSurface
       confirmCloseTab = settings.confirmCloseTab
@@ -233,6 +235,7 @@ public struct SettingsFeature {
         openFileScript: openFileScript,
         richAgentNotificationsEnabled: richAgentNotificationsEnabled,
         showAgentsThatNeedYouAtTop: showAgentsThatNeedYouAtTop,
+        moveNotifiedWorktreeToTop: moveNotifiedWorktreeToTop,
         confirmQuitMode: confirmQuitMode,
         confirmCloseSurface: confirmCloseSurface,
         confirmCloseTab: confirmCloseTab,
@@ -413,6 +416,7 @@ public struct SettingsFeature {
         state.openFileScript = normalizedSettings.openFileScript
         state.richAgentNotificationsEnabled = normalizedSettings.richAgentNotificationsEnabled
         state.showAgentsThatNeedYouAtTop = normalizedSettings.showAgentsThatNeedYouAtTop
+        state.moveNotifiedWorktreeToTop = normalizedSettings.moveNotifiedWorktreeToTop
         state.confirmQuitMode = normalizedSettings.confirmQuitMode
         state.confirmCloseSurface = normalizedSettings.confirmCloseSurface
         state.confirmCloseTab = normalizedSettings.confirmCloseTab
@@ -755,9 +759,7 @@ public struct SettingsFeature {
         return persist(state)
 
       case .repositoriesChanged(let repositories):
-        state.repositorySummaries =
-          repositories
-          .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        state.repositorySummaries = repositories
         synchronizeRepositorySelection(for: &state)
         return state.selection == nil ? .none : readRepositorySettings(state)
 

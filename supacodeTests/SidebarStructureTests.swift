@@ -1600,6 +1600,11 @@ struct SidebarStructureTests {
       RepositoriesFeature.Action.setStatusFilter(.failed).cacheInvalidations.contains(.sidebarStructure))
   }
 
+  @Test func unreadFirstArmsSidebarStructureRecompute() {
+    #expect(
+      RepositoriesFeature.Action.setMoveNotifiedWorktreeToTop(true).cacheInvalidations.contains(.sidebarStructure))
+  }
+
   @Test func sectionSortChangedArmsSidebarStructureRecompute() {
     let action = RepositoriesFeature.Action.sidebarSectionSortChanged
     #expect(action.cacheInvalidations.contains(.sidebarStructure))

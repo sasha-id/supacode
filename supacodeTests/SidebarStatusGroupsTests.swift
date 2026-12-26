@@ -100,6 +100,44 @@ struct SidebarStatusGroupsTests {
     }
   }
 
+  @Test func unreadStandsFirstInPinnedAndWorkingOnlyWhenSwitchedOn() {
+    var state = makeState(
+      [
+        "wait-1": (.waiting, 1), "wait-2": (.waiting, 2), "work-1": (.working, 1), "work-2": (.working, 2),
+        "work-3": (.working, 3), "pin-a": (.idle, 0), "pin-b": (.idle, 0),
+      ],
+      pinned: ["pin-a", "pin-b"]
+    )
+    for name in ["wait-2", "work-3", "pin-b"] { state.sidebarItems[id: id(name)]?.hasUnseenNotifications = true }
+    let waiting = SidebarStructure.Section.highlight(kind: .needsYou, rowIDs: [id("wait-1"), id("wait-2")])
+
+    // Off: an unread notification alone rebuilds nothing.
+    let before = SidebarStructureInputs(state: state, sectionSort: .manual, isPinnedClosed: false)
+    state.sidebarItems[id: id("work-2")]?.hasUnseenNotifications = true
+    #expect(before == SidebarStructureInputs(state: state, sectionSort: .manual, isPinnedClosed: false))
+    state.applyPostReduceCacheRecomputes()
+    #expect(
+      groups(state) == [
+        waiting,
+        .highlight(kind: .pinned, rowIDs: [id("pin-a"), id("pin-b")]),
+        .highlight(kind: .working, rowIDs: [id("work-1"), id("work-2"), id("work-3")]),
+      ])
+
+    state.moveNotifiedWorktreeToTop = true
+    state.applyPostReduceCacheRecomputes()
+    #expect(
+      groups(state) == [
+        waiting,
+        .highlight(kind: .pinned, rowIDs: [id("pin-b"), id("pin-a")]),
+        .highlight(kind: .working, rowIDs: [id("work-2"), id("work-3"), id("work-1")]),
+      ])
+
+    // Read again.
+    state.sidebarItems[id: id("pin-b")]?.hasUnseenNotifications = false
+    state.applyPostReduceCacheRecomputes()
+    #expect(groups(state).contains(.highlight(kind: .pinned, rowIDs: [id("pin-a"), id("pin-b")])))
+  }
+
   @Test func switchedOffTheyStayInTheirNormalPlace() {
     var state = makeState(
       ["waiting": (.waiting, 1), "failed": (.failed, 1), "pin": (.waiting, 1), "working": (.working, 1)],
