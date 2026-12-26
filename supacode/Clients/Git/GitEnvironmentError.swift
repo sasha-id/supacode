@@ -48,21 +48,23 @@ nonisolated enum GitEnvironmentError: Equatable, Sendable {
 extension GitEnvironmentError {
   var title: String {
     switch self {
-    case .xcodeLicenseNotAccepted:
-      "Xcode license not accepted"
-    case .developerToolsUnavailable:
-      "Xcode command line tools required"
+    case .xcodeLicenseNotAccepted: "Git needs the Xcode license"
+    case .developerToolsUnavailable: "Git is not installed"
     }
   }
 
-  var message: String {
+  var reason: String {
     switch self {
-    case .xcodeLicenseNotAccepted:
-      "Supacode relies on git, which macOS blocks until you accept the Xcode license. "
-        + "Run the command below in Terminal, then relaunch Supacode."
-    case .developerToolsUnavailable:
-      "Supacode relies on git, which needs Xcode's command line tools. "
-        + "Run the command below in Terminal, then relaunch Supacode."
+    case .xcodeLicenseNotAccepted: "macOS blocks git until you accept it."
+    case .developerToolsUnavailable: "It comes with Apple’s command line tools."
+    }
+  }
+
+  /// Instead of the reason, after a retry that did not help.
+  var stillText: String {
+    switch self {
+    case .xcodeLicenseNotAccepted: "Still blocked, checked just now."
+    case .developerToolsUnavailable: "Still missing, checked just now."
     }
   }
 

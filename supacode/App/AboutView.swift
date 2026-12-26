@@ -74,7 +74,7 @@ struct HelpMenuItems: View {
       openWindow(id: WindowID.settings)
     }
     .help("Show and change the keyboard shortcuts")
-    Button("Command and Link Reference") { openWindow(id: WindowID.cliReference) }
+    Button("Command and Link Reference") { openWindow(id: WindowID.reference) }
       .help("Show what the command line and links can do")
   }
 }

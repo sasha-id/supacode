@@ -7,7 +7,6 @@ import SwiftUI
 /// What the right-click menu can do where the terminal is now.
 struct TerminalMenuPlace: Equatable {
   var isZoomed = false
-  var canSplit = true
   var canZoom = false
   var canRename = true
 }
@@ -40,8 +39,8 @@ extension GhosttySurfaceView {
     if place.isZoomed {
       addShortcut("Exit Zoom", #selector(toggleZoom(_:)), AppShortcuts.toggleSplitZoom)
     } else {
-      addShortcut("Split Right", #selector(splitRight(_:)), AppShortcuts.splitRight, isEnabled: place.canSplit)
-      addShortcut("Split Down", #selector(splitDown(_:)), AppShortcuts.splitDown, isEnabled: place.canSplit)
+      addShortcut("Split Right", #selector(splitRight(_:)), AppShortcuts.splitRight)
+      addShortcut("Split Down", #selector(splitDown(_:)), AppShortcuts.splitDown)
       addShortcut("Zoom Pane", #selector(toggleZoom(_:)), AppShortcuts.toggleSplitZoom, isEnabled: place.canZoom)
     }
     menu.addItem(.separator())

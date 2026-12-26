@@ -667,7 +667,7 @@ struct SupacodeApp: App {
           .background { GlobalHotkeyInstaller(monitor: globalHotkeyMonitor) }
       }
       .openSettingsOnSelection(store: store)
-      .openDeeplinkReferenceOnRequest(store: store)
+      .openReferenceOnRequest(store: store)
     }
     // Every test bundle sets `TEST_HOST` to this app, so a test run launches it
     // once per bundle — several at once under parallel testing — and each launch
@@ -749,25 +749,16 @@ struct SupacodeApp: App {
     .windowToolbarStyle(.unifiedCompact)
     .defaultSize(width: 900, height: 600)
     .restorationBehavior(.disabled)
-    Window("Deeplink Reference", id: WindowID.deeplinkReference) {
-      DeeplinkReferenceView()
+    Window("Command and Link Reference", id: WindowID.reference) {
+      CommandReferenceView()
         .appChromeTextSize(store.settings.chromeTextSize)
-        .appChromeBaseFont(store.settings.chromeTextSize)
         .kitTheme(ghosttyShortcuts.kitTheme)
+        .toolbarBackground(.hidden, for: .windowToolbar)
     }
     .handlesExternalEvents(matching: [])
-    .windowToolbarStyle(.unified)
-    .defaultSize(width: 720, height: 640)
-    .restorationBehavior(.disabled)
-    Window("CLI Reference", id: WindowID.cliReference) {
-      CLIReferenceView()
-        .appChromeTextSize(store.settings.chromeTextSize)
-        .appChromeBaseFont(store.settings.chromeTextSize)
-        .kitTheme(ghosttyShortcuts.kitTheme)
-    }
-    .handlesExternalEvents(matching: [])
-    .windowToolbarStyle(.unified)
-    .defaultSize(width: 720, height: 640)
+    .windowStyle(.hiddenTitleBar)
+    .windowToolbarStyle(.unifiedCompact)
+    .defaultSize(width: 900, height: 640)
     .restorationBehavior(.disabled)
     Window("About Supacode", id: WindowID.about) {
       AboutView()

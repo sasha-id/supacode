@@ -2,7 +2,6 @@
 enum WindowID {
   static let main = "main"
   static let settings = "settings"
-  static let deeplinkReference = "deeplink-reference"
-  static let cliReference = "cli-reference"
+  static let reference = "reference"
   static let about = "about"
 }

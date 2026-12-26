@@ -135,8 +135,8 @@ extension RepositoriesFeature {
       repositoriesLogger.warning("loadRemoteRepository: timed out reaching \(host.sshDestination)")
       let failure = LoadFailure(
         rootID: repoID,
-        message:
-          "Can't reach \(host.sshDestination). The repository will reappear when the host is reachable."
+        message: "\(RepositoryProblem.unreachable(host))\nThe computer did not answer within 10 seconds. "
+          + "Check that it is on and that this Mac is on the right network."
       )
       return (remotePlaceholderRepository(host: host, remotePath: remotePath, repoID: repoID), failure)
     }
@@ -157,7 +157,7 @@ extension RepositoriesFeature {
 
     // A populated worktree listing is the unambiguous git case; skip the extra
     // probe round trip for it (the common case).
-    var listingThrew = false
+    var listingError: String?
     do {
       let loaded = try await client.gitWorktrees(for: rootURL)
       if !loaded.isEmpty {
@@ -167,7 +167,7 @@ extension RepositoriesFeature {
         if let duplicate = firstDuplicateWorktreeID(in: worktrees) {
           let failure = LoadFailure(
             rootID: repoID,
-            message: duplicateWorktreePathMessage(path: duplicate.rawValue)
+            message: "\(RepositoryProblem.unreadable)\n" + duplicateWorktreePathMessage(path: duplicate.rawValue)
           )
           return (remotePlaceholderRepository(host: host, remotePath: remotePath, repoID: repoID), failure)
         }
@@ -182,7 +182,7 @@ extension RepositoriesFeature {
         return (repository, nil)
       }
     } catch {
-      listingThrew = true
+      listingError = lastNonEmptyLine(of: error.localizedDescription)
       repositoriesLogger.warning(
         "remote git worktree listing failed for \(host):\(rootURL.path(percentEncoded: false)): "
           + error.localizedDescription
@@ -194,15 +194,15 @@ extension RepositoriesFeature {
     switch await classifyRemotePath(remotePath, shell: shell) {
     case .folder:
       return (remoteFolderRepository(host: host, remotePath: remotePath), nil)
-    case .git where listingThrew:
+    case .git where listingError != nil:
       // It's a git repo, but the worktree listing threw: collapsing to a single
       // synthetic main would silently hide the repo's other worktrees. Surface a
       // failure and keep the placeholder so the next reload re-lists in full.
       let failure = LoadFailure(
         rootID: repoID,
         message:
-          "Connected to \(host.sshDestination) but couldn't list worktrees for "
-          + "\(remotePath). Supacode will retry."
+          "\(RepositoryProblem.unreadable)\nConnected to \(host.sshDestination) but couldn't list worktrees for "
+          + "\(remotePath).\n\((listingError ?? "").prefix(200))"
       )
       return (remotePlaceholderRepository(host: host, remotePath: remotePath, repoID: repoID), failure)
     case .git:
@@ -223,28 +223,25 @@ extension RepositoriesFeature {
       let failure = LoadFailure(
         rootID: repoID,
         message:
-          "\(remotePath) was not found on \(host.sshDestination). "
-          + "The repository will reappear when the path exists."
+          "\(RepositoryProblem.folderMissing)\n\(remotePath) was not found on \(host.sshDestination)."
       )
       return (remotePlaceholderRepository(host: host, remotePath: remotePath, repoID: repoID), failure)
     case .unknown:
       // Unreachable host / ambiguous probe: keep an empty placeholder (so the
       // config isn't pruned and removal / edit still resolve it) and record a
       // load failure so the sidebar shows a "can't reach" row.
+      // The last line is what ssh itself said.
       let failure = LoadFailure(
         rootID: repoID,
-        message:
-          "Can't reach \(host.sshDestination). The repository will reappear when the host is reachable."
+        message: "\(RepositoryProblem.unreachable(host))\nCheck that the computer is on and that this Mac is on "
+          + "the right network.\n\((listingError ?? "").prefix(200))"
       )
       return (remotePlaceholderRepository(host: host, remotePath: remotePath, repoID: repoID), failure)
     }
   }
 
-  /// How long the add / edit form waits for the ssh reachability probe before
-  /// giving up. Generous enough for a first connect plus interactive auth (a
-  /// hardware-key touch), tight enough that an unreachable host fails the form
-  /// instead of spinning indefinitely.
-  static let remoteResolveTimeout: Duration = .seconds(15)
+  /// How long the add / edit form waits for an answer before it says that there is none.
+  nonisolated static let remoteResolveTimeout: Duration = .seconds(10)
 
   /// The last non-empty line of `output`. A login shell sources dotfiles before
   /// running the probe, so any banner they print precedes the command output;
@@ -257,71 +254,75 @@ extension RepositoriesFeature {
   }
 
   /// Resolve a typed remote path to an absolute, canonical path on the host,
-  /// expanding a leading `~`. Returns nil when the host is unreachable, the
-  /// probe times out, or the path does not exist, so the caller can reject the
-  /// add. The path travels as a positional argument (not interpolated into the
-  /// script), so spaces and shell metacharacters are safe; only the intended
-  /// leading `~` expands.
+  /// expanding a leading `~`, or say what stands in the way. The path travels as
+  /// a positional argument (not interpolated into the script), so spaces and
+  /// shell metacharacters are safe; only the intended leading `~` expands.
   static func resolveRemotePath(
     _ path: String,
     host: RemoteHost,
     shell: ShellClient? = nil,
-    timeout: Duration = remoteResolveTimeout
-  ) async -> String? {
+    timeout: Duration = remoteResolveTimeout,
+    clock: any Clock<Duration> = ContinuousClock()
+  ) async -> Result<String, RemoteConnectionProblem> {
     let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return nil }
+    guard !trimmed.isEmpty else { return .failure(.noFolder) }
     let shell = shell ?? .ssh(host: host)
+    // Only a folder that is not there is reported as such; one that may not be entered fails with its own words.
     let script = """
       case "$1" in
         "~") target=$HOME ;;
         "~/"*) target=$HOME/${1#"~/"} ;;
         *) target=$1 ;;
       esac
-      cd -- "$target" 2>/dev/null && pwd -P
+      if [ ! -d "$target" ]; then echo supacode-nodir; exit 0; fi
+      cd -- "$target" && pwd -P
       """
-
-    enum Outcome {
-      case resolved(String)
-      case failed
-      case timedOut
-    }
-    return await withTaskGroup(of: Outcome.self) { group in
+    return await withTaskGroup(of: Result<String, RemoteConnectionProblem>.self) { group in
       group.addTask {
         do {
           let output = try await shell.run(URL(fileURLWithPath: "/bin/sh"), ["-c", script, "sh", trimmed], nil)
-          let resolved = lastNonEmptyLine(of: output.stdout)
-          return resolved.isEmpty ? .failed : .resolved(resolved)
+          let answer = lastNonEmptyLine(of: output.stdout)
+          if answer == "supacode-nodir" { return .failure(.noFolder) }
+          return answer.hasPrefix("/") ? .success(answer) : .failure(.other("The host gave no usable answer."))
         } catch {
-          // Unreachable host vs failed `cd` is indistinguishable here; log so
-          // the form's failure has a breadcrumb.
-          repositoriesLogger.warning(
-            "resolveRemotePath: shell failed for \(host.sshDestination): \(error)"
-          )
-          return .failed
+          repositoriesLogger.warning("resolveRemotePath: shell failed for \(host.sshDestination): \(error)")
+          return .failure(RemoteConnectionProblem(error))
         }
       }
       group.addTask {
-        try? await Task.sleep(for: timeout)
-        return .timedOut
+        try? await clock.sleep(for: timeout)
+        return .failure(.noAnswer)
       }
       defer { group.cancelAll() }
-      guard let first = await group.next() else { return nil }
-      switch first {
-      case .resolved(let resolved):
-        return resolved
-      case .failed:
-        return nil
-      case .timedOut:
-        repositoriesLogger.warning(
-          "resolveRemotePath: timed out reaching \(host.sshDestination) after \(timeout)"
-        )
-        return nil
-      }
+      return await group.next() ?? .failure(.noAnswer)
     }
   }
 
-  /// Whether a remote path is a git work tree, a plain directory, reachable but
-  /// absent, or indeterminate. `.missing` (host answered, path gone) is kept
+  /// `sidebar` with everything known about the remote `oldID` under `newID`. Worktrees outside the repository's
+  /// folder keep their path on the new host.
+  static func sidebar(
+    _ sidebar: SidebarState, movingRemote oldID: Repository.ID, to newID: Repository.ID
+  ) -> SidebarState {
+    guard let old = parseRemoteRoot(oldID.rawValue), let new = parseRemoteRoot(newID.rawValue) else { return sidebar }
+    // Other repositories on the same host have ids that begin alike.
+    var ownIDs: Set<String> = [oldID.rawValue]
+    for bucket in (sidebar.sections[oldID]?.buckets ?? [:]).values {
+      ownIDs.formUnion(bucket.items.keys.map(\.rawValue))
+    }
+    var moved = sidebar
+    SidebarPersistenceMigrator.rekeySidebarIDs(&moved, stamping: sidebar.schemaVersion) { id in
+      guard ownIDs.contains(id), id.hasPrefix(old.host.authority) else { return id }
+      let path = id.dropFirst(old.host.authority.count)
+      guard path == old.remotePath || path.hasPrefix(old.remotePath + "/") else { return new.host.authority + path }
+      return new.host.authority + new.remotePath + path.dropFirst(old.remotePath.count)
+    }
+    return moved
+  }
+
+  /// Whether a remote path is a plain directory, reachable but absent, or
+  /// indeterminate. `.git` is everything git does not clearly call no repository,
+  /// and without git on the host what holds a `.git`:
+  /// taking one for a folder drops its worktrees. `.missing` (host answered, path gone) is kept
   /// distinct from `.unknown` (host unreachable / probe ambiguous) so the caller
   /// can report an accurate failure instead of a blanket "can't reach".
   enum RemotePathKind: Equatable, Sendable {
@@ -343,8 +344,12 @@ extension RepositoriesFeature {
     let quoted = "'" + remotePath.replacing("'", with: "'\\''") + "'"
     let script =
       "if [ ! -d \(quoted) ]; then echo supacode-nodir; "
-      + "elif git -C \(quoted) rev-parse --is-inside-work-tree >/dev/null 2>&1; then echo supacode-git; "
-      + "else echo supacode-folder; fi"
+      + "elif said=$(LC_ALL=C git -C \(quoted) rev-parse --is-inside-work-tree 2>&1); then echo supacode-git; "
+      // A broken link to a repository reads "not a git repository: <path>".
+      + "else case \"$said\" in *'not a git repository (or any'*) echo supacode-folder ;; "
+      // Without git on the host only the folder itself can tell.
+      + "*) if command -v git >/dev/null 2>&1 || [ -e \(quoted)/.git ]; then echo supacode-git; "
+      + "else echo supacode-folder; fi ;; esac; fi"
     guard let output = try? await shell.run(URL(fileURLWithPath: "/bin/sh"), ["-c", script], nil) else {
       return .unknown
     }
@@ -477,8 +482,14 @@ extension RepositoriesFeature {
       // remote host's Supacode settings (per-repo, then global), then the
       // local-style default (alongside the repo root on the host). The leaf is
       // the prompt's worktree-name override, falling back to the branch name.
-      let parentDirectory = await Self.remoteWorktreeParentDirectory(
-        host: host, repoRoot: repoRoot, placementPath: placement?.path)
+      let parentDirectory: URL
+      do {
+        parentDirectory = try await Self.remoteWorktreeParentDirectory(
+          host: host, repoRoot: repoRoot, placementPath: placement?.path)
+      } catch {
+        await send(.presentAlert(title: "Unable to create worktree", message: error.localizedDescription))
+        return
+      }
       let leaf = Self.remoteWorktreeLeaf(nameOverride: placement?.name, branchName: name)
       let worktreePath = parentDirectory.appending(path: leaf, directoryHint: .isDirectory)
       let baseRef = await Self.resolveRemoteBaseRef(
@@ -542,28 +553,50 @@ extension RepositoriesFeature {
   /// explicit parent override, then the remote host's Supacode per-repo
   /// `worktreeBaseDirectoryPath`, then the remote global default (joined with the
   /// repo's directory name), then the local-style default of placing the
-  /// worktree alongside the repo root on the host.
+  /// worktree alongside the repo root on the host. Throws where that names no
+  /// folder on the host.
   static func remoteWorktreeParentDirectory(
     host: RemoteHost,
     repoRoot: URL,
     placementPath: String?,
     shell: ShellClient? = nil
-  ) async -> URL {
+  ) async throws -> URL {
     if let placementPath {
       let trimmed = placementPath.trimmingCharacters(in: .whitespacesAndNewlines)
       if !trimmed.isEmpty {
-        return URL(filePath: trimmed, directoryHint: .isDirectory)
+        return try await remoteFolder(trimmed, host: host, shell: shell)
       }
     }
     let bases = await readRemoteWorktreeBaseDirectories(host: host, repoRoot: repoRoot, shell: shell)
     if let perRepo = bases.perRepo?.trimmingCharacters(in: .whitespacesAndNewlines), !perRepo.isEmpty {
-      return URL(filePath: perRepo, directoryHint: .isDirectory)
+      return try await remoteFolder(perRepo, host: host, shell: shell)
     }
     if let global = bases.global?.trimmingCharacters(in: .whitespacesAndNewlines), !global.isEmpty {
-      return URL(filePath: global, directoryHint: .isDirectory)
+      return try await remoteFolder(global, host: host, shell: shell)
         .appending(path: repoRoot.lastPathComponent, directoryHint: .isDirectory)
     }
     return repoRoot.deletingLastPathComponent()
+  }
+
+  private nonisolated struct NoRemoteFolder: LocalizedError {
+    let path: String
+    let host: String
+    var errorDescription: String? {
+      "\"\(path)\" could not be resolved on \(host). Try again, or type the whole path, starting with \"/\"."
+    }
+  }
+
+  /// `~` is the home folder on the host. A path that is not whole would become one of this Mac.
+  private static func remoteFolder(_ typed: String, host: RemoteHost, shell: ShellClient?) async throws -> URL {
+    var path = typed
+    if path == "~" || path.hasPrefix("~/") {
+      let shell = shell ?? .ssh(host: host)
+      let output = try? await shell.run(URL(fileURLWithPath: "/bin/sh"), ["-c", #"printf '%s\n' "$HOME""#], nil)
+      let home = lastNonEmptyLine(of: output?.stdout ?? "")
+      if home.hasPrefix("/") { path = home + path.dropFirst() }
+    }
+    guard path.hasPrefix("/") else { throw NoRemoteFolder(path: typed, host: host.alias) }
+    return URL(filePath: path, directoryHint: .isDirectory)
   }
 
   /// Read the remote host's worktree base directories over ssh: the per-repo

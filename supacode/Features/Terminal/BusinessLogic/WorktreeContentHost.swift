@@ -1056,7 +1056,6 @@ final class WorktreeContentHost {
     let isWindowed = windowedPaneIDs().contains(pane.id)
     return TerminalMenuPlace(
       isZoomed: layout.tree.zoomed == .leaf(view: pane.id),
-      canSplit: !isWindowed,
       canZoom: !isWindowed && layout.tree.isSplit,
       canRename: !tab.isLocked
     )

@@ -671,13 +671,14 @@ struct PaneWindowShortcutTests {
   }
 
   @Test func unavailableLayoutChordsAreConsumedNotForwarded() {
-    // A split chord leaking to the menu would split the selected worktree's
-    // layout while the user is working in a pane window.
-    let pane = Self.pane(tabs: [Self.tab()])
+    // A chord leaking to the menu would change the selected worktree's layout
+    // while the user is working in a pane window; a split acts on this pane.
+    let tab = Self.tab()
+    let pane = Self.pane(tabs: [tab])
     let split = Self.keyEvent(keyCode: kVK_ANSI_D, modifiers: .command)
     #expect(
       PaneWindowShortcut.intent(for: split, pane: pane, overrides: [:], isWorktreeSelected: true)
-        == .ignore
+        == .split(tab.content.id, .right)
     )
     let zoom = Self.keyEvent(keyCode: kVK_Return, modifiers: [.command, .shift])
     #expect(
