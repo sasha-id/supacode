@@ -14,41 +14,43 @@ struct SidebarView: View {
     let state = store.state
     let confirmAlert = state.confirmWorktreeAlert
 
-    return SidebarPaneContent(store: store, terminalManager: terminalManager)
-      .safeAreaInset(edge: .top, spacing: 0) {
-        SidebarFilterLine(store: appStore, repositoriesStore: store)
+    // Not a safe area inset: the list would reach up under it as soon as no heading stands above the list, and the
+    // room it then keeps free at its top showed as a gap.
+    return VStack(spacing: 0) {
+      SidebarFilterLine(store: appStore, repositoriesStore: store)
+      SidebarPaneContent(store: store, terminalManager: terminalManager)
+    }
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      VStack(spacing: 0) {
+        SidebarFoot(store: store)
+        SidebarMessagesView(store: store)
       }
-      .safeAreaInset(edge: .bottom, spacing: 0) {
-        VStack(spacing: 0) {
-          SidebarFoot(store: store)
-          SidebarMessagesView(store: store)
-        }
+    }
+    // Changes only when the width crosses the limit, not on every step of a drag.
+    .onGeometryChange(for: Bool.self) { [limit = metrics.scaled(250)] in
+      $0.size.width < limit
+    } action: {
+      isNarrow = $0
+    }
+    .toolbar {
+      SidebarTopBar(
+        store: appStore, repositoriesStore: store, isNarrow: isNarrow, visibility: $visibility)
+    }
+    .sheet(item: $store.scope(state: \.remoteConnectionForm, action: \.remoteConnectionForm)) { formStore in
+      RemoteConnectionFormView(store: formStore)
+    }
+    .sheet(item: $store.scope(state: \.cloneRepositoryForm, action: \.cloneRepositoryForm)) { formStore in
+      CloneRepositoryFormView(store: formStore)
+    }
+    .focusedSceneAction(
+      \.confirmWorktreeAction,
+      enabled: confirmAlert != nil,
+      token: confirmAlert
+    ) {
+      if let alert = confirmAlert {
+        store.send(.alert(.presented(alert)))
       }
-      // Changes only when the width crosses the limit, not on every step of a drag.
-      .onGeometryChange(for: Bool.self) { [limit = metrics.scaled(250)] in
-        $0.size.width < limit
-      } action: {
-        isNarrow = $0
-      }
-      .toolbar {
-        SidebarTopBar(
-          store: appStore, repositoriesStore: store, isNarrow: isNarrow, visibility: $visibility)
-      }
-      .sheet(item: $store.scope(state: \.remoteConnectionForm, action: \.remoteConnectionForm)) { formStore in
-        RemoteConnectionFormView(store: formStore)
-      }
-      .sheet(item: $store.scope(state: \.cloneRepositoryForm, action: \.cloneRepositoryForm)) { formStore in
-        CloneRepositoryFormView(store: formStore)
-      }
-      .focusedSceneAction(
-        \.confirmWorktreeAction,
-        enabled: confirmAlert != nil,
-        token: confirmAlert
-      ) {
-        if let alert = confirmAlert {
-          store.send(.alert(.presented(alert)))
-        }
-      }
+    }
   }
 }
 
