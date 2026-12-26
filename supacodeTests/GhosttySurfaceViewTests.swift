@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Darwin
 import DependenciesTestSupport
 import Foundation
@@ -674,7 +675,8 @@ struct GhosttySurfaceViewTests {
   private static func keyEvent(
     chars: String,
     ignoringModifiers: String,
-    modifiers: NSEvent.ModifierFlags
+    modifiers: NSEvent.ModifierFlags,
+    keyCode: Int = 4
   ) -> NSEvent {
     NSEvent.keyEvent(
       with: .keyDown,
@@ -686,7 +688,7 @@ struct GhosttySurfaceViewTests {
       characters: chars,
       charactersIgnoringModifiers: ignoringModifiers,
       isARepeat: false,
-      keyCode: 4
+      keyCode: UInt16(keyCode)
     )!
   }
 
@@ -988,6 +990,64 @@ struct GhosttySurfaceViewTests {
 
     #expect(GhosttySurfaceView.menuItem(item, matches: shiftEvent))
     #expect(!GhosttySurfaceView.menuItem(item, matches: plainEvent))
+  }
+
+  private static func menu(title: String, keyEquivalent: String, mask: NSEvent.ModifierFlags) -> NSMenu {
+    let menu = Self.menu(action: Selector(("menuAction:")), keyEquivalent: keyEquivalent, mask: mask)
+    menu.items[0].title = title
+    return menu
+  }
+
+  @Test(
+    arguments: zip(
+      1...9,
+      [
+        kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9,
+      ]))
+  func constantMenuItemCoversNumberedTabsAndWorktrees(number: Int, keyCode: Int) {
+    for (title, modifiers) in [("Select Tab", NSEvent.ModifierFlags.command), ("Select Worktree", .control)] {
+      let event = Self.keyEvent(
+        chars: "\(number)", ignoringModifiers: "\(number)", modifiers: modifiers, keyCode: keyCode)
+      let menu = Self.menu(title: "\(title) \(number)", keyEquivalent: "\(number)", mask: modifiers)
+
+      #expect(GhosttySurfaceView.constantMenuItem(for: event, in: menu, overrides: [:]) === menu.items[0])
+    }
+  }
+
+  @Test func constantMenuItemCoversBackTabAndArrows() {
+    let backTab = Self.keyEvent(
+      chars: "\u{19}", ignoringModifiers: "\u{19}", modifiers: [.control, .shift], keyCode: kVK_Tab)
+    let previousTab = Self.menu(title: "Select Previous Tab", keyEquivalent: "\t", mask: [.control, .shift])
+    #expect(GhosttySurfaceView.constantMenuItem(for: backTab, in: previousTab, overrides: [:]) != nil)
+
+    let down = Self.keyEvent(
+      chars: "\u{F701}", ignoringModifiers: "\u{F701}",
+      modifiers: [.command, .control, .function, .numericPad], keyCode: kVK_DownArrow)
+    let nextWorktree = Self.menu(title: "Select Next", keyEquivalent: "\u{F701}", mask: [.command, .control])
+    #expect(GhosttySurfaceView.constantMenuItem(for: down, in: nextWorktree, overrides: [:]) != nil)
+  }
+
+  @Test func constantMenuItemLeavesOtherItemsToTheNativePath() {
+    // Close Tab acts on whatever was focused when its item was built, so it needs the refresh.
+    let event = Self.keyEvent(chars: "w", ignoringModifiers: "w", modifiers: [.command], keyCode: kVK_ANSI_W)
+    let menu = Self.menu(title: "Close Tab", keyEquivalent: "w", mask: [.command])
+
+    #expect(GhosttySurfaceView.constantMenuItem(for: event, in: menu, overrides: [:]) == nil)
+  }
+
+  @Test func constantMenuItemFollowsTheSettingsNotAStaleMenu() {
+    // The item still holds the chord from before the change.
+    let event = Self.keyEvent(chars: "1", ignoringModifiers: "1", modifiers: [.command], keyCode: kVK_ANSI_1)
+    let menu = Self.menu(title: "Select Tab 1", keyEquivalent: "1", mask: [.command])
+    let moved = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_J), modifiers: .command)
+
+    #expect(GhosttySurfaceView.constantMenuItem(for: event, in: menu, overrides: [.selectTab(1): .disabled]) == nil)
+    #expect(GhosttySurfaceView.constantMenuItem(for: event, in: menu, overrides: [.selectTab(1): moved]) == nil)
+
+    let movedEvent = Self.keyEvent(chars: "j", ignoringModifiers: "j", modifiers: [.command], keyCode: kVK_ANSI_J)
+    let refreshed = Self.menu(title: "Select Tab 1", keyEquivalent: "j", mask: [.command])
+    #expect(
+      GhosttySurfaceView.constantMenuItem(for: movedEvent, in: refreshed, overrides: [.selectTab(1): moved]) != nil)
   }
 
   private final class MenuActionTarget: NSObject {
