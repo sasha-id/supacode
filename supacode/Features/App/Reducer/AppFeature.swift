@@ -1694,7 +1694,11 @@ struct AppFeature {
     core
     quitReducer
     notificationsReducer
+    // The question runs before `deeplinkReducer` closes it on an answer.
     deeplinkReducer
+      .ifLet(\.$deeplinkInputConfirmation, action: \.deeplinkInputConfirmation) {
+        DeeplinkInputConfirmationFeature()
+      }
     commandPaletteReducer
     Scope(state: \.terminals, action: \.terminals) {
       TerminalsFeature()
@@ -1710,9 +1714,6 @@ struct AppFeature {
     }
     Scope(state: \.commandPalette, action: \.commandPalette) {
       CommandPaletteFeature()
-    }
-    .ifLet(\.$deeplinkInputConfirmation, action: \.deeplinkInputConfirmation) {
-      DeeplinkInputConfirmationFeature()
     }
     Reduce { state, action in
       // Cold-path gate. Without this, an agent storm fires
