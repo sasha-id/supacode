@@ -64,7 +64,7 @@ final class WorktreeContentHost {
   /// a hibernated tab). Resolved by `applySurfaceActivity` once the focused
   /// surface is live and its window is key; it targets whatever pane is focused
   /// then, so it follows the user, and is cleared on worktree deselection.
-  @ObservationIgnored private var pendingFocusClaim = false
+  @ObservationIgnored private(set) var pendingFocusClaim = false
   /// Text a focus request carried while its surface was still being
   /// provisioned, bound to the content it was aimed at, so a deferred wake
   /// never eats input. The claim that resolves delivers it only when it lands

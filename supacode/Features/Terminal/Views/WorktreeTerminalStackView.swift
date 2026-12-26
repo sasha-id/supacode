@@ -14,7 +14,6 @@ struct WorktreeTerminalInputs: Equatable {
   let terminalsStore: StoreOf<TerminalsFeature>
   let runtime: ContentRuntime
   var isSelected = true
-  var forceAutoFocus = false
   var isLifecycleBusy = false
   let ghosttyShortcuts: GhosttyShortcutManager
   let commandKeyObserver: CommandKeyObserver
@@ -22,7 +21,6 @@ struct WorktreeTerminalInputs: Equatable {
   func deselected() -> Self {
     var copy = self
     copy.isSelected = false
-    copy.forceAutoFocus = false
     return copy
   }
 }
@@ -38,7 +36,6 @@ struct WorktreeTerminalRoot: View {
       manager: inputs.manager,
       terminalsStore: inputs.terminalsStore,
       runtime: inputs.runtime,
-      forceAutoFocus: inputs.forceAutoFocus,
       isSelected: inputs.isSelected,
       isLifecycleBusy: inputs.isLifecycleBusy
     )
@@ -55,10 +52,14 @@ struct WorktreeTerminalStack: View {
   /// detail state (loading, multi-selection, archived list) never tears the
   /// hosting chain down.
   let inputs: WorktreeTerminalInputs?
+  /// Asks for the keyboard. Not one of the inputs: a request is raised and
+  /// consumed within a switch, and each change would render the tree again.
+  let requestsFocus: Bool
 
   var body: some View {
     WorktreeTerminalStackBridge(
       inputs: inputs,
+      requestsFocus: requestsFocus,
       retainedWorktreeIDs: inputs?.terminalsStore.recentWorktreeIDs ?? []
     )
   }
@@ -66,6 +67,7 @@ struct WorktreeTerminalStack: View {
 
 private struct WorktreeTerminalStackBridge: NSViewRepresentable {
   let inputs: WorktreeTerminalInputs?
+  let requestsFocus: Bool
   let retainedWorktreeIDs: [Worktree.ID]
 
   func makeNSView(context: Context) -> WorktreeTerminalStackView {
@@ -73,7 +75,7 @@ private struct WorktreeTerminalStackBridge: NSViewRepresentable {
   }
 
   func updateNSView(_ nsView: WorktreeTerminalStackView, context: Context) {
-    nsView.select(inputs, retaining: retainedWorktreeIDs)
+    nsView.select(inputs, retaining: retainedWorktreeIDs, requestsFocus: requestsFocus)
   }
 
   // It always fills its space; without this SwiftUI measures the tree with Auto Layout.
@@ -98,6 +100,9 @@ final class WorktreeTerminalStackView: NSView {
   /// re-selecting can hand it back instead of leaving focus wherever the
   /// transient overlay dropped it.
   private var parkedHeldKeyboard = false
+  /// Whether the last pass already carried the focus request, which stays up
+  /// until the store has consumed it.
+  private var servedFocusRequest = false
   /// Where the pointer was at the last cursor update passed on, until the window is key again.
   private var cursorUpdateLocation: NSPoint?
   var pointerLocation: () -> NSPoint = { NSEvent.mouseLocation }
@@ -143,9 +148,15 @@ final class WorktreeTerminalStackView: NSView {
     hosted[worktreeID]
   }
 
-  func select(_ inputs: WorktreeTerminalInputs?, retaining retainedWorktreeIDs: [Worktree.ID]) {
+  func select(
+    _ inputs: WorktreeTerminalInputs?,
+    retaining retainedWorktreeIDs: [Worktree.ID],
+    requestsFocus: Bool = false
+  ) {
     let interval = TerminalPerformance.begin("Worktree host selection")
     defer { TerminalPerformance.end("Worktree host selection", interval) }
+    let isNewFocusRequest = requestsFocus && !servedFocusRequest
+    servedFocusRequest = requestsFocus
     guard let inputs else {
       park()
       return
@@ -178,8 +189,9 @@ final class WorktreeTerminalStackView: NSView {
     }
     if let outgoing, outgoingHoldsKeyboard {
       handOverFirstResponder(from: outgoing, to: worktreeID, manager: inputs.manager)
-    } else if resumesFromPark {
+    } else if resumesFromPark || isNewFocusRequest || (requestsFocus && selectionMoved) {
       // Parking took the keyboard away by hand; selecting again gives it back.
+      // A request for the worktree already on screen changes no selection.
       inputs.manager.hostIfExists(for: worktreeID)?.focusSelectedTab()
     }
     evictOutsideRetention(Set(retainedWorktreeIDs).union([worktreeID]))
