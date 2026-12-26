@@ -74,7 +74,8 @@ struct DeeplinkInputConfirmationFeatureTests {
   // MARK: - Words
 
   private static let surface = UUID()
-  private static let script = ScriptDefinition(kind: .test, name: "Deploy preview", command: "./scripts/preview.sh")
+  private static let script = ScriptDefinition(
+    kind: .custom, name: "Deploy preview", command: "./scripts/preview.sh")
 
   @Test func everyLinkActionHasOwnTitle() {
     let id = Self.surface
