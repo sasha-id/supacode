@@ -1342,11 +1342,15 @@ struct GitClient {
     do {
       try await runGitWorktreeRemove(rootPath: rootPath, worktreePath: worktreePath)
     } catch {
-      // A local worktree's directory was already relocated to the trash above,
-      // so failing the git bookkeeping is non-fatal. A remote worktree has no
-      // such fallback: the host remove is the only deletion, so surface the
-      // failure unless git reports the entry was already gone.
-      if worktree.localWorkingDirectory == nil, !Self.isWorktreeAlreadyRemoved(error) {
+      // A local worktree's directory was normally relocated to the trash above,
+      // so failing the git bookkeeping is non-fatal. When it is still in place,
+      // or the worktree is remote, this remove was the only deletion, so surface
+      // the failure (for a remote, unless git reports the entry was already gone).
+      if let localWorktreeURL = worktree.localWorkingDirectory {
+        if FileManager.default.fileExists(atPath: localWorktreeURL.path(percentEncoded: false)) {
+          throw error
+        }
+      } else if !Self.isWorktreeAlreadyRemoved(error) {
         throw error
       }
     }
@@ -1615,7 +1619,11 @@ struct GitClient {
       return nil
     }
     let destinationPath = trashURL.appending(path: worktreeURL.lastPathComponent).path(percentEncoded: false)
-    guard rename(worktreePath, destinationPath) == 0 else {
+    // No trailing slash: rename(2) would follow a symlink there and trash the
+    // directory it points to instead of the link.
+    var sourcePath = worktreePath
+    while sourcePath.count > 1, sourcePath.hasSuffix("/") { sourcePath.removeLast() }
+    guard rename(sourcePath, destinationPath) == 0 else {
       try? fileManager.removeItem(at: trashURL)
       return nil
     }

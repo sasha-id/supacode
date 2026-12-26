@@ -67,6 +67,70 @@ struct GitClientRemoveWorktreeTests {
 
     #expect(!fileManager.fileExists(atPath: worktreeURL.path(percentEncoded: false)))
     #expect(try Self.volume(of: relocated) == Self.volume(of: scratch))
+    let relocatedFile = relocated.appending(path: "wt").appending(path: "file")
+    #expect(try Data(contentsOf: relocatedFile) == Data("x".utf8))
+  }
+
+  /// A worktree directory replaced by a symlink must lose only the link. The
+  /// directory URL ends in "/", which rename(2) takes as "follow the link".
+  @Test func relocateWorktreeDirectoryLeavesASymlinksTargetAlone() throws {
+    let fileManager = FileManager.default
+    let scratch = fileManager.temporaryDirectory
+      .appending(path: "wt-link-\(UUID().uuidString)", directoryHint: .isDirectory)
+    let targetURL = scratch.appending(path: "target", directoryHint: .isDirectory)
+    try fileManager.createDirectory(at: targetURL, withIntermediateDirectories: true)
+    defer { try? fileManager.removeItem(at: scratch) }
+    let sentinelURL = targetURL.appending(path: "file")
+    try Data("x".utf8).write(to: sentinelURL)
+    let worktreeURL = scratch.appending(path: "wt", directoryHint: .isDirectory)
+    try fileManager.createSymbolicLink(
+      atPath: scratch.appending(path: "wt").path(percentEncoded: false),
+      withDestinationPath: targetURL.path(percentEncoded: false))
+
+    let relocated = try #require(GitClient.relocateWorktreeDirectory(worktreeURL))
+    try fileManager.removeItem(at: relocated)
+
+    #expect(try Data(contentsOf: sentinelURL) == Data("x".utf8))
+  }
+
+  /// With the directory neither relocated nor removed by git, the delete failed
+  /// and must say so instead of dropping the sidebar row.
+  @Test func removeWorktreeThrowsWhenTheDirectoryStaysInPlace() async throws {
+    let fileManager = FileManager.default
+    let scratch = fileManager.temporaryDirectory
+      .appending(path: "wt-stuck-\(UUID().uuidString)", directoryHint: .isDirectory)
+    let repoURL = scratch.appending(path: "repo", directoryHint: .isDirectory)
+    let parentURL = scratch.appending(path: "parent", directoryHint: .isDirectory)
+    let worktreeURL = parentURL.appending(path: "wt", directoryHint: .isDirectory)
+    try fileManager.createDirectory(at: repoURL, withIntermediateDirectories: true)
+    try fileManager.createDirectory(at: parentURL, withIntermediateDirectories: true)
+    let parentPath = parentURL.path(percentEncoded: false)
+    defer {
+      try? fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parentPath)
+      try? fileManager.removeItem(at: scratch)
+    }
+    let repoPath = repoURL.path(percentEncoded: false)
+    try Self.git(["init", "-q", repoPath])
+    try Self.git([
+      "-C", repoPath, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",
+      "-m", "i",
+    ])
+    try Self.git([
+      "-C", repoPath, "worktree", "add", "-q", "-b", "wt", worktreeURL.path(percentEncoded: false),
+    ])
+    try fileManager.setAttributes([.posixPermissions: 0o555], ofItemAtPath: parentPath)
+
+    let worktree = Worktree(
+      id: WorktreeID(worktreeURL.path(percentEncoded: false)),
+      name: "wt",
+      detail: "",
+      workingDirectory: worktreeURL,
+      repositoryRootURL: repoURL
+    )
+    await #expect(throws: (any Error).self) {
+      _ = try await GitClient(shell: .liveValue).removeWorktree(worktree, deleteBranch: true)
+    }
+    #expect(fileManager.fileExists(atPath: worktreeURL.path(percentEncoded: false)))
   }
 
   private static func volume(of url: URL) throws -> Int {
