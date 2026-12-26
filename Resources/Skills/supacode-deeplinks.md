@@ -39,7 +39,7 @@ Any worktree action, and `repo/<repo_id>/worktree/new`, accepts `background=true
 
 ```
 supacode://                                   # Bring app to front.
-supacode://help                               # Open the deeplink reference window.
+supacode://help                               # Open the command and link reference.
 ```
 
 ## Worktree

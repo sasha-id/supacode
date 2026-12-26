@@ -158,8 +158,8 @@ private struct DeeplinkRow: View {
     } label: {
       Text("Deeplinks")
       HStack(spacing: 6) {
-        ReferenceLink(title: "Deeplink Reference", help: "Open the deeplink reference window.") {
-          openWindow(id: WindowID.deeplinkReference)
+        ReferenceLink(title: "Command and Link Reference", help: "Show what links can do.") {
+          openWindow(id: WindowID.reference)
         }
         if let url = CLISkillContent.deeplinksSkillFileURL {
           Divider()
@@ -198,8 +198,8 @@ private struct CLIInstallRow: View {
     } label: {
       Text("Command Line Tool")
       HStack(spacing: 6) {
-        ReferenceLink(title: "CLI Reference", help: "Open the CLI reference window.") {
-          openWindow(id: WindowID.cliReference)
+        ReferenceLink(title: "Command and Link Reference", help: "Show what the command line can do.") {
+          openWindow(id: WindowID.reference)
         }
         if let url = CLISkillContent.cliSkillFileURL {
           Divider()
