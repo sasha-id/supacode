@@ -99,6 +99,7 @@ let gitTestSources: [Path] = [
 // families; without their own bundle the main bundle is the wall-clock pole.
 let featureTestSources: [Path] = [
   "supacodeTests/AppFeature*.swift",
+  "supacodeTests/ArchiveQuestionTests.swift",
   "supacodeTests/RepositoriesFeature*.swift",
 ]
 
