@@ -85,6 +85,12 @@ final class GhosttySurfaceBridge {
   private var appliedProgress: ProgressUpdate?
   private var progressFlushTask: Task<Void, Never>?
 
+  // Same for scrollbar reports, which a printing program sends on every frame.
+  private static let scrollbarThrottleInterval: Duration = .milliseconds(50)
+  private var latestScrollbar: ScrollbarReport?
+  private(set) var appliedScrollbar: ScrollbarReport?
+  private var scrollbarFlushTask: Task<Void, Never>?
+
   /// Test seam: mirrors the leading-edge gate in `scheduleProgressFlush`.
   var isProgressFlushIdleForTesting: Bool { progressFlushTask == nil }
 
@@ -98,6 +104,13 @@ final class GhosttySurfaceBridge {
 
   deinit {
     progressFlushTask?.cancel()
+    scrollbarFlushTask?.cancel()
+  }
+
+  struct ScrollbarReport: Equatable {
+    let total: UInt64
+    let offset: UInt64
+    let length: UInt64
   }
 
   private struct ProgressUpdate: Equatable {
@@ -421,6 +434,29 @@ final class GhosttySurfaceBridge {
     onProgressReport?(GHOSTTY_PROGRESS_STATE_REMOVE)
   }
 
+  /// Output grows the total; a report that moves only the offset is someone scrolling, and is
+  /// applied at once.
+  func ingestScrollbarReport(_ report: ScrollbarReport) {
+    guard report != latestScrollbar else { return }
+    let isScroll = latestScrollbar?.total == report.total && latestScrollbar?.length == report.length
+    latestScrollbar = report
+    if isScroll || scrollbarFlushTask == nil { applyLatestScrollbar() }
+  }
+
+  /// Leading edge, then at most one trailing update per throttle interval.
+  private func applyLatestScrollbar() {
+    guard let report = latestScrollbar, report != appliedScrollbar else { return }
+    appliedScrollbar = report
+    surfaceView?.updateScrollbar(total: report.total, offset: report.offset, length: report.length)
+    guard scrollbarFlushTask == nil else { return }
+    scrollbarFlushTask = Task { @MainActor [weak self, clock] in
+      try? await clock.sleep(for: Self.scrollbarThrottleInterval)
+      guard !Task.isCancelled, let self else { return }
+      self.scrollbarFlushTask = nil
+      self.applyLatestScrollbar()
+    }
+  }
+
   private func handleMouseAndLink(_ action: ghostty_action_s) -> Bool {
     switch action.tag {
     case GHOSTTY_ACTION_MOUSE_SHAPE:
@@ -474,11 +510,7 @@ final class GhosttySurfaceBridge {
     switch action.tag {
     case GHOSTTY_ACTION_SCROLLBAR:
       let scroll = action.action.scrollbar
-      surfaceView?.updateScrollbar(
-        total: scroll.total,
-        offset: scroll.offset,
-        length: scroll.len
-      )
+      ingestScrollbarReport(ScrollbarReport(total: scroll.total, offset: scroll.offset, length: scroll.len))
       return true
 
     case GHOSTTY_ACTION_START_SEARCH:
