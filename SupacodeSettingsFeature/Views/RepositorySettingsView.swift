@@ -114,17 +114,13 @@ struct RepositoryPage<Content: View>: View {
     .sheet(item: Binding(get: { store.question }, set: { if $0 == nil { answer(false) } })) { dialog(for: $0) }
   }
 
-  private static var list: ListFormatStyle<StringStyle, [String]> {
-    .list(memberStyle: StringStyle(), type: .and).locale(Locale(identifier: "en_GB"))
-  }
-
   @ViewBuilder private func dialog(for question: RepositorySettingsFeature.Question) -> some View {
     switch question {
     case .reset(let overrides, _):
       let count = overrides.count == 1 ? "1 setting" : "\(overrides.count) settings"
       KitDialog(
         "Reset \(name) to the global values?",
-        text: "Changes \(count): \(overrides.map(\.label).formatted(Self.list)). Scripts stay.",
+        text: "Changes \(count): \(overrides.map(\.label).formatted(.list(type: .and))). Scripts stay.",
         actions: [
           .cancel { answer(false) },
           .confirm("Reset \(count.capitalized)") { answer(true) },
