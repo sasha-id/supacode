@@ -46,7 +46,7 @@ nonisolated struct ClaudeSettingsInstaller {
     #endif
   }
 
-  private var settingsURL: URL {
+  var settingsURL: URL {
     Self.settingsURL(homeDirectoryURL: homeDirectoryURL)
   }
 
