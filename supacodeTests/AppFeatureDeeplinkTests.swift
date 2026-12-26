@@ -3907,6 +3907,34 @@ struct AppFeatureDeeplinkTests {
     #expect(store.state.alert != nil)
   }
 
+  @Test(.dependencies, arguments: [AgentPresenceFeature.Activity.awaitingInput, .idle])
+  func requestQuitAsksForAnAgentMarkedAsRead(activity: AgentPresenceFeature.Activity) async {
+    let worktree = makeWorktree()
+    let surface = UUID()
+    var record = AgentPresenceFeature.PresenceRecord(activity: activity, pids: [42])
+    _ = record.markRead([.waiting])
+    var presence = AgentPresenceFeature.State()
+    presence.bySurface[surface] = [.claude]
+    presence.records[.init(agent: .claude, surfaceID: surface)] = record
+    var repositories = makeRepositoriesState(worktree: worktree)
+    repositories.reconcileSidebarForTesting()
+    repositories.sidebarItems[id: worktree.id]?.agentSnapshot = presence.rowSnapshot(across: [surface])
+    let store = TestStore(
+      initialState: AppFeature.State(repositories: repositories, settings: SettingsFeature.State())
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.appLifecycleClient.terminate = {}
+      $0.terminalClient.hasInflightBlockingScripts = { false }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.requestQuit)
+    await store.finish()
+
+    #expect((store.state.alert != nil) == (activity == .awaitingInput))
+  }
+
   @Test(.dependencies) func confirmQuitAndTerminateInvokesTerminateAllSessions() async {
     let worktree = makeWorktree()
     let terminated = LockIsolated(false)

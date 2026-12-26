@@ -236,28 +236,26 @@ private struct SidebarOpenMenuItems: View {
 
   /// Resolved off the main actor by `.resolveOpenActions`: reading the repository's settings from here would load
   /// them from disk on every menu build. The fallback covers the time before the first result.
-  private var usualAction: OpenWorktreeAction? {
+  private var usualAction: OpenWorktreeAction {
     let installed = store.installedOpenActions
     let selection =
       store.openActionByRepositoryID[row.repositoryID]
       ?? OpenWorktreeAction.unresolvedDefault(
         defaultEditorID: settingsFile.global.defaultEditorID, installed: installed)
-    let resolved = OpenWorktreeAction.availableSelection(selection, installed: installed)
-    return resolved == .finder ? installed.first { $0 != .finder } : resolved
+    return OpenWorktreeAction.availableSelection(selection, installed: installed)
   }
 
   var body: some View {
     let overrides = settingsFile.global.shortcutOverrides
-    if let action = usualAction {
-      Button {
-        store.send(.contextMenuOpenWorktree(row.id, action))
-      } label: {
-        Label("Open in \(action.labelTitle)", kitIcon: .external)
-      }
-      .appKeyboardShortcut(AppShortcuts.openWorktree.effective(from: overrides))
-      .help(help(for: action))
-      .disabled(!canOpen(action))
+    let usual = usualAction
+    Button {
+      store.send(.contextMenuOpenWorktree(row.id, usual))
+    } label: {
+      Label("Open in \(usual.labelTitle)", kitIcon: .external)
     }
+    .appKeyboardShortcut(AppShortcuts.openWorktree.effective(from: overrides))
+    .help(help(for: usual))
+    .disabled(!canOpen(usual))
     Menu {
       ForEach(store.installedOpenActions.filter { $0 != .finder }) { action in
         Button {
