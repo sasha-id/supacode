@@ -50,7 +50,6 @@ extension WorktreeDetailView {
     let repositories: RepositoriesFeature.State
     let inspectorPane: WorktreeInspectorPane
     let inspectorPresented: Bool
-    let onSelectNotification: (Worktree.ID, WorktreeTerminalNotification) -> Void
 
     var body: some ToolbarContent {
       // Leading in every detail state so history stays reachable while a worktree loads.
@@ -101,7 +100,6 @@ extension WorktreeDetailView {
           onOpenWorktree: { store.send(.openWorktree($0)) },
           onOpenActionSelectionChanged: { store.send(.openActionSelectionChanged($0)) },
           onRevealInFinder: { store.send(.revealInFinder) },
-          onSelectNotification: onSelectNotification,
           onRunScript: { store.send(.runScript) },
           onRunNamedScript: { store.send(.runNamedScript($0)) },
           onStopScript: { store.send(.stopScript($0)) },
@@ -127,7 +125,6 @@ extension WorktreeDetailView {
     let onOpenWorktree: (OpenWorktreeAction) -> Void
     let onOpenActionSelectionChanged: (OpenWorktreeAction) -> Void
     let onRevealInFinder: () -> Void
-    let onSelectNotification: (Worktree.ID, WorktreeTerminalNotification) -> Void
     let onRunScript: () -> Void
     let onRunNamedScript: (ScriptDefinition) -> Void
     let onStopScript: (ScriptDefinition) -> Void
@@ -135,6 +132,7 @@ extension WorktreeDetailView {
     let onManageRepoScripts: () -> Void
     let onManageGlobalScripts: () -> Void
     @Shared(.settingsFile) private var settingsFile
+    @Environment(\.kitTheme) private var theme
 
     var body: some ToolbarContent {
       ToolbarItem(placement: .navigation) {
@@ -145,6 +143,7 @@ extension WorktreeDetailView {
             // inheriting the window's. Publish the size inside the closure so it
             // travels with the content value.
             .appChromeTextSize(settingsFile.global.chromeTextSize)
+            .environment(\.kitTheme, theme)
         }
       }
       .sharedBackgroundVisibility(.hidden)
@@ -218,10 +217,9 @@ extension WorktreeDetailView {
         )
         ToolbarNotificationsButtonHost(
           repositoriesStore: repositoriesStore,
-          isSelected: inspectorPresented && inspectorPane == .notifications,
           tint: chromeTint,
           foreground: chromeForeground,
-          onActivate: { onActivateInspector(.notifications) }
+          onActivate: { repositoriesStore?.send(.toggleNotificationsPane) }
         )
       }
     }
@@ -250,7 +248,6 @@ extension WorktreeDetailView {
   /// is optional so previews can mount the host without booting a `Store`.
   fileprivate struct ToolbarNotificationsButtonHost: View {
     let repositoriesStore: StoreOf<RepositoriesFeature>?
-    let isSelected: Bool
     let tint: Color
     let foreground: Color
     let onActivate: () -> Void
@@ -261,7 +258,7 @@ extension WorktreeDetailView {
         let unreadCount = groups.flatMap(\.worktrees).reduce(0) { $0 + $1.unseenNotificationCount }
         WorktreeNotificationsToolbarButton(
           unreadCount: unreadCount,
-          isSelected: isSelected,
+          isSelected: repositoriesStore.sidebarPane == .notifications,
           tint: tint,
           foreground: foreground,
           onActivate: onActivate
@@ -357,6 +354,7 @@ private struct ToolbarPlaceholderContent: ToolbarContent {
   var includesStatusSkeleton: Bool = true
 
   @Shared(.settingsFile) private var settingsFile
+  @Environment(\.kitTheme) private var theme
 
   var body: some ToolbarContent {
     ToolbarItem(placement: .navigation) {
@@ -375,6 +373,7 @@ private struct ToolbarPlaceholderContent: ToolbarContent {
         // `TerminalSchemeHost` re-hosts in a fresh `NSHostingView`, so the size
         // must be published inside the closure to travel with the content.
         .appChromeTextSize(settingsFile.global.chromeTextSize)
+        .environment(\.kitTheme, theme)
       }
     }
     .sharedBackgroundVisibility(.hidden)

@@ -538,6 +538,9 @@ extension RepositoriesFeature {
         guard state.sidebarItems[id: id]?.lifecycle == .pending else { return .none }
         return .send(.sidebarItems(.element(id: id, action: .lifecycleChanged(.idle))))
 
+      case .reopenFailedCreation, .dismissFailedCreation:
+        return .none
+
       default:
         return .none
       }

@@ -503,23 +503,17 @@ extension AgentPresenceFeature.State {
 }
 
 extension AgentPresenceFeature.State {
-  /// Agents on a single surface. Empty when badges are disabled by the user.
-  func agents(forSurface id: UUID, badgesEnabled: Bool) -> Set<SkillAgent> {
-    guard badgesEnabled else { return [] }
-    return bySurface[id] ?? []
+  /// Agents on a single surface.
+  func agents(forSurface id: UUID) -> Set<SkillAgent> {
+    bySurface[id] ?? []
   }
 
   /// One `AgentInstance` per (surface, agent) pair across the given surface list.
   /// Duplicates preserved (a tab hosting two surfaces both running Claude shows
   /// two Claude badges). Sorted error-first, then awaiting-input, then by agent
   /// rawValue so iteration is stable across renders.
-  func agents(
-    across surfaceIDs: some Sequence<UUID>,
-    badgesEnabled: Bool,
-  ) -> [AgentPresenceFeature.AgentInstance] {
-    guard badgesEnabled else { return [] }
-    return
-      surfaceIDs
+  func agents(across surfaceIDs: some Sequence<UUID>) -> [AgentPresenceFeature.AgentInstance] {
+    surfaceIDs
       .flatMap { surfaceID -> [AgentPresenceFeature.AgentInstance] in
         (bySurface[surfaceID] ?? []).map { agent in
           let activity =
@@ -537,12 +531,8 @@ extension AgentPresenceFeature.State {
   }
 
   /// The badge lineup and the aggregates a sidebar row derives from it, in a
-  /// single pass over `records`. Statuses and the shimmer say what the worktree is
-  /// doing, so they stay independent of the badge toggle.
-  func rowSnapshot(
-    across surfaceIDs: some Sequence<UUID>,
-    badgesEnabled: Bool,
-  ) -> AgentPresenceFeature.RowSnapshot {
+  /// single pass over `records`.
+  func rowSnapshot(across surfaceIDs: some Sequence<UUID>) -> AgentPresenceFeature.RowSnapshot {
     let surfaceSet = Set(surfaceIDs)
     var statuses: [AgentStatus] = []
     var isWorking = false
@@ -551,7 +541,7 @@ extension AgentPresenceFeature.State {
       if record.activity.isWorking { isWorking = true }
     }
     return AgentPresenceFeature.RowSnapshot(
-      agents: agents(across: surfaceSet, badgesEnabled: badgesEnabled),
+      agents: agents(across: surfaceSet),
       statuses: statuses.sorted { $0.isBefore($1) },
       isWorking: isWorking
     )

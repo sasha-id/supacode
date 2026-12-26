@@ -9,12 +9,10 @@ import SwiftUI
 struct WorktreeDetailView: View {
   @Bindable var store: StoreOf<AppFeature>
   let terminalManager: WorktreeTerminalManager
-  @Shared(.settingsFile) var settingsFile: SettingsFile
   // Captured here and re-injected past the terminal stack's hosting boundary,
   // which environment objects do not cross.
   @Environment(GhosttyShortcutManager.self) private var ghosttyShortcuts
   @Environment(CommandKeyObserver.self) private var commandKeyObserver
-  private var agentBadgesEnabled: Bool { settingsFile.global.agentPresenceBadgesEnabled }
 
   var body: some View {
     detailBody(repositoriesStore: store.scope(state: \.repositories, action: \.repositories))
@@ -56,17 +54,6 @@ struct WorktreeDetailView: View {
     // instead; reading it here would re-render the body on every notification.
     let inspectorPane = repositories.inspectorPane
     let inspectorPresented = repositories.inspectorPresented
-    let inspectorPullRequest = Self.inspectorPullRequest(
-      selectedWorktree: selectedWorktree,
-      selectedRow: selectedRow
-    )
-    let isCheckingPullRequest = Self.isCheckingPullRequest(
-      selectedWorktree: selectedWorktree,
-      selectedRow: selectedRow,
-      repositories: repositories
-    )
-    let inspectorCapabilities = Self.inspectorCapabilities(
-      repositories: repositories, selectedWorktree: selectedWorktree)
     // Read the manager's stored color here (tracked body evaluation, not the
     // deferred toolbar closure) so the toolbar scheme invalidates on change.
     let toolbarScheme: ColorScheme =
@@ -78,8 +65,6 @@ struct WorktreeDetailView: View {
       selectedSlice: selectedRow,
       selectedWorktreeSummaries: selectedWorktreeSummaries
     )
-    // Applied before `.inspector` so the toast stays within the content, not over the inspector.
-    .statusToastOverlay(store: repositoriesStore)
     .toolbar(removing: .title)
     .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     .toolbar {
@@ -95,35 +80,8 @@ struct WorktreeDetailView: View {
         selectedRow: selectedRow,
         repositories: repositories,
         inspectorPane: inspectorPane,
-        inspectorPresented: inspectorPresented,
-        onSelectNotification: selectToolbarNotification
+        inspectorPresented: inspectorPresented
       )
-    }
-    .inspector(
-      isPresented: Binding(
-        get: { inspectorPresented },
-        set: { repositoriesStore.send(.setInspectorPresented($0)) }
-      )
-    ) {
-      WorktreeInspectorHost(
-        store: store,
-        pane: inspectorPane,
-        isFolder: selectedRow?.isFolder == true,
-        isCheckingPullRequest: isCheckingPullRequest,
-        pullRequest: inspectorPullRequest,
-        repositoriesStore: repositoriesStore,
-        capabilities: inspectorCapabilities,
-        terminalManager: terminalManager,
-        hasActiveWorktree: hasActiveWorktree,
-        selectedWorktree: selectedWorktree,
-        onSelectNotification: selectToolbarNotification,
-        onSelectSurface: selectToolbarSurface,
-        onPullRequestAction: { sendPullRequestAction($0, worktree: selectedWorktree) }
-      )
-      .inspectorColumnWidth(min: 280, ideal: 320, max: 480)
-      // Match the inspector's accent to the terminal background; the appearance
-      // is forced inside `WorktreeStatusInspectorContainer`.
-      .tint(terminalManager.chromeOverlayTint())
     }
     return WorktreeDetailFocusedActions(
       store: store,
@@ -132,44 +90,15 @@ struct WorktreeDetailView: View {
       canRevealLocally: hasActiveWorktree && selectedWorktree?.host == nil,
       selectedWorktree: selectedWorktree
     ) {
-      content
-    }
-  }
-
-  /// The selected worktree's pull request, shown in the inspector's git pane.
-  static func inspectorPullRequest(
-    selectedWorktree: Worktree?,
-    selectedRow: SelectedWorktreeSlice?
-  ) -> ForgePullRequest? {
-    selectedWorktree.flatMap { worktree in
-      if case .git(let pullRequest) = toolbarKind(for: worktree, selectedRow: selectedRow) {
-        return pullRequest
+      inspectorFrame(
+        repositoriesStore: repositoriesStore,
+        selectedWorktree: selectedWorktree,
+        selectedRow: selectedRow,
+        hasActiveWorktree: hasActiveWorktree
+      ) {
+        content
       }
-      return nil
     }
-  }
-
-  /// Capabilities of the selected repo's resolved forge; GitHub until resolved.
-  private static func inspectorCapabilities(
-    repositories: RepositoriesFeature.State,
-    selectedWorktree: Worktree?
-  ) -> ForgeCapabilities {
-    guard
-      let selectedWorktree,
-      let repositoryID = repositories.repositoryID(containing: selectedWorktree.id)
-    else { return .github }
-    return repositories.forgeCapabilities(for: repositoryID)
-  }
-
-  /// Whether a pull-request refresh is in flight for the selected worktree's repo.
-  static func isCheckingPullRequest(
-    selectedWorktree: Worktree?,
-    selectedRow: SelectedWorktreeSlice?,
-    repositories: RepositoriesFeature.State
-  ) -> Bool {
-    guard selectedRow?.isFolder != true, let worktree = selectedWorktree else { return false }
-    guard let repositoryID = repositories.repositoryID(containing: worktree.id) else { return false }
-    return repositories.inFlightPullRequestRefreshRepositoryIDs.contains(repositoryID)
   }
 
   /// The editor the primary Open command would launch, or `nil` when it can't
@@ -550,75 +479,5 @@ struct WorktreeDetailView: View {
       )
     }
     return nil
-  }
-
-}
-
-extension View {
-  fileprivate func statusToastOverlay(store: StoreOf<RepositoriesFeature>) -> some View {
-    overlay(alignment: .bottomTrailing) {
-      StatusToastOverlay(store: store)
-    }
-  }
-}
-
-/// Observes only `statusToast`, so toast changes don't invalidate the detail body.
-private struct StatusToastOverlay: View {
-  let store: StoreOf<RepositoriesFeature>
-
-  var body: some View {
-    StatusToastView(toast: store.statusToast)
-      .padding()
-  }
-}
-
-struct StatusToastView: View {
-  let toast: RepositoriesFeature.StatusToast?
-
-  var body: some View {
-    Group {
-      if let toast {
-        HStack(spacing: 6) {
-          StatusToastIcon(toast: toast)
-          Text(toast.message)
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .glassEffect(.regular, in: .capsule)
-        .transition(.opacity)
-      }
-    }
-    .animation(.easeInOut(duration: 0.2), value: toast)
-  }
-}
-
-private struct StatusToastIcon: View {
-  let toast: RepositoriesFeature.StatusToast
-
-  var body: some View {
-    switch toast {
-    case .inProgress:
-      ProgressView()
-        .controlSize(.small)
-    case .success:
-      Image(systemName: "checkmark.circle.fill")
-        .foregroundStyle(.green)
-        .accessibilityHidden(true)
-    case .info:
-      Image(systemName: "info.circle.fill")
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-    }
-  }
-}
-
-extension RepositoriesFeature.StatusToast {
-  var message: String {
-    switch self {
-    case .inProgress(let message), .success(let message), .info(let message):
-      message
-    }
   }
 }

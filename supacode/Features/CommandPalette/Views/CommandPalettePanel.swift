@@ -68,7 +68,8 @@ struct CommandPalettePanelHost: NSViewRepresentable {
   }
 
   func updateNSView(_ nsView: CommandPalettePanelHostView, context: Context) {
-    nsView.update(store: store, items: items, isPresented: isPresented)
+    nsView.update(
+      store: store, items: items, isPresented: isPresented, theme: context.environment.kitTheme)
   }
 
   static func dismantleNSView(_ nsView: CommandPalettePanelHostView, coordinator: ()) {
@@ -80,6 +81,7 @@ struct CommandPalettePanelHost: NSViewRepresentable {
 final class CommandPalettePanelHostView: NSView {
   private var store: StoreOf<CommandPaletteFeature>
   private var items: [CommandPaletteItem] = []
+  private var theme = KitTheme.system(.dark)
   private var panel: CommandPalettePanel?
   private var hostingView: NSHostingView<CommandPaletteOverlayView>?
   private nonisolated(unsafe) var resignObserver: NSObjectProtocol?
@@ -107,7 +109,10 @@ final class CommandPalettePanelHostView: NSView {
 
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-  func update(store: StoreOf<CommandPaletteFeature>, items: [CommandPaletteItem], isPresented: Bool) {
+  func update(
+    store: StoreOf<CommandPaletteFeature>, items: [CommandPaletteItem], isPresented: Bool, theme: KitTheme
+  ) {
+    self.theme = theme
     self.store = store
     self.items = items
     guard isPresented else {
@@ -117,7 +122,7 @@ final class CommandPalettePanelHostView: NSView {
     // Already shown: refresh content only, preserving the in-flight query,
     // selection, and query-field focus against a background items refresh.
     if let hostingView {
-      hostingView.rootView = CommandPaletteOverlayView(store: store, items: items)
+      hostingView.rootView = CommandPaletteOverlayView(store: store, items: items, theme: theme)
       return
     }
     showPanel(items: items)
@@ -137,7 +142,7 @@ final class CommandPalettePanelHostView: NSView {
     // re-runs and re-asserts first responder on the query field. The panel and
     // its observer are reused, but `orderOut` alone never re-fires the task.
     let hostingView = NSHostingView(
-      rootView: CommandPaletteOverlayView(store: store, items: items)
+      rootView: CommandPaletteOverlayView(store: store, items: items, theme: theme)
     )
     // Fill to the top edge: the titled window's hidden titlebar would otherwise
     // inset the content via the safe area, leaving a gap above the search field.

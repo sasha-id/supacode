@@ -53,7 +53,6 @@ public struct SettingsFeature {
     public var notificationSound: NotificationSound
     public var systemNotificationsEnabled: Bool
     public var muteNotificationsForActiveSurface: Bool
-    public var notificationRetentionLimit: NotificationRetentionLimit
     public var githubIntegrationEnabled: Bool
     public var gitlabIntegrationEnabled: Bool
     public var deleteBranchOnDeleteWorktree: Bool
@@ -73,7 +72,6 @@ public struct SettingsFeature {
     public var globalScripts: [ScriptDefinition]
     public var openFileScript: String
     public var richAgentNotificationsEnabled: Bool
-    public var agentPresenceBadgesEnabled: Bool
     public var showAgentsThatNeedYouAtTop: Bool
     public var confirmQuitMode: ConfirmQuitMode
     public var confirmCloseSurface: Bool
@@ -143,7 +141,6 @@ public struct SettingsFeature {
       notificationSound = settings.notificationSound
       systemNotificationsEnabled = settings.systemNotificationsEnabled
       muteNotificationsForActiveSurface = settings.muteNotificationsForActiveSurface
-      notificationRetentionLimit = settings.notificationRetentionLimit
       githubIntegrationEnabled = settings.githubIntegrationEnabled
       gitlabIntegrationEnabled = settings.forgeIntegrationEnabled(forID: "gitlab")
       deleteBranchOnDeleteWorktree = settings.deleteBranchOnDeleteWorktree
@@ -162,7 +159,6 @@ public struct SettingsFeature {
       globalScripts = settings.globalScripts
       openFileScript = settings.openFileScript
       richAgentNotificationsEnabled = settings.richAgentNotificationsEnabled
-      agentPresenceBadgesEnabled = settings.agentPresenceBadgesEnabled
       showAgentsThatNeedYouAtTop = settings.showAgentsThatNeedYouAtTop
       confirmQuitMode = settings.confirmQuitMode
       confirmCloseSurface = settings.confirmCloseSurface
@@ -189,7 +185,6 @@ public struct SettingsFeature {
         notificationSound: notificationSound,
         systemNotificationsEnabled: systemNotificationsEnabled,
         muteNotificationsForActiveSurface: muteNotificationsForActiveSurface,
-        notificationRetentionLimit: notificationRetentionLimit,
         githubIntegrationEnabled: githubIntegrationEnabled,
         forgeEnabledByID: gitlabIntegrationEnabled ? [:] : ["gitlab": false],
         deleteBranchOnDeleteWorktree: deleteBranchOnDeleteWorktree,
@@ -211,7 +206,6 @@ public struct SettingsFeature {
         globalScripts: globalScripts,
         openFileScript: openFileScript,
         richAgentNotificationsEnabled: richAgentNotificationsEnabled,
-        agentPresenceBadgesEnabled: agentPresenceBadgesEnabled,
         showAgentsThatNeedYouAtTop: showAgentsThatNeedYouAtTop,
         confirmQuitMode: confirmQuitMode,
         confirmCloseSurface: confirmCloseSurface,
@@ -353,7 +347,6 @@ public struct SettingsFeature {
         state.notificationSound = normalizedSettings.notificationSound
         state.systemNotificationsEnabled = normalizedSettings.systemNotificationsEnabled
         state.muteNotificationsForActiveSurface = normalizedSettings.muteNotificationsForActiveSurface
-        state.notificationRetentionLimit = normalizedSettings.notificationRetentionLimit
         state.githubIntegrationEnabled = normalizedSettings.githubIntegrationEnabled
         state.gitlabIntegrationEnabled = normalizedSettings.forgeIntegrationEnabled(forID: "gitlab")
         state.deleteBranchOnDeleteWorktree = normalizedSettings.deleteBranchOnDeleteWorktree
@@ -372,7 +365,6 @@ public struct SettingsFeature {
         state.globalScripts = normalizedSettings.globalScripts
         state.openFileScript = normalizedSettings.openFileScript
         state.richAgentNotificationsEnabled = normalizedSettings.richAgentNotificationsEnabled
-        state.agentPresenceBadgesEnabled = normalizedSettings.agentPresenceBadgesEnabled
         state.showAgentsThatNeedYouAtTop = normalizedSettings.showAgentsThatNeedYouAtTop
         state.confirmQuitMode = normalizedSettings.confirmQuitMode
         state.confirmCloseSurface = normalizedSettings.confirmCloseSurface

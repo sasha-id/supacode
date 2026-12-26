@@ -153,8 +153,8 @@ extension AppFeature {
         return .send(.stopScript(definition))
 
       #if DEBUG
-        case .commandPalette(.delegate(.debugTestToast(let toast))):
-          return .send(.repositories(.showToast(toast)))
+        case .commandPalette(.delegate(.debugTestMessage(let message))):
+          return .send(.repositories(.showMessage(message)))
       #endif
 
       default:

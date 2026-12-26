@@ -16,6 +16,8 @@ struct ShortcutTableItem: Identifiable {
 }
 
 struct KeyboardShortcutsSettingsView: View {
+  static let searchEntries: [SettingsSearchEntry] = []
+
   @Bindable var store: StoreOf<SettingsFeature>
 
   @State private var searchText = ""

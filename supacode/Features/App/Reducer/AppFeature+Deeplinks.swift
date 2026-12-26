@@ -1,6 +1,7 @@
 import AppKit
 import ComposableArchitecture
 import Foundation
+import OrderedCollections
 import SupacodeSettingsFeature
 import SupacodeSettingsShared
 

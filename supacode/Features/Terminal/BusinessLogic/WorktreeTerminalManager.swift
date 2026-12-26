@@ -534,7 +534,7 @@ final class WorktreeTerminalManager {
       .runBlockingScript, .closeFocusedTab, .closeFocusedSurface, .performBindingAction,
       .performBindingActionOnSurface, .selectTab, .selectTabAtIndex, .selectRelativeTab, .focusSurface, .splitSurface,
       .destroyTab, .destroySurface, .renameTab, .sendInput, .setImagePasteAgents, .prune, .removeWorktreeLayout,
-      .setNotificationsEnabled, .enforceNotificationRetentionLimit, .setSelectedWorktreeID, .beginTabRename,
+      .setNotificationsEnabled, .setSelectedWorktreeID, .beginTabRename,
       .setTerminalHibernationEnabled, .toggleWindowModeForFocusedPane,
       .splitFocusedPane, .focusSplit, .toggleSplitZoom, .equalizeSplits,
       .splitPane, .focusPane, .closePane, .toggleZoomPane, .toggleWindowModeForPane, .moveTabToSplit:
@@ -580,7 +580,7 @@ final class WorktreeTerminalManager {
       .runBlockingScript, .closeFocusedTab, .closeFocusedSurface, .startSearch, .searchSelection,
       .navigateSearchNext, .navigateSearchPrevious, .selectTab, .selectTabAtIndex, .selectRelativeTab,
       .focusSurface, .splitSurface, .destroyTab, .destroySurface, .renameTab, .sendInput, .prune, .removeWorktreeLayout,
-      .setNotificationsEnabled, .enforceNotificationRetentionLimit, .setSelectedWorktreeID, .beginTabRename,
+      .setNotificationsEnabled, .setSelectedWorktreeID, .beginTabRename,
       .setTerminalHibernationEnabled, .toggleWindowModeForFocusedPane:
       return false
     }
@@ -601,8 +601,6 @@ final class WorktreeTerminalManager {
       removeWorktreeLayout(for: worktreeID, remoteHost: remoteHost)
     case .setNotificationsEnabled(let enabled):
       setNotificationsEnabled(enabled)
-    case .enforceNotificationRetentionLimit:
-      enforceNotificationRetentionLimit()
     case .setTerminalHibernationEnabled:
       sendTerminals(.hibernationPolicyChanged)
     case .toggleWindowModeForFocusedPane(let worktree):
@@ -1962,16 +1960,6 @@ final class WorktreeTerminalManager {
     notificationsEnabled = enabled
     for host in hosts.values {
       host.setNotificationsEnabled(enabled)
-    }
-    emitNotificationIndicatorCountIfNeeded()
-  }
-
-  /// Re-applies the retention limit to every worktree, e.g. after the user lowers
-  /// it in settings so an existing backlog is trimmed without waiting for the next
-  /// notification.
-  func enforceNotificationRetentionLimit() {
-    for host in hosts.values {
-      host.enforceNotificationRetentionLimit()
     }
     emitNotificationIndicatorCountIfNeeded()
   }

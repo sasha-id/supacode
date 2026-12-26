@@ -114,6 +114,7 @@ struct LayoutPaneTreeView: View {
     // The pane tree is hosted in a fresh `NSHostingView`, so the scene's chrome
     // text size has to be republished here to reach the tab strip.
     .appChromeTextSize(settingsFile.global.chromeTextSize)
+    .kitTheme(inputs.ghosttyShortcuts?.kitTheme)
   }
 }
 

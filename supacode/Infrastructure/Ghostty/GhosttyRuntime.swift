@@ -947,10 +947,20 @@ final class GhosttyRuntime {
     backgroundColor().isLightColor ? .aqua : .darkAqua
   }
 
+  /// The kit's colours for the terminal theme; nil when Ghostty names none.
+  func kitTheme() -> KitTheme? {
+    guard let background = backgroundColorFromConfig(), let foreground = colorFromConfig("foreground")
+    else { return nil }
+    return KitTheme(background: background, foreground: foreground)
+  }
+
   private func backgroundColorFromConfig() -> NSColor? {
+    colorFromConfig("background")
+  }
+
+  private func colorFromConfig(_ key: String) -> NSColor? {
     guard let config else { return nil }
     var color: ghostty_config_color_s = .init()
-    let key = "background"
     if !ghostty_config_get(config, &color, key, UInt(key.lengthOfBytes(using: .utf8))) {
       return nil
     }

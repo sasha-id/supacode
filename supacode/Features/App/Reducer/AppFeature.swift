@@ -133,7 +133,6 @@ struct AppFeature {
     // any-surface boundary so menu / action gates avoid sidebarItems iteration.
     var hasAnyTerminalSurface: Bool = false
     var lastKnownSystemNotificationsEnabled: Bool
-    var lastKnownAgentPresenceBadgesEnabled: Bool
     var lastKnownAppVisibility: AppVisibility
     /// Enabled forge ids at the last settings pass, so a forge flipping off
     /// can tear down its rows. Nil until the first settings change lands.
@@ -176,7 +175,6 @@ struct AppFeature {
       self.repositories = repositories
       self.settings = settings
       lastKnownSystemNotificationsEnabled = settings.systemNotificationsEnabled
-      lastKnownAgentPresenceBadgesEnabled = settings.agentPresenceBadgesEnabled
       lastKnownAppVisibility = settings.appVisibility
       lastKnownTerminalHibernationEnabled = settings.terminalHibernationEnabled
       lastKnownGlobalHotkey = settings.globalToggleVisibilityHotkey
@@ -711,13 +709,17 @@ struct AppFeature {
           await terminalClient.send(.selectTab(worktree, tabID: tabId))
         }
 
+      case .repositories(.delegate(.openDiff(let worktree, let title, let input))):
+        return .run { _ in
+          await terminalClient.send(
+            .createTabWithInput(worktree, input: input, runSetupScriptIfNew: false, title: title)
+          )
+        }
+
       case .settings(.delegate(.settingsChanged(let settings))):
         let shouldCheckSystemNotificationPermission =
           settings.systemNotificationsEnabled && !state.lastKnownSystemNotificationsEnabled
         state.lastKnownSystemNotificationsEnabled = settings.systemNotificationsEnabled
-        let agentBadgesFlipped =
-          settings.agentPresenceBadgesEnabled != state.lastKnownAgentPresenceBadgesEnabled
-        state.lastKnownAgentPresenceBadgesEnabled = settings.agentPresenceBadgesEnabled
         let hibernationFlipped =
           settings.terminalHibernationEnabled != state.lastKnownTerminalHibernationEnabled
         state.lastKnownTerminalHibernationEnabled = settings.terminalHibernationEnabled
@@ -760,9 +762,6 @@ struct AppFeature {
           ),
           .run { _ in
             await terminalClient.send(.setNotificationsEnabled(settings.inAppNotificationsEnabled))
-          },
-          .run { _ in
-            await terminalClient.send(.enforceNotificationRetentionLimit)
           },
         ]
         if let selectedWorktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) {
@@ -832,14 +831,6 @@ struct AppFeature {
         }
         if globalScriptIDsChanged {
           effects.append(pruneScriptRecencyEffect(state: state))
-        }
-        if agentBadgesFlipped {
-          effects.append(
-            agentPresenceBadgesToggledEffect(
-              badgesEnabled: settings.agentPresenceBadgesEnabled,
-              state: state
-            )
-          )
         }
         if hibernationFlipped {
           let enabled = settings.terminalHibernationEnabled
@@ -1404,16 +1395,14 @@ struct AppFeature {
           .send(.commandPalette(.togglePresentInMode(.commands)))
         )
       case .terminalEvent(.remoteImagePasteStatusChanged(let status)):
-        let progress = RepositoriesFeature.StatusToast.inProgress("Uploading image…")
+        let id = SidebarMessage.imageUploadID
         switch status {
         case .uploading:
-          return .send(.repositories(.showToast(progress)))
+          return .send(.repositories(.showMessage(.progress("Uploading image…", id: id))))
         case .finished:
-          // A newer toast may have replaced ours.
-          guard state.repositories.statusToast == progress else { return .none }
-          return .send(.repositories(.dismissToast))
+          return .send(.repositories(.dismissMessage(id)))
         case .failed(let message):
-          return .send(.repositories(.showToast(.info(message))))
+          return .send(.repositories(.showMessage(.failure(message, id: id))))
         }
 
       case .terminalEvent(.setupScriptConsumed(let worktreeID)):
@@ -1585,12 +1574,7 @@ struct AppFeature {
         else { return .none }
         let presence = state.agentPresence
         return .run { @MainActor _ in
-          @Shared(.settingsFile) var settingsFile: SettingsFile
-          writeAgentChrome(
-            for: [contentID.rawValue],
-            presence: presence,
-            badgesEnabled: settingsFile.global.agentPresenceBadgesEnabled
-          )
+          writeAgentChrome(for: [contentID.rawValue], presence: presence)
         }
 
       case .terminals:
@@ -1673,8 +1657,6 @@ struct AppFeature {
     surfaces: Set<UUID>,
     state: State
   ) -> Effect<Action> {
-    @Shared(.settingsFile) var settingsFile: SettingsFile
-    let badgesEnabled = settingsFile.global.agentPresenceBadgesEnabled
     // Resolved by scanning the rows rather than through `surfaceToItemID`: that
     // computed property materializes a dictionary of every row's surfaces on
     // each access, and an agent storm only ever needs the rows behind `surfaces`.
@@ -1686,14 +1668,12 @@ struct AppFeature {
     return agentSnapshotEffects(
       for: affectedRowIDs,
       tabSurfaceIDs: surfaces,
-      state: state,
-      badgesEnabled: badgesEnabled
+      state: state
     )
   }
 
   // Per-surface fan-out, deliberately separate from `agentPresenceFanOutEffect`:
-  // it pushes the raw agent set to each `GhosttySurfaceView` for paste routing and
-  // must not inherit the badge (`agentPresenceBadgesEnabled`) gate.
+  // it pushes the raw agent set to each `GhosttySurfaceView` for paste routing.
   private func imagePasteAgentFanOutEffect(
     surfaces: Set<UUID>,
     state: State
@@ -1776,38 +1756,16 @@ struct AppFeature {
     .cancellable(id: CancelID.worktreeSettings, cancelInFlight: true)
   }
 
-  /// Re-broadcasts every row's agent snapshot under the supplied badge gate.
-  /// Used when the user flips `agentPresenceBadgesEnabled`, so cached row
-  /// state immediately drains or repopulates without waiting for a hook event.
-  private func agentPresenceBadgesToggledEffect(
-    badgesEnabled: Bool,
-    state: State
-  ) -> Effect<Action> {
-    var rowIDs: Set<SidebarItemID> = []
-    var tabSurfaceIDs: Set<UUID> = []
-    for row in state.repositories.sidebarItems where !row.surfaceIDs.isEmpty {
-      rowIDs.insert(row.id)
-      tabSurfaceIDs.formUnion(row.surfaceIDs)
-    }
-    return agentSnapshotEffects(
-      for: rowIDs,
-      tabSurfaceIDs: tabSurfaceIDs,
-      state: state,
-      badgesEnabled: badgesEnabled
-    )
-  }
-
   private func agentSnapshotEffects(
     for rowIDs: Set<SidebarItemID>,
     tabSurfaceIDs: Set<UUID>,
-    state: State,
-    badgesEnabled: Bool
+    state: State
   ) -> Effect<Action> {
     let presence = state.agentPresence
     var effects: [Effect<Action>] = []
     for rowID in rowIDs {
       guard let row = state.repositories.sidebarItems[id: rowID] else { continue }
-      let snapshot = presence.rowSnapshot(across: row.surfaceIDs, badgesEnabled: badgesEnabled)
+      let snapshot = presence.rowSnapshot(across: row.surfaceIDs)
       effects.append(
         .send(
           .repositories(
@@ -1819,21 +1777,20 @@ struct AppFeature {
     // Per-tab badge fan-out: write each affected content's chrome directly.
     // Chrome is content-owned and observable, so the strips re-render per tab
     // without routing terminal state through the layout reducer.
-    writeAgentChrome(for: tabSurfaceIDs, presence: presence, badgesEnabled: badgesEnabled)
+    writeAgentChrome(for: tabSurfaceIDs, presence: presence)
     return .merge(effects)
   }
 
   private func writeAgentChrome(
     for surfaceIDs: some Sequence<UUID>,
-    presence: AgentPresenceFeature.State,
-    badgesEnabled: Bool
+    presence: AgentPresenceFeature.State
   ) {
     for surfaceID in surfaceIDs {
       guard
         let chrome = contentRuntime.content(for: ContentID(rawValue: surfaceID))?.chrome
           as? TerminalTabChrome
       else { continue }
-      let snapshot = presence.rowSnapshot(across: [surfaceID], badgesEnabled: badgesEnabled)
+      let snapshot = presence.rowSnapshot(across: [surfaceID])
       chrome.agents = snapshot.agents
       chrome.isWorking = snapshot.isWorking
       let activity = ActivityState.mostUrgent(snapshot.statuses.map(\.state))

@@ -1,7 +1,7 @@
 import Foundation
 import SupacodeSettingsShared
 
-struct PendingWorktree: Identifiable, Hashable {
+struct PendingWorktree: Identifiable, Equatable {
   /// Sidebar customization that travels with the in-flight creation. Reconcile
   /// reads this when materializing the pending row so a user-typed title /
   /// color is visible while the worktree is being created; on success the
@@ -27,6 +27,10 @@ struct PendingWorktree: Identifiable, Hashable {
   var background: Bool
   /// The branch existed before this creation, so cancelling must leave it alone.
   let reusesExistingBranch: Bool
+  /// Why the creation failed; the row then stays until it is edited or dismissed.
+  var failure: String?
+  /// What was typed, to open the prompt again with it. `nil` when no prompt was used.
+  var draft: WorktreeCreationPromptFeature.State?
 
   init(
     id: Worktree.ID,

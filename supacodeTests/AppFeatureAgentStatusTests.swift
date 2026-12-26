@@ -48,7 +48,7 @@ struct AppFeatureAgentStatusTests {
         activity: activity, pids: [42], since: Date(timeIntervalSince1970: since))
       repositories.sidebarItems[id: id]?.surfaceIDs = [surfaceID]
       repositories.sidebarItems[id: id]?.agentSnapshot = presence.rowSnapshot(
-        across: [surfaceID], badgesEnabled: true)
+        across: [surfaceID])
     }
     repositories.reconcileSidebarForTesting()
     var state = AppFeature.State(repositories: repositories, settings: SettingsFeature.State())

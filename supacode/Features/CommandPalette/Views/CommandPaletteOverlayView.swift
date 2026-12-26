@@ -7,6 +7,8 @@ import SwiftUI
 struct CommandPaletteOverlayView: View {
   @Bindable var store: StoreOf<CommandPaletteFeature>
   let items: [CommandPaletteItem]
+  /// Passed on, because the panel is a window of its own.
+  let theme: KitTheme
   @FocusState private var isQueryFocused: Bool
   @State private var hoveredID: CommandPaletteItem.ID?
   @State private var filteredItems: [CommandPaletteItem] = []
@@ -57,6 +59,7 @@ struct CommandPaletteOverlayView: View {
     // The palette hosts in its own `NSHostingView`, so republish the chrome
     // text size here to reach the query field and rows.
     .appChromeTextSize(settingsFile.global.chromeTextSize)
+    .kitTheme(theme)
   }
 
   private func updateSelection(rows: [CommandPaletteItem]) {
@@ -290,7 +293,7 @@ private struct CommandPaletteRowView: View {
     case .stopScript:
       return "Script"
     #if DEBUG
-      case .debugTestToast:
+      case .debugTestMessage:
         return "Debug"
     #endif
     }
@@ -347,7 +350,7 @@ private struct CommandPaletteRowView: View {
     case .stopScript:
       return "stop.fill"
     #if DEBUG
-      case .debugTestToast:
+      case .debugTestMessage:
         return "ladybug"
     #endif
     }
@@ -372,7 +375,7 @@ private struct CommandPaletteRowView: View {
     case .runScript, .stopScript:
       return true
     #if DEBUG
-      case .debugTestToast:
+      case .debugTestMessage:
         return true
     #endif
     }
@@ -530,7 +533,7 @@ private struct CommandPaletteRowView: View {
     case .stopScript(_, let name):
       base = "Stop \(name)"
     #if DEBUG
-      case .debugTestToast:
+      case .debugTestMessage:
         base = row.title
     #endif
     }

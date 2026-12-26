@@ -4,6 +4,8 @@ import SwiftUI
 
 /// Settings sub-section for managing on-demand and lifecycle scripts.
 public struct RepositoryScriptsSettingsView: View {
+  public static let searchEntries: [SettingsSearchEntry] = []
+
   @Bindable var store: StoreOf<RepositorySettingsFeature>
 
   public init(store: StoreOf<RepositorySettingsFeature>) {

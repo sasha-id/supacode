@@ -254,6 +254,8 @@ private struct GitLabForgeStatusView: View {
 }
 
 struct ForgesSettingsView: View {
+  static let searchEntries: [SettingsSearchEntry] = []
+
   @Bindable var store: StoreOf<SettingsFeature>
   @State private var viewModel = GithubSettingsViewModel()
   @State private var gitlabViewModel = GitLabSettingsViewModel()

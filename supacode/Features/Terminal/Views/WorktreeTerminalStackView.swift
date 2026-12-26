@@ -41,6 +41,7 @@ struct WorktreeTerminalRoot: View {
     )
     .environment(inputs.ghosttyShortcuts)
     .environment(inputs.commandKeyObserver)
+    .kitTheme(inputs.ghosttyShortcuts.kitTheme)
   }
 }
 

@@ -3,6 +3,8 @@ import SupacodeSettingsShared
 import SwiftUI
 
 public struct WorktreeSettingsView: View {
+  public static let searchEntries: [SettingsSearchEntry] = []
+
   @Bindable var store: StoreOf<SettingsFeature>
 
   public init(store: StoreOf<SettingsFeature>) {

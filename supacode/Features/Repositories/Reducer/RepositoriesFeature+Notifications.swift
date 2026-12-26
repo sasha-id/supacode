@@ -3,11 +3,10 @@ import Foundation
 import SupacodeSettingsShared
 import SwiftUI
 
-private nonisolated let toastAutoDismissDelay: Duration = .milliseconds(2500)
 private nonisolated let delayedPullRequestRefreshDelay: Duration = .seconds(2)
 
 extension RepositoriesFeature {
-  /// Pin / unpin / toast / notification / worktree-info-event handlers, split from `body` to keep
+  /// Pin / unpin / notification / worktree-info-event handlers, split from `body` to keep
   /// its `Reduce` closure under the type-checker's complexity limit.
   var worktreeNotificationReducer: some Reducer<State, Action> {
     Reduce { state, action in
@@ -85,24 +84,6 @@ extension RepositoriesFeature {
 
       case .presentAlert(let title, let message):
         state.alert = messageAlert(title: title, message: message)
-        return .none
-
-      case .showToast(let toast):
-        state.statusToast = toast
-        switch toast {
-        case .inProgress:
-          return .cancel(id: CancelID.toastAutoDismiss)
-        case .success, .info:
-          let clock = clock
-          return .run { send in
-            try await clock.sleep(for: toastAutoDismissDelay)
-            await send(.dismissToast)
-          }
-          .cancellable(id: CancelID.toastAutoDismiss, cancelInFlight: true)
-        }
-
-      case .dismissToast:
-        state.statusToast = nil
         return .none
 
       case .toggleInspectorPane(let target):

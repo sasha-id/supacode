@@ -10,7 +10,9 @@ extension RepositoriesFeature {
   enum CancelID {
     static let load = "repositories.load"
     static let persistRoots = "repositories.persistRoots"
-    static let toastAutoDismiss = "repositories.toastAutoDismiss"
+    static func messageAutoDismiss(_ id: SidebarMessage.ID) -> String {
+      "repositories.messageAutoDismiss.\(id)"
+    }
     static let githubIntegrationAvailability = "repositories.githubIntegrationAvailability"
     static let githubIntegrationRecovery = "repositories.githubIntegrationRecovery"
     static let pullRequestDetail = "repositories.pullRequestDetail"
@@ -58,7 +60,6 @@ extension DependencyValues {
 enum WorktreeInspectorPane: Hashable, Sendable {
   case git
   case files
-  case notifications
 }
 
 @Reducer
@@ -168,7 +169,12 @@ struct RepositoriesFeature {
     var shouldRestoreLastFocusedWorktree = false
     var shouldSelectFirstAfterReload = false
     var isRefreshingWorktrees = false
-    var statusToast: StatusToast?
+    /// What just happened, newest last. Read only by `SidebarMessagesView`.
+    var messages: IdentifiedArrayOf<SidebarMessage> = []
+    /// Which list the sidebar shows. Not saved.
+    var sidebarPane: SidebarPane = .worktrees
+    /// The row or heading whose name is being edited in place.
+    var renamingTarget: SidebarRenameTarget?
     // Inspector presentation is split from the selected pane so a drag-to-collapse
     // (which flips `isPresented` to false transiently) doesn't wipe the pane and
     // leave the column empty when dragged back open.
@@ -269,6 +275,9 @@ struct RepositoriesFeature {
     @Presents var renameBranchPrompt: RenameBranchFeature.State?
     @Presents var remoteConnectionForm: RemoteConnectionFormFeature.State?
     @Presents var cloneRepositoryForm: CloneRepositoryFormFeature.State?
+    @Presents var deletionQuestion: DeletionQuestionFeature.State?
+    @Presents var archiveQuestion: ArchiveQuestionFeature.State?
+    @Presents var pullRequestQuestion: PullRequestQuestionFeature.State?
     @Presents var alert: AlertState<Alert>?
 
     // MARK: - Sidebar items (per-row TCA collection).
@@ -565,8 +574,20 @@ struct RepositoriesFeature {
       pullRequest: ForgePullRequest?
     )
     case pullRequestOpenFetchFailed(worktreeID: Worktree.ID, hasRemote: Bool)
-    case showToast(StatusToast)
-    case dismissToast
+    /// Shows the message; one with the same id is replaced.
+    case showMessage(SidebarMessage)
+    case dismissMessage(SidebarMessage.ID)
+    /// Does what the message's button says and closes it.
+    case messageActionTapped(SidebarMessage.ID)
+    case toggleNotificationsPane
+    case retryRepository(Repository.ID)
+    case beginRename(SidebarRenameTarget)
+    case commitRename(String)
+    case cancelRename
+    case setColor(RepositoryColor?, worktrees: [DeleteWorktreeTarget], repositoryID: Repository.ID?)
+    case reopenFailedCreation(Worktree.ID)
+    case dismissFailedCreation(Worktree.ID)
+    case unarchiveWorktrees([ArchiveWorktreeTarget], open: Bool)
     case toggleInspectorPane(WorktreeInspectorPane)
     case setInspectorPresented(Bool)
     case fileExplorer(FileExplorerFeature.Action)
@@ -583,6 +604,9 @@ struct RepositoriesFeature {
     case repositoryCustomization(PresentationAction<RepositoryCustomizationFeature.Action>)
     case worktreeCustomization(PresentationAction<WorktreeCustomizationFeature.Action>)
     case renameBranchPrompt(PresentationAction<RenameBranchFeature.Action>)
+    case deletionQuestion(PresentationAction<DeletionQuestionFeature.Action>)
+    case archiveQuestion(PresentationAction<ArchiveQuestionFeature.Action>)
+    case pullRequestQuestion(PresentationAction<PullRequestQuestionFeature.Action>)
     case alert(PresentationAction<Alert>)
     case delegate(Delegate)
   }
@@ -624,12 +648,6 @@ struct RepositoriesFeature {
     let didPruneArchivedWorktreeIDs: Bool
   }
 
-  enum StatusToast: Equatable {
-    case inProgress(String)
-    case success(String)
-    case info(String)
-  }
-
   enum Alert: Hashable {
     case confirmArchiveWorktree(Worktree.ID, Repository.ID)
     case confirmArchiveWorktrees([ArchiveWorktreeTarget])
@@ -663,6 +681,8 @@ struct RepositoriesFeature {
       focusing: Bool = true
     )
     case selectTerminalTab(Worktree.ID, tabId: TabID)
+    /// Opens a tab that runs `input`, which prints the diff.
+    case openDiff(Worktree, title: String, input: String)
   }
 
   @Dependency(GitClientDependency.self) var gitClient
@@ -1289,11 +1309,27 @@ struct RepositoriesFeature {
         // reducer are matched here by the trailing `.alert` catch-all returning `.none`.
         return .none
 
-      case .pinWorktree, .unpinWorktree, .presentAlert, .showToast, .dismissToast, .delayedPullRequestRefresh,
+      case .pinWorktree, .unpinWorktree, .presentAlert, .delayedPullRequestRefresh,
         .toggleInspectorPane, .setInspectorPresented,
         .worktreeInfoEvent:
         // Real handling lives in `worktreeNotificationReducer` (combined below) to keep `body`
         // under the type-checker's complexity limit.
+        return .none
+
+      case .showMessage, .dismissMessage, .messageActionTapped, .toggleNotificationsPane:
+        // Handled by `messagesReducer`.
+        return .none
+
+      case .retryRepository:
+        // Handled by `retryReducer`.
+        return .none
+
+      case .reopenFailedCreation, .dismissFailedCreation, .unarchiveWorktrees,
+        .deletionQuestion, .archiveQuestion, .pullRequestQuestion:
+        // Handled by the creation, archive, removal and pull request reducers.
+        return .none
+
+      case .beginRename, .commitRename, .cancelRename, .setColor:
         return .none
 
       case .refreshGithubIntegrationAvailability, .githubIntegrationAvailabilityUpdated,
@@ -1484,10 +1520,21 @@ struct RepositoriesFeature {
         CloneRepositoryFormFeature()
       }
     worktreeArchiveReducer
+      .ifLet(\.$archiveQuestion, action: \.archiveQuestion) {
+        ArchiveQuestionFeature()
+      }
     worktreeRemovalReducer
+      .ifLet(\.$deletionQuestion, action: \.deletionQuestion) {
+        DeletionQuestionFeature()
+      }
     worktreeCreateInRepoReducer
     worktreeNotificationReducer
+    messagesReducer
+    retryReducer
     githubIntegrationReducer
+      .ifLet(\.$pullRequestQuestion, action: \.pullRequestQuestion) {
+        PullRequestQuestionFeature()
+      }
     // Targeted post-reduce hook: only the actions that demonstrably touch
     // structure inputs trigger a recompute. The Equatable diff inside the
     // helper suppresses no-op rebuilds at the SwiftUI layer. Gated on

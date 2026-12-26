@@ -645,6 +645,9 @@ extension RepositoriesFeature {
           }
           .cancellable(id: CancelID.persistRoots, cancelInFlight: true)
         )
+      case .deletionQuestion:
+        return .none
+
       default:
         return .none
       }

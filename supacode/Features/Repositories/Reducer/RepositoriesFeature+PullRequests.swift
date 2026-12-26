@@ -281,11 +281,11 @@ extension RepositoriesFeature {
         }
         // A remote repo has no local checkout for `gh` to query (gh-over-ssh is out of scope).
         guard repository.host == nil else {
-          return .send(.showToast(.info("Pull requests aren't available for remote repositories.")))
+          return .send(.showMessage(.failure("Pull requests aren't available for remote repositories.")))
         }
         // Gate on availability, not the settings toggle, so a fetch can't hang on an unusable integration.
         guard state.githubIntegrationAvailability == .available else {
-          return .send(.showToast(.info("Git forge integration is unavailable.")))
+          return .send(.showMessage(.failure("Git forge integration is unavailable.")))
         }
         guard state.inFlightPullRequestOpenFetchWorktreeIDs.insert(worktreeID).inserted else {
           return .none
@@ -295,7 +295,7 @@ extension RepositoriesFeature {
         let branch = worktree.name
         let forgeRegistry = forgeRegistry
         return .merge(
-          .send(.showToast(.inProgress("Checking for pull request…"))),
+          .send(.showMessage(.progress("Checking for pull request…"))),
           .run { send in
             guard
               let forgeID = await forgeRegistry.resolveForgeID(repositoryRootURL, repositoryHost),
@@ -333,10 +333,10 @@ extension RepositoriesFeature {
         guard state.githubIntegrationAvailability == .available,
           state.worktree(for: worktreeID)?.name == branch
         else {
-          return .send(.dismissToast)
+          return .send(.dismissMessage(SidebarMessage.operationID))
         }
         guard let pullRequest, let url = URL(string: pullRequest.url) else {
-          return .send(.showToast(.info("No pull request found for this worktree.")))
+          return .send(.showMessage(.failure("No pull request found for this worktree.")))
         }
         return .merge(
           state.updateWorktreePullRequestEffect(
@@ -344,7 +344,7 @@ extension RepositoriesFeature {
             pullRequest: pullRequest,
             branchAtQueryTime: branch
           ),
-          .send(.dismissToast),
+          .send(.dismissMessage(SidebarMessage.operationID)),
           openURLEffect(url)
         )
 
@@ -354,7 +354,7 @@ extension RepositoriesFeature {
           hasRemote
           ? "Couldn't check for pull requests."
           : "No supported git forge found for this repository."
-        return .send(.showToast(.info(message)))
+        return .send(.showMessage(.failure(message)))
 
       case .alert(.presented(.confirmPullRequestAction(let worktreeID, let action, let pullRequest))):
         state.alert = nil
@@ -387,7 +387,7 @@ extension RepositoriesFeature {
             confirmed.baseRefName == pullRequest.baseRefName
           else {
             return .send(
-              .showToast(.info("\(confirmed.numberSigil)\(confirmed.number) has changed. Nothing was done."))
+              .showMessage(.failure("\(confirmed.numberSigil)\(confirmed.number) has changed. Nothing was done."))
             )
           }
         }
@@ -433,7 +433,7 @@ extension RepositoriesFeature {
               NSPasteboard.general.clearContents()
               NSPasteboard.general.setString(failingCheckDetailsURL, forType: .string)
             }
-            await send(.showToast(.success("Failing job URL copied")))
+            await send(.showMessage(.success("Failing job URL copied")))
           }
 
         case .openFailingCheckDetails:
@@ -461,13 +461,13 @@ extension RepositoriesFeature {
                 unavailableAction: "mark a pull request as ready"
               )
             else { return }
-            await send(.showToast(.inProgress("Marking PR ready…")))
+            await send(.showMessage(.progress("Marking PR ready…")))
             do {
               try await forge.markPullRequestReady(worktreeRoot, pullRequest.project, pullRequest.number)
-              await send(.showToast(.success("Pull request marked ready")))
+              await send(.showMessage(.success("Pull request marked ready")))
               await send(.delayedPullRequestRefresh(worktreeID))
             } catch {
-              await send(.dismissToast)
+              await send(.dismissMessage(SidebarMessage.operationID))
               await send(
                 .presentAlert(
                   title: "Failed to mark pull request ready",
@@ -502,14 +502,14 @@ extension RepositoriesFeature {
                 "Merge strategy \(preferredStrategy.rawValue) unsupported on this forge; using the project default"
               )
             }
-            await send(.showToast(.inProgress("Merging pull request…")))
+            await send(.showMessage(.progress("Merging pull request…")))
             do {
               try await forge.mergePullRequest(worktreeRoot, pullRequest.project, pullRequest.number, strategy)
-              await send(.showToast(.success("Pull request merged")))
+              await send(.showMessage(.success("Pull request merged")))
               await send(.worktreeInfoEvent(pullRequestRefresh))
               await send(.delayedPullRequestRefresh(worktreeID))
             } catch {
-              await send(.dismissToast)
+              await send(.dismissMessage(SidebarMessage.operationID))
               await send(
                 .presentAlert(
                   title: "Failed to merge pull request",
@@ -531,14 +531,14 @@ extension RepositoriesFeature {
                 unavailableAction: "close a pull request"
               )
             else { return }
-            await send(.showToast(.inProgress("Closing pull request…")))
+            await send(.showMessage(.progress("Closing pull request…")))
             do {
               try await forge.closePullRequest(worktreeRoot, pullRequest.project, pullRequest.number)
-              await send(.showToast(.success("Pull request closed")))
+              await send(.showMessage(.success("Pull request closed")))
               await send(.worktreeInfoEvent(pullRequestRefresh))
               await send(.delayedPullRequestRefresh(worktreeID))
             } catch {
-              await send(.dismissToast)
+              await send(.dismissMessage(SidebarMessage.operationID))
               await send(
                 .presentAlert(
                   title: "Failed to close pull request",
@@ -581,7 +581,7 @@ extension RepositoriesFeature {
                   failedLogs
                 }
               guard !logs.isEmpty else {
-                await send(.dismissToast)
+                await send(.dismissMessage(SidebarMessage.operationID))
                 await send(
                   .presentAlert(
                     title: "No CI logs available",
@@ -594,9 +594,9 @@ extension RepositoriesFeature {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(logs, forType: .string)
               }
-              await send(.showToast(.success("CI failure logs copied")))
+              await send(.showMessage(.success("CI failure logs copied")))
             } catch {
-              await send(.dismissToast)
+              await send(.dismissMessage(SidebarMessage.operationID))
               await send(
                 .presentAlert(
                   title: "Failed to copy CI failure logs",
@@ -632,10 +632,10 @@ extension RepositoriesFeature {
                 )
               else { return }
               try await forge.rerunFailedJobs(worktreeRoot, run.databaseId)
-              await send(.showToast(.success("Failed jobs re-run started")))
+              await send(.showMessage(.success("Failed jobs re-run started")))
               await send(.delayedPullRequestRefresh(worktreeID))
             } catch {
-              await send(.dismissToast)
+              await send(.dismissMessage(SidebarMessage.operationID))
               await send(
                 .presentAlert(
                   title: "Failed to re-run failed jobs",
@@ -792,6 +792,9 @@ extension RepositoriesFeature {
         guard !updates.isEmpty else { return .none }
         state.openActionByRepositoryID.merge(updates) { _, resolved in resolved }
         return .none
+      case .pullRequestQuestion:
+        return .none
+
       default:
         return .none
       }

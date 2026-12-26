@@ -3,7 +3,7 @@ import SwiftUI
 /// The hues a worktree row's leading icon and its CI badge are painted in.
 ///
 /// Every token is a system colour pulled toward `.gray`, never a literal. The
-/// mix is what keeps the set legible on the flat `sidebarInk` ground: full-chroma
+/// mix is what keeps the set legible on the flat sidebar ground: full-chroma
 /// system colours are tuned to shout from a toolbar, and a sidebar shows six of
 /// them stacked in a column where the loudest one wins the eye regardless of
 /// which row actually matters.

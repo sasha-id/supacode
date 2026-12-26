@@ -323,6 +323,12 @@ extension RepositoriesFeature {
         let repositories = state.repositories
         return .send(.delegate(.repositoriesChanged(repositories)))
 
+      case .unarchiveWorktrees:
+        return .none
+
+      case .archiveQuestion:
+        return .none
+
       case .requestDeleteSidebarItems(let targets):
         // Kind discriminator: folders skip the main-worktree guard
         // (their synthetic worktree IS main). Mixed kind selections
