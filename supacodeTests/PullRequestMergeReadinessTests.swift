@@ -147,7 +147,7 @@ struct PullRequestMergeReadinessTests {
   @Test(arguments: [
     (7 * 86_400 + 60, "Merged 7 days ago"), (86_400, "Merged 1 day ago"), (7200, "Merged 2h ago"),
     (5, "Merged just now"),
-  ])
+  ] as [(Int, String)])
   func mergedSaysWhen(seconds: Int, title: String) {
     let verdict = PullRequestVerdict(
       pullRequest: makePullRequest(state: .merged, mergedAt: now.addingTimeInterval(-Double(seconds))), now: now)

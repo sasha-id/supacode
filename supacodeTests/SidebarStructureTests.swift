@@ -1195,10 +1195,11 @@ struct SidebarStructureTests {
     var state = makeState(["a": .waiting, "b": .failed, "c": .working, "d": .idle])
     // Needs you 22 (its heading is above the list), Failed 25 + 22, Working 25 + 22, repository 25 + 2 * 22.
     let height: CGFloat = 185
+    let failedRow: CGFloat = 22 + 25 + 11
     #expect(
       state.sidebarStructure.scrollMarks == [
         KitScrollMark(position: 11 / height, status: .waiting),
-        KitScrollMark(position: (22 + 25 + 11) / height, status: .failed),
+        KitScrollMark(position: failedRow / height, status: .failed),
       ])
 
     state.showAgentsThatNeedYouAtTop = false
@@ -1206,7 +1207,9 @@ struct SidebarStructureTests {
     state.recomputeSidebarStructureIfChanged()
     // The heading, then main, a, b, c, d.
     #expect(state.sidebarStructure.scrollMarks.map(\.status) == [.waiting, .failed])
-    #expect(state.sidebarStructure.scrollMarks.first?.position == (25 + 22 + 11) / (25 + 5 * 22))
+    let waitingRow: CGFloat = 25 + 22 + 11
+    let listHeight: CGFloat = 25 + 5 * 22
+    #expect(state.sidebarStructure.scrollMarks.first?.position == waitingRow / listHeight)
   }
 
   @Test func aLineAndLittleGapsSeparateTheSections() {
