@@ -78,7 +78,7 @@ private struct SidebarSortMenu: View {
   @Shared(.sidebarSectionSort) private var sectionSort: SidebarSectionSort
 
   var body: some View {
-    Menu {
+    KitToolMenu(.sort, label: "Sort and group") {
       Picker("Repositories", selection: Binding($sectionSort)) {
         ForEach(SidebarSectionSort.allCases) { Text($0.menuTitle).tag($0) }
       }
@@ -86,14 +86,6 @@ private struct SidebarSortMenu: View {
       Section("Worktrees") {
         Toggle("Group by Prefix", isOn: Binding($nestWorktreesByBranch))
       }
-    } label: {
-      KitIcon(.sort)
     }
-    .menuStyle(.button)
-    .menuIndicator(.hidden)
-    .buttonStyle(KitChipButtonStyle())
-    .fixedSize()
-    .help("Sort and group")
-    .accessibilityLabel("Sort and group")
   }
 }
