@@ -729,40 +729,6 @@ public enum AppShortcuts {
       return line
     }
   }
-
-  // MARK: - Conflict detection.
-
-  // Computes conflict warnings for all shortcuts given the current overrides.
-  public static func conflictWarnings(
-    from overrides: [AppShortcutID: AppShortcutOverride]
-  ) -> [AppShortcutID: String] {
-    let reserved = AppShortcutOverride.allReservedDisplayStrings()
-    var displayToIDs: [String: [AppShortcutID]] = [:]
-    var warnings: [AppShortcutID: String] = [:]
-
-    for shortcut in all {
-      guard let effective = shortcut.effective(from: overrides) else { continue }
-      let display = effective.display
-      displayToIDs[display, default: []].append(shortcut.id)
-
-      if reserved.contains(display) {
-        warnings[shortcut.id] = "\(display) is reserved by the system."
-      }
-    }
-
-    for (_, ids) in displayToIDs where ids.count > 1 {
-      for id in ids {
-        let others = ids.filter { $0 != id }
-        let otherLabels = others.compactMap { otherID in
-          all.first { $0.id == otherID }?.displayName
-        }
-        let existing = warnings[id].map { $0 + " " } ?? ""
-        warnings[id] = existing + "Conflicts with \(otherLabels.joined(separator: ", "))."
-      }
-    }
-
-    return warnings
-  }
 }
 
 // MARK: - View modifier.

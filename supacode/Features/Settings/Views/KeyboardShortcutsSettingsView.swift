@@ -7,34 +7,28 @@ struct KeyboardShortcutsSettingsView: View {
   /// The search finds every other shortcut by itself.
   static let searchEntries: [SettingsSearchEntry] = [
     SettingsSearchEntry(
-      id: ShortcutRow.anyAppID, title: "Show Supacode",
+      id: ShortcutRow.anyAppID, title: ShortcutRow.anyAppTitle,
       words: ["from any app", "global hotkey", "shortcut", "keys", "toggle"], section: .shortcuts)
   ]
 
   @Environment(\.kitMetrics) private var metrics
   @Environment(\.markedSettingID) private var markedSettingID
   let store: StoreOf<SettingsFeature>
+  let shortcuts: ShortcutList
   @State private var query = ""
   @State private var showsChangedOnly = false
   @State private var recording: ShortcutRecording?
   @State private var asksToRestore = false
-  /// Kept, so that typing does not ask the keyboard layout for every key again.
-  @State private var groups: [ShortcutRow.Group]
-  @State private var warnings: [AppShortcutID: String]
-
-  init(store: StoreOf<SettingsFeature>) {
-    self.store = store
-    _groups = State(initialValue: ShortcutRow.groups(from: store.shortcutOverrides))
-    _warnings = State(initialValue: AppShortcuts.conflictWarnings(from: store.shortcutOverrides))
-  }
 
   var body: some View {
-    let anyApp = [ShortcutRow(anyApp: store.globalToggleVisibilityHotkey)].filter { isShown($0) }
-    let shown = groups.compactMap { $0.filtered { isShown($0) } }
+    let typed = ShortcutRow.Query(query)
+    let isShown = { (row: ShortcutRow) in (!showsChangedOnly || row.isChanged) && row.matches(typed) }
+    let anyApp = [shortcuts.anyApp].filter(isShown)
+    let shown = shortcuts.groups.compactMap { $0.filtered(isShown) }
     SettingsPage {
       filterBar
       if anyApp.isEmpty, shown.isEmpty {
-        nothingFound.frame(minHeight: metrics.scaled(200))
+        nothingFound(typed).frame(minHeight: metrics.scaled(200))
       }
       if !anyApp.isEmpty {
         KitSettingsSection("From any app") { ForEach(anyApp) { line($0) } }
@@ -43,20 +37,12 @@ struct KeyboardShortcutsSettingsView: View {
         KitSettingsSection(group.title) { ForEach(group.rows) { line($0) } }
       }
     }
-    .onChange(of: store.shortcutOverrides) { _, overrides in
-      groups = ShortcutRow.groups(from: overrides)
-      warnings = AppShortcuts.conflictWarnings(from: overrides)
-    }
     .onChange(of: markedSettingID) {
       guard markedSettingID != nil else { return }
       query = ""
       showsChangedOnly = false
     }
     .sheet(isPresented: $asksToRestore) { restoreQuestion }
-  }
-
-  private func isShown(_ row: ShortcutRow) -> Bool {
-    (!showsChangedOnly || row.isChanged) && row.matches(query)
   }
 
   private var filterBar: some View {
@@ -69,10 +55,10 @@ struct KeyboardShortcutsSettingsView: View {
     .padding(.top, metrics.space3)
   }
 
-  @ViewBuilder private var nothingFound: some View {
-    if let keys = ShortcutRow.keys(in: query) {
+  @ViewBuilder private func nothingFound(_ typed: ShortcutRow.Query) -> some View {
+    if let keys = typed.keys {
       KitEmptyState("No shortcut uses \(keys.prefix(30))", text: "Clear the search and click any key to change it.")
-    } else if SettingsSearch.words(in: query).isEmpty {
+    } else if typed.words.isEmpty {
       KitEmptyState("No changed shortcuts")
     } else {
       KitEmptyState("No results for “\(query.prefix(30))”", text: "Try another word, or keys such as cmd k.")
@@ -80,61 +66,40 @@ struct KeyboardShortcutsSettingsView: View {
   }
 
   private var restoreQuestion: some View {
-    KitDialog(
+    let taken = store.state.shortcutKeys.conflict(with: .resetAll, system: [])
+    let anyApp = taken.map { "loses \($0.keys), which another shortcut has by default." } ?? "keeps its keys."
+    return KitDialog(
       "Restore the default shortcuts?",
-      text: "Every shortcut gets its default keys, and your own keys are lost. “Show Supacode” keeps its keys.",
+      text: "Every shortcut gets its default keys, and your own keys are lost. “Show Supacode” \(anyApp)",
       actions: [
         .cancel { asksToRestore = false },
         .destructive("Restore Defaults") {
           asksToRestore = false
-          store.send(.resetAllShortcuts)
+          store.send(.changeShortcuts(.resetAll))
         },
       ])
   }
 
   private func line(_ row: ShortcutRow) -> some View {
     ShortcutRowView(
-      row: row, warning: warning(for: row), recording: $recording,
-      onRecorded: { record($0, for: row) },
-      onUseHere: { save($0, for: row) },
-      onReset: {
-        recording = nil
-        store.send(isAnyApp(row) ? .setGlobalToggleHotkey(nil) : .resetShortcuts(row.shortcutIDs))
-      },
-      onToggle: { isOn in
-        recording = nil
-        store.send(isAnyApp(row) ? .setGlobalToggleHotkey(nil) : .setShortcutsEnabled(row.shortcutIDs, isOn))
-      })
+      row: row, warning: warning(for: row), recording: $recording, onChange: { change($0, for: row) },
+      onUseHere: { change($0, for: row, accepted: $1) })
   }
-
-  private func isAnyApp(_ row: ShortcutRow) -> Bool { row.id == ShortcutRow.anyAppID }
 
   private func warning(for row: ShortcutRow) -> String? {
-    if isAnyApp(row) {
-      return store.globalHotkeyRegistrationFailed ? "These keys do not work. Another app may already use them." : nil
-    }
-    return row.shortcutIDs.lazy.compactMap { warnings[$0] }.first
+    guard row.id == ShortcutRow.anyAppID else { return shortcuts.warnings[row.id] }
+    return store.globalHotkeyRegistrationFailed ? "These keys do not work. Another app may already use them." : nil
   }
 
-  private func record(_ keys: AppShortcutOverride, for row: ShortcutRow) {
-    let wanted = isAnyApp(row) ? [keys] : row.overrides(for: keys).map { $0.keys }
-    let conflict = ShortcutConflict(
-      wanted, for: row, overrides: store.shortcutOverrides, hotkey: store.globalToggleVisibilityHotkey,
-      reserved: AppShortcutOverride.allReservedDisplayStrings())
-    if let conflict {
-      recording = .taken(row.id, keys, conflict)
+  /// Asks when something else has the keys, and again when that is no longer what the question said.
+  private func change(_ change: ShortcutKeys.Change, for row: ShortcutRow, accepted: ShortcutConflict? = nil) {
+    let conflict = store.state.shortcutKeys.conflict(
+      with: change, system: AppShortcutOverride.allReservedDisplayStrings())
+    if let conflict, conflict != accepted {
+      recording = .taken(row.id, change, conflict)
     } else {
-      save(keys, for: row)
-    }
-  }
-
-  private func save(_ keys: AppShortcutOverride, for row: ShortcutRow) {
-    recording = nil
-    if isAnyApp(row) {
-      store.send(.setGlobalToggleHotkey(keys))
-    } else {
-      let overrides = row.overrides(for: keys).map { ($0.id, $0.keys) }
-      store.send(.updateShortcuts(Dictionary(uniqueKeysWithValues: overrides)))
+      recording = nil
+      store.send(.changeShortcuts(change))
     }
   }
 }

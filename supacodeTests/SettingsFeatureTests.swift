@@ -267,7 +267,7 @@ struct SettingsFeatureTests {
     }
 
     let chord = AppShortcutOverride(keyCode: 49, modifiers: [.command, .shift])
-    await store.send(.setGlobalToggleHotkey(chord)) {
+    await store.send(.changeShortcuts(.anyApp(chord))) {
       $0.globalToggleVisibilityHotkey = chord
     }
     await store.receive(\.delegate.settingsChanged)
@@ -285,7 +285,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.setGlobalToggleHotkey(nil)) {
+    await store.send(.changeShortcuts(.anyApp(nil))) {
       $0.globalToggleVisibilityHotkey = nil
     }
     await store.receive(\.delegate.settingsChanged)
@@ -304,7 +304,7 @@ struct SettingsFeatureTests {
     }
 
     // No state mutation and no persist effect when the chord is unchanged.
-    await store.send(.setGlobalToggleHotkey(chord))
+    await store.send(.changeShortcuts(.anyApp(chord)))
   }
 
   @Test(.dependencies) func settingDisabledGlobalToggleHotkeyStoresNil() async {
@@ -316,7 +316,7 @@ struct SettingsFeatureTests {
     }
 
     // A disabled override is unbound; it must collapse to nil, not a phantom chord.
-    await store.send(.setGlobalToggleHotkey(.disabled))
+    await store.send(.changeShortcuts(.anyApp(.disabled)))
     #expect(store.state.globalToggleVisibilityHotkey == nil)
   }
 
@@ -332,7 +332,7 @@ struct SettingsFeatureTests {
       $0.globalHotkeyRegistrationFailed = true
     }
     let chord = AppShortcutOverride(keyCode: 49, modifiers: [.command, .shift])
-    await store.send(.setGlobalToggleHotkey(chord)) {
+    await store.send(.changeShortcuts(.anyApp(chord))) {
       $0.globalToggleVisibilityHotkey = chord
       $0.globalHotkeyRegistrationFailed = false
     }
@@ -549,7 +549,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
     let expected = AppShortcuts.defaultEnabledOverride(for: .cloneRepository)
-    await store.send(.setShortcutsEnabled([.cloneRepository], true)) {
+    await store.send(.changeShortcuts(.setEnabled([.cloneRepository], true))) {
       $0.shortcutOverrides[.cloneRepository] = expected
     }
     await store.receive(\.delegate.settingsChanged)
@@ -960,7 +960,7 @@ struct SettingsFeatureTests {
     }
 
     let override = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_K), modifiers: [.command])
-    await store.send(.updateShortcuts([.newWorktree: override])) {
+    await store.send(.changeShortcuts(.record([.newWorktree: override]))) {
       $0.shortcutOverrides[.newWorktree] = override
     }
     await store.receive(\.delegate.settingsChanged)
@@ -979,18 +979,18 @@ struct SettingsFeatureTests {
     }
 
     let splitKeys = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_D), modifiers: [.command])
-    await store.send(.updateShortcuts([.splitLeft: splitKeys])) {
+    await store.send(.changeShortcuts(.record([.splitLeft: splitKeys]))) {
       $0.shortcutOverrides = [.splitLeft: splitKeys, .splitRight: .disabled]
     }
     await store.receive(\.delegate.settingsChanged)
 
-    await store.send(.updateShortcuts([.previousAgent: hotkey])) {
+    await store.send(.changeShortcuts(.record([.previousAgent: hotkey]))) {
       $0.shortcutOverrides[.previousAgent] = hotkey
       $0.globalToggleVisibilityHotkey = nil
     }
     await store.receive(\.delegate.settingsChanged)
 
-    await store.send(.setGlobalToggleHotkey(splitKeys)) {
+    await store.send(.changeShortcuts(.anyApp(splitKeys))) {
       $0.globalToggleVisibilityHotkey = splitKeys
       $0.shortcutOverrides[.splitLeft]?.isEnabled = false
     }
@@ -1008,7 +1008,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.resetShortcuts([.newWorktree])) {
+    await store.send(.changeShortcuts(.reset([.newWorktree]))) {
       $0.shortcutOverrides.removeValue(forKey: .newWorktree)
     }
     await store.receive(\.delegate.settingsChanged)
@@ -1024,7 +1024,7 @@ struct SettingsFeatureTests {
     }
 
     let override = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_K), modifiers: [.command])
-    await store.send(.updateShortcuts([.closeTab: override]))
+    await store.send(.changeShortcuts(.record([.closeTab: override])))
     #expect(settingsFile.global.shortcutOverrides[.closeTab] == nil)
   }
 
@@ -1036,7 +1036,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.setShortcutsEnabled([.closeTab], false))
+    await store.send(.changeShortcuts(.setEnabled([.closeTab], false)))
     #expect(settingsFile.global.shortcutOverrides[.closeTab] == nil)
   }
 
@@ -1052,8 +1052,8 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.setShortcutsEnabled([.closeTab], false))
-    await store.send(.resetShortcuts([.closeTab]))
+    await store.send(.changeShortcuts(.setEnabled([.closeTab], false)))
+    await store.send(.changeShortcuts(.reset([.closeTab])))
     #expect(settingsFile.global.shortcutOverrides[.closeTab] == stale)
   }
 
@@ -1071,7 +1071,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.resetAllShortcuts) {
+    await store.send(.changeShortcuts(.resetAll)) {
       $0.shortcutOverrides = [:]
     }
     await store.receive(\.delegate.settingsChanged)
@@ -1088,7 +1088,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.setShortcutsEnabled([.newWorktree], false)) {
+    await store.send(.changeShortcuts(.setEnabled([.newWorktree], false))) {
       $0.shortcutOverrides[.newWorktree] = .disabled
     }
     await store.receive(\.delegate.settingsChanged)
@@ -1107,7 +1107,7 @@ struct SettingsFeatureTests {
     }
 
     let expected = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_K), modifiers: [.command], isEnabled: false)
-    await store.send(.setShortcutsEnabled([.newWorktree], false)) {
+    await store.send(.changeShortcuts(.setEnabled([.newWorktree], false))) {
       $0.shortcutOverrides[.newWorktree] = expected
     }
     await store.receive(\.delegate.settingsChanged)
@@ -1124,7 +1124,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.setShortcutsEnabled([.newWorktree], true)) {
+    await store.send(.changeShortcuts(.setEnabled([.newWorktree], true))) {
       $0.shortcutOverrides.removeValue(forKey: .newWorktree)
     }
     await store.receive(\.delegate.settingsChanged)
@@ -1145,7 +1145,7 @@ struct SettingsFeatureTests {
     }
 
     let expected = AppShortcuts.defaultEnabledOverride(for: .cloneRepository)
-    await store.send(.setShortcutsEnabled([.cloneRepository], true)) {
+    await store.send(.changeShortcuts(.setEnabled([.cloneRepository], true))) {
       $0.shortcutOverrides[.cloneRepository] = expected
     }
     await store.receive(\.delegate.settingsChanged)
@@ -1165,7 +1165,7 @@ struct SettingsFeatureTests {
     }
 
     let expected = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_K), modifiers: [.command], isEnabled: true)
-    await store.send(.setShortcutsEnabled([.newWorktree], true)) {
+    await store.send(.changeShortcuts(.setEnabled([.newWorktree], true))) {
       $0.shortcutOverrides[.newWorktree] = expected
     }
     await store.receive(\.delegate.settingsChanged)

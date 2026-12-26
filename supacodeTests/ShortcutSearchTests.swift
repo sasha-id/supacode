@@ -16,7 +16,7 @@ struct ShortcutSearchTests {
   }
 
   private func titles(_ query: String, _ overrides: [AppShortcutID: AppShortcutOverride] = [:]) -> [String] {
-    rows(overrides).filter { $0.matches(query) }.map(\.title)
+    rows(overrides).filter { $0.matches(ShortcutRow.Query(query)) }.map(\.title)
   }
 
   private let commandK = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_K), modifiers: .command)
@@ -58,67 +58,141 @@ struct ShortcutSearchTests {
     #expect(try !row(.cloneRepository, [.cloneRepository: clone]).isChanged)
   }
 
-  @Test func rangeRowChangesAllNine() throws {
+  @Test func aRowOfNineChangesAllNine() throws {
     let tabs = try row(.selectTab(1))
     #expect(tabs.shortcutIDs.count == 9)
     #expect(tabs.keys == "⌘1 … ⌘9")
+    #expect(tabs.exceptions == nil)
 
     let recorded = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_7), modifiers: [.option, .command])
-    var overrides: [AppShortcutID: AppShortcutOverride] = [:]
-    for (id, keys) in tabs.overrides(for: recorded) { overrides[id] = keys }
-    #expect(overrides.count == 9)
-    #expect(overrides[.selectTab(2)]?.displayString == "⌥⌘2")
-    let changed = try row(.selectTab(1), overrides)
+    let keys = ShortcutKeys().applying(try #require(tabs.change(recording: recorded)))
+    #expect(keys.overrides.count == 9)
+    #expect(keys.overrides[.selectTab(2)]?.displayString == "⌥⌘2")
+    let changed = try row(.selectTab(1), keys.overrides)
     #expect(changed.keys == "⌥⌘1 … ⌥⌘9")
     #expect(changed.isChanged)
+  }
 
-    #expect(try row(.selectTab(1), [.selectTab(4): commandK]).keys == "Several")
+  @Test func aRowOfNineTakesOnlyANumberKey() throws {
+    let tabs = try row(.selectTab(1))
+    #expect(tabs.change(recording: commandK) == nil)
+    #expect(tabs.change(recording: .init(keyCode: UInt16(kVK_ANSI_0), modifiers: .control)) == nil)
+  }
+
+  @Test func aRowOfNineNamesItsExceptions() throws {
+    let tabs = try row(.selectTab(1), [.selectTab(1): commandK, .selectTab(4): .disabled])
+    #expect(tabs.isOn)
+    #expect(tabs.keys == "⌘1 … ⌘9")
+    #expect(tabs.exceptions == "Except 1 (⌘K), 4 (off).")
+
+    var all: [AppShortcutID: AppShortcutOverride] = [:]
+    for id in tabs.shortcutIDs { all[id] = .disabled }
+    let off = try row(.selectTab(1), all)
+    #expect(!off.isOn)
+    #expect(off.exceptions == nil)
   }
 
   @Test func recordingTurnsOn() throws {
     #expect(try !row(.splitLeft).isOn)
-    let recorded = try row(.splitLeft).overrides(for: commandK)
-    #expect(recorded.map(\.id) == [.splitLeft])
-    #expect(try row(.splitLeft, [.splitLeft: recorded[0].keys]).isOn)
+    let change = try #require(try row(.splitLeft).change(recording: commandK))
+    #expect(change == .record([.splitLeft: commandK]))
+    #expect(try row(.splitLeft, ShortcutKeys().applying(change).overrides).isOn)
+  }
+}
+
+@MainActor
+struct ShortcutKeysTests {
+  private let commandK = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_K), modifiers: .command)
+  private let commandD = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_D), modifiers: .command)
+
+  private func keys(_ keyCode: Int, _ modifiers: AppShortcutOverride.ModifierFlags) -> AppShortcutOverride {
+    AppShortcutOverride(keyCode: UInt16(keyCode), modifiers: modifiers)
   }
 
-  // MARK: - Keys that are taken.
-
-  private func conflict(
-    _ keys: AppShortcutOverride, for id: AppShortcutID, hotkey: AppShortcutOverride? = nil,
-    reserved: Set<String> = []
-  ) throws -> ShortcutConflict? {
-    let row = try row(id)
-    return ShortcutConflict(
-      row.overrides(for: keys).map { $0.keys }, for: row, overrides: [:], hotkey: hotkey, reserved: reserved)
+  /// How many commands each of the keys starts.
+  private func isUnique(_ keys: ShortcutKeys) -> Bool {
+    var used = AppShortcuts.all.compactMap { $0.effective(from: keys.overrides)?.display }
+    if let hotkey = keys.hotkey { used.append(hotkey.displayString) }
+    return Set(used).count == used.count
   }
 
-  @Test func takenKeyOffersUseHere() throws {
-    let taken = try conflict(.init(keyCode: UInt16(kVK_ANSI_D), modifiers: .command), for: .splitLeft)
-    #expect(taken?.keys == "⌘D")
-    #expect(taken?.users == "“Split Right”")
-    #expect(taken?.canTake == true)
-    #expect(try conflict(commandK, for: .splitLeft) == nil)
+  /// Split Left took ⌘D, so Split Right is off.
+  private var taken: ShortcutKeys { ShortcutKeys().applying(.record([.splitLeft: commandD])) }
+
+  @Test func recordedKeysAreTaken() {
+    let conflict = ShortcutKeys().conflict(with: .record([.splitLeft: commandD]), system: [])
+    #expect(conflict == ShortcutConflict(keys: "⌘D", users: "“Split Right”", canTake: true))
+    #expect(taken.overrides == [.splitLeft: commandD, .splitRight: .disabled])
+    #expect(ShortcutKeys().conflict(with: .record([.splitLeft: commandK]), system: []) == nil)
     // Its own keys are free for it.
-    #expect(try conflict(.init(keyCode: UInt16(kVK_ANSI_D), modifiers: .command), for: .splitRight) == nil)
+    #expect(ShortcutKeys().conflict(with: .record([.splitRight: commandD]), system: []) == nil)
   }
 
-  @Test func aRangeIsNamedAsOne() throws {
-    let recorded = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_1), modifiers: .control)
-    #expect(try conflict(recorded, for: .selectTab(1))?.users == "“Select Worktree 1 to 9”")
+  @Test func turningOnAndResetAskToo() {
+    for change in [ShortcutKeys.Change.setEnabled([.splitRight], true), .reset([.splitRight])] {
+      #expect(taken.conflict(with: change, system: [])?.users == "“Split Left”")
+      let after = taken.applying(change)
+      #expect(after.overrides[.splitLeft]?.isEnabled == false)
+      #expect(after.overrides[.splitRight] == nil)
+      #expect(isUnique(after))
+    }
+    #expect(taken.conflict(with: .setEnabled([.splitLeft], false), system: []) == nil)
   }
 
-  @Test func keysForAnyAppCountToo() throws {
-    #expect(try conflict(commandK, for: .splitLeft, hotkey: commandK)?.users == "“Show Supacode”")
+  @Test func restoringDefaultsTakesTheKeysForAnyApp() {
+    let own = ShortcutKeys(overrides: [.splitRight: commandK]).applying(.anyApp(commandD))
+    #expect(own.hotkey == commandD)
+    #expect(own.conflict(with: .resetAll, system: [])?.users == "“Show Supacode”")
+    #expect(own.applying(.resetAll) == ShortcutKeys())
+    #expect(own.applying(.reset([.splitRight])) == ShortcutKeys())
+
+    let free = ShortcutKeys(overrides: [.splitRight: commandK], hotkey: keys(kVK_Space, [.control, .option]))
+    #expect(free.conflict(with: .resetAll, system: []) == nil)
+    #expect(free.applying(.resetAll).hotkey == free.hotkey)
   }
 
-  @Test func fixedKeysCannotBeTaken() throws {
-    let close = try conflict(
-      .init(keyCode: UInt16(kVK_ANSI_W), modifiers: .command), for: .splitLeft, reserved: ["⌘W"])
-    #expect(close?.users == "“Close Tab”")
-    #expect(close?.canTake == false)
-    let system = try conflict(commandK, for: .splitLeft, reserved: ["⌘K"])
-    #expect(system?.users == "macOS")
-    #expect(system?.canTake == false)
+  @Test func theKeysForAnyAppCountBothWays() {
+    let hotkey = ShortcutKeys(hotkey: commandK)
+    #expect(hotkey.conflict(with: .record([.splitLeft: commandK]), system: [])?.users == "“Show Supacode”")
+    #expect(hotkey.applying(.record([.splitLeft: commandK])).hotkey == nil)
+    #expect(ShortcutKeys().conflict(with: .anyApp(commandD), system: [])?.users == "“Split Right”")
+    #expect(ShortcutKeys().applying(.anyApp(commandD)).overrides == [.splitRight: .disabled])
+  }
+
+  @Test func aRowOfNineIsNamedAsOne() throws {
+    let tabs = try #require(
+      ShortcutRow.groups(from: [:]).flatMap(\.rows).first { $0.shortcutIDs.contains(.selectTab(1)) })
+    let change = try #require(tabs.change(recording: keys(kVK_ANSI_1, .control)))
+    #expect(ShortcutKeys().conflict(with: change, system: [])?.users == "“Select Worktree 1 to 9”")
+    #expect(isUnique(ShortcutKeys().applying(change)))
+  }
+
+  @Test func fixedKeysCannotBeTaken() {
+    let close = keys(kVK_ANSI_W, .command)
+    let change = ShortcutKeys.Change.record([.splitLeft: close])
+    let conflict = ShortcutKeys().conflict(with: change, system: ["⌘W"])
+    #expect(conflict == ShortcutConflict(keys: "⌘W", users: "“Close Tab”", canTake: false))
+    #expect(ShortcutKeys().applying(change) == ShortcutKeys())
+    #expect(ShortcutKeys().applying(.anyApp(close)) == ShortcutKeys())
+  }
+
+  @Test func keysThatNeverArriveAreRefusedWithAReason() {
+    func user(_ keys: AppShortcutOverride, system: Set<String> = []) -> String? {
+      let conflict = ShortcutKeys().conflict(with: .record([.splitLeft: keys]), system: system)
+      return conflict?.canTake == false ? conflict?.users : nil
+    }
+    #expect(user(commandK, system: ["⌘K"]) == "macOS")
+    #expect(user(keys(kVK_ANSI_V, .command)) == "the Edit menu")
+    #expect(user(keys(kVK_Return, [.control, .shift])) == "the terminal")
+    #expect(user(keys(kVK_ANSI_Slash, .control)) == "the terminal")
+    #expect(user(keys(kVK_ANSI_Slash, [.control, .shift])) == nil)
+  }
+
+  @Test func savedDoubleKeysAreShownOnBothRows() {
+    let list = ShortcutList(ShortcutKeys(overrides: [.splitLeft: commandD]), system: ["⌘T"])
+    #expect(list.warnings["shortcut.splitLeft"] == "⌘D is also used by “Split Right”.")
+    #expect(list.warnings["shortcut.splitRight"] == "⌘D is also used by “Split Left”.")
+    #expect(list.warnings["shortcut.newTerminalTab"] == "⌘T is also used by macOS.")
+    #expect(list.warnings.count == 3)
   }
 }

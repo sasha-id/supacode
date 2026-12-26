@@ -29,10 +29,11 @@ public enum SettingsSearch {
   }
 
   public static func groups(
-    for query: String, entries: [SettingsSearchEntry], shortcutOverrides: [AppShortcutID: AppShortcutOverride],
+    for query: String, entries: [SettingsSearchEntry], shortcuts: ShortcutList,
     repositories: [SettingsRepositorySummary]
   ) -> [Group] {
-    let words = words(in: query)
+    let typed = ShortcutRow.Query(query)
+    let words = typed.words
     guard !words.isEmpty else { return [] }
     let found = entries.filter { matches(words, in: [$0.title] + $0.words) }
 
@@ -42,7 +43,7 @@ public enum SettingsSearch {
     for page in SettingsSection.pages {
       var results = found.filter { $0.section == page }.map { result(for: $0, in: page) }
       if page == .shortcuts {
-        results += ShortcutRow.groups(from: shortcutOverrides).flatMap(\.rows).filter { $0.matches(query) }
+        results += shortcuts.groups.flatMap(\.rows).filter { $0.matches(typed) }
           .map { Result(title: $0.title, section: page, settingID: $0.id, key: $0.isOn ? $0.keys : nil) }
       }
       groups.append(Group(place: .page(page), results: results))

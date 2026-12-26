@@ -179,6 +179,7 @@ private struct GhosttyFilesSection: View {
   var body: some View {
     let ownURL = GhosttyUserConfigFile.url
     let mode = $store.ghosttyUserConfigMode
+    let isExclusive = mode.wrappedValue == .exclusive
     KitSettingsSection("Ghostty files") {
       SettingsRow(
         "Your Ghostty settings", id: "ghosttyConfig",
@@ -189,7 +190,7 @@ private struct GhosttyFilesSection: View {
       SettingsRow(
         "Settings for Supacode only", id: "supacodeGhosttyConfig",
         note: hasOwnFile
-          ? "\(Self.shortened(ownURL.path)), read after your Ghostty settings"
+          ? "\(Self.shortened(ownURL.path)), read \(isExclusive ? "instead of" : "after") your Ghostty settings"
           : "For terminal settings that apply only here.",
         error: problem
           ?? (hasInclude ? "“config-file” does not work in this file. Put the settings here instead." : nil)
@@ -205,7 +206,7 @@ private struct GhosttyFilesSection: View {
         label: "Ignore my Ghostty settings", id: "ghosttyUserConfigMode",
         note: hasOwnFile ? nil : "Needs a file for Supacode only.",
         isOn: Binding(
-          get: { mode.wrappedValue == .exclusive },
+          get: { isExclusive },
           set: { mode.wrappedValue = $0 ? .exclusive : .mergeAfterDefault })
       )
       .disabled(!hasOwnFile)

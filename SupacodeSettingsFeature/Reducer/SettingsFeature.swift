@@ -264,14 +264,10 @@ public struct SettingsFeature {
     case playSoundTapped
     case testAlertTapped
     case setAppVisibility(AppVisibility)
-    case setGlobalToggleHotkey(AppShortcutOverride?)
     case setGlobalHotkeyRegistrationFailed(Bool)
     case setAutomatedActionPolicy(AutomatedActionPolicy)
-    /// Whatever uses these keys now gives them up.
-    case updateShortcuts([AppShortcutID: AppShortcutOverride])
-    case resetShortcuts([AppShortcutID])
-    case setShortcutsEnabled([AppShortcutID], Bool)
-    case resetAllShortcuts
+    /// Whatever uses the keys now gives them up.
+    case changeShortcuts(ShortcutKeys.Change)
     case requestAutoDeleteDaysChange(AutoDeletePeriod?)
     /// Every worktree that goes at once was approved.
     case archivePeriodAccepted(AutoDeletePeriod)
@@ -462,19 +458,6 @@ public struct SettingsFeature {
         // persisting each echo would loop scene -> persist -> scene.
         guard state.appVisibility != visibility else { return .none }
         state.appVisibility = visibility
-        state.syncGlobalDefaults(from: state.globalSettings)
-        return persist(state)
-
-      case .setGlobalToggleHotkey(let override):
-        // Presence encodes "bound", so collapse a disabled chord to nil; the row
-        // and the monitor both read nil-or-enabled and would otherwise disagree.
-        let normalized = override?.isEnabled == true ? override : nil
-        guard state.globalToggleVisibilityHotkey != normalized else { return .none }
-        if let normalized { state.shortcutOverrides.release([normalized]) }
-        state.globalToggleVisibilityHotkey = normalized
-        // A fresh chord clears the stale registration-failure warning; the
-        // pending registration decides whether it comes back.
-        state.globalHotkeyRegistrationFailed = false
         state.syncGlobalDefaults(from: state.globalSettings)
         return persist(state)
 
@@ -691,34 +674,16 @@ public struct SettingsFeature {
         }
         return clearedFailure ? .send(.refreshAgentIntegrationStates) : .none
 
-      case .updateShortcuts(let recorded):
-        // A non-customizable shortcut ignores overrides; refuse to persist one.
-        let overrides = recorded.filter { Self.isCustomizable($0.key) }
-        guard !overrides.isEmpty else { return .none }
-        state.shortcutOverrides.release(Array(overrides.values), except: Set(overrides.keys))
-        if let hotkey = state.globalToggleVisibilityHotkey,
-          overrides.values.contains(where: { $0.displayString == hotkey.displayString })
-        {
-          state.globalToggleVisibilityHotkey = nil
+      case .changeShortcuts(let change):
+        let before = state.shortcutKeys
+        let after = before.applying(change)
+        guard after != before else { return .none }
+        state.shortcutOverrides = after.overrides
+        if after.hotkey != before.hotkey {
+          state.globalToggleVisibilityHotkey = after.hotkey
+          // The pending registration decides whether the warning comes back.
           state.globalHotkeyRegistrationFailed = false
         }
-        state.shortcutOverrides.merge(overrides) { _, new in new }
-        return persist(state)
-
-      case .resetShortcuts(let requested):
-        let ids = requested.filter { Self.isCustomizable($0) }
-        guard !ids.isEmpty else { return .none }
-        for id in ids { state.shortcutOverrides[id] = nil }
-        return persist(state)
-
-      case .setShortcutsEnabled(let requested, let isEnabled):
-        let ids = requested.filter { Self.isCustomizable($0) }
-        guard !ids.isEmpty else { return .none }
-        for id in ids { state.shortcutOverrides.setEnabled(isEnabled, for: id) }
-        return persist(state)
-
-      case .resetAllShortcuts:
-        state.shortcutOverrides = [:]
         return persist(state)
 
       case .requestAutoDeleteDaysChange(let newPeriod):
@@ -845,10 +810,6 @@ public struct SettingsFeature {
     .ifLet(\.repositorySettings, action: \.repositorySettings) {
       RepositorySettingsFeature()
     }
-  }
-
-  private static func isCustomizable(_ id: AppShortcutID) -> Bool {
-    AppShortcuts.all.first { $0.id == id }?.isCustomizable != false
   }
 
   /// As a real alert: a banner, or the sound where macOS does not show one.

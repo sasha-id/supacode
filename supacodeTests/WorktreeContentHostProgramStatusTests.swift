@@ -209,14 +209,38 @@ struct WorktreeContentHostProgramStatusTests {
     #expect(host.notifications.map(\.body) == ["API Error: 400"])
   }
 
-  @Test func withRichNotificationsOffOnlyTheAgentsOwnTextIsTold() async {
+  @Test func withoutTheLastMessageNothingAnAgentSaysIsTold() async {
     @Shared(.settingsFile) var settingsFile
     $settingsFile.withLock { $0.global.richAgentNotificationsEnabled = false }
     let host = makeHost()
+    var received: [String] = []
+    var reports = 0
+    host.onNotificationReceived = { _, _, body, _ in received.append(body) }
+    host.onProgramStatus = { _, _ in reports += 1 }
+    hookText("Tests pass", to: host)
     host.handleProgramStatus(surfaceID: surfaceID, report: blocked("approve Bash: touch a"))
-    host.handleAgentOSCNotification(title: "", body: "Claude needs your permission", surfaceID: surfaceID)
+    host.handleAgentOSCNotification(title: "", body: "Approve touch a?", surfaceID: surfaceID)
     await passHold()
-    #expect(host.notifications.map(\.body) == ["Claude needs your permission"])
+    #expect(reports == 1)
+    #expect(host.notifications.isEmpty)
+    #expect(received.isEmpty)
+
+    // An agent that reports no state by itself is known by its integration.
+    host.handleProgramStatus(surfaceID: surfaceID, report: .clear)
+    let record = TerminalLayoutSnapshot.SurfaceAgentRecord(agent: "codex", pids: [], activity: "idle")
+    host.hibernationAgentsBySurface = { [surfaceID] in [surfaceID: [record]] }
+    host.handleAgentOSCNotification(title: "", body: "Which file?", surfaceID: surfaceID)
+    await passHold()
+    #expect(received.isEmpty)
+  }
+
+  @Test func withoutTheLastMessageOtherProgramsAreStillTold() async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.richAgentNotificationsEnabled = false }
+    let host = makeHost()
+    host.handleAgentOSCNotification(title: "", body: "Build finished", surfaceID: surfaceID)
+    await passHold()
+    #expect(host.notifications.map(\.body) == ["Build finished"])
   }
 
   @Test func aLongTextIsCut() {

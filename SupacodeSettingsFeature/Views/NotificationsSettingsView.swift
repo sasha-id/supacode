@@ -11,6 +11,9 @@ public struct NotificationsSettingsView: View {
     entry("richAgentNotificationsEnabled", "Show the agent’s last message", ["rich", "text", "question", "preview"]),
     entry("testAlert", "Try it", ["test alert", "send"]),
     entry("inAppNotificationsEnabled", "Keep a list of unread notifications", ["bell", "badge", "inbox", "dock"]),
+    entry(
+      "showAgentsThatNeedYouAtTop", "Show agents that need you at the top of the sidebar",
+      ["order", "sort", "first", "failed", "unread", "worktrees"]),
   ]
 
   private static func entry(_ id: String, _ title: String, _ words: [String]) -> SettingsSearchEntry {
@@ -33,6 +36,10 @@ public struct NotificationsSettingsView: View {
         SettingsSwitchRow(
           label: "Keep a list of unread notifications", id: "inAppNotificationsEnabled",
           note: "Off: the bell stays empty and nothing is marked as unread.", isOn: $store.inAppNotificationsEnabled)
+        SettingsSwitchRow(
+          label: "Show agents that need you at the top of the sidebar", id: "showAgentsThatNeedYouAtTop",
+          note: "Also agents that failed. Off: their worktrees stay in their normal place.",
+          isOn: $store.showAgentsThatNeedYouAtTop)
       }
     }
     // Also after he was in System Settings.

@@ -17,6 +17,7 @@ public struct ShortcutRow: Equatable, Identifiable {
   }
 
   public static let anyAppID = "globalToggleVisibilityHotkey"
+  public static let anyAppTitle = "Show Supacode"
 
   public let id: String
   public let title: String
@@ -27,6 +28,8 @@ public struct ShortcutRow: Equatable, Identifiable {
   public let defaultKeys: String
   public let isOn: Bool
   public let isChanged: Bool
+  /// The numbers of a row of nine that are off or have other keys.
+  public let exceptions: String?
   /// Every name and all keys it can be found by, also the default ones.
   private let names: [String]
   private let allKeys: [String]
@@ -34,12 +37,13 @@ public struct ShortcutRow: Equatable, Identifiable {
   /// The keys that bring Supacode to the front from any app.
   public init(anyApp hotkey: AppShortcutOverride?) {
     id = Self.anyAppID
-    title = "Show Supacode"
+    title = Self.anyAppTitle
     shortcutIDs = []
     keys = hotkey?.displayString ?? ""
     defaultKeys = ""
     isOn = hotkey != nil
     isChanged = isOn
+    exceptions = nil
     names = [title, "From any app"]
     allKeys = isOn ? [keys] : []
   }
@@ -54,9 +58,17 @@ public struct ShortcutRow: Equatable, Identifiable {
     id = "shortcut.\(shortcuts.first?.id.codingKey.stringValue ?? "")"
     self.title = title
     shortcutIDs = shortcuts.map(\.id)
-    keys = Self.text(for: own, defaults: defaults)
-    defaultKeys = Self.text(for: defaults, defaults: defaults)
-    isOn = isActive.contains(true)
+    let isOn = isActive.contains(true)
+    let modifiers = Self.commonModifiers(of: own)
+    keys = Self.text(for: own, modifiers: modifiers)
+    defaultKeys = Self.text(for: defaults, modifiers: Self.commonModifiers(of: defaults))
+    self.isOn = isOn
+    let other = defaults.indices.compactMap { index -> String? in
+      guard shortcuts.count > 1, let number = defaults[index].last else { return nil }
+      if isOn, !isActive[index] { return "\(number) (off)" }
+      return own[index] == modifiers + [number] ? nil : "\(number) (\(own[index].joined()))"
+    }
+    exceptions = other.isEmpty ? nil : "Except \(other.joined(separator: ", "))."
     isChanged = own != defaults || isActive != shortcuts.map(\.isEnabledByDefault)
     names = [title] + shortcuts.map(\.displayName)
     allKeys = (own + defaults).map { $0.joined() }.filter { !$0.isEmpty }
@@ -67,12 +79,7 @@ public struct ShortcutRow: Equatable, Identifiable {
     AppShortcuts.groups.map { group in
       var lines: [(title: String, shortcuts: [AppShortcut])] = []
       for shortcut in group.shortcuts where shortcut.isCustomizable {
-        let title =
-          switch shortcut.id {
-          case .selectWorktree: "Select Worktree 1 to 9"
-          case .selectTab: "Select Tab 1 to 9"
-          default: shortcut.displayName
-          }
+        let title = Self.title(of: shortcut.id)
         if lines.last?.title == title {
           lines[lines.count - 1].shortcuts.append(shortcut)
         } else {
@@ -84,29 +91,66 @@ public struct ShortcutRow: Equatable, Identifiable {
     }
   }
 
-  /// "⌃1 … ⌃9" while nine still have their own number and the same other keys.
-  private static func text(for keys: [[String]], defaults: [[String]]) -> String {
-    guard keys.count > 1, let first = keys.first, let last = keys.last else { return keys.first?.joined() ?? "" }
-    let isRange = zip(keys, defaults).allSatisfy { $0.last == $1.last && $0.dropLast() == first.dropLast() }
-    return isRange ? "\(first.joined()) … \(last.joined())" : "Several"
+  /// Nine that differ only in their number have one title.
+  static func title(of id: AppShortcutID) -> String {
+    switch id {
+    case .selectWorktree: "Select Worktree 1 to 9"
+    case .selectTab: "Select Tab 1 to 9"
+    default: id.displayName
+    }
   }
 
-  /// What every shortcut of the row gets from the recorded keys: nine keep their numbers.
-  public func overrides(for recorded: AppShortcutOverride) -> [(id: AppShortcutID, keys: AppShortcutOverride)] {
-    guard shortcutIDs.count > 1 else { return shortcutIDs.map { ($0, recorded) } }
-    return shortcutIDs.compactMap { id in
-      guard let number = AppShortcuts.all.first(where: { $0.id == id })?.enabledOverride else { return nil }
-      return (id, AppShortcutOverride(keyCode: number.keyCode, modifiers: recorded.modifiers))
+  private static func commonModifiers(of keys: [[String]]) -> [String] {
+    let all = keys.map { Array($0.dropLast()) }
+    let counts = Dictionary(all.map { ($0, 1) }, uniquingKeysWith: +)
+    return all.max { counts[$0, default: 0] < counts[$1, default: 0] } ?? []
+  }
+
+  /// "⌃1 … ⌃9" for nine.
+  private static func text(for keys: [[String]], modifiers: [String]) -> String {
+    guard keys.count > 1 else { return keys.first?.joined() ?? "" }
+    return "\(modifiers.joined())1 … \(modifiers.joined())9"
+  }
+
+  // MARK: - Changes.
+
+  /// Nine take only a number key, and each keeps its own number. Nil for any other key.
+  public func change(recording pressed: AppShortcutOverride) -> ShortcutKeys.Change? {
+    guard id != Self.anyAppID else { return .anyApp(pressed) }
+    guard shortcutIDs.count > 1 else { return .record([shortcutIDs[0]: pressed]) }
+    var keys: [AppShortcutID: AppShortcutOverride] = [:]
+    for shortcut in AppShortcuts.all where shortcutIDs.contains(shortcut.id) {
+      guard let number = shortcut.enabledOverride?.keyCode else { continue }
+      keys[shortcut.id] = AppShortcutOverride(keyCode: number, modifiers: pressed.modifiers)
     }
+    return keys.values.contains { $0.keyCode == pressed.keyCode } ? .record(keys) : nil
+  }
+
+  public var resetChange: ShortcutKeys.Change { id == Self.anyAppID ? .anyApp(nil) : .reset(shortcutIDs) }
+
+  /// The keys for any app are only kept while they are on.
+  public func change(isOn: Bool) -> ShortcutKeys.Change {
+    id == Self.anyAppID ? .anyApp(nil) : .setEnabled(shortcutIDs, isOn)
   }
 
   // MARK: - Search.
 
+  /// What he typed, split once for all rows.
+  public struct Query {
+    public let words: [String]
+    /// The keys it stands for; nil for anything that does not start with a modifier key.
+    public let keys: String?
+
+    public init(_ text: String) {
+      words = SettingsSearch.words(in: text)
+      keys = ShortcutRow.keys(in: text)
+    }
+  }
+
   /// By name, or by its keys written as "⌘K" or "cmd k".
-  public func matches(_ query: String) -> Bool {
-    let words = SettingsSearch.words(in: query)
-    if words.allSatisfy({ word in names.contains { $0.localizedStandardContains(word) } }) { return true }
-    guard let wanted = Self.keys(in: query) else { return false }
+  public func matches(_ query: Query) -> Bool {
+    if query.words.allSatisfy({ word in names.contains { $0.localizedStandardContains(word) } }) { return true }
+    guard let wanted = query.keys else { return false }
     let isPrefix = wanted.allSatisfy { Self.modifiers.contains($0) }
     return allKeys.contains { isPrefix ? $0.hasPrefix(wanted) : $0.uppercased() == wanted }
   }
@@ -118,8 +162,7 @@ public struct ShortcutRow: Equatable, Identifiable {
     "left": "←", "right": "→", "up": "↑", "down": "↓",
   ]
 
-  /// Nil for anything that does not start with a modifier key.
-  public static func keys(in query: String) -> String? {
+  private static func keys(in query: String) -> String? {
     let parts = query.lowercased().split { $0.isWhitespace || $0 == "+" }.map(String.init)
     let text = parts.map { words[$0] ?? $0 }.joined().uppercased()
     guard let first = text.first, modifiers.contains(first) else { return nil }
@@ -127,66 +170,18 @@ public struct ShortcutRow: Equatable, Identifiable {
   }
 }
 
-/// Recorded keys that something else uses already.
-public struct ShortcutConflict: Equatable {
-  public let keys: String
-  public let users: String
-  /// False when one of the users cannot give them up.
-  public let canTake: Bool
+/// All rows, prepared once for the page and for both searches.
+public struct ShortcutList: Equatable {
+  public static let defaults = ShortcutList(ShortcutKeys(), system: [])
 
-  /// Nil when they are free.
-  public init?(
-    _ wanted: [AppShortcutOverride], for row: ShortcutRow, overrides: [AppShortcutID: AppShortcutOverride],
-    hotkey: AppShortcutOverride?, reserved: Set<String>
-  ) {
-    let wanted = wanted.map(\.displayString)
-    let used = AppShortcuts.all.compactMap { shortcut -> AppShortcut? in
-      guard !row.shortcutIDs.contains(shortcut.id), let now = shortcut.effective(from: overrides) else { return nil }
-      return wanted.contains(now.display) ? now : nil
-    }
-    // Close Tab first: macOS counts its keys as its own too, which would not explain anything.
-    if let fixed = used.first(where: { $0.id == .closeTab }) {
-      keys = fixed.display
-      users = "“\(fixed.displayName)”"
-      canTake = false
-      return
-    }
-    if let taken = wanted.first(where: { reserved.contains($0) }) {
-      keys = taken
-      users = "macOS"
-      canTake = false
-      return
-    }
-    let usedIDs = Set(used.map(\.id))
-    var titles = ShortcutRow.groups(from: overrides).flatMap(\.rows)
-      .filter { !usedIDs.isDisjoint(with: $0.shortcutIDs) }.map(\.title)
-    let anyApp = ShortcutRow(anyApp: hotkey)
-    if row.id != anyApp.id, wanted.contains(anyApp.keys) { titles.append(anyApp.title) }
-    guard !titles.isEmpty else { return nil }
-    keys = used.first?.display ?? anyApp.keys
-    users = titles.map { "“\($0)”" }.joined(separator: " and ")
-    canTake = true
-  }
-}
+  public let anyApp: ShortcutRow
+  public let groups: [ShortcutRow.Group]
+  public let warnings: [ShortcutRow.ID: String]
 
-extension [AppShortcutID: AppShortcutOverride] {
-  /// Keeps the user's own keys while they are off.
-  mutating func setEnabled(_ isEnabled: Bool, for id: AppShortcutID) {
-    if var own = self[id], own.hasKeys || !isEnabled {
-      own.isEnabled = isEnabled
-      self[id] = own
-    } else {
-      // Without own keys: off needs the sentinel, on needs the default ones where they are off by themselves.
-      self[id] = isEnabled ? AppShortcuts.defaultEnabledOverride(for: id) : .disabled
-    }
-  }
-
-  /// Switches off what uses `keys`, so that another shortcut can have them.
-  mutating func release(_ keys: [AppShortcutOverride], except ids: Set<AppShortcutID> = []) {
-    let keys = keys.map(\.displayString)
-    for shortcut in AppShortcuts.all where shortcut.isCustomizable && !ids.contains(shortcut.id) {
-      guard let used = shortcut.effective(from: self)?.display, keys.contains(used) else { continue }
-      setEnabled(false, for: shortcut.id)
-    }
+  /// `system` are the keys of macOS.
+  public init(_ keys: ShortcutKeys, system: Set<String> = AppShortcutOverride.allReservedDisplayStrings()) {
+    anyApp = ShortcutRow(anyApp: keys.hotkey)
+    groups = ShortcutRow.groups(from: keys.overrides)
+    warnings = keys.warnings(for: groups.flatMap(\.rows), system: system)
   }
 }

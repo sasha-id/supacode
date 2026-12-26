@@ -96,6 +96,13 @@ extension AppShortcutOverride {
   // ⌘W included: it is hardcoded to Close Tab, so the recorder must refuse it.
   public static let appKitReservedDisplayStrings: Set<String> = ["⌘Q", "⌘H", "⌘M", "⌘W"]
 
+  /// Who gets these keys before a menu command can: the terminal sends ⌃↩ and ⌃/ to its program by itself.
+  public static func earlierUser(of display: String) -> String? {
+    if ["⌘V", "⌘C", "⌘X", "⌘A", "⌘Z", "⇧⌘Z"].contains(display) { return "the Edit menu" }
+    let isSent = display == "⌃/" || (display.hasPrefix("⌃") && display.hasSuffix("↩"))
+    return isSent ? "the terminal" : nil
+  }
+
   // Reads macOS system symbolic hotkeys at runtime and returns their display strings,
   // combined with well-known AppKit reserved shortcuts.
   public static func allReservedDisplayStrings() -> Set<String> {

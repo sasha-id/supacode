@@ -232,10 +232,6 @@ struct AppShortcutsTests {
     #expect(decoded?.codingKey.stringValue == "toggleWindowMode")
   }
 
-  @Test func toggleWindowModeShortcutHasNoDefaultConflict() {
-    #expect(AppShortcuts.conflictWarnings(from: [:])[.toggleWindowMode] == nil)
-  }
-
   @Test func toggleWindowModeShortcutUnbindsInGhostty() {
     #expect(AppShortcuts.toggleWindowMode.ghosttyUnbindConfigLine == "keybind = shift+super+m=unbind")
     #expect(
@@ -268,10 +264,6 @@ struct AppShortcutsTests {
     let decoded = AppShortcutID(codingKey: PlainCodingKey("renameTab"))
     #expect(decoded == .renameTab)
     #expect(decoded?.codingKey.stringValue == "renameTab")
-  }
-
-  @Test func renameTabShortcutHasNoDefaultConflict() {
-    #expect(AppShortcuts.conflictWarnings(from: [:])[.renameTab] == nil)
   }
 
   @Test func renameTabShortcutUnbindsInGhostty() {
@@ -483,13 +475,6 @@ struct AppShortcutsTests {
     }
   }
 
-  @Test func inspectorShortcutsHaveNoDefaultConflict() {
-    let warnings = AppShortcuts.conflictWarnings(from: [:])
-    #expect(warnings[.togglePullRequestInspector] == nil)
-    #expect(warnings[.toggleFilesInspector] == nil)
-    #expect(warnings[.toggleNotificationsInspector] == nil)
-  }
-
   @Test func inspectorShortcutsUnbindInGhostty() {
     #expect(AppShortcuts.togglePullRequestInspector.ghosttyUnbindConfigLine == "keybind = alt+super+g=unbind")
     #expect(AppShortcuts.toggleFilesInspector.ghosttyUnbindConfigLine == "keybind = alt+super+f=unbind")
@@ -528,13 +513,6 @@ struct AppShortcutsTests {
 
   @Test func appKitReservedStringsIncludeTheHardcodedCloseChord() {
     #expect(AppShortcutOverride.appKitReservedDisplayStrings == ["⌘Q", "⌘H", "⌘M", "⌘W"])
-  }
-
-  @Test func rebindingOntoCloseTabChordIsFlaggedAsAConflict() {
-    let override = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_W), modifiers: [.command])
-    let warnings = AppShortcuts.conflictWarnings(from: [.runScript: override])
-    #expect(warnings[.runScript]?.contains("Close Tab") == true)
-    #expect(warnings[.closeTab]?.contains("Run Script") == true)
   }
 
   @Test func defaultShortcutChordsAreUnique() {

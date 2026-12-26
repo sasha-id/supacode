@@ -20,7 +20,8 @@ struct SettingsSearchTests {
     _ query: String, overrides: [AppShortcutID: AppShortcutOverride] = [:]
   ) -> [SettingsSearch.Group] {
     SettingsSearch.groups(
-      for: query, entries: Self.entries, shortcutOverrides: overrides, repositories: [atlas, ledger])
+      for: query, entries: Self.entries, shortcuts: ShortcutList(ShortcutKeys(overrides: overrides), system: []),
+      repositories: [atlas, ledger])
   }
 
   /// Without shortcuts, pages and repositories.
