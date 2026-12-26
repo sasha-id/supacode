@@ -280,7 +280,7 @@ struct RepositoriesFeature {
     /// What the automatic delete may take of the worktrees named in `expiryQuestion`.
     var approvedExpiries: [Worktree.ID: DeletionOrder] = [:]
     @Presents var archiveQuestion: ArchiveQuestionFeature.State?
-    /// Archived by hand here, so a message with Undo follows once it is done.
+    /// Archived by hand, kept while an archive script runs.
     var archivesToAnnounce: Set<Worktree.ID> = []
     @Presents var pullRequestQuestion: PullRequestQuestionFeature.State?
     @Presents var alert: AlertState<Alert>?
@@ -484,12 +484,12 @@ struct RepositoriesFeature {
       worktreeID: Worktree.ID, kind: BlockingScriptKind, exitCode: Int?, tabId: TabID?)
     case requestArchiveWorktree(Worktree.ID, Repository.ID)
     case requestArchiveWorktrees([ArchiveWorktreeTarget])
-    case archiveWorktreeConfirmed(Worktree.ID, Repository.ID, background: Bool = false)
+    /// `isByHand` is archiving in the app itself, which offers Undo.
+    case archiveWorktreeConfirmed(Worktree.ID, Repository.ID, background: Bool = false, isByHand: Bool = false)
     case archiveScriptCompleted(worktreeID: Worktree.ID, exitCode: Int?, tabId: TabID?)
     case archiveWorktreeApply(Worktree.ID, Repository.ID)
-    case archiveWorktreeCommit(Worktree.ID, Repository.ID)
-    /// Puts back what was unarchived, with its old date.
-    case rearchiveWorktrees([ArchiveWorktreeTarget])
+    /// `archivedAt` is the old date of one that was unarchived.
+    case archiveWorktreeCommit(Worktree.ID, Repository.ID, archivedAt: Date? = nil)
     case archiveWorktreeApplied(Worktree.ID)
     case archiveWorktreeApplyFailed(Worktree.ID)
     case unarchiveWorktree(Worktree.ID)
@@ -1301,8 +1301,7 @@ struct RepositoriesFeature {
         return .send(.sidebarItems(.element(id: id, action: .focusTerminalConsumed)))
 
       case .requestArchiveWorktree, .requestArchiveWorktrees, .scriptCompleted, .archiveWorktreeConfirmed,
-        .archiveScriptCompleted, .archiveWorktreeApply, .archiveWorktreeCommit, .rearchiveWorktrees,
-        .archiveWorktreeApplied,
+        .archiveScriptCompleted, .archiveWorktreeApply, .archiveWorktreeCommit, .archiveWorktreeApplied,
         .archiveWorktreeApplyFailed, .unarchiveWorktree, .requestDeleteSidebarItems, .deletionRefused:
         // Real handling lives in `worktreeRemovalReducer` (combined below) so `body` stays under the
         // type-checker's complexity limit; the `.alert(.presented(.confirm…))` arms there are matched

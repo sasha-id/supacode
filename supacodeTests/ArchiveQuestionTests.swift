@@ -116,6 +116,38 @@ struct ArchiveQuestionTests: RepositoriesFeatureTestSupport {
     #expect(!store.state.isWorktreeArchived(worktree("owl").id))
   }
 
+  @Test(.dependencies) func anAgentMarkedAsReadStillWaits() async {
+    let surface = UUID()
+    let key = AgentPresenceFeature.PresenceKey(agent: .claude, surfaceID: surface)
+    var record = AgentPresenceFeature.PresenceRecord(activity: .awaitingInput, pids: [42])
+    _ = record.markRead([.waiting])
+    var presence = AgentPresenceFeature.State()
+    presence.bySurface[surface] = [.claude]
+    presence.records[key] = record
+    let store = makeStore(["owl"]) { state in
+      state.sidebarItems[id: worktree("owl").id]?.surfaceIDs = [surface]
+      state.sidebarItems[id: worktree("owl").id]?.agentSnapshot = presence.rowSnapshot(across: [surface])
+    }
+    #expect(store.state.sidebarItems[id: worktree("owl").id]?.activity.status == .idle)
+    await store.send(.requestArchiveWorktree(worktree("owl").id, RepositoryID(Self.root)))
+    #expect(store.state.archiveQuestion?.text.hasPrefix("Claude Code needs you and will be stopped.") == true)
+    let target = RepositoriesFeature.DeleteWorktreeTarget(
+      worktreeID: worktree("owl").id, repositoryID: RepositoryID(Self.root), worktree: worktree("owl"))
+    let deletion = DeletionQuestionFeature.State(targets: [target], in: store.state)
+    #expect(deletion.items.first?.agents.map(\.state.status) == [.waiting])
+  }
+
+  @Test(.dependencies) func archiveInsteadAsksWhereAnAgentWorks() async {
+    let store = makeStore(["owl"]) { state in
+      work(.working, in: "owl", &state)
+      state.deletionQuestion = DeletionQuestionFeature.State()
+    }
+    await store.send(.deletionQuestion(.presented(.delegate(.archive([target("owl")])))))
+    #expect(store.state.deletionQuestion == nil)
+    #expect(store.state.archiveQuestion?.title == "Archive owl?")
+    #expect(!store.state.isWorktreeArchived(worktree("owl").id))
+  }
+
   @Test(.dependencies) func aFinishedAgentIsNotStopped() async {
     let store = makeStore(["owl"]) { work(.finished, in: "owl", &$0) }
     await store.send(.requestArchiveWorktree(worktree("owl").id, RepositoryID(Self.root)))
@@ -127,11 +159,14 @@ struct ArchiveQuestionTests: RepositoriesFeatureTestSupport {
   @Test(.dependencies) func namesTheScriptsItEndsAndStarts() async {
     @Shared(.repositorySettings(URL(fileURLWithPath: Self.root))) var settings
     $settings.withLock {
-      $0.scripts = [Self.script]
+      // Renamed since it was started.
+      $0.scripts = [ScriptDefinition(id: Self.script.id, kind: .custom, name: "dev", command: "npm run dev")]
       $0.archiveScript = "make clean"
     }
     let store = makeStore(["owl"]) { state in
-      state.sidebarItems[id: worktree("owl").id]?.runningScripts = [.init(id: Self.script.id, tint: .blue)]
+      state.sidebarItems[id: worktree("owl").id]?.runningScripts = [
+        .init(id: Self.script.id, tint: .blue, name: "npm run dev")
+      ]
     }
     await store.send(.requestArchiveWorktree(worktree("owl").id, RepositoryID(Self.root)))
     let question = store.state.archiveQuestion
@@ -192,8 +227,16 @@ struct ArchiveQuestionTests: RepositoriesFeatureTestSupport {
       state.archivesToAnnounce = [worktree("owl").id]
     }
     await store.send(.archiveScriptCompleted(worktreeID: worktree("owl").id, exitCode: 1, tabId: nil))
-    #expect(store.state.archivesToAnnounce.isEmpty)
     #expect(store.state.messages.isEmpty)
+    let failure = store.state.alert
+    #expect(failure != nil)
+
+    // Nor is a later one from outside, and the failure stays to be read.
+    await store.receive(\.sidebarItems)
+    await store.send(.archiveWorktreeConfirmed(worktree("owl").id, RepositoryID(Self.root)))
+    await store.receive(\.archiveWorktreeApplied)
+    #expect(store.state.messages.isEmpty)
+    #expect(store.state.alert == failure)
     await store.skipInFlightEffects(strict: false)
   }
 

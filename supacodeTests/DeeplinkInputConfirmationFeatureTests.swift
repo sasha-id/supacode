@@ -121,7 +121,7 @@ struct DeeplinkInputConfirmationFeatureTests {
     subject.tabs = ["a", "b", "c", "d"]
     #expect(
       DeeplinkQuestion.text(for: .paneDestroy(token: Self.surface), subject: subject)?.detail
-        == "Its tabs “a”, “b”, “c” and 1 more close. 2 agents are in it and will be stopped.")
+        == "Its tabs “a”, “b”, “c” and 1 more close. Codex is working, Codex needs you. They will be stopped.")
     subject.agents = []
     subject.stoppedScripts = [Self.script]
     subject.surfaces = [Self.surface]

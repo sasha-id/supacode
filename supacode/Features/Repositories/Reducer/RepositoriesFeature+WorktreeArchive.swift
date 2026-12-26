@@ -39,7 +39,7 @@ extension RepositoriesFeature {
           return .none
         }
         state.archiveQuestion = nil
-        return archive(now.items.map(\.target).filter { chosen.contains($0.worktreeID) }, state: &state)
+        return archive(now.items.map(\.target).filter { chosen.contains($0.worktreeID) })
 
       case .scriptCompleted(let worktreeID, let kind, let exitCode, let tabId):
         // `runningScripts` reconciles from the terminal's row projection
@@ -52,8 +52,7 @@ extension RepositoriesFeature {
         message.action = .showTab(worktreeID, tabId)
         return .send(.showMessage(message))
 
-      case .archiveWorktreeConfirmed(let worktreeID, let repositoryID, let background):
-        state.alert = nil
+      case .archiveWorktreeConfirmed(let worktreeID, let repositoryID, let background, let isByHand):
         guard state.removingRepositoryIDs[repositoryID] == nil else {
           // Repo is being removed, so the archive can't proceed; resolve a
           // deferred CLI ack as a failure instead of stranding it until timeout.
@@ -82,6 +81,9 @@ extension RepositoriesFeature {
         else {
           return .send(.archiveWorktreeApplyFailed(worktreeID))
         }
+        // Set anew each time, so that nothing is left over from one that failed.
+        state.archivesToAnnounce.remove(worktreeID)
+        if isByHand { state.archivesToAnnounce.insert(worktreeID) }
         guard let script = worktree.currentScript(\.archiveScript) else {
           return .send(.archiveWorktreeApply(worktreeID, repositoryID))
         }
@@ -131,10 +133,8 @@ extension RepositoriesFeature {
           return .merge(resetLifecycle, .send(.archiveWorktreeApply(worktreeID, repositoryID)))
         case nil:
           repositoriesLogger.debug("Archive script cancelled or tab closed for worktree \(worktreeID)")
-          state.archivesToAnnounce.remove(worktreeID)
           return resetLifecycle
         case let code?:
-          state.archivesToAnnounce.remove(worktreeID)
           state.alert = blockingScriptFailureAlert(
             kind: .archive, exitCode: code, worktreeID: worktreeID, tabId: tabId, state: state
           )
@@ -149,10 +149,12 @@ extension RepositoriesFeature {
         // this a pure forward; mutating here re-arms the crash.
         return .run { send in await send(.archiveWorktreeCommit(worktreeID, repositoryID)) }
 
-      case .archiveWorktreeCommit(let worktreeID, let repositoryID):
+      case .archiveWorktreeCommit(let worktreeID, let repositoryID, let archivedAt):
         let isAnnounced = state.archivesToAnnounce.remove(worktreeID) != nil
-        guard state.removingRepositoryIDs[repositoryID] == nil else {
-          // Repo removal began while the archive ran; the archived end state would
+        let lifecycle = state.sidebarItems[id: worktreeID]?.lifecycle
+        guard state.removingRepositoryIDs[repositoryID] == nil, lifecycle != .deleting, lifecycle != .deletingScript
+        else {
+          // Removal began while the archive ran; the archived end state would
           // vanish with it, so fail the ack instead of recording a false success.
           return .send(.archiveWorktreeApplyFailed(worktreeID))
         }
@@ -169,7 +171,6 @@ extension RepositoriesFeature {
           return .send(.archiveWorktreeApplyFailed(worktreeID))
         }
         if state.isWorktreeArchived(worktreeID) {
-          state.alert = nil
           // End state already reached, so a pending CLI ack resolves as success.
           return .send(.archiveWorktreeApplied(worktreeID))
         }
@@ -187,14 +188,13 @@ extension RepositoriesFeature {
           index: state.sidebar.sections[repositoryID]?.buckets[from]?.items.index(forKey: worktreeID),
           hadTerminals: state.sidebarItems[id: worktreeID]?.surfaceIDs.isEmpty == false)
         withAnimation {
-          state.alert = nil
           // Drop the item from its current pinned/unpinned bucket
           // and insert into `.archived` with the timestamp. The
           // seed pass in `reconcileSidebarState` guarantees every
           // live non-main worktree lives in either `.pinned` or
           // `.unpinned` before this runs.
           state.$sidebar.withLock { sidebar in
-            sidebar.archive(worktree: worktreeID, in: repositoryID, from: from, at: now)
+            sidebar.archive(worktree: worktreeID, in: repositoryID, from: from, at: archivedAt ?? now)
           }
           if selectionWasRemoved {
             let nextWorktreeID = nextSelection ?? state.firstAvailableWorktreeID(in: repositoryID)
@@ -220,12 +220,8 @@ extension RepositoriesFeature {
         }
         return .merge(effects)
 
-      case .rearchiveWorktrees(let targets):
-        return rearchive(targets, state: &state)
-
-      case .archiveWorktreeApplied(let worktreeID), .archiveWorktreeApplyFailed(let worktreeID):
-        // Outbound completion signals; `AppFeature` resolves the CLI ack.
-        state.archivesToAnnounce.remove(worktreeID)
+      case .archiveWorktreeApplied, .archiveWorktreeApplyFailed:
+        // Outbound completion signals; `AppFeature` resolves the CLI ack. No local state change.
         return .none
 
       case .unarchiveWorktree(let worktreeID):
@@ -239,20 +235,18 @@ extension RepositoriesFeature {
       case .unarchiveWorktrees(let targets, let open):
         let unarchived = unarchive(targets, state: &state)
         guard let first = unarchived.first else { return .none }
+        let isSingle = unarchived.count == 1
         let row = state.sidebarItems[id: first.worktreeID]
-        let name = row.map { SidebarDisplayName.resolved(custom: $0.customTitle, fallback: $0.name) ?? $0.name }
-        let several = "\(unarchived.count) worktrees"
+        let title = SidebarDisplayName.resolved(custom: row?.customTitle, fallback: row?.name) ?? "Worktree"
+        let name = isSingle ? DeeplinkQuestion.oneLine(title) : "\(unarchived.count) worktrees"
         var message = SidebarMessage(
-          id: uuid(), kind: .success, title: "Unarchived", detail: unarchived.count == 1 ? name : several,
-          action: .undoUnarchive(unarchived))
+          id: uuid(), kind: .success, title: "Unarchived", detail: name, action: .undoUnarchive(unarchived))
         if first.place != nil {
           // Undone: that needs no Undo of its own.
           let hadTerminals = unarchived.contains { $0.place?.hadTerminals == true }
-          let isSingle = unarchived.count == 1
-          message = SidebarMessage(
-            id: uuid(), kind: .success,
-            title: isSingle ? "\(DeeplinkQuestion.oneLine(name ?? "Worktree")) is back" : "\(several) are back",
-            detail: hadTerminals ? "\(isSingle ? "Its" : "Their") terminals were closed" : nil)
+          message.title = isSingle ? "\(name) is back" : "\(name) are back"
+          message.detail = hadTerminals ? "\(isSingle ? "Its" : "Their") terminals were closed" : nil
+          message.action = nil
         }
         return .merge(
           .send(.delegate(.repositoriesChanged(state.repositories))),
@@ -438,39 +432,10 @@ extension RepositoriesFeature {
     }
   }
 
-  private func rearchive(_ targets: [ArchiveWorktreeTarget], state: inout State) -> Effect<Action> {
-    let targets = targets.filter { target in
-      // A row that is not idle is being archived or deleted by now.
-      state.sidebarItems[id: target.worktreeID]?.lifecycle == .idle
-        && state.removingRepositoryIDs[target.repositoryID] == nil
-        && state.repositories[id: target.repositoryID]?.worktrees[id: target.worktreeID] != nil
-        && !state.isWorktreeArchived(target.worktreeID)
-    }
-    guard !targets.isEmpty else { return .none }
-    let previousSelection = state.selectedWorktreeID
-    withAnimation {
-      state.$sidebar.withLock { sidebar in
-        for target in targets {
-          let from = sidebar.currentBucket(of: target.worktreeID, in: target.repositoryID) ?? .unpinned
-          sidebar.archive(
-            worktree: target.worktreeID, in: target.repositoryID, from: from, at: target.archivedAt ?? now)
-        }
-      }
-      if let open = targets.first(where: { $0.worktreeID == previousSelection }) {
-        state.setSingleWorktreeSelection(state.firstAvailableWorktreeID(in: open.repositoryID))
-      }
-      Self.syncSidebar(&state)
-    }
-    let changed = Effect<Action>.send(.delegate(.repositoriesChanged(state.repositories)))
-    guard state.selectedWorktreeID != previousSelection else { return changed }
-    let selected = state.worktree(for: state.selectedWorktreeID)
-    return .merge(changed, .send(.delegate(.selectedWorktreeChanged(selected))))
-  }
-
   /// Archives at once where nothing runs, and asks where an agent or a script would be stopped.
-  private func askOrArchive(_ targets: [ArchiveWorktreeTarget], state: inout State) -> Effect<Action> {
+  func askOrArchive(_ targets: [ArchiveWorktreeTarget], state: inout State) -> Effect<Action> {
     let question = ArchiveQuestionFeature.State(targets: targets, in: state)
-    guard !question.busy.isEmpty else { return archive(question.items.map(\.target), state: &state) }
+    guard !question.busy.isEmpty else { return archive(question.items.map(\.target)) }
     // A second question would wait unseen behind the first.
     guard !state.isShowingDialog else { return .none }
     state.archiveQuestion = question
@@ -478,9 +443,8 @@ extension RepositoriesFeature {
   }
 
   /// Archives what he chose here. The message with Undo comes once it is done, as a script can run first and fail.
-  func archive(_ targets: [ArchiveWorktreeTarget], state: inout State) -> Effect<Action> {
-    state.archivesToAnnounce.formUnion(targets.map(\.worktreeID))
-    return .merge(targets.map { .send(.archiveWorktreeConfirmed($0.worktreeID, $0.repositoryID)) })
+  private func archive(_ targets: [ArchiveWorktreeTarget]) -> Effect<Action> {
+    .merge(targets.map { .send(.archiveWorktreeConfirmed($0.worktreeID, $0.repositoryID, isByHand: true)) })
   }
 
   /// Archiving several is told once: the message on the screen takes `target` in.

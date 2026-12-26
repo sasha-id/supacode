@@ -6,6 +6,15 @@ nonisolated struct AgentStatus: Hashable, Sendable, Identifiable {
   let agent: SkillAgent
   let surfaceID: UUID
   let state: ActivityState
+  /// What it still reports after it was marked as read.
+  var readStatus: ActivityStatus?
+
+  /// With what it reports itself, read or not, where closing its terminal interrupts it.
+  var interrupted: Self? {
+    let status = readStatus ?? state.status
+    guard status.needsAttention || status == .working else { return nil }
+    return Self(agent: agent, surfaceID: surfaceID, state: ActivityState(status, since: state.since))
+  }
 
   var id: AgentPresenceFeature.PresenceKey { .init(agent: agent, surfaceID: surfaceID) }
 

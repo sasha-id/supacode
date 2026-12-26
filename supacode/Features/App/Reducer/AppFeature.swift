@@ -1305,10 +1305,16 @@ struct AppFeature {
         )
 
       case .repositories(.archiveWorktreeApplied(let worktreeID)):
-        return resolveCommandAcks(ok: true, state: &state) { match in
+        let ackEffect = resolveCommandAcks(ok: true, state: &state) { match in
           if case .worktreeArchived(let ackWorktree) = match { return ackWorktree == worktreeID }
           return false
         }
+        // One archived before may be running its delete script in a tab.
+        guard state.repositories.sidebarItems[id: worktreeID]?.lifecycle != .deletingScript else { return ackEffect }
+        // Roster prune only reaches opened layouts, as for a deleted one above.
+        let remoteHost = state.repositories.worktree(for: worktreeID)?.host
+        let removal = TerminalClient.Command.removeWorktreeLayout(worktreeID: worktreeID, remoteHost: remoteHost)
+        return .merge(ackEffect, .run { _ in await terminalClient.send(removal) })
 
       case .repositories(.archiveWorktreeApplyFailed(let worktreeID)):
         return resolveCommandAcks(

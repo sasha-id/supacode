@@ -59,6 +59,60 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     )
   }
 
+  @Test(.dependencies, arguments: [MergedWorktreeAction.archive, .delete])
+  func aMergedWorktreeWithWorkInItStays(action: MergedWorktreeAction) async {
+    let repoRoot = "/tmp/merged-while-working"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let feature = makeWorktree(
+      id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot,
+      createdAt: Date(timeIntervalSince1970: 900_000))
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, feature])
+    var state = makeState(repositories: [repository])
+    state.mergedWorktreeAction = action
+    state.reconcileSidebarForTesting()
+    let surface = UUID()
+    state.sidebarItems[id: feature.id]?.pullRequest = makePullRequest(state: .open, headRefName: "feature")
+    state.sidebarItems[id: feature.id]?.surfaceIDs = [surface]
+    state.sidebarItems[id: feature.id]?.agentSnapshot.statuses = [
+      AgentStatus(agent: .claude, surfaceID: surface, state: ActivityState(.working))
+    ]
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.uuid = .incrementing
+      $0.gitClient.deletionDetails = { worktree, _ in DeletionDetails(checkedOutBranch: worktree.name) }
+    }
+    store.exhaustivity = .off
+    let merged = makePullRequest(
+      state: .merged, headRefName: "feature", mergedAt: Date(timeIntervalSince1970: 950_000))
+    let loaded = RepositoriesFeature.Action.repositoryPullRequestsLoaded(
+      repositoryID: repository.id, pullRequestsByWorktreeID: [feature.id: merged])
+
+    await store.send(loaded)
+    await store.receive(\.showMessage)
+    #expect(store.state.messages.map(\.title) == ["feature was merged"])
+    let kept = action == .delete ? "Not deleted" : "Not archived"
+    #expect(store.state.messages.first?.detail == "\(kept), Claude Code is working")
+    // Said once: the pull request was merged already the next time it is loaded.
+    await store.send(loaded)
+    await store.finish()
+    await store.skipReceivedActions(strict: false)
+    #expect(store.state.messages.count == 1)
+    #expect(!store.state.isWorktreeArchived(feature.id))
+    #expect(store.state.sidebarItems[id: feature.id]?.lifecycle == .idle)
+
+    guard let message = store.state.messages.first else { return }
+    await store.send(.messageActionTapped(message.id))
+    if action == .delete {
+      await store.receive(\.requestDeleteSidebarItems)
+      #expect(store.state.deletionQuestion?.title == "Delete feature?")
+    } else {
+      await store.receive(\.requestArchiveWorktree)
+      #expect(store.state.archiveQuestion?.title == "Archive feature?")
+    }
+    await store.skipInFlightEffects(strict: false)
+  }
+
   @Test func repositoryPullRequestsLoadedSkipsAutoArchiveForMainWorktree() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)

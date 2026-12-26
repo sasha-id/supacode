@@ -649,7 +649,7 @@ extension RepositoriesFeature.Action {
       return []
 
     // Worktree-set changes inside an unchanged repo roster.
-    case .archiveWorktreeCommit, .rearchiveWorktrees, .unarchiveWorktree, .unarchiveWorktrees,
+    case .archiveWorktreeCommit, .unarchiveWorktree, .unarchiveWorktrees,
       .deleteWorktreeApply, .worktreeDeleted,
       .createWorktreeInRepository, .createRandomWorktreeInRepository,
       .autoDeleteExpiredArchivedWorktrees:

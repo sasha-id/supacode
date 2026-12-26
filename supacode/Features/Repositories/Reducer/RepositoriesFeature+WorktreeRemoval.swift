@@ -652,7 +652,7 @@ extension RepositoriesFeature {
 
       case .deletionQuestion(.presented(.delegate(.archive(let targets)))):
         state.deletionQuestion = nil
-        return archive(targets, state: &state)
+        return askOrArchive(targets, state: &state)
 
       case .deletionQuestion:
         return .none

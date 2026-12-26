@@ -96,7 +96,8 @@ struct AgentPresenceFeature {
     }
 
     /// The badge follows what the user has read, not only what was reported.
-    var shownActivity: Activity { activity.isAttention && state.status == .idle ? .idle : activity }
+    var shownActivity: Activity { readStatus == nil ? activity : .idle }
+    var readStatus: ActivityStatus? { activity.isAttention && state.status == .idle ? activity.status : nil }
 
     /// A turn that ends is finished until the user looks at the tab. One that
     /// failed finished nothing.
@@ -631,7 +632,9 @@ extension AgentPresenceFeature.State {
     var statuses: [AgentStatus] = []
     var isWorking = false
     for (key, record) in records where surfaceSet.contains(key.surfaceID) && isShown(key) {
-      statuses.append(AgentStatus(agent: key.agent, surfaceID: key.surfaceID, state: record.state))
+      statuses.append(
+        AgentStatus(
+          agent: key.agent, surfaceID: key.surfaceID, state: record.state, readStatus: record.readStatus))
       if record.activity.isWorking { isWorking = true }
     }
     return AgentPresenceFeature.RowSnapshot(

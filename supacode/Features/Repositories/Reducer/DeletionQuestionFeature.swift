@@ -182,8 +182,7 @@ extension DeletionQuestionFeature.State {
     items = targets.compactMap { target in
       guard let worktree = target.worktree else { return nil }
       let row = state.sidebarItems[id: worktree.id]
-      let agents = (row?.agentSnapshot.statuses ?? [])
-        .filter { $0.state.status.needsAttention || $0.state.status == .working }
+      let agents = (row?.agentSnapshot.statuses ?? []).compactMap(\.interrupted)
       let pullRequest = row?.pullRequest.flatMap { $0.state == .open ? $0 : nil }
       return DeletionQuestionFeature.Item(
         target: target,
@@ -384,10 +383,7 @@ extension DeletionQuestionFeature.State {
 
   /// The delete scripts, one of each repository.
   var scriptFacts: [KitFact] {
-    let scripts = items.compactMap { item in
-      item.deleteScript.map { (worktree: item.worktree, command: $0) }
-    }
-    return DeeplinkQuestion.scriptFacts("delete", scripts)
+    DeeplinkQuestion.scriptFacts("delete", items.map { ($0.worktree, $0.deleteScript) })
   }
 
   private var notesForSeveral: [String] {

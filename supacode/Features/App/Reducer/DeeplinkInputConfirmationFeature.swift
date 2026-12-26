@@ -162,7 +162,8 @@ extension DeeplinkQuestion {
   }
 
   /// The scripts that run first, one of each repository. `kind` is "archive" or "delete".
-  static func scriptFacts(_ kind: String, _ scripts: [(worktree: Worktree, command: String)]) -> [KitFact] {
+  static func scriptFacts(_ kind: String, _ scripts: [(worktree: Worktree, command: String?)]) -> [KitFact] {
+    let scripts = scripts.filter { $0.command != nil }
     let owners = scripts.map { script in
       let host = script.worktree.host.map { "\($0.displayAuthority):" } ?? ""
       return host + oneLine(script.worktree.repositoryRootURL.path(percentEncoded: false), limit: 1024)
@@ -174,7 +175,7 @@ extension DeeplinkQuestion {
       facts.append(
         KitFact(
           "The \(kind) script\(isOnlyOne ? "" : " of \(owner)") runs first", mark: .icon(.terminal),
-          detail: visible(script.command), isMonospaced: true))
+          detail: visible(script.command ?? ""), isMonospaced: true))
     }
     return facts
   }
@@ -199,7 +200,7 @@ extension DeeplinkQuestion {
     let lines = DeletionLossesView.agentLines(subject.agents)
     guard let line = lines.first else { return nil }
     guard lines.count == 1, line.tabs == 1 else {
-      return "\(subject.agents.count) agents are in it and will be stopped."
+      return "\(lines.map(\.title).joined(separator: ", ")). They will be stopped."
     }
     return line.status == .working ? "\(line.text) in it and will be stopped." : "\(line.text) and will be stopped."
   }
@@ -251,12 +252,12 @@ extension Worktree {
     let command = settings[keyPath: script]
     return command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : command
   }
+}
 
-  /// The scripts of the repository over the ones of all repositories, as their settings files have them now.
-  var currentScripts: [ScriptDefinition] {
-    let settings = RepositorySettingsKey(rootURL: repositoryRootURL, host: host).currentSettings()
-    @SharedReader(.settingsFile) var settingsFile
-    return .merged(repo: settings.scripts, global: settingsFile.global.globalScripts)
+extension SidebarItemFeature.State {
+  /// Its running scripts, with the names they were started with.
+  var startedScripts: [ScriptDefinition] {
+    runningScripts.map { ScriptDefinition(id: $0.id, kind: .custom, name: $0.name ?? "unnamed") }
   }
 }
 
@@ -268,15 +269,8 @@ extension RepositoriesFeature.State {
       // A HEAD detached while the app runs renames the row to "HEAD".
       worktree: worktree.name == "HEAD" ? worktree.workingDirectory.lastPathComponent : worktree.name)
     subject.surfaces = Set(row?.surfaceIDs ?? [])
-    subject.agents = (row?.agentSnapshot.statuses ?? []).filter {
-      $0.state.status.needsAttention || $0.state.status == .working
-    }
-    let running = row.map { Array($0.runningScripts) } ?? []
-    let scripts = running.isEmpty ? [] : worktree.currentScripts
-    subject.stoppedScripts = running.map { script in
-      scripts.first { $0.id == script.id }
-        ?? ScriptDefinition(id: script.id, kind: .custom, name: "removed from the settings")
-    }
+    subject.agents = (row?.agentSnapshot.statuses ?? []).compactMap(\.interrupted)
+    subject.stoppedScripts = row?.startedScripts ?? []
     subject.archiveScript = worktree.currentScript(\.archiveScript)
     subject.keptFor = autoDeleteArchivedWorktreesAfterDays
     return subject
