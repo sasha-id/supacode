@@ -99,6 +99,18 @@ struct WorktreeContentHostProgramStatusTests {
     #expect(host.notifications.isEmpty)
   }
 
+  @Test func theSameReportTwiceInARowIsPassedOnOnce() {
+    let host = makeHost()
+    var reports: [ProgramStatusReport] = []
+    host.onProgramStatus = { reports.append($1) }
+
+    host.handleProgramStatus(surfaceID: surfaceID, report: .clear)
+    for report in [blocked("Run rm?"), blocked("Run rm?"), blocked("Run ls?"), .clear, .clear, blocked("Run ls?")] {
+      host.handleProgramStatus(surfaceID: surfaceID, report: report)
+    }
+    #expect(reports == [blocked("Run rm?"), blocked("Run ls?"), .clear, blocked("Run ls?")])
+  }
+
   // MARK: - Texts.
 
   @Test func theQuestionIsToldOnceAndNotReplacedByAGeneralLine() async {
@@ -107,7 +119,10 @@ struct WorktreeContentHostProgramStatusTests {
     host.handleProgramStatus(surfaceID: surfaceID, report: blocked("approve Bash: touch a"))
     await passHold()
     hookText("Claude needs your permission", to: host)
+    hookText("Claude Code needs your approval for the plan", to: host)
     host.handleAgentOSCNotification(title: "", body: "Claude needs your permission", surfaceID: surfaceID)
+    await passHold()
+    host.handleAgentOSCNotification(title: "", body: "approve Bash: touch a", surfaceID: surfaceID)
     await passHold()
     #expect(host.notifications.map(\.title) == ["Claude Code"])
     #expect(host.notifications.map(\.body) == ["approve Bash: touch a"])
@@ -122,6 +137,45 @@ struct WorktreeContentHostProgramStatusTests {
     if !isTextFirst { text() }
     await passHold()
     #expect(host.notifications.map(\.body) == ["Approve touch a?"])
+  }
+
+  @Test func anotherTextIsKeptWhileAQuestionIsShown() async {
+    let host = makeHost()
+    host.handleProgramStatus(surfaceID: surfaceID, report: blocked("approve Bash: touch a"))
+    await passHold()
+    host.handleAgentOSCNotification(title: "", body: "Build finished", surfaceID: surfaceID)
+    await passHold()
+    hookText("review needs your input", to: host)
+    #expect(
+      host.notifications.map(\.body) == ["review needs your input", "Build finished", "approve Bash: touch a"])
+  }
+
+  @Test func aHeldTextEndsWithTheStateItIsAbout() async {
+    let host = makeHost()
+    let codex = { ProgramStatusReport(state: $0, agent: .codex) }
+    // Answered at once, with the held text from the report and from Codex itself.
+    host.handleProgramStatus(surfaceID: surfaceID, report: codex(.blocked))
+    host.handleProgramStatus(surfaceID: surfaceID, report: codex(.working))
+    await passHold()
+    host.handleProgramStatus(surfaceID: surfaceID, report: codex(.blocked))
+    host.handleAgentOSCNotification(title: "", body: "Approve touch a?", surfaceID: surfaceID)
+    host.handleProgramStatus(surfaceID: surfaceID, report: .clear)
+    await passHold()
+    #expect(host.notifications.isEmpty)
+
+    host.handleProgramStatus(surfaceID: surfaceID, report: codex(.blocked))
+    host.handleProgramStatus(surfaceID: surfaceID, report: codex(.error))
+    await passHold()
+    #expect(host.notifications.map(\.body) == ["Stopped with an error"])
+  }
+
+  @Test func theLastMessageOfATurnOutlivesTheReportThatItIsDone() async {
+    let host = makeHost()
+    host.handleProgramStatus(surfaceID: surfaceID, report: ProgramStatusReport(state: .working, agent: .codex))
+    host.handleAgentOSCNotification(title: "", body: "All tests pass now.", surfaceID: surfaceID)
+    host.handleProgramStatus(surfaceID: surfaceID, report: ProgramStatusReport(state: .done, agent: .codex))
+    await passHold()
+    #expect(host.notifications.map(\.body) == ["All tests pass now."])
   }
 
   @Test func withoutAnyTextTheKindIsTold() async {

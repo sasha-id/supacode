@@ -135,10 +135,7 @@ struct AgentPresenceProgramStatusTests {
 
   @Test func aTerminalHasOneAgentState() {
     var harness = Harness()
-    harness.hook(.sessionStart, .codex, at: 0)
-    harness.hook(.busy, .codex, at: 1)
     harness.report(.done, .claude, at: 10)
-    #expect(harness.agents == [.claude])
     // An agent the reporting one runs has hooks of its own.
     harness.hook(.sessionStart, .codex, at: 20)
     harness.hook(.awaitingInput, .codex, pid: nil, at: 21)
@@ -147,6 +144,48 @@ struct AgentPresenceProgramStatusTests {
     harness.report(.idle, .codex, at: 30)
     #expect(harness.agents == [.codex])
     #expect(harness.statuses == Self.since(.idle, 30))
+    harness.report(.clear, nil, at: 40)
+    #expect(harness.agents.isEmpty)
+  }
+
+  @Test func anAgentWithHooksIsCoveredByTheOneItRuns() {
+    var harness = Harness()
+    harness.hook(.sessionStart, .grok, at: 0)
+    harness.hook(.busy, .grok, at: 1)
+    harness.report(.blocked, .codex, at: 10)
+    #expect(harness.agents == [.codex])
+    #expect(harness.statuses == Self.since(.waiting, 10))
+    harness.report(.idle, .codex, at: 15)
+    #expect(!harness.state.hasActivity(in: [Self.surfaceID]))
+
+    harness.report(.clear, nil, at: 20)
+    #expect(harness.agents == [.grok])
+    #expect(harness.statuses == Self.since(.working, 1))
+    harness.hook(.idle, .grok, at: 30)
+    #expect(harness.statuses == Self.since(.finished, 30))
+  }
+
+  @Test(arguments: [true, false])
+  func aNeedFromWhileItWasCoveredIsNotReplayed(_ endsWithClear: Bool) {
+    var harness = Harness()
+    harness.hook(.sessionStart, .grok, at: 0)
+    harness.report(.working, .codex, at: 10)
+    harness.hook(.sessionStart, .codex, pid: 42, at: 11)
+    harness.hook(.awaitingInput, .grok, at: 12)
+    #expect(harness.statuses == Self.since(.working, 10))
+    if endsWithClear {
+      harness.report(.clear, nil, at: 20)
+    } else {
+      let key = AgentPresenceFeature.PresenceKey(agent: .codex, surfaceID: Self.surfaceID)
+      harness.send(.livenessSweepResult(snapshot: [key: [42]], alive: [key: []]), at: 20)
+    }
+    #expect(harness.agents == [.grok])
+    #expect(harness.statuses.map(\.status) == [.idle])
+    harness.hook(.awaitingInput, .grok, at: 30)
+    #expect(harness.statuses.map(\.status) == [.idle])
+    harness.hook(.busy, .grok, at: 40)
+    harness.hook(.awaitingInput, .grok, at: 50)
+    #expect(harness.statuses == Self.since(.waiting, 50))
   }
 
   @Test func anotherTerminalKeepsItsHooks() {

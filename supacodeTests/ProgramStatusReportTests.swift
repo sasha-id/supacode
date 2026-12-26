@@ -102,6 +102,24 @@ struct ProgramStatusReportTests {
     #expect(deliver(state: ghostty_action_program_status_state_e(rawValue: 99)).isEmpty)
   }
 
+  /// A command that began before the terminal hibernated ends in one that never saw it start.
+  @MainActor @Test func aCommandEndClearsTheReportWithoutItsStart() async {
+    let view = GhosttySurfaceView(
+      id: UUID(),
+      runtime: GhosttyRuntime(
+        configResolutionPlan: .init(loadUserDefaultFiles: false, loadSupacodeUserConfig: false)),
+      workingDirectory: nil,
+      command: #"printf '\033]7501;state=blocked:app=codex\007\033]133;D;1\007\033]2;end\007'; read -r _"#,
+      disableShellIntegration: true, initialGeometry: .fallback, context: GHOSTTY_SURFACE_CONTEXT_WINDOW)
+    defer { view.closeSurface() }
+    let (reports, continuation) = AsyncStream<ProgramStatusReport>.makeStream()
+    view.bridge.onProgramStatus = { continuation.yield($0) }
+    view.bridge.onTitleChange = { if $0 == "end" { continuation.finish() } }
+    var received: [ProgramStatusReport] = []
+    for await report in reports { received.append(report) }
+    #expect(received == [ProgramStatusReport(state: .blocked, agent: .codex), .clear])
+  }
+
   @Test func everyLiveStateAndKindHasItsOwn() {
     let states = [
       GHOSTTY_ACTION_PROGRAM_STATUS_STATE_IDLE, GHOSTTY_ACTION_PROGRAM_STATUS_STATE_WORKING,
