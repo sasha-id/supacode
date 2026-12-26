@@ -240,11 +240,8 @@ extension RepositoriesFeature {
     }
   }
 
-  /// How long the add / edit form waits for the ssh reachability probe before
-  /// giving up. Generous enough for a first connect plus interactive auth (a
-  /// hardware-key touch), tight enough that an unreachable host fails the form
-  /// instead of spinning indefinitely.
-  static let remoteResolveTimeout: Duration = .seconds(15)
+  /// How long the add / edit form waits for an answer before it says that there is none.
+  nonisolated static let remoteResolveTimeout: Duration = .seconds(10)
 
   /// The last non-empty line of `output`. A login shell sources dotfiles before
   /// running the probe, so any banner they print precedes the command output;
@@ -257,67 +254,69 @@ extension RepositoriesFeature {
   }
 
   /// Resolve a typed remote path to an absolute, canonical path on the host,
-  /// expanding a leading `~`. Returns nil when the host is unreachable, the
-  /// probe times out, or the path does not exist, so the caller can reject the
-  /// add. The path travels as a positional argument (not interpolated into the
-  /// script), so spaces and shell metacharacters are safe; only the intended
-  /// leading `~` expands.
+  /// expanding a leading `~`, or say what stands in the way. The path travels as
+  /// a positional argument (not interpolated into the script), so spaces and
+  /// shell metacharacters are safe; only the intended leading `~` expands.
   static func resolveRemotePath(
     _ path: String,
     host: RemoteHost,
     shell: ShellClient? = nil,
-    timeout: Duration = remoteResolveTimeout
-  ) async -> String? {
+    timeout: Duration = remoteResolveTimeout,
+    clock: any Clock<Duration> = ContinuousClock()
+  ) async -> Result<String, RemoteConnectionProblem> {
     let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return nil }
+    guard !trimmed.isEmpty else { return .failure(.noFolder) }
     let shell = shell ?? .ssh(host: host)
+    // Only a folder that is not there is reported as such; one that may not be entered fails with its own words.
     let script = """
       case "$1" in
         "~") target=$HOME ;;
         "~/"*) target=$HOME/${1#"~/"} ;;
         *) target=$1 ;;
       esac
-      cd -- "$target" 2>/dev/null && pwd -P
+      if [ ! -d "$target" ]; then echo supacode-nodir; exit 0; fi
+      cd -- "$target" && pwd -P
       """
-
-    enum Outcome {
-      case resolved(String)
-      case failed
-      case timedOut
-    }
-    return await withTaskGroup(of: Outcome.self) { group in
+    return await withTaskGroup(of: Result<String, RemoteConnectionProblem>.self) { group in
       group.addTask {
         do {
           let output = try await shell.run(URL(fileURLWithPath: "/bin/sh"), ["-c", script, "sh", trimmed], nil)
-          let resolved = lastNonEmptyLine(of: output.stdout)
-          return resolved.isEmpty ? .failed : .resolved(resolved)
+          let answer = lastNonEmptyLine(of: output.stdout)
+          if answer == "supacode-nodir" { return .failure(.noFolder) }
+          return answer.hasPrefix("/") ? .success(answer) : .failure(.other("The host gave no usable answer."))
         } catch {
-          // Unreachable host vs failed `cd` is indistinguishable here; log so
-          // the form's failure has a breadcrumb.
-          repositoriesLogger.warning(
-            "resolveRemotePath: shell failed for \(host.sshDestination): \(error)"
-          )
-          return .failed
+          repositoriesLogger.warning("resolveRemotePath: shell failed for \(host.sshDestination): \(error)")
+          return .failure(RemoteConnectionProblem(error))
         }
       }
       group.addTask {
-        try? await Task.sleep(for: timeout)
-        return .timedOut
+        try? await clock.sleep(for: timeout)
+        return .failure(.noAnswer)
       }
       defer { group.cancelAll() }
-      guard let first = await group.next() else { return nil }
-      switch first {
-      case .resolved(let resolved):
-        return resolved
-      case .failed:
-        return nil
-      case .timedOut:
-        repositoriesLogger.warning(
-          "resolveRemotePath: timed out reaching \(host.sshDestination) after \(timeout)"
-        )
-        return nil
-      }
+      return await group.next() ?? .failure(.noAnswer)
     }
+  }
+
+  /// `sidebar` with everything known about the remote `oldID` under `newID`. Worktrees outside the repository's
+  /// folder keep their path on the new host.
+  static func sidebar(
+    _ sidebar: SidebarState, movingRemote oldID: Repository.ID, to newID: Repository.ID
+  ) -> SidebarState {
+    guard let old = parseRemoteRoot(oldID.rawValue), let new = parseRemoteRoot(newID.rawValue) else { return sidebar }
+    // Other repositories on the same host have ids that begin alike.
+    var ownIDs: Set<String> = [oldID.rawValue]
+    for bucket in (sidebar.sections[oldID]?.buckets ?? [:]).values {
+      ownIDs.formUnion(bucket.items.keys.map(\.rawValue))
+    }
+    var moved = sidebar
+    SidebarPersistenceMigrator.rekeySidebarIDs(&moved, stamping: sidebar.schemaVersion) { id in
+      guard ownIDs.contains(id), id.hasPrefix(old.host.authority) else { return id }
+      let path = id.dropFirst(old.host.authority.count)
+      guard path == old.remotePath || path.hasPrefix(old.remotePath + "/") else { return new.host.authority + path }
+      return new.host.authority + new.remotePath + path.dropFirst(old.remotePath.count)
+    }
+    return moved
   }
 
   /// Whether a remote path is a git work tree, a plain directory, reachable but
@@ -552,18 +551,30 @@ extension RepositoriesFeature {
     if let placementPath {
       let trimmed = placementPath.trimmingCharacters(in: .whitespacesAndNewlines)
       if !trimmed.isEmpty {
-        return URL(filePath: trimmed, directoryHint: .isDirectory)
+        return await remoteFolder(trimmed, host: host, shell: shell)
       }
     }
     let bases = await readRemoteWorktreeBaseDirectories(host: host, repoRoot: repoRoot, shell: shell)
     if let perRepo = bases.perRepo?.trimmingCharacters(in: .whitespacesAndNewlines), !perRepo.isEmpty {
-      return URL(filePath: perRepo, directoryHint: .isDirectory)
+      return await remoteFolder(perRepo, host: host, shell: shell)
     }
     if let global = bases.global?.trimmingCharacters(in: .whitespacesAndNewlines), !global.isEmpty {
-      return URL(filePath: global, directoryHint: .isDirectory)
+      return await remoteFolder(global, host: host, shell: shell)
         .appending(path: repoRoot.lastPathComponent, directoryHint: .isDirectory)
     }
     return repoRoot.deletingLastPathComponent()
+  }
+
+  /// `~` is the home folder on the host; this Mac would read it as its own.
+  private static func remoteFolder(_ path: String, host: RemoteHost, shell: ShellClient?) async -> URL {
+    var path = path
+    if path == "~" || path.hasPrefix("~/") {
+      let shell = shell ?? .ssh(host: host)
+      let output = try? await shell.run(URL(fileURLWithPath: "/bin/sh"), ["-c", #"printf '%s\n' "$HOME""#], nil)
+      let home = lastNonEmptyLine(of: output?.stdout ?? "")
+      if home.hasPrefix("/") { path = home + path.dropFirst() }
+    }
+    return URL(filePath: path, directoryHint: .isDirectory)
   }
 
   /// Read the remote host's worktree base directories over ssh: the per-repo

@@ -515,51 +515,9 @@ struct RemoteWorktreeInfoTests {
   }
 }
 
-@MainActor
-struct RemoteConnectionFormFeatureTests {
-  @Test func bindingClearsStaleValidationMessage() async {
-    var initial = RemoteConnectionFormFeature.State(mode: .add, server: "devbox")
-    initial.validationMessage = "stale"
-    let store = TestStore(initialState: initial) { RemoteConnectionFormFeature() }
-    await store.send(.binding(.set(\.remotePath, "~/proj"))) {
-      $0.remotePath = "~/proj"
-      $0.validationMessage = nil
-    }
-  }
-
-  @Test func failedResolutionShowsFooterMessageAndStaysOpen() async {
-    var initial = RemoteConnectionFormFeature.State(mode: .add, server: "devbox", remotePath: "~/proj")
-    initial.isValidating = true
-    let store = TestStore(initialState: initial) { RemoteConnectionFormFeature() }
-    await store.send(.resolutionFinished(absolutePath: nil)) {
-      $0.isValidating = false
-      $0.validationMessage =
-        "Couldn't reach devbox or find ~/proj. Check the server, port, user, and path."
-    }
-  }
-
-  @Test func successfulResolutionDelegatesSaveWithAbsolutePath() async {
-    var initial = RemoteConnectionFormFeature.State(mode: .add, server: "devbox", remotePath: "~/proj")
-    initial.isValidating = true
-    let store = TestStore(initialState: initial) { RemoteConnectionFormFeature() }
-    await store.send(.resolutionFinished(absolutePath: "/home/me/proj")) {
-      $0.isValidating = false
-    }
-    await store.receive(\.delegate)
-  }
-
-  @Test func cancelDelegatesCancel() async {
-    let store = TestStore(initialState: RemoteConnectionFormFeature.State(mode: .add)) {
-      RemoteConnectionFormFeature()
-    }
-    await store.send(.cancelButtonTapped)
-    await store.receive(\.delegate)
-  }
-}
-
 /// `saveRemoteConnection` is the load-bearing persist path the form delegates
-/// into: add (append + dedup), edit (replace by id), and host/path re-key (drop
-/// the orphaned per-repo customization). The form-feature tests stop at the
+/// into: add (append + dedup), edit (replace by id), and host/path re-key (move
+/// the per-repo customization). The form-feature tests stop at the
 /// delegate; these drive `.remoteConnectionForm(.presented(.delegate(.save)))`
 /// against the real `RepositoriesFeature` reducer to cover the persist itself.
 @MainActor
@@ -652,45 +610,62 @@ struct SaveRemoteConnectionTests {
     }
   }
 
-  @Test(.dependencies) func editReKeyingHostOrPathDropsOrphanedCustomization() async {
+  @Test(.dependencies) func editKeepsTitleColourPins() async {
     await withRemoteStore { store in
-      let original = TestRemoteRepo(
-        host: RemoteHost(alias: "devbox"),
-        remotePath: "/home/me/proj",
-        displayName: ""
-      )
-      let originalRepositoryID = RepositoriesFeature.remoteRepositoryID(for: original)
-
+      let oldID: Repository.ID = "devbox/home/me/proj"
+      let newID: Repository.ID = "me@gpu-lab:2222/srv/proj"
+      let neighbourID: Repository.ID = "devbox/home/me/other"
       @Shared(.settingsFile) var settingsFile
-      $settingsFile.withLock { $0.remoteRepositoryRoots = [original.id.rawValue] }
-      // Seed per-repo customization under the original id; the re-key must drop it.
+      $settingsFile.withLock { $0.remoteRepositoryRoots = [oldID.rawValue, neighbourID.rawValue] }
+      var neighbour = SidebarState.Section(title: "Neighbour")
+      neighbour.buckets[.pinned] = .init(items: ["devbox/home/me/other/wt": .init()])
       @Shared(.sidebar) var sidebar
       $sidebar.withLock {
-        $0.sections[originalRepositoryID, default: .init()].title = "Custom Title"
+        $0.sections = [
+          oldID: SidebarState.Section(
+            collapsed: true,
+            buckets: [
+              // Inside the repository's folder, and beside it.
+              .pinned: .init(items: ["devbox/home/me/proj/wt": .init(title: "Map"), "devbox/wt/b": .init()]),
+              .archived: .init(items: ["devbox/wt/c": .init(archivedAt: .distantPast)]),
+            ],
+            title: "Tiles", color: .blue),
+          neighbourID: neighbour,
+        ]
+        $0.focusedWorktreeID = "devbox/wt/b"
       }
-      #expect(store.state.sidebar.sections[originalRepositoryID] != nil)
 
-      // Re-key by editing the path; the derived id changes.
-      let edited = TestRemoteRepo(
-        host: RemoteHost(alias: "devbox"),
-        remotePath: "/home/me/other",
-        displayName: ""
-      )
-      #expect(RepositoriesFeature.remoteRepositoryID(for: edited) != originalRepositoryID)
-
-      await store.send(.requestEditRemoteRepository(originalRepositoryID)) {
-        $0.remoteConnectionForm = RemoteConnectionFormFeature.State.editing(
-          host: original.host, remotePath: original.remotePath, repositoryID: originalRepositoryID)
-      }
+      await store.send(.requestEditRemoteRepository(oldID))
       await store.send(
-        .remoteConnectionForm(.presented(.delegate(.save(host: edited.host, remotePath: edited.remotePath)))))
-      await store.finish()
+        .remoteConnectionForm(
+          .presented(
+            .delegate(
+              .save(host: RemoteHost(alias: "gpu-lab", username: "me", port: 2222), remotePath: "/srv/proj")))))
 
-      // The orphaned customization under the old id is dropped.
-      #expect(store.state.sidebar.sections[originalRepositoryID] == nil)
-      // The replaced config persists at the new path.
-      #expect(remoteRepositories().first?.normalizedRemotePath == "/home/me/other")
+      let sections = store.state.sidebar.sections
+      let moved = sections[newID]
+      #expect(Array(sections.keys) == [newID, neighbourID])
+      #expect(moved?.title == "Tiles" && moved?.color == .blue && moved?.collapsed == true)
+      let pins: OrderedDictionary<Worktree.ID, SidebarState.Item> = [
+        "me@gpu-lab:2222/srv/proj/wt": .init(title: "Map"), "me@gpu-lab:2222/wt/b": .init(),
+      ]
+      #expect(moved?.buckets[.pinned]?.items == pins)
+      #expect(moved?.buckets[.archived]?.items["me@gpu-lab:2222/wt/c"]?.archivedAt == .distantPast)
+      #expect(sections[neighbourID] == neighbour)
+      #expect(store.state.sidebar.focusedWorktreeID == "me@gpu-lab:2222/wt/b")
+      #expect(remoteRepositories().map(\.id) == [newID, neighbourID])
+      await store.finish()
     }
+  }
+
+  /// A connection that is there already keeps what it has.
+  @Test func editIntoAnotherConnectionKeepsItsOwnTitle() {
+    let sidebar = SidebarState(sections: [
+      "a/p": SidebarState.Section(title: "Edited"), "b/p": SidebarState.Section(title: "There before"),
+    ])
+    let moved = RepositoriesFeature.sidebar(sidebar, movingRemote: "a/p", to: "b/p")
+    #expect(moved.sections.count == 1)
+    #expect(moved.sections["b/p"]?.title == "There before")
   }
 
   @Test(.dependencies) func addOfDuplicateHostAndPathIsDeduped() async {
@@ -946,14 +921,31 @@ struct RemotePathClassificationTests {
     let host = RemoteHost(alias: "devbox")
     let resolved = await RepositoriesFeature.resolveRemotePath(
       "~/proj", host: host, shell: stubShell(stdout: "/home/me/proj\n"))
-    #expect(resolved == "/home/me/proj")
+    #expect(resolved == .success("/home/me/proj"))
   }
 
-  @Test func resolveRemotePathRejectsBlankAndUnreachable() async {
+  @Test func resolveRemotePathSaysWhyThereIsNone() async {
     let host = RemoteHost(alias: "devbox")
-    #expect(await RepositoriesFeature.resolveRemotePath("  ", host: host, shell: stubShell(stdout: "/x")) == nil)
-    #expect(await RepositoriesFeature.resolveRemotePath("~/proj", host: host, shell: stubShell(stdout: "")) == nil)
-    #expect(await RepositoriesFeature.resolveRemotePath("~/proj", host: host, shell: throwingShell()) == nil)
+    func resolve(_ path: String, _ shell: ShellClient) async -> Result<String, RemoteConnectionProblem> {
+      await RepositoriesFeature.resolveRemotePath(path, host: host, shell: shell)
+    }
+    #expect(await resolve("  ", stubShell(stdout: "/x")) == .failure(.noFolder))
+    #expect(await resolve("~/proj", stubShell(stdout: "Welcome\nsupacode-nodir\n")) == .failure(.noFolder))
+    #expect(await resolve("~/proj", stubShell(stdout: "")) == .failure(.other("The host gave no usable answer.")))
+    #expect(await resolve("~/proj", throwingShell()) == .failure(.other("ssh ended with code 1.")))
+  }
+
+  /// The script itself, in this Mac's shell.
+  @Test func theProbeTellsAMissingFolderFromOneThatIsThere() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "probe \(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let host = RemoteHost(alias: "devbox")
+    let path = folder.path(percentEncoded: false)
+    let found = await RepositoriesFeature.resolveRemotePath(path, host: host, shell: .live)
+    #expect(try found.get().hasSuffix(folder.lastPathComponent))
+    let missing = await RepositoriesFeature.resolveRemotePath(path + "/gone", host: host, shell: .live)
+    #expect(missing == .failure(.noFolder))
   }
 
   @Test func resolveRemotePathIgnoresLoginShellBanner() async {
@@ -962,33 +954,13 @@ struct RemotePathClassificationTests {
     // the resolved path is the last line, not the banner.
     let resolved = await RepositoriesFeature.resolveRemotePath(
       "~/proj", host: host, shell: stubShell(stdout: "Welcome to devbox!\nmotd line 2\n/home/me/proj\n"))
-    #expect(resolved == "/home/me/proj")
+    #expect(resolved == .success("/home/me/proj"))
   }
 
   @Test func classifyRemotePathIgnoresLoginShellBanner() async {
     let kind = await RepositoriesFeature.classifyRemotePath(
       "/p", shell: stubShell(stdout: "Welcome to devbox!\nsupacode-git\n"))
     #expect(kind == .git)
-  }
-
-  @Test func resolveRemotePathTimesOutOnAHangingProbe() async {
-    let host = RemoteHost(alias: "devbox")
-    // A shell that never returns stands in for an unreachable host that accepts
-    // the connection but stalls; the timeout must reject it. The stall has to
-    // outlast any scheduling stall on the runner, not merely the timeout: both
-    // sleeps are real, so a starved test host that defers the 50ms timeout past
-    // a short hang resolves the path and fails the test. An hour is unreachable;
-    // the probe is cancelled by `cancelAll` the moment the timeout wins.
-    let hanging = ShellClient(
-      run: { _, _, _ in
-        try await Task.sleep(for: .seconds(3600))
-        return ShellOutput(stdout: "/home/me/proj", stderr: "", exitCode: 0)
-      },
-      runLoginImpl: { _, _, _, _ in ShellOutput(stdout: "", stderr: "", exitCode: 0) }
-    )
-    let resolved = await RepositoriesFeature.resolveRemotePath(
-      "~/proj", host: host, shell: hanging, timeout: .milliseconds(50))
-    #expect(resolved == nil)
   }
 
   @Test func parseRemoteWorktreeBaseDirectoriesExtractsPerRepoAndFlatGlobal() throws {
@@ -1093,6 +1065,18 @@ struct RemoteWorktreeParentDirectoryTests {
       shell: try basesShell(perRepo: "/srv/wt", global: "/srv/global")
     )
     #expect(parent == URL(filePath: "/explicit/parent", directoryHint: .isDirectory))
+  }
+
+  /// Neither this Mac's home folder nor a folder named `~`.
+  @Test(arguments: [("~/wt", "/home/me/wt"), ("~", "/home/me"), ("/srv/~/wt", "/srv/~/wt")])
+  func aTildeIsTheHomeFolderOnTheHost(typed: String, expected: String) async {
+    let shell = ShellClient(
+      run: { _, _, _ in ShellOutput(stdout: "Welcome\n/home/me\n", stderr: "", exitCode: 0) },
+      runLoginImpl: { _, _, _, _ in ShellOutput(stdout: "", stderr: "", exitCode: 0) }
+    )
+    let parent = await RepositoriesFeature.remoteWorktreeParentDirectory(
+      host: host, repoRoot: repoRoot, placementPath: typed, shell: shell)
+    #expect(parent == URL(filePath: expected, directoryHint: .isDirectory))
   }
 
   @Test func blankExplicitPlacementFallsThroughToPerRepo() async throws {

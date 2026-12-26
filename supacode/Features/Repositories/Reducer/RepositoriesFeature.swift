@@ -748,9 +748,9 @@ struct RepositoriesFeature {
       host: host, remotePath: remotePath, repositoryID: repositoryID)
   }
 
-  /// Persist a validated remote connection (add or replace), dropping the
-  /// now-orphaned per-repo customization when a host/path edit re-keys the id,
-  /// then dismiss the form and reload.
+  /// Persist a validated remote connection (add or replace), moving title,
+  /// colour, pins and order along when a host/path edit re-keys the id, then
+  /// dismiss the form and reload.
   static func saveRemoteConnection(host: RemoteHost, remotePath: String, state: inout State) -> Effect<Action> {
     let originalRepositoryID: Repository.ID?
     if case .edit(let editedID) = state.remoteConnectionForm?.mode {
@@ -771,7 +771,8 @@ struct RepositoriesFeature {
       }
     }
     if let originalRepositoryID, originalRepositoryID != newID {
-      state.$sidebar.withLock { $0.sections[originalRepositoryID] = nil }
+      let sidebar = Self.sidebar(state.sidebar, movingRemote: originalRepositoryID, to: newID)
+      state.$sidebar.withLock { $0 = sidebar }
     }
     state.remoteConnectionForm = nil
     // Full reload so the remote repo materializes even with no local roots.
