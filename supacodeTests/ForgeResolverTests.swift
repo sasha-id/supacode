@@ -1,3 +1,4 @@
+import Foundation
 import SupacodeSettingsShared
 import Testing
 
@@ -109,5 +110,33 @@ struct ForgeCapabilitiesTests {
     #expect(capabilities.canMarkReady)
     #expect(capabilities.canRerunChecks)
     #expect(capabilities.canCopyCIFailureLogs)
+  }
+}
+
+struct ForgePullRequestProjectTests {
+  @Test(arguments: [
+    ("https://github.com/upstream/project/pull/42", "github.com", "upstream/project"),
+    ("https://ghe.acme.com/pull/repo/pull/42", "ghe.acme.com", "pull/repo"),
+    ("https://gitlab.com/group/sub/project/-/merge_requests/42", "gitlab.com", "group/sub/project"),
+    ("https://git.acme.com:8443/group/project/merge_requests/42", "git.acme.com:8443", "group/project"),
+  ])
+  func projectComesFromTheWebURL(url: String, host: String, path: String) throws {
+    let project = try pullRequest(url: url).project
+    #expect(project.host == host)
+    #expect(project.path == path)
+  }
+
+  @Test(arguments: ["", "https://github.com/pull/42", "https://github.com/a/b/c/pull/42", "https://github.com/a/b"])
+  func unrecognizedURLThrowsInsteadOfGuessing(url: String) {
+    #expect(throws: URLError.self) { try pullRequest(url: url).project }
+  }
+
+  private func pullRequest(url: String) -> ForgePullRequest {
+    ForgePullRequest(
+      number: 42, title: "PR", state: .open, additions: nil, deletions: nil, isDraft: false,
+      reviewDecision: nil, mergeable: nil, mergeStateStatus: nil, updatedAt: nil, mergedAt: nil,
+      url: url, headRefName: nil, baseRefName: nil, commitsCount: nil, authorLogin: nil,
+      statusCheckRollup: nil, mergeQueueEntry: nil
+    )
   }
 }

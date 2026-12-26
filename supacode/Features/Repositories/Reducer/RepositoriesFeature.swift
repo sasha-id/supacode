@@ -2960,10 +2960,9 @@ struct RepositoriesFeature {
                 "Merge strategy \(preferredStrategy.rawValue) unsupported on this forge; using the project default"
               )
             }
-            let project = await forge.resolveProject(repoRoot)
             await send(.showToast(.inProgress("Merging pull request…")))
             do {
-              try await forge.mergePullRequest(worktreeRoot, project, pullRequest.number, strategy)
+              try await forge.mergePullRequest(worktreeRoot, pullRequest.project, pullRequest.number, strategy)
               await send(.showToast(.success("Pull request merged")))
               await send(.worktreeInfoEvent(pullRequestRefresh))
               await send(.delayedPullRequestRefresh(worktreeID))
@@ -2990,10 +2989,9 @@ struct RepositoriesFeature {
                 unavailableAction: "close a pull request"
               )
             else { return }
-            let project = await forge.resolveProject(repoRoot)
             await send(.showToast(.inProgress("Closing pull request…")))
             do {
-              try await forge.closePullRequest(worktreeRoot, project, pullRequest.number)
+              try await forge.closePullRequest(worktreeRoot, pullRequest.project, pullRequest.number)
               await send(.showToast(.success("Pull request closed")))
               await send(.worktreeInfoEvent(pullRequestRefresh))
               await send(.delayedPullRequestRefresh(worktreeID))

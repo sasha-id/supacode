@@ -49,6 +49,22 @@ nonisolated struct ForgePullRequestDetail: Equatable, Sendable {
 }
 
 extension ForgePullRequest {
+  /// The project in the proposal's own URL. A fresh lookup could name another
+  /// repository (fork vs upstream), where the same number is another proposal.
+  nonisolated var project: ForgeProjectRef {
+    get throws {
+      if let match = url.wholeMatch(of: #/https?://([^/]+)/([^/]+)/([^/]+)/pull/\d+/#) {
+        return ForgeProjectRef(
+          forgeID: .github, host: String(match.1), pathSegments: [String(match.2), String(match.3)])
+      }
+      if let match = url.wholeMatch(of: #/https?://([^/]+)/([^/]+/.+?)(?:/-)?/merge_requests/\d+/#) {
+        return ForgeProjectRef(
+          forgeID: .gitlab, host: String(match.1), pathSegments: match.2.split(separator: "/").map(String.init))
+      }
+      throw URLError(.unsupportedURL)
+    }
+  }
+
   /// The detail-tier fields, exactly the set `applying(_:)` replaces.
   nonisolated var detail: ForgePullRequestDetail {
     ForgePullRequestDetail(

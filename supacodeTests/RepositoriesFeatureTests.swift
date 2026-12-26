@@ -7023,7 +7023,7 @@ struct RepositoriesFeatureTests {
     #expect(queriedBranches.value == ["main", "new-feature"])
   }
 
-  @Test func pullRequestActionMergePassesResolvedRemoteToGh() async {
+  @Test func mergeTargetsTheConfirmedRepositoryWhenTheDefaultRepositoryChanged() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let featureWorktree = makeWorktree(
@@ -7045,7 +7045,7 @@ struct RepositoriesFeatureTests {
       $0.continuousClock = TestClock()
       $0.githubIntegration.isAvailable = { true }
       $0.githubCLI.resolveRemoteInfo = { _ in
-        GithubRemoteInfo(host: "github.com", owner: "upstream", repo: "project")
+        GithubRemoteInfo(host: "github.com", owner: "fork", repo: "project")
       }
       $0.githubCLI.mergePullRequest = { _, remote, _, _ in
         recordedRemote.withValue { $0 = remote }
@@ -7062,7 +7062,7 @@ struct RepositoriesFeatureTests {
     #expect(recordedRemote.value == GithubRemoteInfo(host: "github.com", owner: "upstream", repo: "project"))
   }
 
-  @Test func pullRequestActionMergeFallsBackToGitRemoteWhenGhResolverReturnsNil() async {
+  @Test func closeTargetsTheConfirmedRepositoryWhenTheLookupFallsBackToTheFork() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let featureWorktree = makeWorktree(
@@ -7087,19 +7087,19 @@ struct RepositoriesFeatureTests {
       $0.gitClient.remoteInfo = { _ in
         GithubRemoteInfo(host: "github.com", owner: "fork", repo: "project")
       }
-      $0.githubCLI.mergePullRequest = { _, remote, _, _ in
+      $0.githubCLI.closePullRequest = { _, remote, _ in
         recordedRemote.withValue { $0 = remote }
       }
     }
     store.exhaustivity = .off
 
-    await confirmPullRequestAction(.merge, for: featureWorktree.id, in: store)
+    await confirmPullRequestAction(.close, for: featureWorktree.id, in: store)
     await store.receive(\.showToast)
     await store.receive(\.showToast)
     await store.receive(\.worktreeInfoEvent)
     await store.finish()
 
-    #expect(recordedRemote.value == GithubRemoteInfo(host: "github.com", owner: "fork", repo: "project"))
+    #expect(recordedRemote.value == GithubRemoteInfo(host: "github.com", owner: "upstream", repo: "project"))
   }
 
   @Test func worktreeInfoEventRepositoryPullRequestRefreshMarksInFlightThenCompletes() async {
@@ -9577,7 +9577,7 @@ struct RepositoriesFeatureTests {
       mergeStateStatus: nil,
       updatedAt: nil,
       mergedAt: mergedAt,
-      url: "https://example.com/pull/\(number)",
+      url: "https://github.com/upstream/project/pull/\(number)",
       headRefName: headRefName,
       baseRefName: baseRefName,
       commitsCount: 1,
