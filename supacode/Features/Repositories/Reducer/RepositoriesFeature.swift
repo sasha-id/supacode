@@ -171,7 +171,7 @@ struct RepositoriesFeature {
     /// Which list the sidebar shows. Not saved.
     var sidebarPane: SidebarPane = .worktrees
     /// The row or heading whose name is being edited in place.
-    var renamingTarget: SidebarRenameTarget?
+    var renaming: SidebarRenaming?
     // Inspector presentation is split from the selected pane so a drag-to-collapse
     // (which flips `isPresented` to false transiently) doesn't wipe the pane and
     // leave the column empty when dragged back open.
@@ -269,8 +269,6 @@ struct RepositoriesFeature {
     /// Cached agents that wait, failed or finished, for the bell, Dock and menu bar.
     var agentOverview = AgentOverview()
     @Presents var worktreeCreationPrompt: WorktreeCreationPromptFeature.State?
-    @Presents var repositoryCustomization: RepositoryCustomizationFeature.State?
-    @Presents var worktreeCustomization: WorktreeCustomizationFeature.State?
     @Presents var renameBranchPrompt: RenameBranchFeature.State?
     @Presents var remoteConnectionForm: RemoteConnectionFormFeature.State?
     @Presents var cloneRepositoryForm: CloneRepositoryFormFeature.State?
@@ -347,7 +345,7 @@ struct RepositoriesFeature {
     case task
     /// Fired by `SidebarListView.onChange` whenever `@Shared(.sidebarNestWorktreesByBranch)`
     /// mutates. Triggers a structure recompute so the alphabetical per-bucket
-    /// sort that nesting forces shows up in `slotByID` / `hotkeySlots` (which
+    /// sort that nesting forces shows up in `hotkeySlots` (which
     /// the view reads to assign ⌃1..⌃0 hotkeys).
     case sidebarNestByBranchChanged
     /// Fired by `SidebarListView.onChange` whenever
@@ -591,7 +589,8 @@ struct RepositoriesFeature {
     case toggleNotificationsPane
     case retryRepository(Repository.ID)
     case beginRename(SidebarRenameTarget)
-    case commitRename(String)
+    /// Blank, or the name it has anyway, takes the title away.
+    case commitRename(String, for: SidebarRenameTarget)
     case cancelRename
     case setColor(RepositoryColor?, worktrees: [DeleteWorktreeTarget], repositoryID: Repository.ID?)
     case reopenFailedCreation(Worktree.ID)
@@ -602,16 +601,14 @@ struct RepositoriesFeature {
     case fileExplorer(FileExplorerFeature.Action)
     case delayedPullRequestRefresh(Worktree.ID)
     case openRepositorySettings(Repository.ID)
-    case requestCustomizeRepository(Repository.ID)
-    case requestCustomizeWorktree(Worktree.ID, Repository.ID)
+    case collapseOtherRepositories(Repository.ID)
     /// Deeplink / CLI appearance update: overwrites the row's sidebar title and tint.
     /// `nil` clears the field; omit-vs-clear was already resolved upstream in `AppFeature`.
     case setWorktreeAppearance(Worktree.ID, Repository.ID, title: String?, color: RepositoryColor?)
     case requestRenameBranch(Worktree.ID, Repository.ID)
     case contextMenuOpenWorktree(Worktree.ID, OpenWorktreeAction)
+    case contextMenuRunScript(Worktree.ID)
     case worktreeCreationPrompt(PresentationAction<WorktreeCreationPromptFeature.Action>)
-    case repositoryCustomization(PresentationAction<RepositoryCustomizationFeature.Action>)
-    case worktreeCustomization(PresentationAction<WorktreeCustomizationFeature.Action>)
     case renameBranchPrompt(PresentationAction<RenameBranchFeature.Action>)
     case deletionQuestion(PresentationAction<DeletionQuestionFeature.Action>)
     case archiveQuestion(PresentationAction<ArchiveQuestionFeature.Action>)
@@ -693,6 +690,7 @@ struct RepositoriesFeature {
     case repositoriesChanged(IdentifiedArrayOf<Repository>)
     case openRepositorySettings(Repository.ID)
     case openWorktreeInApp(Worktree.ID, OpenWorktreeAction)
+    case runScript(Worktree.ID)
     case worktreeCreated(Worktree)
     case runBlockingScript(
       Worktree, repositoryID: Repository.ID, kind: BlockingScriptKind, script: String,
@@ -813,7 +811,7 @@ struct RepositoriesFeature {
       case .sidebarNestByBranchChanged:
         // No-op handler: the post-reduce hook reads `sidebarNestWorktreesByBranch`
         // and rebuilds `sidebarStructure` so the alphabetical per-bucket sort
-        // lands in `slotByID` / `hotkeySlots`.
+        // lands in `hotkeySlots`.
         return .none
 
       case .sidebarSectionSortChanged:
@@ -1234,14 +1232,14 @@ struct RepositoriesFeature {
         return .merge(effects)
 
       case .selectWorktreeAtHotkeySlot(let index):
-        // Snapshot-driven menu items capture only the slot index, so the
-        // current `hotkeySlots` lookup happens here at action time. Out-of-range
-        // slots beep so the user gets feedback that the shortcut hit nothing.
-        let slots = state.sidebarStructure.hotkeySlots
-        guard slots.indices.contains(index) else {
+        // The menu items capture only the number, so it is looked up here at
+        // action time. A free number beeps so the user gets feedback that the
+        // shortcut hit nothing.
+        let rowIDs = state.sidebarStructure.numberedRowIDs
+        guard rowIDs.indices.contains(index) else {
           return .run { _ in NSSound.beep() }
         }
-        return .send(.selectWorktree(slots[index].id, focusTerminal: true))
+        return .send(.selectWorktree(rowIDs[index], focusTerminal: true))
 
       case .selectNextWorktree:
         guard let id = state.worktreeID(byOffset: 1) else {
@@ -1265,24 +1263,7 @@ struct RepositoriesFeature {
         guard let worktreeID = state.selectedWorktreeID,
           let repositoryID = state.repositoryID(containing: worktreeID)
         else { return .none }
-        // Resolve outside the lock to keep the critical section short.
-        let branchName = state.sidebarItems[id: worktreeID]?.branchName
-        let containingBucket = state.sidebar.currentBucket(of: worktreeID, in: repositoryID)
-        state.$sidebar.withLock { sidebar in
-          sidebar.sections[repositoryID, default: .init()].collapsed = false
-          // Uncollapse any ancestor branch prefix so a reveal / deeplink to
-          // `feature/tools/api` doesn't leave the row hidden inside a
-          // collapsed `feature/tools` group header.
-          guard let branchName, let bucketID = containingBucket, bucketID != .archived else { return }
-          let ancestors = Set(SidebarBranchNesting.ancestorPrefixes(of: branchName))
-          guard !ancestors.isEmpty,
-            var bucket = sidebar.sections[repositoryID]?.buckets[bucketID]
-          else { return }
-          let next = bucket.collapsedBranchPrefixes.subtracting(ancestors)
-          guard next != bucket.collapsedBranchPrefixes else { return }
-          bucket.collapsedBranchPrefixes = next
-          sidebar.sections[repositoryID]?.buckets[bucketID] = bucket
-        }
+        state.expandGroups(around: worktreeID, in: repositoryID)
         state.sidebarPane = .worktrees
         state.nextPendingSidebarRevealID += 1
         state.pendingSidebarReveal = .init(id: state.nextPendingSidebarRevealID, worktreeID: worktreeID)
@@ -1349,7 +1330,9 @@ struct RepositoriesFeature {
         // Handled by the creation, archive, removal and pull request reducers.
         return .none
 
-      case .beginRename, .commitRename, .cancelRename, .setColor:
+      case .beginRename, .commitRename, .cancelRename, .setColor, .setWorktreeAppearance,
+        .collapseOtherRepositories:
+        // Handled by `customizationReducer`.
         return .none
 
       case .refreshGithubIntegrationAvailability, .githubIntegrationAvailabilityUpdated,
@@ -1367,59 +1350,8 @@ struct RepositoriesFeature {
       case .openRepositorySettings(let repositoryID):
         return .send(.delegate(.openRepositorySettings(repositoryID)))
 
-      case .requestCustomizeRepository(let repositoryID):
-        guard let repository = state.repositories[id: repositoryID] else {
-          return .none
-        }
-        // Folder-kind repositories render through `SidebarFolderRow`,
-        // which has no section header to tint and no ellipsis menu
-        // to expose. Guard the action so a future deeplink or
-        // command-palette hookup can't write customization that the
-        // sidebar would never display.
-        guard repository.isGitRepository else {
-          return .none
-        }
-        // The sidebar disables customize while the repo is being removed; the
-        // palette has no disabled state, so gate the request here too.
-        guard state.removingRepositoryIDs[repositoryID] == nil else {
-          return .none
-        }
-        let section = state.sidebar.sections[repositoryID]
-        let storedTitle = section?.title ?? ""
-        let storedColor = section?.color
-        state.repositoryCustomization = RepositoryCustomizationFeature.State(
-          repositoryID: repositoryID,
-          defaultName: repository.name,
-          title: storedTitle,
-          color: storedColor
-        )
-        return .none
-
-      case .repositoryCustomization(.presented(.delegate(.cancel))):
-        state.repositoryCustomization = nil
-        return .none
-
-      case .repositoryCustomization(.presented(.delegate(.save(let repositoryID, let title, let color)))):
-        state.$sidebar.withLock { sidebar in
-          sidebar.sections[repositoryID, default: .init()].title = title
-          sidebar.sections[repositoryID, default: .init()].color = color
-        }
-        state.repositoryCustomization = nil
-        return .none
-
-      case .repositoryCustomization(.dismiss):
-        state.repositoryCustomization = nil
-        return .none
-
-      case .repositoryCustomization:
-        return .none
-
-      case .requestCustomizeWorktree,
-        .setWorktreeAppearance,
-        .worktreeCustomization:
-        // Handled by `WorktreeCustomizationParentReducer` below; main switch is at type-checker
-        // capacity, so the customization arms are split out into a dedicated reducer.
-        return .none
+      case .contextMenuRunScript(let worktreeID):
+        return .send(.delegate(.runScript(worktreeID)))
 
       case .requestRenameBranch(let worktreeID, let repositoryID):
         guard let repository = state.repositories[id: repositoryID],
@@ -1510,14 +1442,9 @@ struct RepositoriesFeature {
       }
     }
     // These presentation `ifLet`s hang off the main `Reduce` so each child runs before the
-    // parent handles its `.delegate` / `.dismiss` and nils the state. The `.worktreeCustomization`
-    // ifLet sits on `worktreeCustomizationReducer` below (same child-first ordering, but kept off
-    // the main `Reduce` so the `body` expression stays within the type-checker's complexity limit).
+    // parent handles its `.delegate` / `.dismiss` and nils the state.
     .forEach(\.sidebarItems, action: \.sidebarItems) {
       SidebarItemFeature()
-    }
-    .ifLet(\.$repositoryCustomization, action: \.repositoryCustomization) {
-      RepositoryCustomizationFeature()
     }
     .ifLet(\.$renameBranchPrompt, action: \.renameBranchPrompt) {
       RenameBranchFeature()
@@ -1526,14 +1453,11 @@ struct RepositoriesFeature {
       .ifLet(\.$worktreeCreationPrompt, action: \.worktreeCreationPrompt) {
         WorktreeCreationPromptFeature()
       }
-    Self.worktreeCustomizationReducer
-      .ifLet(\.$worktreeCustomization, action: \.worktreeCustomization) {
-        WorktreeCustomizationFeature()
-      }
+    // Before the archive and removal reducers, which end the step of a failed script.
+    customizationReducer
     // Dedicated reducer + chained `ifLet` so the form's child reducer runs
-    // before the delegate handler nils the presented state (mirrors the
-    // worktree-customization pattern, and keeps `body` under the type-checker
-    // complexity limit).
+    // before the delegate handler nils the presented state (and keeps `body`
+    // under the type-checker complexity limit).
     Self.remoteConnectionFormReducer
       .ifLet(\.$remoteConnectionForm, action: \.remoteConnectionForm) {
         RemoteConnectionFormFeature()
@@ -2208,21 +2132,7 @@ extension RepositoriesFeature.State {
   func computeSidebarSelectionSlice(
     isHidden: (SidebarItemID) -> Bool = { _ in false }
   ) -> SidebarSelectionSlice {
-    let rows = effectiveSidebarSelectedRows().filter { !isHidden($0.id) }
-    let idle = rows.filter { $0.lifecycle == .idle }
-    // Of several, the main worktree stays, and folders are only removed when nothing else is left to delete.
-    let worktrees = idle.filter { !$0.isFolder && !$0.isMainWorktree }
-    let deletable = rows.count == 1 ? idle : worktrees.isEmpty ? idle.filter(\.isFolder) : worktrees
-    return SidebarSelectionSlice(
-      rows: rows,
-      archiveTargets:
-        idle
-        .filter { !$0.isMainWorktree }
-        .map { RepositoriesFeature.ArchiveWorktreeTarget(worktreeID: $0.id, repositoryID: $0.repositoryID) },
-      deleteTargets:
-        deletable
-        .map { RepositoriesFeature.DeleteWorktreeTarget(worktreeID: $0.id, repositoryID: $0.repositoryID) }
-    )
+    SidebarSelectionSlice(selected: effectiveSidebarSelectedRows().filter { !isHidden($0.id) })
   }
 
   /// The multi-selection in sidebar order, falling back to the focused row.
@@ -2299,12 +2209,30 @@ extension RepositoriesFeature.State {
     selection?.failedRepositoryID
   }
 
+  /// Opens the repository and the name groups the row is in, so that a list can scroll to it.
+  mutating func expandGroups(around worktreeID: Worktree.ID, in repositoryID: Repository.ID) {
+    // Resolve outside the lock to keep the critical section short.
+    let branchName = sidebarItems[id: worktreeID]?.branchName
+    let containingBucket = sidebar.currentBucket(of: worktreeID, in: repositoryID)
+    $sidebar.withLock { sidebar in
+      sidebar.sections[repositoryID, default: .init()].collapsed = false
+      guard let branchName, let bucketID = containingBucket, bucketID != .archived else { return }
+      let ancestors = Set(SidebarBranchNesting.ancestorPrefixes(of: branchName))
+      guard !ancestors.isEmpty,
+        var bucket = sidebar.sections[repositoryID]?.buckets[bucketID]
+      else { return }
+      let next = bucket.collapsedBranchPrefixes.subtracting(ancestors)
+      guard next != bucket.collapsedBranchPrefixes else { return }
+      bucket.collapsedBranchPrefixes = next
+      sidebar.sections[repositoryID]?.buckets[bucketID] = bucket
+    }
+  }
+
   func worktreeID(byOffset offset: Int) -> Worktree.ID? {
     // Walk the structure's `hotkeySlots`, which already reflects the
     // visible top-down order (hoisted Pinned + Active first, then per-repo
     // with hoisted rows filtered out, with the nest-by-branch alphabetical
-    // sort applied). Arrow navigation, ⌃1..⌃0 hotkeys, and the menu-bar
-    // slot picker all bind to the same visual ordering. The post-reduce
+    // sort applied). The post-reduce
     // hook keeps the cache fresh for every structure-affecting action,
     // including in tests, so reading the cache here is always live.
     let ids = sidebarStructure.hotkeySlots.map(\.id)
@@ -3347,21 +3275,17 @@ extension RepositoriesFeature.State {
     }
   }
 
-  /// Returns a git main worktree's CLI-set appearance override, if any.
+  /// Returns an unpinned git main worktree's CLI-set appearance override, if any.
   /// Reconciliation reprojects it into `.unpinned` so the tint / rename survives
   /// roster reloads without making the main worktree user-pinned.
   private static func mainWorktreeCustomization(
     in section: SidebarState.Section,
     mainID: Worktree.ID
   ) -> SidebarState.Item? {
-    for bucketID in [SidebarState.BucketID.unpinned, .pinned] {
-      guard var item = section.buckets[bucketID]?.items[mainID],
-        item.title != nil || item.color != nil
-      else { continue }
-      item.archivedAt = nil
-      return item
-    }
-    return nil
+    guard var item = section.buckets[.unpinned]?.items[mainID], item.title != nil || item.color != nil
+    else { return nil }
+    item.archivedAt = nil
+    return item
   }
 
   /// Drop persisted `collapsedBranchPrefixes` entries no longer covered by any

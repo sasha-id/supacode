@@ -106,7 +106,7 @@ struct CommandPaletteItem: Identifiable, Equatable {
     case .toggleFiles: .files
     case .openPullRequest: .pull
     case .pullRequest(_, let action): action.paletteIcon
-    case .customizeRepositoryAppearance, .customizeWorktreeAppearance: .palette
+    case .customizeRepositoryAppearance, .customizeWorktreeAppearance: .edit
     case .toggleWindowMode: .detach
     case .layoutCommand(let command): command.icon
     case .runScript(let script): script.kind == .run ? .run : .hammer

@@ -732,7 +732,8 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
           progress: WorktreeCreationProgress(
             stage: .loadingLocalBranches,
             worktreeName: "feature/new-branch"
-          )
+          ),
+          startedAt: Date(timeIntervalSince1970: 1_000)
         )
       ]
       $0.selection = SidebarSelection.worktree(pendingID)

@@ -113,13 +113,13 @@ struct CommandPaletteFeatureTests {
     #expect(!CommandPalette(state).rows.contains { $0.item.title.contains("Script") })
   }
 
-  @Test(.dependencies) func mainWorktreeIsNeitherArchivedNorColoured() {
+  @Test(.dependencies) func mainWorktreeIsNeitherArchivedNorRenamedInTheSidebar() {
     var palette = CommandPalette(makeState(selecting: "main"))
 
     #expect(!palette.rows.contains { $0.item.title == "Archive Worktree…" })
     #expect(palette.rows.contains { $0.item.title == "Rename Branch…" })
-    palette.search("customize")
-    #expect(palette.rows.map(\.item.title) == ["Customize Repository Appearance…"])
+    palette.search("rename")
+    #expect(palette.rows.map(\.item.title) == ["Rename Branch…", "Rename Repository in Sidebar"])
   }
 
   @Test(.dependencies) func detachedHeadHasNoBranchToRename() {
@@ -151,8 +151,8 @@ struct CommandPaletteFeatureTests {
     let titles = palette.rows.map(\.item.title)
     #expect(titles.contains("Reveal in Finder"))
     #expect(Set(titles).isDisjoint(with: ["Open Pull Request", "Rename Branch…", "Archive Worktree…"]))
-    palette.search("customize")
-    #expect(palette.rows.map(\.item.title) == ["Customize Appearance…"])
+    palette.search("rename")
+    #expect(palette.rows.map(\.item.title) == ["Rename in Sidebar"])
   }
 
   // MARK: - Pull request

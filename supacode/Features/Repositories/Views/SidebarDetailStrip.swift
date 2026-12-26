@@ -103,6 +103,23 @@ enum SidebarRowText {
   }
 }
 
+/// How long a state lasts, the same everywhere: all ages change together, on the minute.
+struct StateAge: View {
+  @Environment(\.kitTheme) private var theme
+  let since: Date
+
+  var body: some View {
+    TimelineView(.everyMinute) { context in
+      Text(SidebarRowText.age(since: since, now: context.date))
+        .accessibilityLabel(SidebarRowText.spokenAge(since: since, now: context.date))
+    }
+    .kitFont(.mono)
+    .foregroundStyle(theme.text2)
+    .lineLimit(1)
+    .fixedSize()
+  }
+}
+
 /// The full name and the git details of the row under the pointer, else of the selected one.
 struct SidebarDetailStrip: View {
   let store: StoreOf<RepositoriesFeature>

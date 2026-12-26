@@ -511,7 +511,6 @@ struct WorktreeCreationPromptParentTests {
   /// A creation Git refuses, in a repository that has `main` only.
   private func makeFailingStore(_ state: RepositoriesFeature.State) -> TestStoreOf<RepositoriesFeature> {
     let store = makeStore(initialState: state)
-    store.dependencies.date = .constant(Date(timeIntervalSince1970: 0))
     store.dependencies.gitClient.localBranchNames = { _ in ["main"] }
     store.dependencies.gitClient.isValidBranchName = { _, _ in true }
     store.dependencies.gitClient.isBareRepository = { _ in false }

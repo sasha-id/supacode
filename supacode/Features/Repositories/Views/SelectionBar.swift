@@ -167,38 +167,3 @@ struct SelectionBar: View {
     }
   }
 }
-
-/// The same for a right-click on one of the marked rows. The statuses are not read here, as there is a menu per row;
-/// so Archive always says that it may ask.
-struct SelectionMenuItems: View {
-  @Shared(.settingsFile) private var settingsFile
-  let store: StoreOf<RepositoriesFeature>
-
-  var body: some View {
-    let content = SelectionBarContent(
-      store.sidebarSelectionSlice, status: { _ in .idle }, repositoryName: { _ in "" })
-    let overrides = settingsFile.global.shortcutOverrides
-    Button {
-      store.send(.setWorktreesPinned(content.pinTargets, !content.isUnpin))
-    } label: {
-      Label("\(content.isUnpin ? "Unpin" : "Pin") \(content.pinTargets.count)", kitIcon: .pin)
-    }
-    if !content.archiveTargets.isEmpty || !content.deleteTargets.isEmpty { Divider() }
-    if !content.archiveTargets.isEmpty {
-      Button {
-        store.send(.requestArchiveWorktrees(content.archiveTargets))
-      } label: {
-        Label("Archive \(content.archiveTargets.count)…", kitIcon: .archive)
-      }
-      .appKeyboardShortcut(AppShortcuts.archiveWorktree.effective(from: overrides))
-    }
-    if !content.deleteTargets.isEmpty {
-      Button(role: .destructive) {
-        store.send(.requestDeleteSidebarItems(content.deleteTargets))
-      } label: {
-        Label(content.deleteTitle, kitIcon: content.removesFolders ? .minus : .trash)
-      }
-      .appKeyboardShortcut(AppShortcuts.deleteWorktree.effective(from: overrides))
-    }
-  }
-}

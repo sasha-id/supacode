@@ -57,7 +57,7 @@ struct SidebarStructureTests {
     #expect(structure.sections == [.placeholder])
     #expect(structure.hoistedRowIDs.isEmpty)
     #expect(structure.hotkeySlots.isEmpty)
-    #expect(structure.slotByID.isEmpty)
+    #expect(structure.numberedRowIDs.isEmpty)
     #expect(structure.repositoryHighlightByID.isEmpty)
     #expect(structure.reorderableRepositoryIDs.isEmpty)
   }
@@ -86,7 +86,7 @@ struct SidebarStructureTests {
     #expect(structure.hoistedRowIDs.isEmpty)
   }
 
-  // MARK: - Pinned hoisting + git main exclusion.
+  // MARK: - Pinned hoisting.
 
   @Test func aPinnedMainWorktreeStandsUnderPinnedOnly() {
     let repoRoot = URL(fileURLWithPath: "/tmp/repo")
@@ -113,6 +113,7 @@ struct SidebarStructureTests {
       return nil
     }.flatMap { $0 }
     #expect(pinnedIDs == [main.id])
+    #expect(structure.numberedRowIDs == [main.id])
     #expect(structure.hotkeySlots.map(\.id) == [main.id])
   }
 
@@ -168,11 +169,8 @@ struct SidebarStructureTests {
 
     let hotkeyIDs = structure.hotkeySlots.map(\.id)
     #expect(hotkeyIDs.filter { $0 == pinned.id }.count == 1)
-    #expect(structure.slotByID[pinned.id] != nil)
     // Pinned hoist appears before per-repo main in the visible top-down order.
-    let pinnedSlot = structure.slotByID[pinned.id] ?? -1
-    let mainSlot = structure.slotByID[main.id] ?? -1
-    #expect(pinnedSlot < mainSlot)
+    #expect(hotkeyIDs.prefix(2) == [pinned.id, main.id])
   }
 
   // MARK: - Per-bucket dedupe.
@@ -369,14 +367,6 @@ struct SidebarStructureTests {
     let structure = state.computeSidebarStructure()
 
     let expectedOrderAfterMain = [alpha.id, bravo.id, charlie.id]
-    let mainSlot = structure.slotByID[main.id]
-    let alphaSlot = structure.slotByID[alpha.id]
-    let bravoSlot = structure.slotByID[bravo.id]
-    let charlieSlot = structure.slotByID[charlie.id]
-    #expect(mainSlot == 0)
-    #expect(alphaSlot == 1)
-    #expect(bravoSlot == 2)
-    #expect(charlieSlot == 3)
     #expect(structure.hotkeySlots.map(\.id) == [main.id] + expectedOrderAfterMain)
   }
 
@@ -1277,12 +1267,109 @@ struct SidebarStructureTests {
 
       #expect(state.sidebarStructure.sections.first == .highlight(kind: .pinned, rowIDs: [pinned]))
       #expect(!state.sidebarStructure.hotkeySlots.map(\.id).contains(pinned))
-      #expect(state.sidebarStructure.slotByID[pinned] == nil)
+      // Its number still leads there.
+      #expect(state.sidebarStructure.numberedRowIDs == [pinned])
       #expect(state.sidebarStructure.scrollMarks.isEmpty)
+      // Nor is it a target beside others.
+      state.sidebarSelectedWorktreeIDs = [pinned, "/tmp/repo/quiet"]
+      state.applyCacheRecomputes(.sidebarSelectionSlice)
+      #expect(state.sidebarSelectionSlice.rows.map(\.id) == ["/tmp/repo/quiet"])
       state.selection = .worktree("/tmp/repo/quiet")
       #expect(state.worktreeID(byOffset: 1) == "/tmp/repo")
       #expect(state.worktreeID(byOffset: -1) == "/tmp/repo")
     }
+  }
+
+  @Test func numbersAreFirstNinePinned() async {
+    var state = makeState([
+      "j": .idle, "i": .waiting, "h": .idle, "g": .idle, "f": .failed, "e": .idle, "d": .idle, "c": .idle,
+      "b": .working, "a": .idle, "loose": .idle,
+    ])
+    // The person's own order, which is not that of the names below "Pinned".
+    let pins = ["j", "i", "h", "g", "f", "e", "d", "c", "b", "a"].map { WorktreeID("/tmp/repo/\($0)") }
+    state.$sidebar.withLock { sidebar in
+      for id in pins.reversed() { sidebar.pin(worktree: id, in: "/tmp/repo") }
+    }
+    state.reconcileSidebarForTesting()
+
+    #expect(state.sidebarStructure.numberedRowIDs == Array(pins.prefix(9)))
+    #expect(state.sidebarStructure.sections.first == .highlight(kind: .needsYou, rowIDs: [pins[1]]))
+
+    let store = TestStore(initialState: state) { RepositoriesFeature() }
+    store.exhaustivity = .off
+    await store.send(.selectWorktreeAtHotkeySlot(1))
+    await store.receive(\.selectWorktree)
+    #expect(store.state.selectedWorktreeID == pins[1])
+    await store.send(.setStatusFilter(.failed))
+    #expect(store.state.sidebarStructure.numberedRowIDs == Array(pins.prefix(9)))
+  }
+
+  @Test func aPinWithoutARowHasNoNumber() {
+    var state = makeState(["a": .idle])
+    state.$sidebar.withLock { sidebar in
+      sidebar.pin(worktree: "/tmp/repo/a", in: "/tmp/repo")
+      sidebar.pin(worktree: "/tmp/repo/gone", in: "/tmp/repo")
+    }
+    state.reconcileSidebarForTesting()
+    #expect(state.sidebarStructure.numberedRowIDs == ["/tmp/repo/a"])
+  }
+
+  @Test func aNewStatusLeavesTheRenamedRowInItsPlace() async {
+    let row = WorktreeID("/tmp/repo/a")
+    let store = TestStore(initialState: makeState(["a": .waiting, "b": .idle])) { RepositoriesFeature() }
+    store.exhaustivity = .off
+    let needsYou = SidebarStructure.Section.highlight(kind: .needsYou, rowIDs: [row])
+
+    await store.send(.beginRename(.worktree(row, "/tmp/repo")))
+    await store.send(.sidebarItems(.element(id: row, action: .agentSnapshotChanged(.init()))))
+    #expect(store.state.sidebarItems[id: row]?.activity.status == .idle)
+    #expect(store.state.sidebarStructure.sections.first == needsYou)
+
+    await store.send(.cancelRename)
+    #expect(!store.state.sidebarStructure.hoistedRowIDs.contains(row))
+  }
+
+  @Test func colourForThree() async {
+    let state = makeState(["a": .idle, "b": .idle, "c": .idle, "d": .idle])
+    let targets = ["a", "b", "c"].map {
+      RepositoriesFeature.DeleteWorktreeTarget(worktreeID: WorktreeID("/tmp/repo/\($0)"), repositoryID: "/tmp/repo")
+    }
+    let gone = RepositoriesFeature.DeleteWorktreeTarget(worktreeID: "/tmp/repo/gone", repositoryID: "/tmp/repo")
+    let store = TestStore(initialState: state) { RepositoriesFeature() }
+    store.exhaustivity = .off
+
+    await store.send(.commitRename("Mine", for: .worktree("/tmp/repo/a", "/tmp/repo")))
+    await store.send(.setColor(.green, worktrees: targets + [gone], repositoryID: nil))
+    #expect(targets.allSatisfy { store.state.sidebarItems[id: $0.worktreeID]?.customTint == .green })
+    #expect(store.state.sidebarItems[id: "/tmp/repo/d"]?.customTint == nil)
+    #expect(store.state.sidebarItems[id: "/tmp/repo/a"]?.customTitle == "Mine")
+    #expect(store.state.sidebar.currentBucket(of: gone.worktreeID, in: "/tmp/repo") == nil)
+
+    await store.send(.setColor(nil, worktrees: targets, repositoryID: nil))
+    #expect(targets.allSatisfy { store.state.sidebarItems[id: $0.worktreeID]?.customTint == nil })
+  }
+
+  @Test func threeMissingShowsDeleteAll() {
+    var state = makeState(["a": .idle, "b": .idle, "c": .idle, "d": .idle])
+    let missing = ["a", "b", "c"].map { WorktreeID("/tmp/repo/\($0)") }
+    state.sidebarItems[id: missing[0]]?.isMissing = true
+    state.recomputeSidebarStructureIfChanged()
+    #expect(state.sidebarStructure.missingRowIDs.isEmpty)
+
+    for id in missing { state.sidebarItems[id: id]?.isMissing = true }
+    state.recomputeSidebarStructureIfChanged()
+    #expect(Set(state.sidebarStructure.missingRowIDs["/tmp/repo"] ?? []) == Set(missing))
+    #expect(state.sidebarItems[id: missing[0]]?.step == "Folder missing")
+  }
+
+  @Test func onlyTheRenamedRowGetsTheField() {
+    let renaming = SidebarRenaming(
+      target: .worktree("a", "/tmp/repo"), rowID: "a", name: "", placeholder: "a")
+    let context = SidebarListContext(
+      nameTailByID: [:], shortcutHintByID: [:], selectedRowIDs: [], isFocused: true, renaming: renaming)
+    #expect(context.restricted(to: ["a", "b"]).row("a").renaming == renaming)
+    #expect(context.row("b") == SidebarRowContext())
+    #expect(context.restricted(to: ["b"]).renaming == nil)
   }
 
   @Test func aFilterTakesHiddenRowsOutOfTheTargets() async {
@@ -1519,14 +1606,15 @@ struct SidebarStructureTests {
     #expect(!action.cacheInvalidations.contains(.sidebarSelectionSlice))
   }
 
-  @Test func foldersAreTargetsOnlyAmongThemselvesOrMains() {
+  @Test func mixedSelectionMenu() {
     let repoRoot = URL(fileURLWithPath: "/tmp/repo")
     let main = makeMainWorktree(repoRoot: repoRoot)
+    let feature = makeWorktree(id: "/tmp/repo/wt", name: "feature", repoRoot: repoRoot)
     let repository = Repository(
       id: RepositoryID(repoRoot.path(percentEncoded: false)),
       rootURL: repoRoot,
       name: "repo",
-      worktrees: IdentifiedArray(uniqueElements: [main])
+      worktrees: IdentifiedArray(uniqueElements: [main, feature])
     )
     let folderA = makeFolderRepository(path: "/tmp/folderA")
     let folderB = makeFolderRepository(path: "/tmp/folderB")
@@ -1534,15 +1622,30 @@ struct SidebarStructureTests {
     let folderBID = Repository.folderWorktreeID(for: folderB.rootURL)
     var state = makeState(repositories: [repository, folderA, folderB])
 
-    state.sidebarSelectedWorktreeIDs = [main.id, folderAID]
+    // As the bar below the list: the folder and the main worktree do not keep the worktree from going.
+    state.sidebarSelectedWorktreeIDs = [main.id, feature.id, folderAID]
     state.applyCacheRecomputes(.sidebarSelectionSlice)
-    #expect(state.sidebarSelectionSlice.rows.count == 2)
-    #expect(state.sidebarSelectionSlice.deleteTargets.map(\.worktreeID) == [folderAID])
+    let mixed = SidebarRowActions(rows: state.sidebarSelectionSlice.rows)
+    #expect(mixed.pins.count == 3)
+    #expect(Set(mixed.colours.map(\.id)) == [feature.id, folderAID])
+    #expect(mixed.archives.map(\.id) == [feature.id])
+    #expect(mixed.deletes.map(\.id) == [feature.id])
+    #expect(!mixed.removesFolders)
+    #expect(state.sidebarSelectionSlice.deleteTargets.map(\.worktreeID) == [feature.id])
 
     state.sidebarSelectedWorktreeIDs = [folderAID, folderBID]
     state.applyCacheRecomputes(.sidebarSelectionSlice)
-    #expect(state.sidebarSelectionSlice.rows.count == 2)
-    #expect(Set(state.sidebarSelectionSlice.deleteTargets.map(\.worktreeID)) == [folderAID, folderBID])
+    let folders = SidebarRowActions(rows: state.sidebarSelectionSlice.rows)
+    #expect(folders.removesFolders)
+    #expect(folders.deletes.count == 2)
+    #expect(folders.archives.isEmpty)
+    #expect(state.sidebarSelectionSlice.deleteTargets.count == 2)
+
+    state.sidebarSelectedWorktreeIDs = [main.id]
+    state.applyCacheRecomputes(.sidebarSelectionSlice)
+    let mainOnly = SidebarRowActions(rows: state.sidebarSelectionSlice.rows)
+    #expect(mainOnly.pins.count == 1)
+    #expect(mainOnly.archives.isEmpty && mainOnly.deletes.isEmpty && mainOnly.colours.isEmpty)
   }
 
   // MARK: - Open-action resolution.

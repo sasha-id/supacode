@@ -983,6 +983,22 @@ extension AppFeature {
     }
   }
 
+  /// Run Script in a row's menu, for a worktree that need not be selected.
+  func runPrimaryScriptEffect(worktreeID: Worktree.ID, state: State) -> Effect<Action> {
+    guard let worktree = state.repositories.worktree(for: worktreeID), !worktree.isMissing,
+      let repositoryID = state.repositories.repositoryID(containing: worktreeID)
+    else { return .none }
+    guard let definition = mergedScripts(in: worktree).primaryScript,
+      !definition.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { return .send(.settings(.setSelection(.repositoryScripts(repositoryID.rawValue)))) }
+    guard state.repositories.sidebarItems[id: worktreeID]?.runningScripts[id: definition.id] == nil else {
+      return .none
+    }
+    return .run { [terminalClient] _ in
+      await terminalClient.send(.runBlockingScript(worktree, kind: .script(definition), script: definition.command))
+    }
+  }
+
   private func stopScriptDeeplinkEffect(
     worktreeID: Worktree.ID,
     scriptID: UUID,

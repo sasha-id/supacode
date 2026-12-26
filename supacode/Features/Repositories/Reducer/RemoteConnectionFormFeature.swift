@@ -6,7 +6,7 @@ import SupacodeSettingsShared
 /// reachability + `~` expansion to an absolute path) runs in-feature so an
 /// error surfaces in the sheet footer and the sheet stays open on failure,
 /// mirroring the worktree-creation prompt. The display name is intentionally
-/// absent: a remote repo is renamed through Customize Appearance like any other.
+/// absent: a remote repo is renamed in the sidebar like any other.
 @Reducer
 struct RemoteConnectionFormFeature {
   @ObservableState

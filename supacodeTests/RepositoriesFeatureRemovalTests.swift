@@ -12,6 +12,7 @@ import Testing
 @testable import supacode
 
 @MainActor
+@Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 0))))
 struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
   @Test func requestDeleteMainWorktreeInBulkRemainsSilentlyFiltered() async {
     // Bulk selection that mixes the main worktree with an actual
@@ -58,6 +59,9 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     }
 
     await store.send(.deleteScriptCompleted(worktreeID: featureWorktree.id, exitCode: 1, tabId: tabId)) {
+      $0.sidebarItems[id: featureWorktree.id]?.failure = RowFailure(
+        title: "Delete script failed", tabID: tabId, since: Date(timeIntervalSince1970: 0),
+        retry: .delete)
       $0.alert = expectedScriptFailureAlert(
         kind: .delete,
         exitMessage: "Script failed (exit code 1).",
@@ -100,6 +104,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     }
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .deletingScript
+      $0.sidebarItems[id: featureWorktree.id]?.stepSince = Date(timeIntervalSince1970: 0)
       $0.reconcileSidebarForTesting()
     }
     await store.receive(\.delegate.runBlockingScript)
@@ -135,6 +140,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     await store.receive(\.deleteWorktreeApply)
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .deleting
+      $0.sidebarItems[id: featureWorktree.id]?.stepSince = Date(timeIntervalSince1970: 0)
       $0.reconcileSidebarForTesting()
     }
     await store.receive(\.worktreeDeleted) {
@@ -172,6 +178,9 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     }
 
     await store.send(.deleteScriptCompleted(worktreeID: featureWorktree.id, exitCode: 7, tabId: nil)) {
+      $0.sidebarItems[id: featureWorktree.id]?.failure = RowFailure(
+        title: "Delete script failed", tabID: nil, since: Date(timeIntervalSince1970: 0),
+        retry: .delete)
       $0.alert = expectedScriptFailureAlert(
         kind: .delete,
         exitMessage: "Script exited with code 7.",
@@ -257,6 +266,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     await store.receive(\.deleteWorktreeApply)
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .deleting
+      $0.sidebarItems[id: featureWorktree.id]?.stepSince = Date(timeIntervalSince1970: 0)
       $0.reconcileSidebarForTesting()
     }
     await store.receive(\.worktreeDeleted) {

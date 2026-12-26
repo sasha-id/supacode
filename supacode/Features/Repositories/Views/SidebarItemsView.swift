@@ -1,4 +1,3 @@
-import AppKit
 import ComposableArchitecture
 import OrderedCollections
 import Sharing
@@ -207,290 +206,44 @@ private struct SidebarItemBody: View {
       case .alwaysEnabled: false
       case .conditional: isRepositoryRemoving || lifecycle.isTerminating
       }
-    SidebarItemView(store: store, style: style, context: context, nestedName: nestedName)
-      .onHover { SidebarViewState.shared.rowHovered(rowID, $0) }
-      .onDisappear { SidebarViewState.shared.rowHovered(rowID, false) }
-      .sidebarListRow(isRaised: isRaised)
-      .tag(SidebarSelection.worktree(rowID))
-      .id(rowID)
-      .typeSelectEquivalent("")
-      .moveDisabled(moveDisabled)
-      .contextMenu {
-        // Every field the menu branches on lives on the leaf, so the row body never
-        // resolves a `Worktree` from the parent (which would observation-track the
-        // whole repository roster from every row).
-        SidebarItemContextMenu(
-          row: SidebarContextRow(store.state),
-          isRepositoryRemoving: isRepositoryRemoving,
-          standsForRepository: standsForRepository,
-          store: parentStore
-        )
-      }
-      .disabled(isRepositoryRemoving && store.lifecycle != .idle)
-      .contentShape(.dragPreview, .rect)
-      .contentShape(.interaction, .rect)
-      .onDragSessionUpdated { session in
-        let draggedIDs = Set(session.draggedItemIDs(for: Worktree.ID.self))
-        let active: Bool
-        switch session.phase {
-        case .ended, .dataTransferCompleted:
-          active = false
-        default:
-          active = draggedIDs.contains(rowID)
-        }
-        if active != store.isDragging {
-          store.send(.dragSessionChanged(isDragging: active))
-        }
-      }
-  }
-}
-
-/// The one action that always applies, so a right-click is never a dead click.
-private struct SidebarCopyPathnameButton: View {
-  let path: String
-
-  var body: some View {
-    Button("Copy as Pathname", systemImage: "doc.on.doc") {
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.setString(path, forType: .string)
-    }
-  }
-}
-
-/// All there is to do with a creation that failed, in its menus and on its page.
-struct FailedCreationActions: View {
-  let worktreeID: Worktree.ID
-  let store: StoreOf<RepositoriesFeature>
-
-  var body: some View {
-    Button("Edit…") { store.send(.reopenFailedCreation(worktreeID)) }
-      .help("Open the New Worktree sheet with what was typed")
-    Button("Discard", role: .destructive) { store.send(.dismissFailedCreation(worktreeID)) }
-      .help("Remove this row; files and branches are left alone")
-  }
-}
-
-private struct SidebarItemContextMenu: View {
-  /// The right-clicked row, projected from its own leaf store. Sole input: the
-  /// menu resolves nothing from the parent's repository roster.
-  let row: SidebarContextRow
-  let isRepositoryRemoving: Bool
-  let standsForRepository: Bool
-  let store: StoreOf<RepositoriesFeature>
-  @Shared(.settingsFile) private var settingsFile
-
-  private var rowID: SidebarItemID { row.id }
-  private var repositoryID: Repository.ID { row.repositoryID }
-  private var rowIsFolder: Bool { row.isFolder }
-
-  /// A terminating row, or one whose repository is being removed, has nothing
-  /// left to act on beyond copying its path; `body`'s reduced branch adds the
-  /// pin toggle back for still-creating rows.
-  private var isActionable: Bool { row.lifecycle == .idle && !isRepositoryRemoving }
-
-  /// Resolved off the main actor by `.resolveOpenActions`: the repository-settings
-  /// shared key caches its reference weakly, so reading it from here would re-run
-  /// the key's disk load on every menu build. The fallback covers the window before
-  /// the first resolution lands, and only ever offers an installed editor.
-  private var openActionSelection: OpenWorktreeAction {
-    store.openActionByRepositoryID[repositoryID]
-      ?? OpenWorktreeAction.unresolvedDefault(
-        defaultEditorID: settingsFile.global.defaultEditorID,
-        installed: store.installedOpenActions
+    SidebarItemView(
+      store: store, parentStore: parentStore, style: style, context: context, nestedName: nestedName
+    )
+    .onHover { SidebarViewState.shared.rowHovered(rowID, $0) }
+    .onDisappear { SidebarViewState.shared.rowHovered(rowID, false) }
+    .sidebarListRow(isRaised: isRaised)
+    .tag(SidebarSelection.worktree(rowID))
+    .id(rowID)
+    .typeSelectEquivalent("")
+    .moveDisabled(moveDisabled)
+    .contextMenu {
+      // Every field the menu branches on lives on the leaf, so the row body never
+      // resolves a `Worktree` from the parent (which would observation-track the
+      // whole repository roster from every row).
+      SidebarRowMenu(
+        row: SidebarContextRow(store.state),
+        canMarkRead: store.activity.status.needsAttention || store.activity.status == .finished,
+        pullRequest: store.pullRequest,
+        isRepositoryRemoving: isRepositoryRemoving,
+        standsForRepository: standsForRepository,
+        store: parentStore
       )
-  }
-
-  var body: some View {
-    actions
-    if standsForRepository {
-      Divider()
-      Menu("Repository") {
-        SidebarRepositoryMenuItems(
-          repositoryID: repositoryID,
-          isRemoving: isRepositoryRemoving,
-          isRemote: row.host != nil,
-          store: store
-        )
+    }
+    .disabled(isRepositoryRemoving && store.lifecycle != .idle)
+    .contentShape(.dragPreview, .rect)
+    .contentShape(.interaction, .rect)
+    .onDragSessionUpdated { session in
+      let draggedIDs = Set(session.draggedItemIDs(for: Worktree.ID.self))
+      let active: Bool
+      switch session.phase {
+      case .ended, .dataTransferCompleted:
+        active = false
+      default:
+        active = draggedIDs.contains(rowID)
+      }
+      if active != store.isDragging {
+        store.send(.dragSessionChanged(isDragging: active))
       }
     }
-  }
-
-  @ViewBuilder
-  private var actions: some View {
-    // Reducer-cached: resolving the selected rows here would read
-    // `sidebarItems[id:]` per row and observation-track the whole List.
-    if store.sidebarSelectionSlice.contextRows(rightClicked: row).count > 1 {
-      SelectionMenuItems(store: store)
-    } else if row.isFailedCreation, !isRepositoryRemoving {
-      FailedCreationActions(worktreeID: rowID, store: store)
-    } else if !isActionable {
-      if row.lifecycle.isPending, !isRepositoryRemoving { pinAction }
-      SidebarCopyPathnameButton(path: row.workingDirectoryPath)
-      // Materialized rows running their setup script share the `.pending`
-      // lifecycle but are past cancelling; gate on the throwaway id.
-      if rowID.isPending, !isRepositoryRemoving {
-        Divider()
-        Button("Cancel Creation", systemImage: "xmark.circle", role: .destructive) {
-          store.send(.cancelPendingWorktree(rowID))
-        }
-        .help("Stop creating this worktree and clean up its files and branch")
-      }
-    } else {
-      menuContents(overrides: settingsFile.global.shortcutOverrides)
-    }
-  }
-
-  @ViewBuilder
-  private func menuContents(overrides: [AppShortcutID: AppShortcutOverride]) -> some View {
-    // Open actions stay shown for a remote row but `openActions` gates each
-    // editor per-item via `canOpen` (Reveal in Finder is local-only), so no
-    // blanket disable here.
-    if !row.isMissing {
-      openActions(overrides: overrides)
-      Divider()
-    }
-
-    pinAction
-
-    SidebarCopyPathnameButton(path: row.workingDirectoryPath)
-    if !rowIsFolder {
-      Button("Copy as Branch Name") {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(row.name, forType: .string)
-      }
-    }
-    if !rowIsFolder, !row.isMissing, row.isAttached {
-      Button("Rename Branch…", systemImage: "pencil") {
-        store.send(.requestRenameBranch(rowID, repositoryID))
-      }
-      .help("Rename the local branch for this worktree")
-    }
-    Divider()
-    if rowIsFolder {
-      // Folder rows render through SidebarItemRow, which reads customization from the per-row
-      // bucket Item. Route through the same worktree path so the folder row picks up the title
-      // / color the user picks (section.title would only tint a folder-section header, but
-      // folder sections render with an empty header).
-      Button("Customize Appearance…", systemImage: "paintbrush") {
-        store.send(.requestCustomizeWorktree(rowID, repositoryID))
-      }
-      .help("Set a custom title or color")
-      // Folder rows have no section ellipsis menu, so Settings lives here.
-      Button("Folder Settings…", systemImage: "gear") {
-        store.send(.openRepositorySettings(repositoryID))
-      }
-      .help("Open folder settings")
-      // Remote folders have no section header either, so the connection editor
-      // (offered on a git remote's section menu) lives here for them.
-      if row.host != nil {
-        Button("Edit Connection…", systemImage: "wifi") {
-          store.send(.requestEditRemoteRepository(repositoryID))
-        }
-        .help("Edit the SSH server, port, user, or path")
-      }
-      Divider()
-    } else if !row.isMainWorktree {
-      Button("Customize Appearance…", systemImage: "paintbrush") {
-        store.send(.requestCustomizeWorktree(rowID, repositoryID))
-      }
-      .help("Set a custom title or color")
-      Divider()
-    }
-
-    archiveAndDeleteActions(overrides: overrides)
-  }
-
-  @ViewBuilder
-  private func archiveAndDeleteActions(overrides: [AppShortcutID: AppShortcutOverride]) -> some View {
-    let deleteShortcut = AppShortcuts.deleteWorktree.effective(from: overrides)
-    if !row.isMainWorktree {
-      Button("Archive Worktree…", systemImage: "archivebox") {
-        store.send(.requestArchiveWorktree(rowID, row.repositoryID))
-      }
-      .appKeyboardShortcut(AppShortcuts.archiveWorktree.effective(from: overrides))
-    }
-    if rowIsFolder, row.host != nil {
-      // A remote folder is the remote repository; its row has no section header,
-      // so surface the dedicated remote-removal flow (and its clearer copy) here.
-      Button("Remove Remote Repository…", systemImage: "trash", role: .destructive) {
-        store.send(.requestDeleteRepository(repositoryID))
-      }
-      .help("Remove this remote repository (remote files are untouched)")
-      .appKeyboardShortcut(deleteShortcut)
-    } else {
-      Button(rowIsFolder ? "Remove Folder…" : "Delete Worktree…", systemImage: "trash", role: .destructive) {
-        store.send(.requestDeleteSidebarItems([.init(worktreeID: rowID, repositoryID: row.repositoryID)]))
-      }
-      .appKeyboardShortcut(deleteShortcut)
-    }
-  }
-
-  /// Pending rows pin too: the reducer parks the intent on the `PendingWorktree` and lands it when the worktree
-  /// materializes.
-  @ViewBuilder private var pinAction: some View {
-    let noun = rowIsFolder ? "Folder" : "Worktree"
-    Button("\(row.isPinned ? "Unpin" : "Pin") \(noun)", systemImage: row.isPinned ? "pin.slash" : "pin") {
-      _ = withAnimation(.easeOut(duration: 0.2)) {
-        store.send(row.isPinned ? .unpinWorktree(rowID) : .pinWorktree(rowID))
-      }
-    }
-    Divider()
-  }
-
-  @ViewBuilder
-  private func openActions(overrides: [AppShortcutID: AppShortcutOverride]) -> some View {
-    let installed = store.installedOpenActions
-    let availableActions = installed.filter { $0 != .finder }
-    let resolved = OpenWorktreeAction.availableSelection(openActionSelection, installed: installed)
-    let primarySelection = resolved == .finder ? availableActions.first : resolved
-    let openShortcut = AppShortcuts.openWorktree.effective(from: overrides)
-    let revealShortcut = AppShortcuts.revealInFinder.effective(from: overrides)
-
-    if let primarySelection {
-      Button("Open with \(primarySelection.labelTitle)", systemImage: "arrow.up.right.square") {
-        store.send(.contextMenuOpenWorktree(rowID, primarySelection))
-      }
-      .appKeyboardShortcut(openShortcut)
-      .help("Open with \(primarySelection.labelTitle) (\(openShortcut?.display ?? "none"))")
-      .disabled(!canOpen(primarySelection))
-    }
-
-    Menu("Open With") {
-      ForEach(availableActions) { action in
-        Button {
-          store.send(.contextMenuOpenWorktree(rowID, action))
-        } label: {
-          OpenWorktreeActionMenuLabelView(action: action)
-        }
-        .help(openActionHelp(for: action))
-        .disabled(!canOpen(action))
-      }
-    }
-
-    Button("Reveal in Finder", systemImage: "folder") {
-      store.send(.contextMenuOpenWorktree(rowID, .finder))
-    }
-    .appKeyboardShortcut(revealShortcut)
-    .help("Reveal in Finder (\(revealShortcut?.display ?? "none"))")
-    .disabled(row.host != nil)
-  }
-
-  /// Whether `action` can open this row: local opens everywhere, remote only
-  /// via an editor whose Remote-SSH CLI can express the host.
-  private func canOpen(_ action: OpenWorktreeAction) -> Bool {
-    guard let host = row.host else { return true }
-    return action.remoteOpenInvocation(host: host, remotePath: row.workingDirectoryPath) != nil
-  }
-
-  /// Tooltip for an "Open With" entry. A disabled VS Code family row on a
-  /// non-default-port host explains the `~/.ssh/config` requirement; otherwise
-  /// falls back to the plain action label.
-  private func openActionHelp(for action: OpenWorktreeAction) -> String {
-    if let host = row.host,
-      let reason = action.remoteOpenDisabledReason(host: host, remotePath: row.workingDirectoryPath)
-    {
-      return reason
-    }
-    return "Open with \(action.labelTitle)"
   }
 }

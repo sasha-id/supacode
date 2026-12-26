@@ -198,11 +198,12 @@ struct SidebarStructure: Equatable, Sendable {
   /// payloads have already filtered against this set; exposed for hotkey
   /// consumers and ad-hoc lookups.
   var hoistedRowIDs: Set<Worktree.ID>
-  /// Pre-projected menu slots for `focusedSceneValue(\.visibleHotkeyWorktreeRows, …)`.
+  /// The visible rows from top to bottom, which next and previous walk.
   var hotkeySlots: [HotkeyWorktreeSlot]
-  /// Visible top-down position of each hotkey-eligible row, used by the
-  /// view's shortcut hint render.
-  var slotByID: [Worktree.ID: Int]
+  /// The first nine pinned worktrees, wherever their rows are now: ⌃1 to ⌃9.
+  var numberedRowIDs: [Worktree.ID] = []
+  /// Worktrees whose folder is gone, for repositories with several of them.
+  var missingRowIDs: [Repository.ID: [Worktree.ID]] = [:]
   /// Per-repo color + name payload used to render the `repo · trail`
   /// subtitle on highlight rows. Built only for repos that contributed at
   /// least one row to the highlight sections.
@@ -222,7 +223,6 @@ struct SidebarStructure: Equatable, Sendable {
     sections: [],
     hoistedRowIDs: [],
     hotkeySlots: [],
-    slotByID: [:],
     repositoryHighlightByID: [:],
     reorderableRepositoryIDs: []
   )
@@ -234,7 +234,6 @@ struct SidebarStructure: Equatable, Sendable {
     sections: [.placeholder],
     hoistedRowIDs: [],
     hotkeySlots: [],
-    slotByID: [:],
     repositoryHighlightByID: [:],
     reorderableRepositoryIDs: []
   )
@@ -245,6 +244,13 @@ struct SidebarStructure: Equatable, Sendable {
       case .highlight(let kind, _) = sections[end - 1]
     else { return nil }
     return kind
+  }
+
+  /// Whether the row stands in the group "Pinned" now.
+  func isPinned(_ rowID: Worktree.ID) -> Bool {
+    sections.contains { section in
+      if case .highlight(.pinned, let rowIDs) = section { rowIDs.contains(rowID) } else { false }
+    }
   }
 
   /// Sections with a little room above: where one-line repositories meet repositories with a heading.
@@ -365,6 +371,7 @@ struct SidebarStructureInputs: Equatable {
   let statusFilter: StatusFilter
   let sectionSort: SidebarSectionSort
   let isPinnedClosed: Bool
+  let renaming: SidebarRenaming?
 
   init(state: RepositoriesFeature.State, sectionSort: SidebarSectionSort, isPinnedClosed: Bool) {
     self.rows = state.sidebarItems.map(Row.init)
@@ -381,6 +388,7 @@ struct SidebarStructureInputs: Equatable {
     self.statusFilter = state.statusFilter
     self.sectionSort = sectionSort
     self.isPinnedClosed = isPinnedClosed
+    self.renaming = state.renaming
   }
 
   /// Whether the headings and shortened names built from `other` still hold. False for every status an agent reports.
@@ -495,12 +503,11 @@ extension RepositoriesFeature.State {
   /// observation surface. Kept off `sidebarStructure` so an arrow-key selection
   /// move recomputes a `|selection|`-sized value, not the whole render plan.
   mutating func recomputeSidebarSelectionSliceIfChanged() {
-    // Nobody archives or deletes what they do not see. A single one is open beside the list, so it may be in a closed
-    // group.
-    let listed: Set<Worktree.ID>? =
-      sidebarSelectedWorktreeIDs.count > 1 && sidebarStructure != .placeholder
-      ? Set(sidebarStructure.hotkeySlots.map(\.id)) : nil
-    let new = computeSidebarSelectionSlice { isHiddenByFilter($0) || listed?.contains($0) == false }
+    // Nobody archives, deletes or colours what they do not see. A single one is open beside the list, so it may be in a
+    // closed group.
+    let needsRow = sidebarSelectedWorktreeIDs.count > 1 || statusFilter != .all
+    let visible = needsRow && sidebarStructure != .placeholder ? Set(sidebarStructure.hotkeySlots.map(\.id)) : nil
+    let new = computeSidebarSelectionSlice { visible?.contains($0) == false }
     if new != sidebarSelectionSlice {
       sidebarSelectionSlice = new
     }
@@ -715,23 +722,15 @@ extension RepositoriesFeature.Action {
       .setSidebarSelectedWorktreeIDs:
       return [.selectedWorktreeSlice, .sidebarSelectionSlice]
 
-    // Repo customization save mutates the section title / color, which flow
-    // into the sidebar layout's highlight tag and the notification group name.
-    case .repositoryCustomization(.presented(.delegate(.save))):
-      return .allSidebar
-    case .repositoryCustomization:
-      return []
-
-    // Worktree customization save mutates the bucketed Item's title / color, picked up via
-    // per-row `customTitle` / `customTint` mirror (highlight tags + notification group name).
-    case .worktreeCustomization(.presented(.delegate(.save))):
-      return .allSidebar
-    // Deeplink / CLI appearance update mutates the same fields as the sheet save.
+    // Titles and colours reach the rows, the repository tags and the notification groups.
     case .setWorktreeAppearance, .setColor, .commitRename:
       return .allSidebar
-    case .worktreeCustomization:
-      return []
-
+    // The first opens what hides the row and holds it in its place, the second lets it go.
+    case .beginRename, .cancelRename, .collapseOtherRepositories:
+      return .sidebarStructure
+    // Ends the failure of a script; the agents answer for themselves.
+    case .agentStatus(.markWorktreesRead):
+      return [.sidebarStructure, .selectedWorktreeSlice, .sidebarSelectionSlice]
     // Branch rename updates the worktree.name shown in the sidebar row and notification group.
     case .renameBranchPrompt(.presented(.delegate(.renamed))):
       return .allSidebar
@@ -792,14 +791,13 @@ extension RepositoriesFeature.Action {
       .pullRequestAction,
       .openSelectedWorktreePullRequest, .pullRequestOpenFetchFailed,
       .showMessage, .dismissMessage, .messageActionTapped,
-      .retryRepository, .beginRename, .cancelRename, .pullRequestQuestion,
+      .retryRepository, .pullRequestQuestion,
       .toggleInspectorPane, .setInspectorPresented,
       .fileExplorer,
       .delayedPullRequestRefresh,
-      .openRepositorySettings, .requestCustomizeRepository,
-      .requestCustomizeWorktree,
+      .openRepositorySettings,
       .requestRenameBranch,
-      .contextMenuOpenWorktree,
+      .contextMenuOpenWorktree, .contextMenuRunScript,
       .worktreeCreationPrompt,
       .delegate:
       return []
@@ -897,7 +895,6 @@ extension RepositoriesFeature.State {
         sections: [.placeholder],
         hoistedRowIDs: [],
         hotkeySlots: [],
-        slotByID: [:],
         repositoryHighlightByID: [:],
         reorderableRepositoryIDs: []
       )
@@ -918,18 +915,23 @@ extension RepositoriesFeature.State {
       : RepositorySectionsBuild(sections: [], reorderableRepositoryIDs: [])
     let sections: [SidebarStructure.Section] =
       hoists.map { .highlight(kind: $0.kind, rowIDs: $0.rowIDs) } + repoSections.sections
-    let hotkey = computeHotkeyOrdering(
+    let hotkeySlots = visibleSlots(
       hoistedIDs: isPinnedClosed ? hoists.filter { $0.kind != .pinned }.flatMap(\.rowIDs) : hoistedIDs,
       hoisted: hoisted,
       sections: sections
     )
+    // A remote repository that is not connected has pins without rows.
+    let numberedIDs = orderedHighlightPinnedIDs().filter { sidebarItems[id: $0] != nil }
+      .prefix(AppShortcuts.worktreeSelection.count)
     let headingByID = previous?.headingByID ?? repositoryHeadings()
+    let missing = Dictionary(grouping: items.filter { $0.activity.status == .missing }, by: \.repositoryID)
 
     return SidebarStructure(
       sections: sections,
       hoistedRowIDs: hoisted,
-      hotkeySlots: hotkey.slots,
-      slotByID: hotkey.slotByID,
+      hotkeySlots: hotkeySlots,
+      numberedRowIDs: Array(numberedIDs),
+      missingRowIDs: missing.filter { $0.value.count > 1 }.mapValues { $0.map(\.id) },
       repositoryHighlightByID: repositoryHighlights(for: hoistedIDs),
       reorderableRepositoryIDs: repoSections.reorderableRepositoryIDs,
       headingByID: headingByID,
@@ -1010,7 +1012,8 @@ extension RepositoriesFeature.State {
   ) -> [Worktree.ID] {
     SidebarHighlightOrdering.byLongest(
       items.compactMap { item in
-        let activity = item.activity
+        // While its name is typed the row stays where it is.
+        let activity = (renaming?.rowID == item.id ? renaming?.activity : nil) ?? item.activity
         guard filter.includes(activity.status) else { return nil }
         return .init(id: item.id, branchName: item.branchName, since: activity.since)
       }
@@ -1178,28 +1181,17 @@ extension RepositoriesFeature.State {
     return Repository.sidebarDisplayName(custom: customTitle, fallback: repositoryID.rawValue)
   }
 
-  /// Hotkey assignment output for a single structure pass.
-  private struct HotkeyOrdering {
-    var slots: [HotkeyWorktreeSlot]
-    var slotByID: [Worktree.ID: Int]
-  }
-
-  private func computeHotkeyOrdering(
+  private func visibleSlots(
     hoistedIDs: [Worktree.ID],
     hoisted: Set<Worktree.ID>,
     sections: [SidebarStructure.Section]
-  ) -> HotkeyOrdering {
+  ) -> [HotkeyWorktreeSlot] {
     let perRepoVisibleIDs = hotkeyEligibleIDs(in: sections)
     var order = hoistedIDs
     for id in perRepoVisibleIDs where !hoisted.contains(id) {
       order.append(id)
     }
-    var slotByID: [Worktree.ID: Int] = [:]
-    slotByID.reserveCapacity(order.count)
-    for (index, id) in order.enumerated() {
-      slotByID[id] = index
-    }
-    return HotkeyOrdering(slots: hotkeyWorktreeSlots(for: order), slotByID: slotByID)
+    return hotkeyWorktreeSlots(for: order)
   }
 
   /// Walk the freshly-built sections to extract visible per-repo row IDs in

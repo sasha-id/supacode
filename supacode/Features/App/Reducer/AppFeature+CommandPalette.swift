@@ -129,10 +129,10 @@ extension AppFeature {
         return .send(.repositories(.requestRenameBranch(worktreeID, repositoryID)))
 
       case .commandPalette(.delegate(.run(.customizeRepositoryAppearance(let repositoryID), seenIn: _))):
-        return .send(.repositories(.requestCustomizeRepository(repositoryID)))
+        return .send(.repositories(.beginRename(.repository(repositoryID))))
 
       case .commandPalette(.delegate(.run(.customizeWorktreeAppearance(let worktreeID, let repositoryID), seenIn: _))):
-        return .send(.repositories(.requestCustomizeWorktree(worktreeID, repositoryID)))
+        return .send(.repositories(.beginRename(.worktree(worktreeID, repositoryID))))
 
       case .commandPalette(.delegate(.run(.viewArchivedWorktrees, seenIn: _))):
         return .send(.repositories(.selectArchivedWorktrees))

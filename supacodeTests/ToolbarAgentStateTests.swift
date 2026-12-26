@@ -132,11 +132,6 @@ struct ToolbarAgentStateTests {
     #expect(ToolbarAgentState(row: row).question == nil)
   }
 
-  @Test(arguments: [(20.0, "now"), (-5, "now"), (360, "6m"), (10_800, "3h"), (259_200, "3d")])
-  func ageText(seconds: TimeInterval, expected: String) {
-    #expect(ToolbarAge.text(since: start, now: start.addingTimeInterval(seconds)) == expected)
-  }
-
   @Test func aQuestionIsReadableOrGone() {
     #expect(ReadableOrGone.width(of: 200, in: nil, least: 80) == 200)
     #expect(ReadableOrGone.width(of: 200, in: 300, least: 80) == 200)

@@ -362,7 +362,8 @@ extension RepositoriesFeature {
             repositoryID: repositoryID,
             progress: WorktreeCreationProgress(stage: .loadingLocalBranches, worktreeName: branchName),
             reusesExistingBranch: reuseExistingBranch,
-            draft: draft
+            draft: draft,
+            startedAt: now
           )
           state.setPendingWorktree(pending)
           if prompt.addsAnother {
@@ -461,6 +462,7 @@ extension RepositoriesFeature {
         // Synchronous so the detail body never observes a brief `.idle` window
         // between the real-worktree swap and the setup-script path.
         state.sidebarItems[id: worktree.id]?.lifecycle = .pending
+        state.sidebarItems[id: worktree.id]?.stepSince = carried?.startedAt
         return .merge(
           carriedBackground
             ? .none
@@ -645,7 +647,8 @@ extension RepositoriesFeature {
             background: background,
             pinned: pin,
             reusesExistingBranch: reuseExistingBranch,
-            draft: draft
+            draft: draft,
+            startedAt: now
           )
         )
         Self.syncSidebar(&state)

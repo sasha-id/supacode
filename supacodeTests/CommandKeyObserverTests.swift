@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import Clocks
 import ConcurrencyExtras
 import Dependencies
 import DependenciesTestSupport
@@ -33,6 +34,33 @@ struct CommandKeyObserverTests {
     observer.isPressed = true
     #expect(observer.visibleHint("⌘1") == "⌘1")
     #expect(observer.visibleHint(nil) == nil)
+  }
+
+  @MainActor
+  @Test func numbersWait300ms() async {
+    let clock = TestClock()
+    let observer = CommandKeyObserver(clock: clock)
+
+    observer.modifiersChanged(to: .control)
+    await clock.advance(by: .milliseconds(290))
+    #expect(observer.visibleHint("⌃1") == nil)
+    await clock.advance(by: .milliseconds(10))
+    #expect(observer.visibleHint("⌃1") == "⌃1")
+    observer.modifiersChanged(to: [])
+    #expect(observer.visibleHint("⌃1") == nil)
+
+    // ⌃C, with ⌃ held on.
+    observer.modifiersChanged(to: .control)
+    await clock.advance(by: .milliseconds(100))
+    observer.keyPressed()
+    await clock.advance(by: .seconds(1))
+    #expect(observer.visibleHint("⌃1") == nil)
+
+    // ⌘ alone shows no number that needs ⌃.
+    observer.modifiersChanged(to: .command)
+    await clock.advance(by: .seconds(1))
+    #expect(observer.visibleHint("⌃1") == nil)
+    #expect(observer.visibleHint("⌘1") == "⌘1")
   }
 
   /// A row without a shortcut must not be re-evaluated by a modifier press.

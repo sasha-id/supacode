@@ -12,6 +12,7 @@ import Testing
 /// response open until the operation is observably complete (or the timeout
 /// watchdog fires), then drains the client fd.
 @MainActor
+@Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 0))))
 struct AppFeatureCommandAckTests {
   // MARK: - Transport.
 

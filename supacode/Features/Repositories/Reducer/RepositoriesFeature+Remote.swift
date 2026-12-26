@@ -8,8 +8,7 @@ extension RepositoriesFeature {
   /// Dedicated reducer for the add / edit remote-connection form. Lives apart
   /// from the main `body` switch so the form's `ifLet` child reducer runs
   /// before the delegate handler nils the presented state, and so `body` stays
-  /// under the Swift type-checker's complexity limit (mirrors
-  /// `worktreeCustomizationReducer`).
+  /// under the Swift type-checker's complexity limit.
   static var remoteConnectionFormReducer: some Reducer<State, Action> {
     Reduce { state, action in
       switch action {

@@ -641,20 +641,25 @@ struct AppFeature {
         }
         return .merge(effects)
 
-      // A "Customize Appearance" save writes the shared sidebar state without
-      // firing `repositoriesChanged`, so re-send the settings summaries here.
-      // `core` runs before the child reducer applies the save, hence the
-      // explicit override.
-      case .repositories(
-        .repositoryCustomization(.presented(.delegate(.save(let repositoryID, let title, let color))))
-      ):
+      // A new name writes the shared sidebar state without firing
+      // `repositoriesChanged`, so re-send the settings summaries here. `core`
+      // runs before the child reducer applies it, hence the explicit title.
+      case .repositories(.commitRename(let text, let target)):
+        guard let (repositoryID, title) = state.repositories.title(typed: text, for: target) else { return .none }
+        // Settings do not show the names of worktrees.
+        if case .worktree = target, state.repositories.repositories[id: repositoryID]?.isGitRepository != false {
+          return .none
+        }
+        let color = state.repositories.repositories[id: repositoryID].flatMap {
+          state.repositories.sidebar.customColor(for: $0)
+        }
         return .send(
           .settings(
             .repositoriesChanged(
               Self.settingsRepositorySummaries(
                 repositories: state.repositories.repositories,
                 sidebar: state.repositories.sidebar,
-                overriding: repositoryID, title: title, color: color
+                overriding: [repositoryID], title: { _ in title }, color: color
               )
             )
           )
@@ -664,10 +669,7 @@ struct AppFeature {
       // path: their title lives on the synthetic folder-worktree item. Same
       // re-send as above, gated to folders so git worktree renames (never
       // shown in settings) stay cheap.
-      case .repositories(
-        .worktreeCustomization(.presented(.delegate(.save(_, let repositoryID, let title, let color))))
-      ),
-        .repositories(.setWorktreeAppearance(_, let repositoryID, let title, let color)):
+      case .repositories(.setWorktreeAppearance(_, let repositoryID, let title, let color)):
         guard state.repositories.repositories[id: repositoryID]?.isGitRepository == false
         else { return .none }
         return .send(
@@ -676,7 +678,26 @@ struct AppFeature {
               Self.settingsRepositorySummaries(
                 repositories: state.repositories.repositories,
                 sidebar: state.repositories.sidebar,
-                overriding: repositoryID, title: title, color: color
+                overriding: [repositoryID], title: { _ in title }, color: color
+              )
+            )
+          )
+        )
+
+      // Settings show the colours of repositories and folders too.
+      case .repositories(.setColor(let color, let worktrees, let repositoryID)):
+        let repositories = state.repositories.repositories
+        let folderIDs = worktrees.map(\.repositoryID).filter { repositories[id: $0]?.isGitRepository == false }
+        let changedIDs = Set(folderIDs + [repositoryID].compactMap(\.self))
+        guard !changedIDs.isEmpty else { return .none }
+        let sidebar = state.repositories.sidebar
+        return .send(
+          .settings(
+            .repositoriesChanged(
+              Self.settingsRepositorySummaries(
+                repositories: repositories,
+                sidebar: sidebar,
+                overriding: changedIDs, title: { sidebar.customTitle(for: $0) }, color: color
               )
             )
           )
@@ -688,6 +709,9 @@ struct AppFeature {
           return .none
         }
         return openWorktreeEffect(worktree: worktree, action: action, source: .contextMenu, state: state)
+
+      case .repositories(.delegate(.runScript(let worktreeID))):
+        return runPrimaryScriptEffect(worktreeID: worktreeID, state: state)
 
       case .repositories(.delegate(.openRepositorySettings(let repositoryID))):
         guard let repository = state.repositories.repositories[id: repositoryID] else {
@@ -1726,19 +1750,19 @@ struct AppFeature {
     )
   }
 
-  /// Settings sidebar names resolve like the main sidebar's: a "Customize
-  /// Appearance" title overrides the repository's directory name, otherwise
+  /// Settings sidebar names resolve like the main sidebar's: a title given
+  /// there overrides the repository's directory name, otherwise
   /// identically-named directories are indistinguishable in settings.
   private static func settingsRepositorySummaries(
     repositories: IdentifiedArrayOf<Repository>,
     sidebar: SidebarState,
-    overriding savedRepositoryID: Repository.ID? = nil,
-    title: String? = nil,
+    overriding savedRepositoryIDs: Set<Repository.ID> = [],
+    title: (Repository) -> String? = { _ in nil },
     color: RepositoryColor? = nil
   ) -> [SettingsRepositorySummary] {
     repositories.map { repository in
-      let isSaved = repository.id == savedRepositoryID
-      let customTitle = isSaved ? title : sidebar.customTitle(for: repository)
+      let isSaved = savedRepositoryIDs.contains(repository.id)
+      let customTitle = isSaved ? title(repository) : sidebar.customTitle(for: repository)
       return SettingsRepositorySummary(
         id: repository.id.rawValue,
         name: Repository.sidebarDisplayName(custom: customTitle, fallback: repository.name),

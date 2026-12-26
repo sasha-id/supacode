@@ -80,22 +80,6 @@ struct ContentView: View {
     }
     .sheet(
       item: $repositoriesStore.scope(
-        state: \.repositoryCustomization,
-        action: \.repositoryCustomization
-      )
-    ) { customizationStore in
-      RepositoryCustomizationView(store: customizationStore)
-    }
-    .sheet(
-      item: $repositoriesStore.scope(
-        state: \.worktreeCustomization,
-        action: \.worktreeCustomization
-      )
-    ) { customizationStore in
-      WorktreeCustomizationView(store: customizationStore)
-    }
-    .sheet(
-      item: $repositoriesStore.scope(
         state: \.renameBranchPrompt,
         action: \.renameBranchPrompt
       )
@@ -103,6 +87,9 @@ struct ContentView: View {
       RenameBranchView(store: renameStore)
     }
     .modifier(QuestionSheets(store: repositoriesStore))
+    .onChange(of: repositoriesStore.renaming != nil) { _, isRenaming in
+      if isRenaming { leftSidebarVisibility = .all }
+    }
     .focusedSceneAction(
       \.toggleLeftSidebarAction, enabled: true, token: leftSidebarVisibility == .detailOnly
     ) { toggleSidebar() }

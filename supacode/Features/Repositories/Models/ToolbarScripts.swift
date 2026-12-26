@@ -76,7 +76,7 @@ struct ToolbarScripts: Equatable {
   /// How long a script runs; to the second in its first minute.
   static func age(since: Date, now: Date) -> String {
     let seconds = max(0, Int(now.timeIntervalSince(since)))
-    return seconds < 60 ? "\(seconds)s" : ToolbarAge.text(since: since, now: now)
+    return seconds < 60 ? "\(seconds)s" : SidebarRowText.age(since: since, now: now)
   }
 }
 

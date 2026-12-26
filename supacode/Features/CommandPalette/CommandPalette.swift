@@ -244,13 +244,13 @@ extension CommandPalette {
     if title.canCustomize, title.isFolder || !title.isMainWorktree {
       items.append(
         .init(
-          id: CommandID.customize(title.worktreeID), title: "Customize Appearance…", subtitle: title.name,
+          id: CommandID.customize(title.worktreeID), title: "Rename in Sidebar", subtitle: title.name,
           kind: .customizeWorktreeAppearance(title.worktreeID, title.repositoryID)))
     }
     if !title.isFolder, repositories.removingRepositoryIDs[title.repositoryID] == nil {
       items.append(
         .init(
-          id: CommandID.customize(title.repositoryID), title: "Customize Repository Appearance…",
+          id: CommandID.customize(title.repositoryID), title: "Rename Repository in Sidebar",
           subtitle: title.repositoryName, kind: .customizeRepositoryAppearance(title.repositoryID)))
     }
     return items

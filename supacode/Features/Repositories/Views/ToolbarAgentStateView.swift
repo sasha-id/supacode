@@ -155,7 +155,7 @@ private struct ToolbarAgentStateLabel: View {
     HStack(spacing: metrics.scaled(7)) {
       KitStatusMark(status).accessibilityHidden(true)
       Text(status.title).foregroundStyle(color(for: status)).fixedSize()
-      if let since = state.activity.since { ToolbarAge(since: since) }
+      if let since = state.activity.since { StateAge(since: since) }
       if showsQuestion, let question = state.question {
         ReadableOrGone(least: metrics.scaled(80)) {
           Text(question).foregroundStyle(theme.text2).lineLimit(1)
@@ -173,31 +173,6 @@ private struct ToolbarAgentStateLabel: View {
     case .idle: theme.text2
     case .missing: theme.yellowText
     default: theme.color(for: status)
-    }
-  }
-}
-
-/// How long a state lasts. Ticks once a minute by itself, so nothing around it is drawn again.
-struct ToolbarAge: View {
-  @Environment(\.kitTheme) private var theme
-  let since: Date
-
-  var body: some View {
-    TimelineView(.periodic(from: since, by: 60)) { context in
-      Text(Self.text(since: since, now: context.date))
-        .kitFont(.mono)
-        .foregroundStyle(theme.text2)
-        .fixedSize()
-    }
-  }
-
-  static func text(since: Date, now: Date) -> String {
-    let minutes = Int(now.timeIntervalSince(since) / 60)
-    return switch minutes {
-    case ..<1: "now"
-    case ..<60: "\(minutes)m"
-    case ..<1_440: "\(minutes / 60)h"
-    default: "\(minutes / 1_440)d"
     }
   }
 }
@@ -220,7 +195,7 @@ private struct ToolbarAgentList: View {
         KitMenuRow(title + agent.agent.displayName, mark: .status(agent.state.status)) {
           onShow(agent.surfaceID)
         } end: {
-          if let since = agent.state.since { ToolbarAge(since: since) }
+          if let since = agent.state.since { StateAge(since: since) }
         }
       }
     }
