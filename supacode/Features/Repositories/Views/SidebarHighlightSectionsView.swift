@@ -2,41 +2,117 @@ import ComposableArchitecture
 import SupacodeSettingsShared
 import SwiftUI
 
-/// Renderer for one group at the top of the sidebar. Receives an already-ordered
-/// row ID list from `SidebarStructure` and just lays it out; no per-leaf
-/// classification or sort runs here.
+/// One group at the top of the sidebar, already ordered by `SidebarStructure`.
 struct SidebarHighlightSection: View {
   let kind: SidebarStructure.HighlightKind
   let rowIDs: [Worktree.ID]
-  let store: StoreOf<RepositoriesFeature>
-  let terminalManager: WorktreeTerminalManager
+  let context: SidebarListContext
   let repositoryHighlightByID: [Repository.ID: SidebarHighlightRepoTag]
-  /// Hint string to render in the row's trailing slot, keyed by `Worktree.ID`.
-  /// The row draws it only while Cmd is held; the caller builds it once for the
-  /// whole composed hotkey order.
-  let shortcutHintByID: [Worktree.ID: String]
+  /// The line below the last group.
+  let hasDivider: Bool
+  let isFiltered: Bool
+  /// In a narrow sidebar the repository goes below the name.
+  let isNarrow: Bool
+  let store: StoreOf<RepositoriesFeature>
 
   var body: some View {
+    let isClosed = kind == .pinned && !isFiltered && SidebarViewState.shared.isPinnedClosed
     Section {
-      ForEach(rowIDs, id: \.self) { rowID in
-        SidebarHighlightRow(
-          rowID: rowID,
-          store: store,
-          terminalManager: terminalManager,
-          repositoryHighlightByID: repositoryHighlightByID,
-          shortcutHint: shortcutHintByID[rowID]
-        )
+      if kind == .pinned, !isFiltered {
+        SidebarPinnedHeading(count: rowIDs.count, isClosed: isClosed).sidebarListRow()
+      } else if kind != .needsYou, !rowIDs.isEmpty {
+        // "Needs you" has its heading above the list, where it stays while the rows scroll.
+        SidebarGroupHeading(kind: kind, count: rowIDs.count, nextAgentKey: nil, isFiltered: isFiltered)
+          .sidebarListRow()
       }
+      if !isClosed {
+        ForEach(rowIDs, id: \.self) { rowID in
+          SidebarHighlightRow(
+            rowID: rowID,
+            context: context.row(rowID),
+            repositoryHighlightByID: repositoryHighlightByID,
+            isDimmed: kind == .working && !isFiltered,
+            isNarrow: isNarrow,
+            store: store
+          )
+        }
+      }
+      if hasDivider { KitDivider().sidebarListRow() }
     } header: {
-      HStack(spacing: 4) {
-        Text(kind.title)
-        SidebarHighlightHeaderDot(color: kind.indicatorColor)
-      }
-      .appFontInheriting(.subheadline, weight: .semibold)
+      EmptyView()
     }
   }
 }
 
+/// "Needs you 3" with the key that goes there, or how to leave the filter.
+struct SidebarGroupHeading: View {
+  @Environment(\.kitMetrics) private var metrics
+  let kind: SidebarStructure.HighlightKind
+  let count: Int
+  let nextAgentKey: String?
+  let isFiltered: Bool
+
+  var body: some View {
+    KitHeading(kind.title, count: count) {
+      if isFiltered {
+        HStack(spacing: metrics.scaled(10)) {
+          KitKeyHint("Esc")
+          Text("shows all")
+        }
+      } else if let nextAgentKey {
+        KitKeyHint(nextAgentKey)
+          .help("\(AppShortcuts.jumpToLatestUnread.displayName) (\(nextAgentKey))")
+      }
+    }
+  }
+}
+
+/// Opens and closes the group with a click. The arrow stands there only while it is closed.
+private struct SidebarPinnedHeading: View {
+  let count: Int
+  let isClosed: Bool
+
+  var body: some View {
+    Button {
+      withAnimation(.easeOut(duration: 0.2)) { SidebarViewState.shared.isPinnedClosed.toggle() }
+    } label: {
+      KitHeading(SidebarStructure.HighlightKind.pinned.title, count: count) {
+        if isClosed { KitIcon(.right, size: 12) }
+      }
+      .contentShape(.rect)
+    }
+    .buttonStyle(.plain)
+    .help(isClosed ? "Show pinned worktrees" : "Hide pinned worktrees")
+    .accessibilityValue(isClosed ? "Collapsed" : "Expanded")
+  }
+}
+
+/// Finds the repository in its own body, so that only this row follows its worktree.
+private struct SidebarHighlightRow: View {
+  let rowID: SidebarItemID
+  let context: SidebarRowContext
+  let repositoryHighlightByID: [Repository.ID: SidebarHighlightRepoTag]
+  let isDimmed: Bool
+  let isNarrow: Bool
+  let store: StoreOf<RepositoriesFeature>
+
+  var body: some View {
+    let repository =
+      store.scope(state: \.sidebarItems[id: rowID], action: \.sidebarItems[id: rowID])
+      .flatMap { repositoryHighlightByID[$0.repositoryID] }
+    SidebarItemRow(
+      rowID: rowID,
+      store: store,
+      context: context,
+      style: .group(repository: repository?.repoName ?? "", isDimmed: isDimmed, isNarrow: isNarrow),
+      isRepositoryRemoving: false,
+      moveMode: .alwaysDisabled,
+      standsForRepository: repository?.isOneLine ?? false
+    )
+  }
+}
+
+// The menu bar panel still draws these until its own list replaces them.
 extension SidebarStructure.HighlightKind {
   var indicatorColor: Color {
     switch self {
@@ -48,7 +124,6 @@ extension SidebarStructure.HighlightKind {
   }
 }
 
-/// Colored dot shown after a highlight section title.
 struct SidebarHighlightHeaderDot: View {
   let color: Color
   @Environment(\.pixelLength) private var pixelLength
@@ -59,33 +134,5 @@ struct SidebarHighlightHeaderDot: View {
       .overlay(Circle().stroke(color, lineWidth: pixelLength))
       .frame(width: 6, height: 6)
       .accessibilityHidden(true)
-  }
-}
-
-/// Single highlight-section row. Resolves its repo identity via per-leaf
-/// scope so observation stays bounded to the leaf, then forwards into
-/// `SidebarItemRow` for the actual draw. Extracted as a struct so each row
-/// gets its own SwiftUI identity (per "view subviews as structs").
-private struct SidebarHighlightRow: View {
-  let rowID: SidebarItemID
-  @Bindable var store: StoreOf<RepositoriesFeature>
-  let terminalManager: WorktreeTerminalManager
-  let repositoryHighlightByID: [Repository.ID: SidebarHighlightRepoTag]
-  let shortcutHint: String?
-
-  var body: some View {
-    let highlight =
-      store.scope(state: \.sidebarItems[id: rowID], action: \.sidebarItems[id: rowID])
-      .flatMap { repositoryHighlightByID[$0.state.repositoryID] }
-    SidebarItemRow(
-      rowID: rowID,
-      store: store,
-      terminalManager: terminalManager,
-      isRepositoryRemoving: false,
-      hideSubtitle: false,
-      moveMode: .alwaysDisabled,
-      shortcutHint: shortcutHint,
-      highlightSubtitle: highlight
-    )
   }
 }
