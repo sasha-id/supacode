@@ -1,3 +1,4 @@
+import Clocks
 import ComposableArchitecture
 import DependenciesTestSupport
 import Foundation
@@ -991,9 +992,11 @@ struct RemotePathClassificationTests {
     defer { try? FileManager.default.removeItem(at: folder) }
     let host = RemoteHost(alias: "devbox")
     let path = folder.path(percentEncoded: false)
-    let found = await RepositoriesFeature.resolveRemotePath(path, host: host, shell: .live)
+    // Never runs out: with all tests at once this Mac can take longer than a host may.
+    let clock = TestClock()
+    let found = await RepositoriesFeature.resolveRemotePath(path, host: host, shell: .live, clock: clock)
     #expect(try found.get().hasSuffix(folder.lastPathComponent))
-    let missing = await RepositoriesFeature.resolveRemotePath(path + "/gone", host: host, shell: .live)
+    let missing = await RepositoriesFeature.resolveRemotePath(path + "/gone", host: host, shell: .live, clock: clock)
     #expect(missing == .failure(.noFolder))
   }
 
