@@ -27,6 +27,9 @@
         ['Start from, opened', `<div style="position:relative;height:375px">${sheet({ name: { value: 'feature/offline-hints' }, under: path('~/Code/atlas-web.worktrees/offline-hints') })}${at(92, 166, branches())}</div>`],
         ['Advanced, opened', sheet({ name: { value: 'feature/print-view' }, under: path('~/Code/atlas-web.worktrees/print-view'), advanced: `<div style="grid-column:1/-1">${more(true)}</div>${lab('Folder name')}${field({ placeholder: 'print-view' })}${lab('Parent folder')}${field({ placeholder: '~/Code/atlas-web.worktrees' })}${lab('Tracks')}${pick('Nothing')}${full(check('Fetch the branch first', true), '')}` })],
       ], { columns: 3 }) },
+      { label: 'A repository on another computer', width: 468, height: 350, render: () => K.board([
+        ['The path is the one on build-box', sheet({ repo: 'ml-train on build-box', name: { value: 'feature/early-stopping' }, under: path('build-box:~/ml-train.worktrees/early-stopping') })],
+      ]) },
     ],
   });
 })();
