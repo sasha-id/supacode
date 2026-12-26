@@ -52,6 +52,7 @@ extension RepositoriesFeature.State {
     let menuBarSections = menuBarSectionsCache
     let earlier = earlierEntries
     let counts = statusCounts
+    let failed = failedRowIDs
     let countsByRepository = statusCountsByRepositoryID
     let overview = agentOverview
 
@@ -69,6 +70,7 @@ extension RepositoriesFeature.State {
     #expect(menuBarSectionsCache == menuBarSections, "\(message) menuBarSectionsCache.")
     #expect(earlierEntries == earlier, "\(message) earlierEntries.")
     #expect(statusCounts == counts, "\(message) statusCounts.")
+    #expect(failedRowIDs == failed, "\(message) failedRowIDs.")
     #expect(statusCountsByRepositoryID == countsByRepository, "\(message) statusCountsByRepositoryID.")
     #expect(agentOverview == overview, "\(message) agentOverview.")
 
@@ -81,6 +83,7 @@ extension RepositoriesFeature.State {
     menuBarSectionsCache = menuBarSections
     earlierEntries = earlier
     statusCounts = counts
+    failedRowIDs = failed
     statusCountsByRepositoryID = countsByRepository
     agentOverview = overview
   }

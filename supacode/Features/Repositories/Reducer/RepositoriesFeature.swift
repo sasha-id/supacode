@@ -177,7 +177,7 @@ struct RepositoriesFeature {
     var shouldRestoreLastFocusedWorktree = false
     var shouldSelectFirstAfterReload = false
     var isRefreshingWorktrees = false
-    /// What just happened, newest last. Read only by `SidebarMessagesView`.
+    /// What just happened, newest last. Read by `SidebarMessagesView`, and by the toolbar while the sidebar is hidden.
     var messages: IdentifiedArrayOf<SidebarMessage> = []
     /// Which list the sidebar shows. Not saved.
     var sidebarPane: SidebarPane = .worktrees
@@ -276,6 +276,8 @@ struct RepositoriesFeature {
     /// headings. Apart from `sidebarStructure` so a status change redraws the
     /// numbers, not the list.
     var statusCounts = StatusCounts()
+    /// The rows that `statusCounts` counts as failed.
+    var failedRowIDs: Set<Worktree.ID> = []
     var statusCountsByRepositoryID: [Repository.ID: RepositoryStatusCounts] = [:]
     /// Cached agents that wait, failed or finished, for the bell, Dock and menu bar.
     var agentOverview = AgentOverview()

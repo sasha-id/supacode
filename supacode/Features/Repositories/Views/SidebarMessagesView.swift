@@ -2,7 +2,7 @@ import ComposableArchitecture
 import SupacodeSettingsShared
 import SwiftUI
 
-/// The messages at the foot of the sidebar. The only view that reads `messages`.
+/// The messages at the foot of the sidebar. The toolbar reads `messages` too while the sidebar is hidden.
 struct SidebarMessagesView: View {
   let store: StoreOf<RepositoriesFeature>
 

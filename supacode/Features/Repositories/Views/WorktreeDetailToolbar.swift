@@ -11,6 +11,7 @@ extension WorktreeDetailView {
   }
 
   struct WorktreeDetailToolbar: ToolbarContent {
+    @Environment(\.kitMetrics) private var metrics
     let store: StoreOf<AppFeature>
     let repositoriesStore: StoreOf<RepositoriesFeature>
     /// Terminal-derived, for the full screen toolbar, which ignores `window.appearance`.
@@ -25,6 +26,7 @@ extension WorktreeDetailView {
     let inspectorPane: WorktreeInspectorPane
     let inspectorPresented: Bool
     let room: ToolbarRoom
+    @Binding var sidebarVisibility: NavigationSplitViewVisibility
 
     var body: some ToolbarContent {
       if let selectedRow, hasActiveWorktree || showsLoadingWorktree || showsMissingWorktree {
@@ -49,7 +51,8 @@ extension WorktreeDetailView {
             store: store,
             repositoriesStore: repositoriesStore,
             tools: tools(for: selectedRow),
-            room: room
+            room: room,
+            sidebarVisibility: $sidebarVisibility
           )
         }
         .sharedBackgroundVisibility(.hidden)
@@ -63,6 +66,15 @@ extension WorktreeDetailView {
           DetailPageTitle(store: repositoriesStore, scheme: scheme)
         }
         .sharedBackgroundVisibility(.hidden)
+        // A page has no numbers of its own: the sidebar beside it shows them.
+        if sidebarVisibility == .detailOnly {
+          ToolbarSpacer(.flexible)
+          ToolbarItem {
+            ToolbarAttentionButton(repositoriesStore: repositoriesStore, sidebarVisibility: $sidebarVisibility)
+              .frame(minWidth: metrics.toolWidth, minHeight: metrics.control, alignment: .trailing)
+          }
+          .sharedBackgroundVisibility(.hidden)
+        }
       }
     }
 

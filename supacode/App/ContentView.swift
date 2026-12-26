@@ -34,7 +34,8 @@ struct ContentView: View {
       .toolbar(removing: leftSidebarVisibility == .detailOnly ? nil : .sidebarToggle)
       .background(theme.frame)
     } detail: {
-      WorktreeDetailView(store: store, terminalManager: terminalManager)
+      WorktreeDetailView(
+        store: store, terminalManager: terminalManager, sidebarVisibility: $leftSidebarVisibility)
     }
     .navigationSplitViewStyle(.automatic)
     .disabled(!repositoriesStore.isInitialLoadComplete)

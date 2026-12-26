@@ -39,24 +39,35 @@ struct ToolbarChangesButton: View {
   }
 }
 
-/// How many worktrees wait or failed; goes to the next one.
+/// How many worktrees wait or failed; goes to the next one. While the sidebar is hidden it also counts the failures
+/// told there, and opens it.
 struct ToolbarAttentionButton: View {
   let repositoriesStore: StoreOf<RepositoriesFeature>
+  @Binding var sidebarVisibility: NavigationSplitViewVisibility
   @Shared(.settingsFile) private var settingsFile
 
   var body: some View {
-    let counts = repositoriesStore.statusCounts
+    let isHidden = sidebarVisibility == .detailOnly
+    let counts = isHidden ? repositoriesStore.state.statusCountsWithMessages : repositoriesStore.statusCounts
+    let opensSidebar = isHidden && repositoriesStore.messages.contains { $0.kind == .failure }
     if counts[.waiting] + counts[.failed] > 0 {
       let key = AppShortcuts.jumpToLatestUnread.effective(from: settingsFile.global.shortcutOverrides)
       Button {
-        repositoriesStore.send(.agentStatus(.showNext))
+        if opensSidebar {
+          withAnimation(.easeOut(duration: 0.2)) { sidebarVisibility = .all }
+        } else {
+          repositoriesStore.send(.agentStatus(.showNext))
+        }
       } label: {
         KitStatusCounts(counts, showing: [.waiting, .failed])
       }
       .buttonStyle(KitChipButtonStyle())
       .fixedSize()
-      .help("Next agent that needs you\(key.map { " (\($0.display))" } ?? "")")
-      .accessibilityHint("Goes to the next agent that needs you")
+      .help(
+        opensSidebar
+          ? "Show what failed in the sidebar" : "Next agent that needs you\(key.map { " (\($0.display))" } ?? "")"
+      )
+      .accessibilityHint(opensSidebar ? "Opens the sidebar" : "Goes to the next agent that needs you")
     }
   }
 }

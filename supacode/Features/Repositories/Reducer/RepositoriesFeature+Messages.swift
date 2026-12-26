@@ -18,6 +18,22 @@ extension RepositoriesFeature.State {
     joinFailures(after: message)
   }
 
+  /// With the failures told in messages whose row is not counted as failed already.
+  var statusCountsWithMessages: StatusCounts {
+    var counts = statusCounts
+    for message in messages where message.kind == .failure {
+      switch message.action {
+      case .showTab(let id, _), .editCreation(let id):
+        if !failedRowIDs.contains(id) { counts.add(.failed) }
+      case .showFailed:
+        if failedRowIDs.isEmpty { counts.add(.failed) }
+      default:
+        counts.add(.failed)
+      }
+    }
+    return counts
+  }
+
   /// Three worktrees that failed make one message. Each row keeps what happened to it.
   private mutating func joinFailures(after message: SidebarMessage) {
     guard message.kind == .failure, case .showTab(let worktreeID, _) = message.action,

@@ -464,16 +464,19 @@ extension RepositoriesFeature.State {
 
   private mutating func recomputeStatusCountsIfChanged() {
     var all = StatusCounts()
+    var failed: Set<Worktree.ID> = []
     var byRepository: [Repository.ID: RepositoryStatusCounts] = [:]
     for item in listedSidebarItems() {
       let status = item.activity.status
       all.add(status)
+      if status == .failed { failed.insert(item.id) }
       byRepository[item.repositoryID, default: .init()].all.add(status)
       for prefix in SidebarBranchNesting.ancestorPrefixes(of: item.branchName) {
         byRepository[item.repositoryID]?.byBranchPrefix[prefix, default: .init()].add(status)
       }
     }
     if all != statusCounts { statusCounts = all }
+    if failed != failedRowIDs { failedRowIDs = failed }
     if byRepository != statusCountsByRepositoryID { statusCountsByRepositoryID = byRepository }
   }
 

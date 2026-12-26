@@ -27,6 +27,7 @@ struct WorktreeToolbarTrailingView: View {
   let repositoriesStore: StoreOf<RepositoriesFeature>
   let tools: ToolbarTools
   let room: ToolbarRoom
+  @Binding var sidebarVisibility: NavigationSplitViewVisibility
 
   var body: some View {
     let button = ToolbarScripts(store: store, tools: tools).button
@@ -38,7 +39,7 @@ struct WorktreeToolbarTrailingView: View {
           pullRequestNumber: tools.pullRequestNumber, numberSigil: tools.numberSigil,
           showsLineCounts: fit.showsLineCounts, isOn: tools.pane == .git)
       }
-      ToolbarAttentionButton(repositoriesStore: repositoriesStore)
+      ToolbarAttentionButton(repositoriesStore: repositoriesStore, sidebarVisibility: $sidebarVisibility)
       if !fit.showsButtons, tools.isActive || tools.showsChanges {
         ToolbarMoreMenu(store: store, repositoriesStore: repositoriesStore, tools: tools)
       } else if fit.showsButtons, tools.isActive {

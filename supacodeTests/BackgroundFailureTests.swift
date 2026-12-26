@@ -126,6 +126,24 @@ struct BackgroundFailureTests: RepositoriesFeatureTestSupport {
     #expect(store.state.messages.count == actions.count)
   }
 
+  @Test(.dependencies) func aHiddenSidebarCountsEveryFailureOnce() async {
+    let store = makeStore(["owl", "fox"], open: "owl")
+    await fail("fox", in: store)
+    #expect(store.state.statusCountsWithMessages[.failed] == 1)
+
+    // Without a row that is marked.
+    await fail("owl", in: store)
+    await store.send(.createRandomWorktreeInRepository("/tmp/gone"))
+    #expect(store.state.statusCounts[.failed] == 1)
+    #expect(store.state.statusCountsWithMessages[.failed] == 3)
+
+    // Opening the row ends its mark; its message is still unread.
+    await store.send(.selectWorktree(worktree("fox").id))
+    await store.receive(\.sidebarItems)
+    #expect(store.state.statusCounts[.failed] == 0)
+    #expect(store.state.statusCountsWithMessages[.failed] == 3)
+  }
+
   @Test(.dependencies) func aFailedDeletionStaysOnTheRow() async {
     let store = makeStore(["owl"])
     await store.send(.sidebarItems(.element(id: worktree("owl").id, action: .lifecycleChanged(.deleting))))
