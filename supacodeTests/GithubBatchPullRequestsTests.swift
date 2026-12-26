@@ -4,6 +4,23 @@ import Testing
 @testable import supacode
 
 struct GithubBatchPullRequestsTests {
+  @Test func readsWhenAChecksRunStartedAndEnded() throws {
+    let json = """
+      [
+        { "name": "a", "startedAt": "2025-01-03T00:00:00Z", "completedAt": "2025-01-03T00:04:03Z" },
+        { "name": "b", "startedAt": "soon", "completedAt": null },
+        { "context": "c", "state": "SUCCESS" }
+      ]
+      """
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    let checks = try decoder.decode([ForgePullRequestStatusCheck].self, from: Data(json.utf8))
+
+    let start = try #require(checks[0].startedAt)
+    #expect(checks[0].completedAt?.timeIntervalSince(start) == 243)
+    #expect(checks[1...].allSatisfy { $0.startedAt == nil && $0.completedAt == nil })
+  }
+
   @Test func mapsGraphQLAliasesToBranches() throws {
     let json = """
       {

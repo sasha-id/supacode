@@ -115,6 +115,57 @@ nonisolated enum ForgeClientError: LocalizedError, Equatable {
   }
 }
 
+/// How the last look for a repository's pull requests went, for the pull request pane. Not saved.
+nonisolated struct PullRequestLookup: Equatable, Sendable {
+  enum Outcome: Equatable, Sendable {
+    case loaded
+    /// The remote belongs to no code host the app knows.
+    case noHost
+    /// The code host's command line tool is missing.
+    case noTool
+    case signedOut
+    case failed(String)
+  }
+
+  var outcome: Outcome
+  /// The last time it worked.
+  var succeededAt: Date?
+
+  /// Writes only what changed, because a writer may repeat the same failure.
+  static func record(_ outcome: Outcome, for repositoryIDs: [Repository.ID], now: Date = .now) {
+    @Shared(.pullRequestLookups) var lookups
+    var updated = lookups
+    for id in repositoryIDs {
+      let succeededAt = outcome == .loaded ? now : lookups[id]?.succeededAt
+      updated[id] = PullRequestLookup(outcome: outcome, succeededAt: succeededAt)
+    }
+    guard updated != lookups else { return }
+    $lookups.withLock { $0 = updated }
+  }
+}
+
+nonisolated extension PullRequestLookup.Outcome {
+  init(_ error: any Error) {
+    let message = error.localizedDescription
+    if ["auth login", "HTTP 401", "401 Unauthorized"].contains(where: message.localizedCaseInsensitiveContains) {
+      self = .signedOut
+      return
+    }
+    switch error {
+    case GithubCLIError.unavailable, GitLabCLIError.unavailable: self = .noTool
+    case GithubCLIError.outdated, GithubCLIError.gatewayTimeout: self = .failed(message)
+    // The rest is raw command output; the log has it.
+    default: self = .failed("The code host did not give a usable answer.")
+    }
+  }
+}
+
+nonisolated extension SharedReaderKey where Self == InMemoryKey<[Repository.ID: PullRequestLookup]>.Default {
+  static var pullRequestLookups: Self {
+    Self[.inMemory("pullRequestLookups"), default: [:]]
+  }
+}
+
 /// Forge-neutral seam over a forge CLI. Adapters own their transport strategy
 /// (batching, retries, per-branch call plans); every endpoint here is a domain
 /// operation, never a specific CLI invocation.

@@ -17,6 +17,8 @@ struct WorktreeStatusInspectorContainer: View {
   let onPullRequestAction: (RepositoriesFeature.PullRequestAction) -> Void
   let onOpenFile: (URL, OpenWorktreeAction?) -> Void
   let onActivateFile: (URL) -> Void
+  /// Opens Settings > Git Hosting. Without it the pane offers no way there.
+  var onOpenForgeSettings: (() -> Void)?
 
   @Shared(.settingsFile) private var settingsFile
 
@@ -29,7 +31,10 @@ struct WorktreeStatusInspectorContainer: View {
           isFolder: isFolder,
           isCheckingPullRequest: isCheckingPullRequest,
           capabilities: capabilities,
-          onPullRequestAction: onPullRequestAction
+          repositoriesStore: repositoriesStore,
+          openShortcut: AppShortcuts.openPullRequest.effective(from: settingsFile.global.shortcutOverrides)?.display,
+          onPullRequestAction: onPullRequestAction,
+          onOpenForgeSettings: onOpenForgeSettings
         )
       case .files:
         WorktreeFilesInspectorView(
@@ -41,8 +46,11 @@ struct WorktreeStatusInspectorContainer: View {
         )
       }
     }
-    // The panes are Forms of implicit-font labels (LabeledContent, checks,
-    // actions); raise the base font so they scale like the explicit chrome.
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .kitPanel()
+    .padding([.trailing, .bottom], 6)
+    // The files pane has labels without a font of their own; raise the base
+    // font so they scale like the explicit chrome.
     .appChromeBaseFont(settingsFile.global.chromeTextSize)
     .inspectorForcedAppearance(terminalManager.surfaceBackgroundColorScheme())
   }
@@ -69,216 +77,323 @@ extension View {
   }
 }
 
-// MARK: - Git / Pull request pane
+// MARK: - Pull request pane
 
-/// Inspector pane mirroring the pull-request popover, re-laid out as a grouped
-/// `Form` so it reads cleanly in a narrow inspector column.
+/// The pull request of the selected worktree: what state it is in, whether it can be merged and what is in the way.
 struct WorktreeGitInspectorView: View {
   let pullRequest: ForgePullRequest?
   let isFolder: Bool
   let isCheckingPullRequest: Bool
   let capabilities: ForgeCapabilities
+  let repositoriesStore: StoreOf<RepositoriesFeature>
+  let openShortcut: String?
   let onPullRequestAction: (RepositoriesFeature.PullRequestAction) -> Void
+  let onOpenForgeSettings: (() -> Void)?
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
 
   var body: some View {
-    Group {
-      if !isFolder, let pullRequest {
-        GitInspectorContent(
-          pullRequest: pullRequest,
-          capabilities: capabilities,
-          onPullRequestAction: onPullRequestAction
-        )
-      } else {
-        Color.clear
-      }
+    let repositoryID = repositoriesStore.selectedWorktreeID.flatMap {
+      repositoriesStore.state.repositoryID(containing: $0)
     }
-    // The header bar sits only over the pull-request content, so the form scrolls
-    // under it for the native top blur; the empty/checking states reserve no bar.
-    .safeAreaBar(edge: .top) {
-      if !isFolder, let pullRequest {
-        GitInspectorHeader(pullRequest: pullRequest, vocabulary: capabilities.vocabulary)
-      }
-    }
-    // Empty states as a background so they fill the whole pane (past the safe
-    // area) instead of being offset by the reserved bar.
-    .background {
-      GitInspectorEmptyState(
-        isFolder: isFolder,
-        hasPullRequest: pullRequest != nil,
-        isCheckingPullRequest: isCheckingPullRequest,
-        vocabulary: capabilities.vocabulary
-      )
-    }
-  }
-}
-
-/// The git pane's empty and loading states, rendered behind the content so they
-/// center in the whole pane. Renders nothing once there's a pull request.
-private struct GitInspectorEmptyState: View {
-  let isFolder: Bool
-  let hasPullRequest: Bool
-  let isCheckingPullRequest: Bool
-  let vocabulary: ForgeVocabulary
-
-  var body: some View {
     if isFolder {
-      ContentUnavailableView(
-        "Not a Git Repository",
-        systemImage: "folder",
-        description: Text("This folder isn't a git repository.")
-      )
-    } else if !hasPullRequest {
-      if isCheckingPullRequest {
-        VStack(spacing: 10) {
-          ProgressView()
-          Text("Checking for pull request…")
-            .foregroundStyle(.secondary)
-        }
-      } else {
-        ContentUnavailableView(
-          "No \(vocabulary.noun)",
-          systemImage: "arrow.trianglehead.branch",
-          description: Text("This worktree has no open \(vocabulary.noun.lowercased()).")
-        )
-      }
-    }
-  }
-}
-
-/// Pull-request pane header, shown only over the pull-request content. The Open
-/// in Browser affordance appears when the pull request has a URL.
-private struct GitInspectorHeader: View {
-  let pullRequest: ForgePullRequest
-  let vocabulary: ForgeVocabulary
-  @Environment(\.openURL) private var openURL
-
-  var body: some View {
-    HStack {
-      Text(vocabulary.noun)
-        .appFont(.headline)
-      Spacer()
-      if let url = URL(string: pullRequest.url) {
-        Button {
-          openURL(url)
-        } label: {
-          Text("Open in Browser \u{2197}")
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-      }
-    }
-    .padding(.horizontal)
-    .padding(.vertical)
-  }
-}
-
-private struct GitInspectorContent: View {
-  let pullRequest: ForgePullRequest
-  let capabilities: ForgeCapabilities
-  let onPullRequestAction: (RepositoriesFeature.PullRequestAction) -> Void
-
-  var body: some View {
-    let checks = pullRequest.statusCheckRollup?.checks ?? []
-    let breakdown = PullRequestCheckBreakdown(checks: checks)
-    let sortedChecks = Self.sortedChecks(checks)
-    let readiness = PullRequestMergeReadiness(pullRequest: pullRequest)
-    let mergeQueueStatus = PullRequestMergeQueueStatus(pullRequest: pullRequest)
-    let badge = PullRequestBadgeStyle.style(
-      state: pullRequest.state,
-      number: pullRequest.number,
-      isQueued: mergeQueueStatus != nil,
-      numberSigil: pullRequest.numberSigil
-    )
-
-    Form {
-      Section {
-        LabeledContent("Author", value: pullRequest.authorLogin ?? "Someone")
-        LabeledContent("Commits", value: (pullRequest.commitsCount ?? 0).formatted())
-        if let additions = pullRequest.additions, let deletions = pullRequest.deletions {
-          LabeledContent("Changes") {
-            HStack(spacing: 6) {
-              Text("+\(additions.formatted())").foregroundStyle(.green)
-              Text("-\(deletions.formatted())").foregroundStyle(.red)
+      KitEmptyState("Not a Git repository", text: "This folder has no branches and no pull requests.", icon: .folder)
+    } else if let pullRequest {
+      let verdict = PullRequestVerdict(pullRequest: pullRequest, now: .now)
+      VStack(spacing: 0) {
+        header(pullRequest, repositoryID: repositoryID)
+        ScrollView {
+          VStack(alignment: .leading, spacing: metrics.space4) {
+            PullRequestAbout(pullRequest: pullRequest)
+            PullRequestVerdictBox(
+              verdict: verdict, failureActions: failureActions(pullRequest), onPullRequestAction: onPullRequestAction)
+            if pullRequest.state == .open, let checks = pullRequest.statusCheckRollup?.checks, !checks.isEmpty {
+              PullRequestChecks(checks: checks, pullRequestURL: pullRequest.url)
             }
           }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.top, metrics.space1)
+          .padding([.horizontal, .bottom], metrics.scaled(14))
         }
-        if readiness.isConflicting {
-          Label {
-            Text("Merge Conflicts")
-          } icon: {
-            Image(systemName: "exclamationmark.triangle.fill")
-              .foregroundStyle(.red)
-          }
-        }
-      } header: {
-        VStack(alignment: .leading, spacing: 6) {
-          if let badge {
-            PullRequestBadgeView(
-              text: pullRequest.isDraft ? "DRAFT" : badge.text,
-              color: badge.color)
-          }
-          Text(pullRequest.title)
-            .appFont(.headline)
-            .textSelection(.enabled)
-          Text(
-            "`\(pullRequest.baseRefName ?? "base")` ← `\(pullRequest.headRefName ?? "branch")`"
-          )
-          .appFont(.subheadline)
-          .monospaced()
-          .foregroundStyle(.secondary)
-        }
-        .textCase(nil)
-        .padding(.top, 10)
-        .padding(.bottom, 6)
+        .kitScrollLine()
+        footer(pullRequest, canMerge: verdict.canMerge)
       }
-
-      if let mergeQueueStatus {
-        Section {
-          PullRequestMergeQueueRow(status: mergeQueueStatus)
-        }
-      }
-
-      PullRequestActionsSection(
-        pullRequest: pullRequest,
-        breakdown: breakdown,
-        capabilities: capabilities,
-        onPullRequestAction: onPullRequestAction
+      .kitFont(.body)
+      .foregroundStyle(theme.text)
+    } else {
+      PullRequestEmptyPane(
+        noun: capabilities.vocabulary.noun.lowercased(),
+        repositoryID: repositoryID,
+        isRemote: repositoryID.flatMap { repositoriesStore.repositories[id: $0]?.host } != nil,
+        isDisabled: repositoriesStore.githubIntegrationAvailability == .disabled,
+        isChecking: isCheckingPullRequest || repositoriesStore.githubIntegrationAvailability == .checking,
+        checkAgain: checkAgain,
+        onOpenForgeSettings: onOpenForgeSettings
       )
+    }
+  }
 
-      if breakdown.total > 0 {
-        Section("Checks") {
-          HStack(spacing: 8) {
-            PullRequestChecksRingView(breakdown: breakdown)
-            Text(breakdown.summaryText)
-              .foregroundStyle(.secondary)
-              .appFont(.callout)
+  private func header(_ pullRequest: ForgePullRequest, repositoryID: Repository.ID?) -> some View {
+    HStack(spacing: metrics.scaled(7)) {
+      KitIcon(pullRequest.state == .merged ? .merge : .pull).foregroundStyle(theme.text2)
+      Text(stateTitle(pullRequest)).kitFont(.body, weight: .semibold).lineLimit(1)
+      // `KitPullRequestNumber` always writes "#".
+      Text(verbatim: "\(pullRequest.numberSigil)\(pullRequest.number)")
+        .kitFont(.mono).foregroundStyle(theme.text2).lineLimit(1)
+      Spacer(minLength: 0)
+      HStack(spacing: metrics.scaled(7)) {
+        PullRequestRefreshButton(repositoryID: repositoryID, checkAgain: checkAgain)
+        KitToolButton(.external, label: "Open in Browser", key: openShortcut) { onPullRequestAction(.openOnGithub) }
+      }
+    }
+    .padding(.leading, metrics.scaled(14))
+    .padding(.trailing, metrics.scaled(7))
+    .frame(height: metrics.scaled(40))
+  }
+
+  private func stateTitle(_ pullRequest: ForgePullRequest) -> String {
+    if pullRequest.state == .open, pullRequest.isDraft { return "Draft" }
+    if PullRequestMergeQueueStatus(pullRequest: pullRequest) != nil { return "In merge queue" }
+    return pullRequest.state.displayLabel.capitalized
+  }
+
+  private func failureActions(_ pullRequest: ForgePullRequest) -> [RepositoriesFeature.PullRequestAction] {
+    let checks = pullRequest.statusCheckRollup?.checks ?? []
+    guard pullRequest.state == .open, checks.contains(where: { $0.checkState == .failure }) else { return [] }
+    return (capabilities.canCopyCIFailureLogs ? [.copyCiFailureLogs] : [])
+      + (capabilities.canRerunChecks ? [.rerunFailedJobs] : [])
+  }
+
+  @ViewBuilder private func footer(_ pullRequest: ForgePullRequest, canMerge: Bool) -> some View {
+    switch pullRequest.state {
+    case .open:
+      footerBar {
+        if pullRequest.isDraft {
+          if capabilities.canMarkReady {
+            KitButton("Mark as Ready", help: "Mark as ready for review") { onPullRequestAction(.markReadyForReview) }
           }
-          ForEach(sortedChecks, id: \.self) { check in
-            CheckRow(check: check)
+        } else if PullRequestMergeQueueStatus(pullRequest: pullRequest) == nil {
+          KitButton(
+            "Merge…", kind: canMerge ? .primary : .regular,
+            help: canMerge ? "Merge, asks first" : "Merge: see above what blocks it"
+          ) { onPullRequestAction(.merge) }
+          .disabled(!canMerge)
+        }
+        Spacer(minLength: metrics.space2)
+        KitButton("Close…", kind: .plain, help: "Close without merging, asks first") { onPullRequestAction(.close) }
+      }
+    case .merged:
+      if let id = repositoriesStore.selectedWorktreeID,
+        let worktree = repositoriesStore.state.worktree(for: id), !worktree.isMainWorktree,
+        let repositoryID = repositoriesStore.state.repositoryID(containing: id)
+      {
+        footerBar {
+          KitButton("Archive Worktree…", icon: .archive) {
+            repositoriesStore.send(.requestArchiveWorktree(id, repositoryID))
           }
+          Spacer(minLength: 0)
         }
       }
+    case .closed, .unknown:
+      EmptyView()
     }
-    .formStyle(.grouped)
-    // Let the window's terminal background (set in WindowChromeApplier) show through.
-    .scrollContentBackground(.hidden)
-    .scrollEdgeEffectStyle(.soft, for: .all)
   }
 
-  private static func sortedChecks(_ checks: [ForgePullRequestStatusCheck])
-    -> [ForgePullRequestStatusCheck]
-  {
-    checks.sorted {
-      let left = sortRank(for: $0.checkState)
-      let right = sortRank(for: $1.checkState)
-      if left == right {
-        return $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending
+  private func footerBar(@ViewBuilder content: () -> some View) -> some View {
+    HStack(spacing: 0) { content() }
+      .padding(.vertical, metrics.scaled(9))
+      .padding(.leading, metrics.scaled(14))
+      .padding(.trailing, metrics.space2)
+      .overlay(alignment: .top) { theme.line.frame(height: 1) }
+  }
+
+  private func checkAgain() {
+    let state = repositoriesStore.state
+    guard let id = state.selectedWorktreeID, let repositoryID = state.repositoryID(containing: id),
+      let repository = state.repositories[id: repositoryID]
+    else { return }
+    if state.githubIntegrationAvailability == .unavailable {
+      repositoriesStore.send(.refreshGithubIntegrationAvailability)
+    }
+    repositoriesStore.send(
+      .worktreeInfoEvent(
+        .repositoryPullRequestRefresh(
+          repositoryRootURL: repository.rootURL, worktreeIDs: repository.worktrees.map(\.id), trigger: .manual)))
+  }
+}
+
+/// Reads the time of the last look, so that a look in the background redraws this button and not the pane.
+private struct PullRequestRefreshButton: View {
+  let repositoryID: Repository.ID?
+  let checkAgain: () -> Void
+  @SharedReader(.pullRequestLookups) private var lookups
+  @State private var now = Date.now
+
+  var body: some View {
+    let last = repositoryID.flatMap { lookups[$0]?.succeededAt }
+    KitToolButton(
+      .refresh,
+      label: "Check again" + (last.map { ", last checked \(PullRequestLookup.ago($0, now: now))" } ?? ""),
+      action: checkAgain
+    )
+    // The age is read off when the pointer comes, so nothing has to tick.
+    .onHover { if $0 { now = .now } }
+  }
+}
+
+private struct PullRequestEmptyPane: View {
+  let noun: String
+  let repositoryID: Repository.ID?
+  let isRemote: Bool
+  let isDisabled: Bool
+  let isChecking: Bool
+  let checkAgain: () -> Void
+  let onOpenForgeSettings: (() -> Void)?
+  @SharedReader(.pullRequestLookups) private var lookups
+  @State private var wasAsked = false
+
+  var body: some View {
+    // Asked for by hand, a look shows "Checking" again.
+    let lookup = wasAsked && isChecking ? nil : repositoryID.flatMap { lookups[$0] }
+    let page = PullRequestEmptyPage(
+      noun: noun, isRemote: isRemote, isDisabled: isDisabled, isChecking: isChecking, lookup: lookup, now: .now)
+    KitEmptyState(page.title, text: page.text, icon: page.isWarning ? .warning : .pull) {
+      ForEach(page.actions, id: \.self) { button($0) }
+    }
+    .onChange(of: isChecking) { if !isChecking { wasAsked = false } }
+  }
+
+  @ViewBuilder private func button(_ action: PullRequestEmptyPage.Action) -> some View {
+    switch action {
+    case .checkAgain: KitButton("Check Again", icon: .refresh, action: ask)
+    case .tryAgain: KitButton("Try Again", action: ask)
+    case .signIn:
+      if let onOpenForgeSettings {
+        KitButton("Sign In…", kind: .primary, help: "Open the Git Hosting settings", action: onOpenForgeSettings)
       }
-      return left < right
+    case .settings:
+      if let onOpenForgeSettings {
+        KitButton("Settings…", help: "Open the Git Hosting settings", action: onOpenForgeSettings)
+      }
     }
   }
 
-  private static func sortRank(for state: ForgePullRequestCheckState) -> Int {
+  private func ask() {
+    wasAsked = true
+    checkAgain()
+  }
+}
+
+private struct PullRequestAbout: View {
+  let pullRequest: ForgePullRequest
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: metrics.scaled(5)) {
+      Text(pullRequest.title).kitFont(.large, weight: .semibold).textSelection(.enabled)
+      HStack(spacing: metrics.space2) {
+        if let branch = pullRequest.headRefName { KitName(branch) }
+        if let base = pullRequest.baseRefName {
+          Text("into \(base)").foregroundStyle(theme.text2).lineLimit(1).layoutPriority(1)
+        }
+      }
+      if let added = pullRequest.additions, let removed = pullRequest.deletions {
+        KitLineCounts(added: added, removed: removed)
+      }
+    }
+  }
+}
+
+private struct PullRequestVerdictBox: View {
+  let verdict: PullRequestVerdict
+  let failureActions: [RepositoriesFeature.PullRequestAction]
+  let onPullRequestAction: (RepositoriesFeature.PullRequestAction) -> Void
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: metrics.scaled(7)) {
+      Text(verdict.title).kitFont(.large, weight: .semibold)
+      ForEach(verdict.lines, id: \.text) { line in
+        HStack(alignment: .top, spacing: metrics.space2) {
+          if let mark = line.mark { KitMarkView(mark) }
+          Text(line.text)
+            .foregroundStyle(line.mark == nil ? theme.text2 : theme.text)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+      }
+      if !failureActions.isEmpty {
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: metrics.scaled(6)) { buttons }
+          VStack(alignment: .leading, spacing: metrics.scaled(6)) { buttons }
+        }
+        .padding(.top, metrics.scaled(5))
+      }
+    }
+    .padding(.top, metrics.scaled(11))
+    .padding([.horizontal, .bottom], metrics.space3)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(theme.hover, in: .rect(cornerRadius: KitMetrics.controlRadius))
+  }
+
+  @ViewBuilder private var buttons: some View {
+    if failureActions.contains(.copyCiFailureLogs) {
+      KitButton("Copy Failure Log", icon: .copy) { onPullRequestAction(.copyCiFailureLogs) }
+    }
+    if failureActions.contains(.rerunFailedJobs) {
+      KitButton("Run Again", icon: .refresh, help: "Run the failed checks again") {
+        onPullRequestAction(.rerunFailedJobs)
+      }
+    }
+  }
+}
+
+/// Every check that did not pass, and one line for those that did.
+private struct PullRequestChecks: View {
+  let checks: [ForgePullRequestStatusCheck]
+  let pullRequestURL: String
+  /// The pull request whose passed checks are open, so that another one starts closed.
+  @State private var expandedURL: String?
+  @Environment(\.kitMetrics) private var metrics
+
+  var body: some View {
+    let passed = checks.filter { $0.checkState == .success }
+    let isExpanded = expandedURL == pullRequestURL
+    VStack(alignment: .leading, spacing: 0) {
+      KitHeading("Checks", count: checks.count, isOpaque: false)
+      rows(checks.filter { $0.checkState != .success })
+      if !passed.isEmpty {
+        Button {
+          expandedURL = isExpanded ? nil : pullRequestURL
+        } label: {
+          KitRow(
+            .text("\(passed.count) passed"), mark: .icon(isExpanded ? .down : .right), height: metrics.scaled(25))
+        }
+        .buttonStyle(.plain)
+        .help(isExpanded ? "Hide the passed checks" : "Show the passed checks")
+        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+        if isExpanded { rows(passed) }
+      }
+    }
+    .padding(.horizontal, -metrics.space2)
+  }
+
+  private func rows(_ checks: [ForgePullRequestStatusCheck]) -> some View {
+    // Two runs of one check can be equal in every field.
+    ForEach(Array(Self.sorted(checks).enumerated()), id: \.offset) { PullRequestCheckRow(check: $0.element) }
+  }
+
+  private static func sorted(_ checks: [ForgePullRequestStatusCheck]) -> [ForgePullRequestStatusCheck] {
+    checks.sorted {
+      let (left, right) = (rank($0.checkState), rank($1.checkState))
+      return left == right
+        ? $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending : left < right
+    }
+  }
+
+  private static func rank(_ state: ForgePullRequestCheckState) -> Int {
     switch state {
     case .failure: 0
     case .inProgress: 1
@@ -289,174 +404,46 @@ private struct GitInspectorContent: View {
   }
 }
 
-/// Pull-request actions gated the same way as the command palette (mark ready
-/// for drafts, merge when ready, CI helpers when failing, close while open).
-private struct PullRequestActionsSection: View {
-  let pullRequest: ForgePullRequest
-  let breakdown: PullRequestCheckBreakdown
-  let capabilities: ForgeCapabilities
-  let onPullRequestAction: (RepositoriesFeature.PullRequestAction) -> Void
-
-  var body: some View {
-    let vocabulary = capabilities.vocabulary
-    let isOpen = pullRequest.state == .open
-    let isDraft = pullRequest.isDraft
-    // Permissive on purpose: merge stays offered while mergeability is still
-    // computing; only a confirmed block hides it.
-    let canMerge = isOpen && !isDraft && PullRequestMergeReadiness(pullRequest: pullRequest).blockingReason == nil
-    let hasFailingChecks = breakdown.failed > 0
-    let checks = pullRequest.statusCheckRollup?.checks ?? []
-    let hasFailingCheckWithDetails = checks.contains { $0.checkState == .failure && $0.detailsUrl != nil }
-
-    if isOpen {
-      Section("Actions") {
-        if canMerge {
-          PullRequestActionRow(
-            title: "Merge \(vocabulary.noun)", icon: .asset(SidebarPullRequestIcon.merged.assetName)
-          ) {
-            onPullRequestAction(.merge)
-          }
-        }
-        if isDraft, capabilities.canMarkReady {
-          PullRequestActionRow(title: "Mark Ready for Review", icon: .asset(SidebarPullRequestIcon.open.assetName)) {
-            onPullRequestAction(.markReadyForReview)
-          }
-        }
-        if hasFailingChecks {
-          if hasFailingCheckWithDetails {
-            PullRequestActionRow(title: "Copy Failing Job URL", icon: .symbol("link")) {
-              onPullRequestAction(.copyFailingJobURL)
-            }
-          }
-          if capabilities.canCopyCIFailureLogs {
-            PullRequestActionRow(title: "Copy CI Failure Logs", icon: .symbol("doc.on.clipboard")) {
-              onPullRequestAction(.copyCiFailureLogs)
-            }
-          }
-          if capabilities.canRerunChecks {
-            PullRequestActionRow(title: "Re-run Failed Jobs", icon: .symbol("arrow.clockwise")) {
-              onPullRequestAction(.rerunFailedJobs)
-            }
-          }
-          if hasFailingCheckWithDetails {
-            PullRequestActionRow(title: "Open Failing Check Details", icon: .symbol("arrow.up.right.square")) {
-              onPullRequestAction(.openFailingCheckDetails)
-            }
-          }
-        }
-        PullRequestActionRow(
-          title: "Close \(vocabulary.noun)",
-          icon: .asset(SidebarPullRequestIcon.closed.assetName),
-          isDestructive: true
-        ) {
-          onPullRequestAction(.close)
-        }
-      }
-    }
-  }
-}
-
-/// A pull-request action form row. Uses the app's git marks for lifecycle
-/// actions (merge / close / ready) and SF Symbols for the CI helpers.
-private struct PullRequestActionRow: View {
-  enum Icon {
-    case symbol(String)
-    case asset(String)
-  }
-
-  let title: String
-  let icon: Icon
-  var isDestructive = false
-  let action: () -> Void
-
-  var body: some View {
-    Button(role: isDestructive ? .destructive : nil, action: action) {
-      Label {
-        Text(title)
-      } icon: {
-        switch icon {
-        case .symbol(let name):
-          Image(systemName: name)
-        case .asset(let name):
-          Image(name)
-            .renderingMode(.template)
-            .resizable()
-            .aspectRatio(contentMode: .fit)
-            .frame(width: 14, height: 14)
-        }
-      }
-      .foregroundStyle(isDestructive ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
-      .contentShape(.rect)
-      .frame(maxWidth: .infinity, alignment: .leading)
-    }
-    .buttonStyle(.plain)
-    .help(title)
-  }
-}
-
-private struct CheckRow: View {
+private struct PullRequestCheckRow: View {
   let check: ForgePullRequestStatusCheck
   @Environment(\.openURL) private var openURL
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
 
   var body: some View {
-    let style = PullRequestCheckStatusStyle(state: check.checkState)
-    let url = check.detailsUrl.flatMap(URL.init(string:))
-    if let url {
+    if let url = check.detailsUrl.flatMap(URL.init(string:)) {
       Button {
         openURL(url)
       } label: {
-        CheckRowLabel(check: check, style: style)
-          .contentShape(.rect)
-          .frame(maxWidth: .infinity, alignment: .leading)
+        row
       }
       .buttonStyle(.plain)
-      .help("Open check details on GitHub.")
+      .help("Open \(check.displayName) in the browser")
     } else {
-      CheckRowLabel(check: check, style: style)
+      row.help(check.displayName)
     }
   }
-}
 
-private struct CheckRowLabel: View {
-  let check: ForgePullRequestStatusCheck
-  let style: PullRequestCheckStatusStyle
-
-  var body: some View {
-    HStack(spacing: 8) {
-      Image(systemName: style.symbol)
-        .foregroundStyle(style.color)
-        .accessibilityHidden(true)
-      Text(check.displayName)
-        .lineLimit(1)
-      Spacer()
-      Text(style.label)
-        .appFont(.caption)
-        .foregroundStyle(.secondary)
+  private var row: some View {
+    KitRow(.text(check.displayName), mark: look.mark, height: metrics.scaled(25)) {
+      HStack(spacing: metrics.scaled(7)) {
+        Text(look.word)
+        Text(check.duration(now: .now) ?? "").kitFont(.mono)
+          .frame(minWidth: metrics.scaled(42), alignment: .trailing)
+      }
+      .foregroundStyle(theme.text2)
+      .lineLimit(1)
+      .fixedSize()
     }
   }
-}
 
-private struct PullRequestMergeQueueRow: View {
-  let status: PullRequestMergeQueueStatus
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 2) {
-      HStack(spacing: 6) {
-        Image("git-merge-queue")
-          .renderingMode(.template)
-          .resizable()
-          .aspectRatio(contentMode: .fit)
-          .frame(width: 14, height: 14)
-          .foregroundStyle(.pullRequestQueued)
-          .accessibilityHidden(true)
-        Text(status.summary)
-      }
-      if let detail = status.detail {
-        Text(detail)
-          .appFont(.caption)
-          .foregroundStyle(.secondary)
-      }
+  private var look: (mark: KitMark, word: String) {
+    switch check.checkState {
+    case .failure: (.status(.failed), "Failed")
+    case .inProgress: (.status(.working), "Running")
+    case .expected: (.icon(.clock), "Expected")
+    case .skipped: (.icon(.minus), "Skipped")
+    case .success: (.icon(.check), "Passed")
     }
-    .accessibilityElement(children: .combine)
   }
 }
