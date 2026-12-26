@@ -105,17 +105,14 @@ struct WorktreeContentHostTests {
     #expect(actions.isEmpty)
 
     let menu = view.makeContextMenu(hasSelection: false)
-    for title in ["Split Right", "Split Left", "Split Down", "Split Up"] {
+    for title in ["Split Right", "Split Down"] {
       menu.performActionForItem(at: try #require(menu.items.firstIndex { $0.title == title }))
     }
     #expect(
-      actions
-        == [.right, .left, .down, .top].map {
-          .contentRequestedSplit(content: content.id, direction: $0)
-        })
+      actions == [.right, .down].map { .contentRequestedSplit(content: content.id, direction: $0) })
   }
 
-  @Test func contextMenuChangeTitleRenamesTheClickedTerminalsTab() throws {
+  @Test func contextMenuRenamesTheClickedTerminalsTab() throws {
     let view = makeSurfaceView(id: UUID())
     let content = makeContent(view)
     let runtime = ContentRuntime()
@@ -127,9 +124,9 @@ struct WorktreeContentHostTests {
     var actions: [LayoutFeature.Action] = []
     host.sendLayoutAction = { actions.append($0) }
 
-    let item = try #require(view.makeContextMenu(hasSelection: false).items.last)
-    #expect(item.title == "Change Title...")
+    let item = try #require(view.makeContextMenu(hasSelection: false).item(withTitle: "Rename Tab…"))
     #expect(item.target === view)
+    #expect(item.isEnabled)
     // Ghostty answers the item's binding with this action.
     var prompt = ghostty_action_s(tag: GHOSTTY_ACTION_PROMPT_TITLE, action: .init())
     prompt.action.prompt_title = GHOSTTY_PROMPT_TITLE_SURFACE

@@ -4,6 +4,9 @@ import SupacodeSettingsShared
 /// Pure helpers for the blocking-script wrapper: temp-dir layout, shell-script
 /// generation, and shell single-quote escaping.
 enum BlockingScriptRunner {
+  /// What the runner reports when Ctrl-C stopped it, like a shell.
+  static let interruptedExitCode = 130
+
   struct LaunchArtifacts {
     let directoryURL: URL
     let runnerURL: URL
@@ -93,7 +96,8 @@ enum BlockingScriptRunner {
       set -u
       SUPACODE_EXIT=127
       trap 'printf "\\033]133;D;%d\\007" "$SUPACODE_EXIT"' EXIT
-      trap 'exit 127' INT TERM HUP QUIT PIPE
+      trap 'SUPACODE_EXIT=\(interruptedExitCode); exit "$SUPACODE_EXIT"' INT
+      trap 'exit 127' TERM HUP QUIT PIPE
       printf '\\033]133;C\\007'
       SUPACODE_SHELL_PATH_FILE=\(quotedShellPath)
       if [ ! -r "$SUPACODE_SHELL_PATH_FILE" ]; then
@@ -165,7 +169,8 @@ enum BlockingScriptRunner {
       set -u
       SUPACODE_EXIT=127
       trap 'printf "\\033]133;D;%d\\007" "$SUPACODE_EXIT"' EXIT
-      trap 'exit 127' INT TERM HUP QUIT PIPE
+      trap 'SUPACODE_EXIT=\(interruptedExitCode); exit "$SUPACODE_EXIT"' INT
+      trap 'exit 127' TERM HUP QUIT PIPE
       printf '\\033]133;C\\007'
       \(ZmxAttach.betaBanner)
       \(cdLine)"$SHELL" -l -c "$1"

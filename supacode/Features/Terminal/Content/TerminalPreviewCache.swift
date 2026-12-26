@@ -1,6 +1,7 @@
 import AppKit
 import CoreImage
 import IOSurface
+import SupacodeSettingsShared
 import SwiftUI
 
 /// CPU-owned previews never keep a render target resident after the copy finishes.
@@ -63,30 +64,44 @@ final class TerminalPreviewCache {
   }
 }
 
-/// A known dormant terminal starts showing progress before synchronous surface
+/// The drawn sizes of a terminal that comes back.
+private nonisolated enum RestoringLine {
+  static let height: CGFloat = 2
+  static let share: CGFloat = 0.38
+  static let pictureOpacity: Double = 0.6
+}
+
+/// A known dormant terminal shows its last picture before synchronous surface
 /// construction begins. Resident terminals never enter this branch.
 struct TerminalLoadingView: View {
   let contentID: UUID
 
+  @Environment(\.kitTheme) private var theme
+  @State private var isSlow = false
+
   var body: some View {
     ZStack {
-      Color(nsColor: .windowBackgroundColor)
+      theme.terminal
       if let image = TerminalPreviewCache.shared.image(for: contentID) {
-        Image(nsImage: image).resizable().scaledToFill().opacity(0.65)
+        Image(nsImage: image).resizable().scaledToFill().opacity(RestoringLine.pictureOpacity)
       }
-      Group {
-        if MotionPreference.reduceMotion {
-          Text("Restoring terminal…")
-        } else {
-          ProgressView("Restoring terminal…")
-        }
-      }
-      .controlSize(.small)
-      .padding()
-      .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
     }
     .clipped()
+    .overlay(alignment: .top) {
+      if isSlow {
+        Rectangle().fill(theme.line)
+          .overlay {
+            Rectangle().fill(theme.text2).scaleEffect(x: RestoringLine.share, anchor: .leading)
+          }
+          .frame(height: RestoringLine.height)
+      }
+    }
+    .accessibilityElement(children: .ignore)
     .accessibilityLabel("Restoring terminal")
+    .task {
+      try? await ContinuousClock().sleep(for: .milliseconds(300))
+      if !Task.isCancelled { isSlow = true }
+    }
   }
 }
 
@@ -95,23 +110,21 @@ struct TerminalLoadingView: View {
 @MainActor
 final class TerminalPresentationCover: NSView {
   private let imageLayer = CALayer()
-  private let spinner = NSProgressIndicator()
-  private let status = NSTextField(labelWithString: "Restoring terminal…")
+  private let track = CALayer()
+  private let bar = CALayer()
 
   init() {
     super.init(frame: .zero)
     wantsLayer = true
     layer?.addSublayer(imageLayer)
-    imageLayer.opacity = 0.65
+    layer?.addSublayer(track)
+    track.addSublayer(bar)
+    imageLayer.opacity = Float(RestoringLine.pictureOpacity)
     imageLayer.contentsGravity = .resizeAspect
-    spinner.style = .spinning
-    spinner.controlSize = .small
-    spinner.isDisplayedWhenStopped = false
-    spinner.usesThreadedAnimation = true
-    spinner.setAccessibilityLabel("Restoring terminal")
-    addSubview(spinner)
-    status.isHidden = true
-    addSubview(status)
+    track.isHidden = true
+    setAccessibilityElement(true)
+    setAccessibilityRole(.group)
+    setAccessibilityLabel("Restoring terminal")
     isHidden = true
   }
 
@@ -119,23 +132,21 @@ final class TerminalPresentationCover: NSView {
 
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-  func update(_ presentation: TerminalPresentation, contentID: UUID) {
+  func update(_ presentation: TerminalPresentation, contentID: UUID, theme: KitTheme?) {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     isHidden = !presentation.isCovered
     if presentation.isCovered {
-      layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+      let theme = theme ?? .system(.dark)
+      layer?.backgroundColor = NSColor(theme.terminal).cgColor
+      track.backgroundColor = NSColor(theme.line).cgColor
+      bar.backgroundColor = NSColor(theme.text2).cgColor
       imageLayer.contents = TerminalPreviewCache.shared.image(for: contentID)?.cgImage(
         forProposedRect: nil, context: nil, hints: nil)
     } else {
       imageLayer.contents = nil
     }
-    if presentation.showsProgress && !MotionPreference.reduceMotion {
-      spinner.startAnimation(nil)
-    } else {
-      spinner.stopAnimation(nil)
-    }
-    status.isHidden = !presentation.showsProgress || !MotionPreference.reduceMotion
+    track.isHidden = !presentation.showsProgress
     CATransaction.commit()
   }
 
@@ -144,12 +155,9 @@ final class TerminalPresentationCover: NSView {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     imageLayer.frame = bounds
-    spinner.sizeToFit()
-    spinner.setFrameOrigin(
-      NSPoint(x: (bounds.width - spinner.frame.width) / 2, y: (bounds.height - spinner.frame.height) / 2))
-    status.sizeToFit()
-    status.setFrameOrigin(
-      NSPoint(x: (bounds.width - status.frame.width) / 2, y: (bounds.height - status.frame.height) / 2))
+    let height = RestoringLine.height
+    track.frame = CGRect(x: 0, y: bounds.height - height, width: bounds.width, height: height)
+    bar.frame = CGRect(x: 0, y: 0, width: bounds.width * RestoringLine.share, height: height)
     CATransaction.commit()
   }
 }
