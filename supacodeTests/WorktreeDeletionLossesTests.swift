@@ -341,7 +341,7 @@ struct DeletionQuestionTests {
     let store = makeStore(["login-fix"])
     await ask(store, ["login-fix"])
     let question = try #require(store.state.deletionQuestion)
-    let actions = DeletionQuestionView.actions(Store(initialState: question) { DeletionQuestionFeature() })
+    let actions = DeletionQuestionView.actions(question) { _ in }
     #expect(actions.map(\.title) == ["Archive Instead", "Cancel", "Delete Worktree"])
     #expect(actions.last?.shortcuts == [KeyboardShortcut(.return, modifiers: .command)])
     #expect(!actions.flatMap(\.shortcuts).contains(KeyboardShortcut(.return, modifiers: [])))
@@ -358,7 +358,7 @@ struct DeletionQuestionTests {
     #expect(
       question.text == "It is the folder of the repository itself. "
         + "You can remove repo from Supacode; its files stay on disk.")
-    let actions = DeletionQuestionView.actions(Store(initialState: question) { DeletionQuestionFeature() })
+    let actions = DeletionQuestionView.actions(question) { _ in }
     #expect(actions.map(\.title) == ["OK"])
     await store.send(.deletionQuestion(.presented(.deleteTapped)))
     await store.finish()

@@ -10,7 +10,8 @@ struct DeletionQuestionView: View {
   var body: some View {
     let facts = facts
     KitDialog(
-      store.title, text: store.text, width: facts.isEmpty ? 420 : 460, actions: Self.actions(store)
+      store.title, text: store.text, width: facts.isEmpty ? 420 : 460,
+      actions: Self.actions(store.state) { store.send($0) }
     ) {
       if store.isChecking {
         HStack(spacing: metrics.space2) {
@@ -61,16 +62,18 @@ struct DeletionQuestionView: View {
     }
   }
 
-  static func actions(_ store: StoreOf<DeletionQuestionFeature>) -> [KitDialogAction] {
-    guard store.mainWorktree == nil else {
-      return [.cancel("OK", isDefault: true) { store.send(.cancelTapped) }]
+  static func actions(
+    _ question: DeletionQuestionFeature.State, send: @escaping (DeletionQuestionFeature.Action) -> Void
+  ) -> [KitDialogAction] {
+    guard question.mainWorktree == nil else {
+      return [.cancel("OK", isDefault: true) { send(.cancelTapped) }]
     }
-    let archive = KitDialogAction.other("Archive Instead", isDisabled: store.isConfirming) {
-      store.send(.archiveTapped)
+    let archive = KitDialogAction.other("Archive Instead", isDisabled: question.isConfirming) {
+      send(.archiveTapped)
     }
-    return (store.offersArchive ? [archive] : []) + [
-      .cancel { store.send(.cancelTapped) },
-      .destructive(store.deleteTitle, isDisabled: !store.canDelete) { store.send(.deleteTapped) },
+    return (question.offersArchive ? [archive] : []) + [
+      .cancel { send(.cancelTapped) },
+      .destructive(question.deleteTitle, isDisabled: !question.canDelete) { send(.deleteTapped) },
     ]
   }
 }
