@@ -186,7 +186,7 @@ extension ForgeClient {
       },
       markPullRequestReady: { worktreeRoot, project, number in
         @Dependency(GithubCLIClient.self) var githubCLI
-        try await githubCLI.markPullRequestReady(worktreeRoot, project.flatMap(GithubRemoteInfo.init), number)
+        try await githubCLI.markPullRequestReady(worktreeRoot, requireGithubRemote(project), number)
       },
       latestRun: { worktreeRoot, branch in
         @Dependency(GithubCLIClient.self) var githubCLI

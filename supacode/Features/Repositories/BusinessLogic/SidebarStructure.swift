@@ -520,7 +520,7 @@ extension SidebarItemFeature.Action {
     // row's resolved pull-request glyph into that cache.
     case .pullRequestChanged, .pullRequestDetailApplied:
       return [.selectedWorktreeSlice, .toolbarNotificationGroups]
-    case .diffStatsChanged, .pullRequestQueryStarted,
+    case .diffStatsChanged,
       .dragSessionChanged,
       .focusTerminalRequested, .focusTerminalConsumed:
       return []

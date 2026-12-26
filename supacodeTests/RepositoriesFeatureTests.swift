@@ -6664,6 +6664,26 @@ struct RepositoriesFeatureTests {
     #expect(requests.value == ["ready 1212"])
   }
 
+  @Test func markingPullRequestReadyTargetsItsOwnRepository() async throws {
+    let (state, featureID) = makePullRequestConfirmationState()
+    let project = try #require(state.sidebarItems[id: featureID]?.pullRequest).project
+    let remotes = LockIsolated<[GithubRemoteInfo?]>([])
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.githubIntegration.isAvailable = { true }
+      $0.githubCLI.resolveRemoteInfo = { _ in GithubRemoteInfo(host: "github.com", owner: "other", repo: "other") }
+      $0.githubCLI.markPullRequestReady = { _, remote, _ in remotes.withValue { $0.append(remote) } }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.pullRequestAction(featureID, .markReadyForReview))
+    await store.receive(\.delayedPullRequestRefresh)
+    await store.finish()
+    #expect(remotes.value == [GithubRemoteInfo(project)])
+  }
+
   @Test func pullRequestActionMergeRefreshesImmediatelyWithoutSyntheticMergedState() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
@@ -7484,7 +7504,6 @@ struct RepositoriesFeatureTests {
       $0.resolvedForgeByRepositoryID = [:]
     }
     await store.receive(\.repositoryPullRequestsLoaded)
-    await store.receive(\.sidebarItems)
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.pullRequest = nil
     }
@@ -7789,12 +7808,6 @@ struct RepositoriesFeatureTests {
         featureWorktree.id: featureWorktree.name,
       ]
     }
-    await store.receive(\.sidebarItems) {
-      $0.sidebarItems[id: mainWorktree.id]?.pullRequestBranchAtQueryTime = mainWorktree.name
-    }
-    await store.receive(\.sidebarItems) {
-      $0.sidebarItems[id: featureWorktree.id]?.pullRequestBranchAtQueryTime = featureWorktree.name
-    }
     await store.receive(\.repositoryForgeResolved)
     await store.receive(\.repositoryPullRequestRefreshCompleted) {
       $0.inFlightPullRequestRefreshRepositoryIDs = []
@@ -7803,7 +7816,7 @@ struct RepositoriesFeatureTests {
     await store.finish()
   }
 
-  @Test func repositoryPullRequestsLoadedDispatchesUnchangedPullRequestToClearWatermark() async {
+  @Test func repositoryPullRequestsLoadedSendsNothingForUnchangedPullRequest() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let featureWorktree = makeWorktree(
@@ -7817,9 +7830,6 @@ struct RepositoriesFeatureTests {
     state.reconcileSidebarForTesting()
     state.setWorktreeInfoForTesting(
       id: featureWorktree.id, addedLines: nil, removedLines: nil, pullRequest: pullRequest)
-    // Watermark armed by a prior `pullRequestQueryStarted`; the identical-PR
-    // completion must clear it so the row can re-arm a future query.
-    state.sidebarItems[id: featureWorktree.id]?.pullRequestBranchAtQueryTime = featureWorktree.name
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     }
@@ -7830,9 +7840,7 @@ struct RepositoriesFeatureTests {
         pullRequestsByWorktreeID: [featureWorktree.id: pullRequest]
       )
     )
-    await store.receive(\.sidebarItems[id: featureWorktree.id].pullRequestChanged) {
-      $0.sidebarItems[id: featureWorktree.id]?.pullRequestBranchAtQueryTime = nil
-    }
+    // Exhaustive: an unexpected row action would fail here.
     await store.finish()
   }
 
@@ -7866,7 +7874,7 @@ struct RepositoriesFeatureTests {
     }
   }
 
-  @Test func worktreeInfoEventRepositoryPullRequestRefreshArmsAndClearsWatermark() async {
+  @Test func worktreeInfoEventRepositoryPullRequestRefreshUpdatesOnlyChangedRows() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let featureWorktree = makeWorktree(
@@ -7902,22 +7910,11 @@ struct RepositoriesFeatureTests {
         featureWorktree.id: featureWorktree.name,
       ]
     }
-    await store.receive(\.sidebarItems) {
-      $0.sidebarItems[id: mainWorktree.id]?.pullRequestBranchAtQueryTime = mainWorktree.name
-    }
-    await store.receive(\.sidebarItems) {
-      $0.sidebarItems[id: featureWorktree.id]?.pullRequestBranchAtQueryTime = featureWorktree.name
-    }
     await store.receive(\.repositoryForgeResolved)
     await store.receive(\.repositoryPullRequestsLoaded)
-    // Main carries `pullRequest == nil` and the completion result is `nil`; the row reducer
-    // skips the PR-value mutation but still clears the watermark armed above.
-    await store.receive(\.sidebarItems[id: mainWorktree.id].pullRequestChanged) {
-      $0.sidebarItems[id: mainWorktree.id]?.pullRequestBranchAtQueryTime = nil
-    }
+    // Main had no pull request and still has none, so only the feature row is sent an action.
     await store.receive(\.sidebarItems[id: featureWorktree.id].pullRequestChanged) {
       $0.sidebarItems[id: featureWorktree.id]?.pullRequest = pullRequest
-      $0.sidebarItems[id: featureWorktree.id]?.pullRequestBranchAtQueryTime = nil
     }
     await store.receive(\.repositoryPullRequestRefreshCompleted) {
       $0.inFlightPullRequestRefreshRepositoryIDs = []

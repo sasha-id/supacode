@@ -386,6 +386,41 @@ struct WorktreeInfoWatcherManagerTests {
     try FileManager.default.removeItem(at: tempRepository.tempRoot)
   }
 
+  @Test func switchesDuringTheCooldownShareOneLaterRefresh() async throws {
+    let clock = TestClock()
+    let tempRepository = try makeTempRepository(worktreeNames: ["sparrow", "swift"])
+    let manager = WorktreeInfoWatcherManager(clock: clock)
+    let (collector, task) = startCollecting(manager.eventStream())
+    let root = tempRepository.tempRoot
+    let firstWorktree = try #require(tempRepository.worktrees.first)
+    let secondWorktree = try #require(tempRepository.worktrees.dropFirst().first)
+
+    manager.handleCommand(.setWorktrees(tempRepository.worktrees))
+    manager.handleCommand(.setSelectedWorktreeID(firstWorktree.id))
+    await drainAsyncEvents()
+    let baselineCount = await collector.pullRequestRefreshCount(repositoryRootURL: root)
+
+    for worktree in [secondWorktree, firstWorktree, secondWorktree, firstWorktree] {
+      await clock.advance(by: .seconds(7))
+      manager.handleCommand(.setSelectedWorktreeID(worktree.id))
+      await drainAsyncEvents()
+    }
+    #expect(await collector.pullRequestRefreshCount(repositoryRootURL: root) == baselineCount)
+
+    await clock.advance(by: .seconds(2))
+    await drainAsyncEvents()
+    #expect(await collector.pullRequestRefreshCount(repositoryRootURL: root) == baselineCount + 1)
+
+    // Nothing more without another switch.
+    await clock.advance(by: .seconds(60))
+    await drainAsyncEvents()
+    #expect(await collector.pullRequestRefreshCount(repositoryRootURL: root) == baselineCount + 1)
+
+    manager.handleCommand(.stop)
+    await task.value
+    try FileManager.default.removeItem(at: root)
+  }
+
   @Test func pullRequestsDoNotRefreshWhileIdle() async throws {
     let clock = TestClock()
     let tempRepository = try makeTempRepository(worktreeNames: ["sparrow", "swift"])

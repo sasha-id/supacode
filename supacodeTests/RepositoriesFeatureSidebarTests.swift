@@ -47,45 +47,6 @@ struct RepositoriesFeatureSidebarTests {
     #expect(state.sidebarItems.count == worktreeCount)
   }
 
-  @Test func reconcileClearsPullRequestWatermarkOnBranchRename() {
-    let worktreeID: Worktree.ID = "/tmp/repo/wt-feature"
-    let repoID: Repository.ID = "/tmp/repo/"
-    let original = Worktree(
-      id: worktreeID,
-      name: "feature",
-      detail: "",
-      workingDirectory: URL(fileURLWithPath: worktreeID.rawValue),
-      repositoryRootURL: URL(fileURLWithPath: repoID.rawValue)
-    )
-    var state = makeState(
-      repository: Repository(
-        id: repoID,
-        rootURL: URL(fileURLWithPath: repoID.rawValue),
-        name: "repo",
-        worktrees: IdentifiedArray(uniqueElements: [original])
-      ))
-    RepositoriesFeature.syncSidebar(&state)
-    state.sidebarItems[id: worktreeID]?.pullRequestBranchAtQueryTime = "feature"
-
-    let renamed = Worktree(
-      id: worktreeID,
-      name: "feature-renamed",
-      detail: "",
-      workingDirectory: URL(fileURLWithPath: worktreeID.rawValue),
-      repositoryRootURL: URL(fileURLWithPath: repoID.rawValue)
-    )
-    state.repositories[id: repoID] = Repository(
-      id: repoID,
-      rootURL: URL(fileURLWithPath: repoID.rawValue),
-      name: "repo",
-      worktrees: IdentifiedArray(uniqueElements: [renamed])
-    )
-    RepositoriesFeature.syncSidebar(&state)
-
-    #expect(state.sidebarItems[id: worktreeID]?.branchName == "feature-renamed")
-    #expect(state.sidebarItems[id: worktreeID]?.pullRequestBranchAtQueryTime == nil)
-  }
-
   @Test func runningScriptsSurviveReconcile() {
     let worktreeID: Worktree.ID = "/tmp/repo/wt-feature"
     let repoID: Repository.ID = "/tmp/repo/"
@@ -211,7 +172,6 @@ struct RepositoriesFeatureSidebarTests {
     )
     var state = RepositoriesFeature.State(reconciledRepositories: [repository])
     state.sidebarItems[id: worktreeID]?.pullRequest = pullRequest
-    state.sidebarItems[id: worktreeID]?.pullRequestBranchAtQueryTime = "feature"
     state.inFlightPullRequestBranchSnapshotsByRepositoryID[repoID] = [worktreeID: "feature"]
     // Production records the forge before summaries land; without it the
     // stale-sweep gate rejects the payload.
@@ -227,17 +187,13 @@ struct RepositoriesFeatureSidebarTests {
         pullRequestsByWorktreeID: [worktreeID: pullRequest]
       )
     )
-    await store.receive(\.sidebarItems[id: worktreeID].pullRequestChanged) {
-      $0.sidebarItems[id: worktreeID]?.pullRequestBranchAtQueryTime = nil
-    }
     await store.finish()
     #expect(store.state.sidebarItems[id: worktreeID]?.pullRequest == pullRequest)
   }
 
-  @Test func pullRequestsLoadedClearsWatermarkForQueriedButMissingWorktree() async {
+  @Test func pullRequestsLoadedClearsPullRequestOfQueriedButMissingWorktree() async {
     // Worktree was included in the request snapshot but absent from the response
-    // (e.g. branch deleted upstream); the row must still receive
-    // `pullRequestChanged` so its watermark clears and the next refresh is eligible.
+    // (e.g. branch deleted upstream); the row must still drop its pull request.
     let repoID: Repository.ID = "/tmp/repo"
     let worktreeID: Worktree.ID = "/tmp/repo/wt-feature"
     let worktree = Worktree(
@@ -254,7 +210,12 @@ struct RepositoriesFeatureSidebarTests {
       worktrees: IdentifiedArray(uniqueElements: [worktree])
     )
     var state = RepositoriesFeature.State(reconciledRepositories: [repository])
-    state.sidebarItems[id: worktreeID]?.pullRequestBranchAtQueryTime = "feature"
+    state.sidebarItems[id: worktreeID]?.pullRequest = ForgePullRequest(
+      number: 7, title: "Gone", state: .open, additions: 1, deletions: 0, isDraft: false,
+      reviewDecision: nil, mergeable: nil, mergeStateStatus: nil, updatedAt: nil, mergedAt: nil,
+      url: "https://example.com/pull/7", headRefName: "feature", baseRefName: "main",
+      commitsCount: 1, authorLogin: "tester", statusCheckRollup: nil, mergeQueueEntry: nil
+    )
     state.inFlightPullRequestBranchSnapshotsByRepositoryID[repoID] = [worktreeID: "feature"]
 
     let store = TestStore(initialState: state) {
@@ -265,7 +226,7 @@ struct RepositoriesFeatureSidebarTests {
       .repositoryPullRequestsLoaded(repositoryID: repoID, pullRequestsByWorktreeID: [:])
     )
     await store.receive(\.sidebarItems[id: worktreeID].pullRequestChanged) {
-      $0.sidebarItems[id: worktreeID]?.pullRequestBranchAtQueryTime = nil
+      $0.sidebarItems[id: worktreeID]?.pullRequest = nil
     }
     await store.finish()
     #expect(store.state.sidebarItems[id: worktreeID]?.pullRequest == nil)
