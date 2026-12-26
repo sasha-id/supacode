@@ -3,7 +3,20 @@ import SupacodeSettingsShared
 import SwiftUI
 
 public struct AppearanceSettingsView: View {
-  public static let searchEntries: [SettingsSearchEntry] = []
+  public static let searchEntries: [SettingsSearchEntry] = [
+    entry("appearanceMode", "Appearance", ["theme", "light", "dark mode", "system", "colours", "colors"]),
+    entry("chromeTextSize", "Text size", ["font", "bigger", "larger", "zoom", "accessibility"]),
+    entry("animationsEnabled", "Animations", ["motion", "movement", "accessibility"]),
+    entry("appVisibility", "Show Supacode in", ["dock", "menu bar", "icon", "hide"]),
+    entry(
+      "globalToggleVisibilityHotkey", "Show Supacode from any app", ["global hotkey", "shortcut", "keys", "toggle"]),
+    entry("defaultEditorID", "Open worktrees with", ["editor", "app", "ide", "xcode", "vs code", "zed"]),
+    entry("openFileScript", "Open files with", ["editor", "default app", "script", "click"]),
+  ]
+
+  private static func entry(_ id: String, _ title: String, _ words: [String]) -> SettingsSearchEntry {
+    SettingsSearchEntry(id: id, title: title, words: words, section: .general)
+  }
 
   @Bindable var store: StoreOf<SettingsFeature>
 
@@ -12,207 +25,125 @@ public struct AppearanceSettingsView: View {
   }
 
   public var body: some View {
-    let openActionOptions = store.installedOpenActions
-    Form {
-      Section {
-        LabeledContent {
-          HStack(spacing: 12) {
-            let appearanceMode = $store.appearanceMode
-            ForEach(AppearanceMode.allCases) { mode in
-              AppearanceOptionCardView(
-                mode: mode,
-                isSelected: mode == appearanceMode.wrappedValue
-              ) {
-                appearanceMode.wrappedValue = mode
-              }
-            }
-          }
-          // Keeps the wrapping subtitle from hugging the option cards.
-          .padding(.leading, 16)
-        } label: {
-          Text("Appearance")
-          Text("Follow the system appearance, or always use light or dark.")
-        }
+    SettingsPage {
+      look
+      app
+      OpeningFilesSection(store: store)
+    }
+    .task { store.send(.readRepositorySettings) }
+  }
+
+  private var look: some View {
+    KitSettingsSection("Look") {
+      SettingsRow("Appearance", id: "appearanceMode") {
+        KitSegmented(
+          "Appearance", selection: $store.appearanceMode, options: AppearanceMode.allCases, title: \.title)
       }
-      Section {
-        LabeledContent {
-          HStack(spacing: 12) {
-            ForEach(AppVisibility.allCases) { visibility in
-              AppVisibilityOptionCardView(
-                visibility: visibility,
-                isSelected: visibility == store.appVisibility
-              ) {
-                store.send(.setAppVisibility(visibility))
-              }
-            }
-          }
-          // Keeps the wrapping subtitle from hugging the option cards.
-          .padding(.leading, 16)
-        } label: {
-          Text("Visibility")
-          Text("Show Supacode in the Dock, the menu bar, or both.")
-        }
-        GlobalHotkeySettingRow(store: store)
+      SettingsRow("Text size", id: "chromeTextSize") {
+        KitSegmented(
+          "Text size", selection: $store.chromeTextSize, options: ChromeTextSize.allCases, title: \.label)
       }
-      Section {
-        Picker(selection: $store.confirmCloseTab) {
-          ForEach(ConfirmCloseTabMode.allCases, id: \.self) { mode in
-            DefaultTaggedLabel(label: mode.label, isDefault: mode == GlobalSettings.default.confirmCloseTab)
-              .tag(mode)
-          }
-        } label: {
-          Text("Confirm before closing tabs")
-          Text(store.confirmCloseTab.subtitle)
-        }
-        Picker(selection: $store.confirmQuitMode) {
-          ForEach(ConfirmQuitMode.allCases, id: \.self) { mode in
-            DefaultTaggedLabel(label: mode.label, isDefault: mode == GlobalSettings.default.confirmQuitMode)
-              .tag(mode)
-          }
-        } label: {
-          Text("Confirm before quitting app")
-          Text(store.confirmQuitMode.subtitle)
-        }
+      SettingsSwitchRow(label: "Animations", id: "animationsEnabled", isOn: $store.animationsEnabled)
+    }
+  }
+
+  private var app: some View {
+    KitSettingsSection("App") {
+      let hasNoDockIcon = store.appVisibility.hidesDockIcon
+      SettingsRow(
+        "Show Supacode in", id: "appVisibility",
+        note: hasNoDockIcon ? "Without the Dock icon there is no number for agents that need you." : nil
+      ) {
+        KitSegmented(
+          "Show Supacode in", selection: $store.appVisibility.sending(\.setAppVisibility),
+          options: AppVisibility.allCases, title: \.title)
       }
-      Section("Editor & Layout") {
-        // The stored id deliberately keeps naming an uninstalled editor, so the choice
-        // survives a reinstall. No row is tagged with it though, and an untagged
-        // selection renders blank, so normalize for display and write back raw.
-        let storedEditorID = $store.defaultEditorID
-        let defaultEditorID = Binding(
-          get: {
-            OpenWorktreeAction.normalizedDefaultEditorID(
-              storedEditorID.wrappedValue,
-              installed: openActionOptions
-            )
-          },
-          set: { storedEditorID.wrappedValue = $0 }
-        )
-        Picker(
-          selection: defaultEditorID
-        ) {
-          DefaultTaggedLabel(label: "Auto", isDefault: true)
-            .tag(OpenWorktreeAction.automaticSettingsID)
-          ForEach(openActionOptions) { action in
-            Text(action.labelTitle)
-              .tag(action.settingsID)
-          }
-        } label: {
-          Text("Global editor")
-          Text("Applies to Worktrees without repository overrides.")
-        }
-        Picker(selection: $store.hoverFocusMode) {
-          ForEach(HoverFocusMode.allCases, id: \.self) { mode in
-            DefaultTaggedLabel(label: mode.label, isDefault: mode == .never).tag(mode)
-          }
-        } label: {
-          Text("Focus panes on hover")
-          Text("Move focus to a split pane as the pointer moves over it, within the active window.")
-        }
-      }
-      Section("Accessibility") {
-        Picker(selection: $store.chromeTextSize) {
-          ForEach(ChromeTextSize.allCases) { size in
-            DefaultTaggedLabel(label: size.label, isDefault: size == .default).tag(size)
-          }
-        } label: {
-          HStack(spacing: 6) {
-            Text("Text size")
-            BetaBadge()
-          }
-          Text("Sizes all non-terminal text. The terminal keeps its own font size.")
-        }
-        Picker(selection: $store.animationsEnabled) {
-          DefaultTaggedLabel(label: "Enabled", isDefault: true).tag(true)
-          Text("Disabled").tag(false)
-        } label: {
-          Text("Animations")
-          Text("Motion in the app chrome: tab shimmer, agent badges and progress indicators.")
-        }
+      SettingsRow(
+        "Show Supacode from any app", id: "globalToggleVisibilityHotkey",
+        error: store.globalHotkeyRegistrationFailed ? "These keys do not work. Another app may already use them." : nil
+      ) {
+        GlobalHotkeyControl(store: store)
       }
     }
-    .formStyle(.grouped)
-    .contentMargins(.trailing, 6, for: .scrollIndicators)
-    .padding(.top, -20)
-    .padding(.leading, -8)
-    .padding(.trailing, -6)
-    .navigationTitle("General")
   }
 }
 
-// System-wide show/hide hotkey, sharing the recorder UX with the shortcut table.
-private struct GlobalHotkeySettingRow: View {
-  @Bindable var store: StoreOf<SettingsFeature>
+/// Records here, because the Shortcuts page has no row for these keys.
+private struct GlobalHotkeyControl: View {
+  let store: StoreOf<SettingsFeature>
   @State private var isRecording = false
 
   var body: some View {
-    LabeledContent {
-      HStack(spacing: 6) {
-        if let hotkey = store.globalToggleVisibilityHotkey {
-          Button {
-            isRecording = true
-          } label: {
-            Text(hotkey.displayString)
-              .foregroundStyle(.primary)
-          }
-          .buttonStyle(.plain)
-          .help("Change the shortcut.")
-          Button {
-            store.send(.setGlobalToggleHotkey(nil))
-          } label: {
-            Image(systemName: "xmark")
-              .imageScale(.small)
-              .fontWeight(.semibold)
-              .padding(2)
-              .accessibilityLabel("Remove shortcut")
-          }
-          .buttonStyle(.bordered)
-          .buttonBorderShape(.circle)
-          .controlSize(.small)
-          // Inset so the circle aligns with the disclosure controls in the rows below.
-          .padding(.trailing, 3.5)
-          .help("Remove the shortcut.")
-        } else {
-          Button("Record") {
-            isRecording = true
-          }
-          .help("Record a system-wide hotkey to toggle Supacode.")
+    let isSet = store.globalToggleVisibilityHotkey != nil
+    KitKeyHint(store.globalToggleVisibilityHotkey?.displayString ?? "Not set")
+    KitButton(
+      "Change…", help: isSet ? "Record other keys, or right-click to remove them" : "Record the keys"
+    ) { isRecording = true }
+    .contextMenu {
+      Button("Remove Keys") { store.send(.setGlobalToggleHotkey(nil)) }.disabled(!isSet)
+    }
+    .popover(isPresented: $isRecording) {
+      HotkeyRecorderPopover(
+        onRecorded: { store.send(.setGlobalToggleHotkey($0)) }, onCancelled: { isRecording = false },
+        conflictChecker: conflictName)
+    }
+  }
+
+  /// These keys work in every app, so they would also take a shortcut away from Supacode.
+  private func conflictName(for override: AppShortcutOverride) -> String? {
+    let display = override.displayString
+    if AppShortcutOverride.allReservedDisplayStrings().contains(display) { return "the system" }
+    return AppShortcuts.all.first {
+      $0.effective(from: store.shortcutOverrides)?.display == display
+    }?.displayName
+  }
+}
+
+struct OpeningFilesSection: View {
+  @Bindable var store: StoreOf<SettingsFeature>
+
+  var body: some View {
+    KitSettingsSection("Opening files") {
+      let installed = store.installedOpenActions
+      // The stored ID may name an app that is not installed now; it is kept for the day it is back.
+      let selection = $store.defaultEditorID
+      let shown = Binding(
+        get: { OpenWorktreeAction.normalizedDefaultEditorID(selection.wrappedValue, installed: installed) },
+        set: { selection.wrappedValue = $0 })
+      SettingsRow("Open worktrees with", id: "defaultEditorID") {
+        RepositoriesDifferView(
+          label: "Open worktrees with",
+          rows: Self.repositories(in: store.state)
+        ) { store.send(.setSelection($0)) }
+        KitPicker(
+          "Open worktrees with", selection: shown,
+          options: [OpenWorktreeAction.automaticSettingsID] + installed.map(\.settingsID)
+        ) { Self.title(of: $0, installed: installed) }
+      }
+      SettingsRow(
+        "Open files with", id: "openFileScript", note: "For files you click in the file tree."
+      ) {
+        let isDefault = store.openFileScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        KitPopup("Open files with", value: isDefault ? "Default app" : "Your script") {
+          Button(isDefault ? "Use a Script…" : "Edit Script…") { store.send(.setSelection(.scripts)) }
         }
-      }
-      .popover(isPresented: $isRecording) {
-        HotkeyRecorderPopover(
-          onRecorded: { store.send(.setGlobalToggleHotkey($0)) },
-          onCancelled: { isRecording = false },
-          conflictChecker: conflictName(for:)
-        )
-      }
-      .contextMenu {
-        Button("Record Shortcut…") { isRecording = true }
-        if store.globalToggleVisibilityHotkey != nil {
-          Divider()
-          Button("Remove Shortcut") { store.send(.setGlobalToggleHotkey(nil)) }
-        }
-      }
-    } label: {
-      Text("Global hotkey")
-      if store.globalHotkeyRegistrationFailed {
-        Text("That hotkey is unavailable. Another app may already use it.")
-          .foregroundStyle(.red)
-      } else {
-        Text("Toggle Supacode from anywhere.")
       }
     }
   }
 
-  // A global chord captured system-wide would also shadow a matching in-app
-  // shortcut, so reject both system-reserved chords and effective app shortcuts.
-  private func conflictName(for override: AppShortcutOverride) -> String? {
-    let display = override.displayString
-    if AppShortcutOverride.allReservedDisplayStrings().contains(display) { return "the system" }
-    for shortcut in AppShortcuts.all {
-      guard let effective = shortcut.effective(from: store.shortcutOverrides) else { continue }
-      if effective.display == display { return shortcut.displayName }
-    }
-    return nil
+  static func repositories(in state: SettingsFeature.State) -> [RepositoriesDifferView.Row] {
+    let installed = state.installedOpenActions
+    return RepositoriesDifferView.rows(
+      state.repositorySummaries, settings: state.repositorySettingsByID,
+      global: OpenWorktreeAction.normalizedDefaultEditorID(state.defaultEditorID, installed: installed),
+      title: { title(of: $0, installed: installed) },
+      own: { settings in
+        OpenWorktreeAction.allCases.first { $0.settingsID == settings.openActionID }?.settingsID
+      })
+  }
+
+  private static func title(of settingsID: String, installed: [OpenWorktreeAction]) -> String {
+    OpenWorktreeAction.allCases.first { $0.settingsID == settingsID }?.labelTitle
+      ?? "Automatic (\(OpenWorktreeAction.preferredDefault(installed: installed).labelTitle))"
   }
 }

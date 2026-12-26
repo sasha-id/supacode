@@ -31,14 +31,7 @@ struct AppVisibilityTests {
     #expect(AppVisibility(rawValue: "dockAndMenuBar") == .dockAndMenuBar)
   }
 
-  @Test func cardsReadDockThenMenuBarThenBoth() {
+  @Test func choicesReadDockThenMenuBarThenBoth() {
     #expect(AppVisibility.allCases.map(\.title) == ["Dock", "Menu Bar", "Both"])
-  }
-
-  @Test func everyCardHasArtwork() {
-    #expect(
-      AppVisibility.allCases.map(\.imageName)
-        == ["VisibilityDock", "VisibilityMenuBar", "VisibilityBoth"]
-    )
   }
 }

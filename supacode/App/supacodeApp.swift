@@ -358,18 +358,9 @@ struct SupacodeApp: App {
           worktreeInfoWatcher.eventStream()
         }
       )
-      // Bridge the archived-worktree timestamps from the canonical
-      // `@Shared(.sidebar)` bucket into the `SupacodeSettingsShared`
-      // package, which cannot see `SidebarState` directly. The
-      // settings auto-delete preflight uses this to decide whether
-      // to show a destructive-confirmation alert before shortening
-      // the retention window.
-      values.archivedWorktreeDatesClient = ArchivedWorktreeDatesClient(
-        load: {
-          @Shared(.sidebar) var sidebar: SidebarState
-          return sidebar.archivedWorktrees.map(\.archivedAt)
-        }
-      )
+      values.archivedWorktreesClient = .live { [weak terminalManager] in
+        terminalManager?.appStore?.withState { $0 }
+      }
       // Force the live continuous clock so the agent-presence liveness
       // sweep (`AgentPresenceFeature.start`) doesn't trip the unimplemented
       // test clock when the app shell happens to launch inside an XCTest
@@ -722,7 +713,7 @@ struct SupacodeApp: App {
       }
       CommandGroup(replacing: .appSettings) {
         SettingsMenuButton(shortcutOverrides: store.settings.shortcutOverrides) {
-          store.send(.settings(.setSelection(.general)))
+          store.send(.settings(.openTapped))
         }
       }
       CommandGroup(replacing: .help) {
@@ -752,8 +743,9 @@ struct SupacodeApp: App {
         .movesSettingsWindowToActiveSpace()
     }
     .handlesExternalEvents(matching: [])
-    .windowToolbarStyle(.unified)
-    .defaultSize(width: 800, height: 600)
+    .windowStyle(.hiddenTitleBar)
+    .windowToolbarStyle(.unifiedCompact)
+    .defaultSize(width: 900, height: 600)
     .restorationBehavior(.disabled)
     Window("Deeplink Reference", id: WindowID.deeplinkReference) {
       DeeplinkReferenceView()

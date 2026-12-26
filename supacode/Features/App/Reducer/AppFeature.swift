@@ -635,9 +635,9 @@ struct AppFeature {
       // A "Customize Appearance" save writes the shared sidebar state without
       // firing `repositoriesChanged`, so re-send the settings summaries here.
       // `core` runs before the child reducer applies the save, hence the
-      // explicit title override.
+      // explicit override.
       case .repositories(
-        .repositoryCustomization(.presented(.delegate(.save(let repositoryID, let title, _))))
+        .repositoryCustomization(.presented(.delegate(.save(let repositoryID, let title, let color))))
       ):
         return .send(
           .settings(
@@ -645,7 +645,7 @@ struct AppFeature {
               Self.settingsRepositorySummaries(
                 repositories: state.repositories.repositories,
                 sidebar: state.repositories.sidebar,
-                titleOverride: (repositoryID, title)
+                overriding: repositoryID, title: title, color: color
               )
             )
           )
@@ -656,9 +656,9 @@ struct AppFeature {
       // re-send as above, gated to folders so git worktree renames (never
       // shown in settings) stay cheap.
       case .repositories(
-        .worktreeCustomization(.presented(.delegate(.save(_, let repositoryID, let title, _))))
+        .worktreeCustomization(.presented(.delegate(.save(_, let repositoryID, let title, let color))))
       ),
-        .repositories(.setWorktreeAppearance(_, let repositoryID, let title, _)):
+        .repositories(.setWorktreeAppearance(_, let repositoryID, let title, let color)):
         guard state.repositories.repositories[id: repositoryID]?.isGitRepository == false
         else { return .none }
         return .send(
@@ -667,7 +667,7 @@ struct AppFeature {
               Self.settingsRepositorySummaries(
                 repositories: state.repositories.repositories,
                 sidebar: state.repositories.sidebar,
-                titleOverride: (repositoryID, title)
+                overriding: repositoryID, title: title, color: color
               )
             )
           )
@@ -1708,19 +1708,20 @@ struct AppFeature {
   private static func settingsRepositorySummaries(
     repositories: IdentifiedArrayOf<Repository>,
     sidebar: SidebarState,
-    titleOverride: (repositoryID: Repository.ID, title: String?)? = nil
+    overriding savedRepositoryID: Repository.ID? = nil,
+    title: String? = nil,
+    color: RepositoryColor? = nil
   ) -> [SettingsRepositorySummary] {
     repositories.map { repository in
-      let customTitle =
-        repository.id == titleOverride?.repositoryID
-        ? titleOverride?.title
-        : sidebar.customTitle(for: repository)
+      let isSaved = repository.id == savedRepositoryID
+      let customTitle = isSaved ? title : sidebar.customTitle(for: repository)
       return SettingsRepositorySummary(
         id: repository.id.rawValue,
         name: Repository.sidebarDisplayName(custom: customTitle, fallback: repository.name),
         isGitRepository: repository.isGitRepository,
         host: repository.host,
-        rootURL: repository.rootURL
+        rootURL: repository.rootURL,
+        color: isSaved ? color : sidebar.customColor(for: repository)
       )
     }
   }
