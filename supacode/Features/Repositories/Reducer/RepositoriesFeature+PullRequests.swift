@@ -260,11 +260,23 @@ extension RepositoriesFeature {
           dispatchIDs: dispatchIDs,
           pullRequestsByWorktreeID: pullRequestsByWorktreeID
         )
+        let deleteEffects = deletions.map { order -> Effect<Action> in
+          let client = gitClient(for: order.worktree)
+          return .run { send in
+            do {
+              // Looked at here too: the delete script must not run on another branch than the merged one.
+              guard try await client.deletionVerdict(order) != .otherBranch else { return }
+              await send(.deleteSidebarItemConfirmed(order.worktree.id, repositoryID, order: order))
+            } catch {
+              await send(.deleteWorktreeFailed(error.localizedDescription, worktreeID: order.worktree.id))
+            }
+          }
+        }
         let effects: [Effect<Action>] =
           rowEffects
           + [detailEffect]
           + archiveWorktreeIDs.map { .send(.archiveWorktreeConfirmed($0, repositoryID)) }
-          + deletions.map { .send(.deleteSidebarItemConfirmed($0.worktree.id, repositoryID, order: $0)) }
+          + deleteEffects
         guard !effects.isEmpty else {
           return .none
         }

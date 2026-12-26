@@ -724,6 +724,11 @@ struct GitClientDeletionLossesTests {
       for order in [order, DeletionOrder(worktree: topic)] {
         await expectRefusal(of: order, naming: "/topic/.claude/worktrees/agent lies inside")
       }
+      // Without its `.git` file git calls it prunable, but its files are still there.
+      try repo.write("notes.txt", in: nested)
+      try FileManager.default.removeItem(at: nested.workingDirectory.appending(path: ".git"))
+      await expectRefusal(
+        of: DeletionOrder(worktree: topic), naming: "/topic/.claude/worktrees/agent lies inside")
       // A folder that only starts with the same name is no part of it.
       try FileManager.default.removeItem(at: nested.workingDirectory)
       try FileManager.default.removeItem(at: topic.workingDirectory.appending(path: ".claude"))

@@ -1466,12 +1466,26 @@ struct GitClient {
     let folder = canonical(
       RepositoryLocation.normalizedRemotePath(worktree.workingDirectory.path(percentEncoded: false)))
     let list = try await runWorktreeList(repositoryRootURL: worktree.repositoryRootURL)
-    return list.split(separator: "\n\n").lazy
-      .map { $0.split(separator: "\n") }
-      // The folder of a prunable one is gone.
-      .filter { entry in !entry.contains { $0.hasPrefix("prunable") } }
-      .compactMap { $0.first.map { String($0.dropFirst("worktree ".count)) } }
-      .first { canonical($0).hasPrefix(folder + "/") }
+    for entry in list.split(separator: "\n\n") {
+      let lines = entry.split(separator: "\n")
+      guard let path = lines.first.map({ String($0.dropFirst("worktree ".count)) }),
+        canonical(path).hasPrefix(folder + "/")
+      else { continue }
+      // Git also calls one prunable whose folder is there but lost its `.git` file.
+      if lines.contains(where: { $0.hasPrefix("prunable") }), try await !exists(path) { continue }
+      return path
+    }
+    return nil
+  }
+
+  /// Asked through the shell, so it works on a host too.
+  nonisolated private func exists(_ path: String) async throws -> Bool {
+    do {
+      _ = try await shell.run(URL(filePath: "/usr/bin/env"), ["test", "-e", path], nil)
+      return true
+    } catch let error as ShellClientError where error.exitCode == 1 {
+      return false
+    }
   }
 
   // Mutations pin the C locale so a lock-contention failure classifies by its
