@@ -371,8 +371,24 @@ final class Bench {
       let pane = try waitForPane(number)
       if pane.colour != base.colour { try record("new tab usable", from: start, shows(pane.colour, at: box)) }
       pause(0.5...0.8)
-      try press(Self.close)
+      let closed = try press(Self.close)
+      if pane.colour != base.colour { try record("close tab", from: closed, shows(base.colour, at: box)) }
       pause(0.5...0.8)
+    }
+  }
+
+  /// Command alone: nothing in the terminal changes, so the caller measures CPU.
+  func commandPresses(count: Int) throws {
+    for _ in 0..<count {
+      for flags in [CGEventFlags.maskCommand, []] {
+        guard Self.frontmostPID() == pid else { throw Failure("the bench app is no longer frontmost; run stopped") }
+        guard let event = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: 55, keyDown: flags != [])
+        else { throw Failure("cannot create key events") }
+        event.type = .flagsChanged
+        event.flags = flags
+        event.postToPid(pid)
+        Thread.sleep(forTimeInterval: 0.3)
+      }
     }
   }
 
@@ -534,6 +550,7 @@ struct Helper {
           case "worktrees": try bench.worktrees(count: 8, visits: count)
           case "cold": try bench.coldWorktrees()
           case "visit": _ = try bench.visitWorktrees(count)
+          case "command": try bench.commandPresses(count: count)
           case "coldtabs": try bench.coldTabs()
           case "launch":
             try bench.launched(at: value("start").flatMap(Double.init) ?? 0, pane: value("pane").flatMap(Int.init) ?? 0)

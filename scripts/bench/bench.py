@@ -9,7 +9,7 @@ The app under test starts from an empty environment inside a sandbox, with its o
 bundle id, home, config, zmx and socket folders. Nothing here uses the bundled
 `supacode` CLI: without a socket it falls back to whichever Supacode is running.
 """
-import argparse, collections, ctypes, datetime, hashlib, json, os, pathlib, pwd, shutil, signal, statistics, subprocess, tempfile, time
+import argparse, collections, ctypes, datetime, hashlib, json, os, pathlib, pwd, shutil, signal, socket, statistics, subprocess, tempfile, time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 OUT = ROOT / ".build/bench"
@@ -196,6 +196,20 @@ class Install:
             arguments += [f"--{name}", str(value)]
         return run_helper(arguments, result)
 
+    def agent_status_changes(self, count):
+        """Status changes over the socket agent hooks use, one autosave apart. Without
+        a pid, because the app ignores one that never announced a session."""
+        surfaces = [p.name.removeprefix("supa-") for p in (self.dir / "z").glob("supa-*")]
+        for index in range(count):
+            event = "busy" if index % 2 == 0 else "idle"
+            with socket.socket(socket.AF_UNIX) as connection:
+                connection.connect(self.environment["SUPACODE_BENCH_SOCKET_PATH"])
+                connection.sendall(json.dumps({"signal": "claude", "surface_id": surfaces[0],
+                                               "metadata": f"event={event}"}).encode())
+                connection.shutdown(socket.SHUT_WR)
+                connection.recv(64)
+            time.sleep(2)
+
     def quit(self):
         if self.pid is None:
             return
@@ -304,6 +318,7 @@ def summary(values):
 class Results:
     def __init__(self):
         self.samples = collections.defaultdict(lambda: collections.defaultdict(list))
+        self.commands = []
         self.misses, self.busy, self.idle, self.loads, self.displays, self.errors = {}, {}, [], [], set(), []
 
     def scenario(self, install, scenario, **options):
@@ -321,6 +336,25 @@ class Results:
             self.errors.append(f"{install.kind} {scenario}: {result['error']}")
             print("   ", self.errors[-1])
         return "error" not in result
+
+    def busy_during(self, install, name, action):
+        """Main-thread turns caused by `action` alone. `log stream` lags by up to a second or two."""
+        time.sleep(2)
+        seen = len(install.signpost_values()["Main thread busy"])
+        action()
+        time.sleep(2)
+        self.busy[name] = install.signpost_values()["Main thread busy"][seen:]
+
+    def command_key(self, install, worktrees, count, **options):
+        """CPU per Command press; the one-press run cancels out what the helper itself causes."""
+        spent = []
+        for presses in (1, count + 1):
+            start, _ = usage(install.pid)
+            if not self.scenario(install, "command", count=presses, **options):
+                return
+            spent.append(usage(install.pid)[0] - start)
+        self.commands.append({"worktrees": worktrees, "presses": count,
+                              "cpu ms": round((spent[1] - spent[0]) / count * 1000, 2)})
 
     def collect_signposts(self, install, scenario):
         for name, values in install.signpost_values().items():
@@ -343,7 +377,7 @@ class Results:
             "power": output("pmset", "-g", "batt").splitlines()[0],
             "Ghostty": output("defaults", "read", "/Applications/Ghostty.app/Contents/Info", "CFBundleShortVersionString").strip(),
             "options": vars(options), "displays": sorted(self.displays), "milliseconds": table,
-            "main thread turns over 8.3 ms": busy, "idle": self.idle, "missed": self.misses,
+            "main thread turns over 8.3 ms": busy, "idle": self.idle, "Command key": self.commands, "missed": self.misses,
             "errors": self.errors, "load": self.loads, "raw": self.samples,
         }
         path = folder / f"{datetime.datetime.now():%Y-%m-%d_%H-%M-%S}.json"
@@ -361,6 +395,10 @@ class Results:
         lines += ["", "| Idle | worktrees | CPU % of one core | memory MiB |", "| --- | --- | --- | --- |"]
         for row in self.idle:
             lines.append(f"| {row['app']} | {row['worktrees']} | {row['cpu']} | {row['memory']} |")
+        lines += ["", "| Command key press and release (Supacode) | presses | CPU ms each |", "| --- | --- | --- |"]
+        for row in self.commands:
+            lines.append(f"| {row['worktrees']} worktrees | {row['presses']} | {row['cpu ms']} |")
+        lines += ["", f"No main thread turn over 8.3 ms: {', '.join(s for s, v in self.busy.items() if not v) or 'none'}."]
         loads = [l["before"]["load average"][0] for l in self.loads] or [0]
         lines += ["", f"Load average during the run: {min(loads)} to {max(loads)} on {os.cpu_count()} cores.",
                   f"Missed (no matching frame within 3 s): {self.misses or 'none'}.", f"Errors: {self.errors or 'none'}.", ""]
@@ -429,6 +467,10 @@ def run(options):
                     end, memory = usage(install.pid)
                     results.idle.append({"app": kind, "worktrees": count, "memory": round(memory),
                                          "cpu": round((end - start) / seconds * 100, 2)})
+                    if kind == "supacode":
+                        results.command_key(install, count, 10 if options.quick else 100, **display)
+                        results.busy_during(install, f"agent status changes, {count} worktrees",
+                                            lambda: install.agent_status_changes(4 if options.quick else 20))
     finally:
         after = live_state()
         for name in before:
