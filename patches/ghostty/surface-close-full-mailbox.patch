@@ -1,0 +1,119 @@
+diff --git a/src/Surface.zig b/src/Surface.zig
+index 369bb2399..f1937a5df 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -184,6 +184,9 @@ command_timer: ?std.Io.Timestamp = null,
+ /// Search state
+ search: ?Search = null,
+ 
++/// Set before deinit joins our threads. See apprt.surface.Mailbox.pushWait.
++closing: std.atomic.Value(bool) = .init(false),
++
+ /// Used to rate limit BEL handling.
+ last_bell_time: ?std.Io.Timestamp = null,
+ 
+@@ -827,6 +830,8 @@ pub fn init(
+ }
+ 
+ pub fn deinit(self: *Surface) void {
++    self.closing.store(true, .release);
++
+     // Stop search thread
+     if (self.search) |*s| s.deinit();
+ 
+diff --git a/src/apprt/surface.zig b/src/apprt/surface.zig
+index 3b1a04d8a..ff3e555a8 100644
+--- a/src/apprt/surface.zig
++++ b/src/apprt/surface.zig
+@@ -160,6 +160,16 @@ pub const Message = union(enum) {
+     /// Renderer pushed a new frame, redraw this surface.
+     redraw,
+ 
++    /// Free a message that nobody received.
++    fn deinit(self: Message) void {
++        switch (self) {
++            .pwd_change => |v| v.deinit(),
++            .clipboard_write => |v| v.req.deinit(),
++            inline .kitty_clipboard_read, .kitty_clipboard_write => |v| v.destroy(),
++            else => {},
++        }
++    }
++
+     pub const ReportTitleStyle = enum {
+         csi_21_t,
+ 
+@@ -204,6 +214,16 @@ pub const Mailbox = struct {
+             },
+         }, timeout);
+     }
++
++    /// Send a message to the surface, waiting for room until it closes. Our
++    /// threads must use this to wait: closing joins them on the app thread,
++    /// which is the only one to empty the mailbox.
++    pub fn pushWait(self: Mailbox, msg: Message) void {
++        while (!self.surface.closing.load(.acquire)) {
++            if (self.push(msg, .{ .ns = 20 * std.time.ns_per_ms }) > 0) return;
++        }
++        msg.deinit();
++    }
+ };
+ 
+ /// Context for new surface creation to determine inheritance behavior
+diff --git a/src/renderer/generic.zig b/src/renderer/generic.zig
+index df70aa3c7..80fc85b21 100644
+--- a/src/renderer/generic.zig
++++ b/src/renderer/generic.zig
+@@ -2054,9 +2054,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+ 
+                 // Our health value changed, so we notify the surface so that it
+                 // can do something about it.
+-                _ = self.surface_mailbox.push(.{
+-                    .renderer_health = health,
+-                }, .{ .forever = {} });
++                self.surface_mailbox.pushWait(.{ .renderer_health = health });
+             }
+ 
+             // Always release our semaphore. The swap chain is
+diff --git a/src/termio/Exec.zig b/src/termio/Exec.zig
+index df57e0f4f..030c9e6ee 100644
+--- a/src/termio/Exec.zig
++++ b/src/termio/Exec.zig
+@@ -285,12 +285,12 @@ fn processExitCommon(td: *termio.Termio.ThreadData, exit_code: u32) void {
+ 
+     // We always notify the surface immediately that the child has
+     // exited and some metadata about the exit.
+-    _ = td.surface_mailbox.push(.{
++    td.surface_mailbox.pushWait(.{
+         .child_exited = .{
+             .exit_code = exit_code,
+             .runtime_ms = runtime_ms,
+         },
+-    }, .{ .forever = {} });
++    });
+ }
+ 
+ fn processExit(
+@@ -380,9 +380,7 @@ fn termiosTimer(
+         // We have to notify the surface that we're in password input.
+         // We must block on this because the balanced true/false state
+         // of this is critical to apprt behavior.
+-        _ = td.surface_mailbox.push(.{
+-            .password_input = password_input,
+-        }, .{ .forever = {} });
++        td.surface_mailbox.pushWait(.{ .password_input = password_input });
+     }
+ 
+     // Repeat the timer
+diff --git a/src/termio/stream_handler.zig b/src/termio/stream_handler.zig
+index 0f1ee50f7..1971d2334 100644
+--- a/src/termio/stream_handler.zig
++++ b/src/termio/stream_handler.zig
+@@ -144,7 +144,7 @@ pub const StreamHandler = struct {
+         if (self.surface_mailbox.push(msg, .{ .instant = {} }) == 0) {
+             self.renderer_state.mutex.unlock(global.io());
+             defer self.renderer_state.mutex.lockUncancelable(global.io());
+-            _ = self.surface_mailbox.push(msg, .{ .forever = {} });
++            self.surface_mailbox.pushWait(msg);
+         }
+     }
+ 

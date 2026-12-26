@@ -43,15 +43,15 @@ private struct WorktreeMainMenu: Commands {
     let deleteWt = AppShortcuts.deleteWorktree.effective(from: overrides)
     let openWorktree = AppShortcuts.openWorktree.effective(from: overrides)
     let revealInFinder = AppShortcuts.revealInFinder.effective(from: overrides)
+    let copyPath = AppShortcuts.copyPath.effective(from: overrides)
     let openPR = AppShortcuts.openPullRequest.effective(from: overrides)
     let newWt = AppShortcuts.newWorktree.effective(from: overrides)
     let archived = AppShortcuts.archivedWorktrees.effective(from: overrides)
     let refresh = AppShortcuts.refreshWorktrees.effective(from: overrides)
     let run = AppShortcuts.runScript.effective(from: overrides)
     let stop = AppShortcuts.stopRunScript.effective(from: overrides)
-    let jumpToLatestUnread = AppShortcuts.jumpToLatestUnread.effective(from: overrides)
     CommandMenu("Worktrees") {
-      Button("New Worktree…", systemImage: "plus") {
+      Button("New Worktree…") {
         store.send(.repositories(.createRandomWorktree))
       }
       .appKeyboardShortcut(newWt)
@@ -59,20 +59,29 @@ private struct WorktreeMainMenu: Commands {
       .disabled(!snapshot.canCreateWorktree)
       Divider()
       let openLabel = openActionSelection.map { "Open in \($0.labelTitle)" } ?? "Open"
-      Button(openLabel, systemImage: "arrow.up.right.square") {
+      Button(openLabel) {
         openSelectedWorktreeAction?()
       }
       .appKeyboardShortcut(openWorktree)
       .help("\(openLabel) (\(openWorktree?.display ?? "none"))")
       .disabled(openSelectedWorktreeAction?.isEnabled != true)
-      Button("Reveal in Finder", systemImage: "folder") {
+      Button("Reveal in Finder") {
         revealInFinderAction?()
       }
       .appKeyboardShortcut(revealInFinder)
       .help("Reveal in Finder (\(revealInFinder?.display ?? "none"))")
       .disabled(revealInFinderAction?.isEnabled != true)
-      Button("Open Pull Request", systemImage: "arrow.up.forward") {
-        if let url = snapshot.selectedPullRequestURL {
+      Button("Copy Path") {
+        // At the click, as AppKit can keep the menu of the worktree before.
+        guard let path = WorktreeToolbarTitle.selected(in: store.repositories)?.path else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(path, forType: .string)
+      }
+      .appKeyboardShortcut(copyPath)
+      .help("Copy Path (\(copyPath?.display ?? "none"))")
+      .disabled(!snapshot.canCopyPath)
+      Button("Open Pull Request") {
+        if let url = store.worktreeMenuSnapshot.selectedPullRequestURL {
           NSWorkspace.shared.open(url)
         } else {
           store.send(.repositories(.openSelectedWorktreePullRequest))
@@ -82,69 +91,37 @@ private struct WorktreeMainMenu: Commands {
       .help("Open Pull Request, re-checking for a new one (\(openPR?.display ?? "none"))")
       .disabled(!snapshot.hasSelectedGitWorktree || !snapshot.githubIntegrationEnabled)
       Divider()
-      Button("Refresh Worktrees", systemImage: "arrow.clockwise") {
-        store.send(.refreshWorktreesRequested)
-      }
-      .appKeyboardShortcut(refresh)
-      .help("Refresh (\(refresh?.display ?? "none"))")
-      .disabled(!snapshot.isInitialLoadComplete)
-      Button("Archived Worktrees", systemImage: "archivebox") {
-        store.send(.repositories(.selectArchivedWorktrees))
-      }
-      .appKeyboardShortcut(archived)
-      .help("Archived Worktrees (\(archived?.display ?? "none"))")
-      .disabled(!snapshot.isInitialLoadComplete)
-      Divider()
-      Button("Archive Worktree…", systemImage: "archivebox") {
-        archiveWorktreeAction?()
-      }
-      .appKeyboardShortcut(archive)
-      .help("Archive Worktree (\(archive?.display ?? "none"))")
-      .disabled(archiveWorktreeAction?.isEnabled != true)
-      Button("Delete Worktree…", systemImage: "trash") {
-        deleteWorktreeAction?()
-      }
-      .appKeyboardShortcut(deleteWt)
-      .help("Delete Worktree (\(deleteWt?.display ?? "none"))")
-      .disabled(deleteWorktreeAction?.isEnabled != true)
-      Divider()
-      Button("Run Script", systemImage: ScriptKind.run.defaultSystemImage) {
+      Button("Run Script") {
         runScriptAction?()
       }
       .appKeyboardShortcut(run)
       .help("Run Script (\(run?.display ?? "none"))")
       .disabled(runScriptAction?.isEnabled != true)
-      Button("Stop Script", systemImage: "stop") {
+      Button("Stop Script") {
         stopRunScriptAction?()
       }
       .appKeyboardShortcut(stop)
       .help("Stop Script (\(stop?.display ?? "none"))")
       .disabled(stopRunScriptAction?.isEnabled != true)
-      Button("Next Agent That Needs You", systemImage: "bell.badge") {
-        store.send(.jumpToLatestUnread)
-      }
-      .appKeyboardShortcut(jumpToLatestUnread)
-      .help("Next Agent That Needs You (\(jumpToLatestUnread?.display ?? "none"))")
-      .disabled(!snapshot.canShowNextAgent)
       Divider()
       // Always-enabled; the reducer beeps when there's no worktree to move to.
-      Button("Select Next", systemImage: "chevron.down") {
+      Button("Next Worktree") {
         store.send(.repositories(.selectNextWorktree))
       }
       .appKeyboardShortcut(selectNext)
-      .help("Select Next (\(selectNext?.display ?? "none"))")
-      Button("Select Previous", systemImage: "chevron.up") {
+      .help("Next Worktree (\(selectNext?.display ?? "none"))")
+      Button("Previous Worktree") {
         store.send(.repositories(.selectPreviousWorktree))
       }
       .appKeyboardShortcut(selectPrevious)
-      .help("Select Previous (\(selectPrevious?.display ?? "none"))")
-      Button("Back in Worktree History", systemImage: "chevron.left") {
+      .help("Previous Worktree (\(selectPrevious?.display ?? "none"))")
+      Button("Back") {
         store.send(.repositories(.worktreeHistoryBack))
       }
       .appKeyboardShortcut(historyBack)
       .help("Back in Worktree History (\(historyBack?.display ?? "none"))")
       .disabled(!snapshot.canNavigateBackward)
-      Button("Forward in Worktree History", systemImage: "chevron.right") {
+      Button("Forward") {
         store.send(.repositories(.worktreeHistoryForward))
       }
       .appKeyboardShortcut(historyForward)
@@ -153,6 +130,32 @@ private struct WorktreeMainMenu: Commands {
       Menu("Select Worktree") {
         SelectWorktreeSubmenuItems(store: store, overrides: overrides)
       }
+      Divider()
+      Button("Archived Worktrees") {
+        store.send(.repositories(.selectArchivedWorktrees))
+      }
+      .appKeyboardShortcut(archived)
+      .help("Archived Worktrees (\(archived?.display ?? "none"))")
+      .disabled(!snapshot.isInitialLoadComplete)
+      Button("Refresh") {
+        store.send(.refreshWorktreesRequested)
+      }
+      .appKeyboardShortcut(refresh)
+      .help("Refresh (\(refresh?.display ?? "none"))")
+      .disabled(!snapshot.isInitialLoadComplete)
+      Divider()
+      Button("Archive Worktree…") {
+        archiveWorktreeAction?()
+      }
+      .appKeyboardShortcut(archive)
+      .help("Archive Worktree (\(archive?.display ?? "none"))")
+      .disabled(archiveWorktreeAction?.isEnabled != true)
+      Button("Delete Worktree…") {
+        deleteWorktreeAction?()
+      }
+      .appKeyboardShortcut(deleteWt)
+      .help("Delete Worktree (\(deleteWt?.display ?? "none"))")
+      .disabled(deleteWorktreeAction?.isEnabled != true)
     }
   }
 }
@@ -176,7 +179,7 @@ private struct SelectWorktreeSubmenuItems: View {
   }
 }
 
-/// File menu extras (Add Repository / Confirm Action). Split out so the
+/// File menu extras (the answer to an open question, Add Repository). Split out so the
 /// "Worktrees" menu's heavier snapshot dependency doesn't pull this body
 /// along on every per-row mutation.
 private struct WorktreeFileMenu: Commands {
@@ -190,30 +193,30 @@ private struct WorktreeFileMenu: Commands {
     let cloneRepo = AppShortcuts.cloneRepository.effective(from: overrides)
     let confirm = AppShortcuts.confirmWorktreeAction.effective(from: overrides)
     CommandGroup(replacing: .newItem) {
-      Menu("Add Repository or Folder", systemImage: "folder.badge.plus") {
-        Button("Add Local Repository or Folder...", systemImage: "laptopcomputer") {
+      if let question = store.repositories.questionMenuTitle, confirmWorktreeAction?.isEnabled == true {
+        Button(question) { confirmWorktreeAction?() }
+          .appKeyboardShortcut(confirm)
+          .help("\(question) (\(confirm?.display ?? "none"))")
+        Divider()
+      }
+      Menu("Add Repository or Folder") {
+        Button("Add Local Repository or Folder...") {
           store.send(.repositories(.setOpenPanelPresented(true)))
         }
         .appKeyboardShortcut(openRepo)
         .help("Add a local repository or folder (\(openRepo?.display ?? "none"))")
-        Button("Add Remote Repository or Folder...", systemImage: "wifi") {
+        Button("Add Remote Repository or Folder...") {
           store.send(.repositories(.requestAddRemoteRepository))
         }
         .appKeyboardShortcut(addRemoteRepo)
         .help("Add a repository or folder on an SSH host (\(addRemoteRepo?.display ?? "none"))")
         Divider()
-        Button("Clone Repository...", systemImage: "square.and.arrow.down.on.square") {
+        Button("Clone Repository...") {
           store.send(.repositories(.requestCloneRepository))
         }
         .appKeyboardShortcut(cloneRepo)
         .help("Clone a remote repository into a local folder (\(cloneRepo?.display ?? "none"))")
       }
-      Button("Confirm Action") {
-        confirmWorktreeAction?()
-      }
-      .appKeyboardShortcut(confirm)
-      .help("Confirm Action (\(confirm?.display ?? "none"))")
-      .disabled(confirmWorktreeAction?.isEnabled != true)
     }
   }
 }

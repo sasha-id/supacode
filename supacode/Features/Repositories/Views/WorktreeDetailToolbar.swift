@@ -86,12 +86,16 @@ extension WorktreeDetailView {
           ToolbarPlaceholderView(scheme: scheme)
         }
         .sharedBackgroundVisibility(.hidden)
+      } else {
+        ToolbarItem(placement: .navigation) {
+          DetailPageTitle(store: repositoriesStore, scheme: scheme)
+        }
+        .sharedBackgroundVisibility(.hidden)
       }
     }
 
     private var showsMissingWorktree: Bool {
       selectedWorktree?.isMissing == true && !repositories.isShowingArchivedWorktrees
-        && repositories.sidebarSelectedWorktreeIDs.count <= 1
     }
   }
 

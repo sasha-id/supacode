@@ -86,8 +86,12 @@ struct LayoutSurfaceConduit {
       guard let view, isLive(view), let tabID = host.tabID(containing: surfaceID) else { return }
       host.handleBlockingScriptCommandFinished(tabID: tabID, exitCode: exitCode)
     }
-    view.bridge.onChildExited = { [weak view] exitCode in
+    view.bridge.onChildExited = { [weak view, runtime] exitCode in
       guard let view, isLive(view), let tabID = host.tabID(containing: surfaceID) else { return }
+      // A zmx client that ends says nothing about its session, which may be attached again.
+      if runtime.content(for: contentID)?.isHibernatable != true {
+        host.handleProgramStatus(surfaceID: surfaceID, report: .clear)
+      }
       host.handleChildExited(
         tabID: tabID, exitCode: exitCode, runtimeMilliseconds: view.bridge.state.childExitTimeMs ?? .max)
     }
@@ -102,6 +106,10 @@ struct LayoutSurfaceConduit {
     view.bridge.onContextSignal = { [weak view] _, id, metadata in
       guard let view, isLive(view) else { return }
       host.handleContextSignal(surfaceID: surfaceID, id: id, metadata: metadata)
+    }
+    view.bridge.onProgramStatus = { [weak view] report in
+      guard let view, isLive(view) else { return }
+      host.handleProgramStatus(surfaceID: surfaceID, report: report)
     }
     view.bridge.onColorChanged = { [weak view] in
       guard let view, isLive(view) else { return }

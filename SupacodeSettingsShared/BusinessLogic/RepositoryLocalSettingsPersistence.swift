@@ -1,7 +1,10 @@
 import Dependencies
 import Foundation
+import Synchronization
 
 public nonisolated struct RepositoryLocalSettingsStorage: Sendable {
+  /// What each file last held while it could be read, used while it has a mistake in it.
+  let lastGood = LastGoodRepositorySettings()
   public var load: @Sendable (URL) throws -> Data
   public var save: @Sendable (Data, URL) throws -> Void
 
@@ -11,6 +14,15 @@ public nonisolated struct RepositoryLocalSettingsStorage: Sendable {
   ) {
     self.load = load
     self.save = save
+  }
+}
+
+nonisolated final class LastGoodRepositorySettings: Sendable {
+  private let settings = Mutex<[URL: RepositorySettings]>([:])
+
+  subscript(url: URL) -> RepositorySettings? {
+    get { settings.withLock { $0[url] } }
+    set { settings.withLock { $0[url] = newValue } }
   }
 }
 

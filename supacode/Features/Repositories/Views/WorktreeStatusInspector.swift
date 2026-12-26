@@ -21,6 +21,7 @@ struct WorktreeStatusInspectorContainer: View {
   var onOpenForgeSettings: (() -> Void)?
 
   @Shared(.settingsFile) private var settingsFile
+  @Environment(\.kitTheme) private var theme
 
   var body: some View {
     Group {
@@ -53,6 +54,7 @@ struct WorktreeStatusInspectorContainer: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .kitPanel(isFocused: pane == .files && repositoriesStore.fileExplorer.listHasFocus)
     .padding([.trailing, .bottom], 6)
+    .background(theme.frame)
     // The files pane has labels without a font of their own; raise the base
     // font so they scale like the explicit chrome.
     .appChromeBaseFont(settingsFile.global.chromeTextSize)

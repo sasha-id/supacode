@@ -454,9 +454,6 @@ struct SidebarSelectionSlice: Equatable, Sendable {
   /// Rows a bulk archive can act on: idle, non-main.
   var archiveTargets: [RepositoriesFeature.ArchiveWorktreeTarget] = []
   var deleteTargets: [RepositoriesFeature.DeleteWorktreeTarget] = []
-  /// Mixed-kind bulk selections surface no context menu; per-kind actions don't compose.
-  var hasMixedKindSelection: Bool = false
-  var isAllFoldersBulk: Bool = false
 
   static let empty = SidebarSelectionSlice()
 

@@ -110,6 +110,25 @@ struct AppFeatureAgentStatusTests {
     #expect(status(Self.secondID, in: store) == .idle)
   }
 
+  @Test(.dependencies) func whatAnAgentReportsItselfReachesTheRowTheSameWay() async {
+    let store = makeStore(.busy, .busy, viewed: first)
+    let done = ProgramStatusReport(state: .done, agent: .claude)
+    await store.send(.terminalEvent(.programStatusReceived(surfaceID: first, report: done)))
+    await store.send(.terminalEvent(.programStatusReceived(surfaceID: second, report: done)))
+    await store.finish()
+    await store.skipReceivedActions()
+    #expect(status(Self.firstID, in: store) == .idle)
+    #expect(status(Self.secondID, in: store) == .finished)
+    #expect(store.state.dockAttentionCount == 0)
+
+    let blocked = ProgramStatusReport(state: .blocked, agent: .claude)
+    await store.send(.terminalEvent(.programStatusReceived(surfaceID: first, report: blocked)))
+    await store.finish()
+    await store.skipReceivedActions()
+    #expect(status(Self.firstID, in: store) == .waiting)
+    #expect(store.state.dockAttentionCount == 1)
+  }
+
   @Test(.dependencies) func markAsReadEndsWaitingInThatWorktreeOnly() async {
     let store = makeStore(.awaitingInput, .error)
     await store.send(.repositories(.agentStatus(.markWorktreesRead([Self.firstID]))))

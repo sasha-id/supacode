@@ -148,6 +148,30 @@ struct WorktreeCustomizationParentTests {
     #expect(state.sidebarItems[id: mainID]?.customTint == .blue)
   }
 
+  @Test func aPinnedMainWorktreeKeepsPinAndAppearance() {
+    let mainID = WorktreeID("\(repoID)/main")
+    var state = makeInitialState(seedSidebarBucket: false)
+    state.$sidebar.withLock { sidebar in
+      sidebar.setCustomization(title: "Root", color: .blue, worktree: mainID, in: repoID)
+      sidebar.pin(worktree: mainID, in: repoID)
+    }
+    func reconcile() {
+      state.reconcileSidebarState(
+        roots: [URL(fileURLWithPath: repoID.rawValue)], pruneLivenessAgainstRoster: true)
+      RepositoriesFeature.syncSidebar(&state)
+    }
+
+    reconcile()
+    #expect(state.sidebarItems[id: mainID]?.isPinned == true)
+    #expect(state.sidebarItems[id: mainID]?.customTitle == "Root")
+    #expect(state.sidebar.sections[repoID]?.buckets[.unpinned]?.items[mainID] == nil)
+
+    state.$sidebar.withLock { $0.unpin(worktree: mainID, in: repoID) }
+    reconcile()
+    #expect(state.sidebarItems[id: mainID]?.isPinned == false)
+    #expect(state.sidebarItems[id: mainID]?.customTitle == "Root")
+  }
+
   @Test func mainWorktreeWithoutOverrideIsNotInjectedOnReconcile() {
     let mainID = WorktreeID("\(repoID)/main")
     var state = makeInitialState(seedSidebarBucket: false)

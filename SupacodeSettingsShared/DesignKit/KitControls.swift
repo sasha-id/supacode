@@ -29,8 +29,11 @@ public struct KitKeyHint: View {
   public init(_ key: String) { self.key = key }
 
   public var body: some View {
-    Text(key).kitFont(.mono).foregroundStyle(theme.text2).lineLimit(1).fixedSize()
+    Self.text(key).kitFont(.mono).foregroundStyle(theme.text2).lineLimit(1).fixedSize()
   }
+
+  /// The font draws ⇧ and ⌘ as wide as their place, so without more room they touch.
+  static func text(_ key: String) -> Text { Text(key).tracking(1) }
 }
 
 /// A button with words, an optional icon and a key hint. `key` is only shown, also in the tooltip: the menu bar or
@@ -59,7 +62,7 @@ public struct KitButton: View {
     Button(action: action) {
       if let icon { KitIcon(icon) }
       Text(title)
-      if let key { Text(key).kitFont(.mono).opacity(0.75).accessibilityHidden(true) }
+      if let key { KitKeyHint.text(key).kitFont(.mono).opacity(0.75).accessibilityHidden(true) }
     }
     .buttonStyle(KitButtonStyle(kind))
     .help((help ?? title) + (key.map { " (\($0))" } ?? ""))

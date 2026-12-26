@@ -85,17 +85,11 @@ nonisolated struct WorktreeCreationProgress: Hashable, Sendable {
     }
   }
 
+  /// The last eight lines; one entry can hold several, such as an error of `git fetch`.
   var liveOutputLines: [String] {
-    guard stage == .creatingWorktree else {
-      return []
-    }
-    if !outputLines.isEmpty {
-      return outputLines
-    }
-    if let latestOutputLine, !latestOutputLine.isEmpty {
-      return [latestOutputLine]
-    }
-    return []
+    let entries = outputLines.isEmpty ? [latestOutputLine].compactMap(\.self) : outputLines
+    let lines = entries.suffix(8).flatMap { $0.split(whereSeparator: \.isNewline).map(String.init) }
+    return Array(lines.suffix(8))
   }
 
   mutating func appendOutputLine(_ line: String, maxLines: Int) {

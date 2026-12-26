@@ -104,7 +104,14 @@ public struct SettingsFeature {
     public var agentInstallSheetPresented = false
     /// `nil` when the settings window is closed; non-nil selects the visible section.
     public var selection: SettingsSection?
+    /// What was visible when the window closed.
+    var lastSelection: SettingsSection?
+    /// The row a search led to, marked until he goes to another page.
+    public var markedSettingID: String?
     public var repositorySummaries: [SettingsRepositorySummary] = []
+    /// What each repository has saved, read when the window or one of its pages opens.
+    public var repositorySettingsByID: [String: RepositorySettings] = [:]
+    public var archivedDeletionQuestion: ArchivedDeletionQuestion?
     public var repositorySettings: RepositorySettingsFeature.State?
     @Presents public var alert: AlertState<Alert>?
 
@@ -229,6 +236,9 @@ public struct SettingsFeature {
     case settingsLoaded(GlobalSettings)
     case repositoriesChanged([SettingsRepositorySummary])
     case setSelection(SettingsSection?)
+    /// The page that was open last, or General.
+    case openTapped
+    case searchResultSelected(SettingsSearch.Result)
     case setSystemNotificationsEnabled(Bool)
     case setAppVisibility(AppVisibility)
     case setGlobalToggleHotkey(AppShortcutOverride?)
@@ -239,7 +249,12 @@ public struct SettingsFeature {
     case toggleShortcutEnabled(id: AppShortcutID, enabled: Bool)
     case resetAllShortcuts
     case requestAutoDeleteDaysChange(AutoDeletePeriod?)
-    case resolvedAutoDeleteAffectedCount(AutoDeletePeriod, affectedCount: Int)
+    case archivedWorktreesLoaded(AutoDeletePeriod, [ArchivedWorktree])
+    case archivedLossesChecked([ArchivedWorktree], [ArchivedWorktree.ID: String])
+    case archivedDeletionConfirmed
+    case archivedDeletionCancelled
+    case readRepositorySettings
+    case repositorySettingsRead([String: RepositorySettings])
     case cliInstallChecked(installed: Bool)
     case cliInstallTapped
     case cliUninstallTapped
@@ -270,7 +285,6 @@ public struct SettingsFeature {
   public enum Alert: Equatable {
     case dismiss
     case openSystemNotificationSettings
-    case confirmAutoDeleteDaysChange(AutoDeletePeriod)
     case confirmRemoveGlobalScript(ScriptDefinition.ID)
   }
 
@@ -281,7 +295,7 @@ public struct SettingsFeature {
 
   @Dependency(CLIInstallerClient.self) private var cliInstallerClient
   @Dependency(AgentIntegrationClient.self) private var agentIntegrationClient
-  @Dependency(ArchivedWorktreeDatesClient.self) private var archivedWorktreeDatesClient
+  @Dependency(ArchivedWorktreesClient.self) private var archivedWorktreesClient
   @Dependency(SystemNotificationClient.self) private var systemNotificationClient
   @Dependency(NotificationSoundClient.self) private var notificationSoundClient
   @Dependency(\.date.now) private var now
@@ -713,47 +727,50 @@ public struct SettingsFeature {
           state.autoDeleteArchivedWorktreesAfterDays = newPeriod
           return persist(state)
         }
-        // Check how many archived worktrees would be auto-deleted under the new period.
-        // The timestamps come from the `archivedWorktreeDatesClient`
-        // override wired in `supacodeApp`, which bridges the
-        // canonical `@Shared(.sidebar)` archived bucket into this
-        // package. Reading legacy `@Shared(.appStorage(...))` here
-        // would silently return `[]` post-migration and let the
-        // next reducer pass destroy everything older than the cutoff.
-        let archivedDates = archivedWorktreeDatesClient.load()
-        let cutoff = now.addingTimeInterval(-Double(newPeriod.rawValue) * secondsPerDay)
-        let affectedCount = archivedDates.filter { $0 <= cutoff }.count
-        return .send(.resolvedAutoDeleteAffectedCount(newPeriod, affectedCount: affectedCount))
+        // Checked now, so that the next sweep deletes nothing he was not asked about.
+        return .run { [archivedWorktreesClient] send in
+          await send(.archivedWorktreesLoaded(newPeriod, archivedWorktreesClient.load()))
+        }
 
-      case .resolvedAutoDeleteAffectedCount(let newPeriod, let affectedCount):
-        guard affectedCount > 0 else {
-          state.autoDeleteArchivedWorktreesAfterDays = newPeriod
+      case .archivedWorktreesLoaded(let period, let archived):
+        let expired = Self.expired(archived, after: period, now: now)
+        guard !expired.isEmpty else {
+          state.autoDeleteArchivedWorktreesAfterDays = period
           return persist(state)
         }
-        let worktreeWord = affectedCount == 1 ? "worktree" : "worktrees"
-        let pronoun = affectedCount == 1 ? "it was" : "they were"
-        let dayWord = newPeriod == .oneDay ? "day" : "days"
-        state.alert = AlertState {
-          TextState("Delete \(affectedCount) archived \(worktreeWord)?")
-        } actions: {
-          ButtonState(role: .destructive, action: .confirmAutoDeleteDaysChange(newPeriod)) {
-            TextState("Delete")
-          }
-          ButtonState(role: .cancel, action: .dismiss) {
-            TextState("Cancel")
-          }
-        } message: {
-          TextState(
-            "\(affectedCount) archived \(worktreeWord) will be deleted immediately because "
-              + "\(pronoun) archived more than \(newPeriod.rawValue) \(dayWord) ago."
-          )
+        state.archivedDeletionQuestion = ArchivedDeletionQuestion(
+          period: period, worktrees: expired, deletesBranch: state.deleteBranchOnDeleteWorktree)
+        return .run { [archivedWorktreesClient] send in
+          await send(.archivedLossesChecked(expired, archivedWorktreesClient.losses(expired.map(\.id))))
         }
+        .cancellable(id: ArchivedLossesID(), cancelInFlight: true)
+
+      case .archivedDeletionConfirmed:
+        guard let question = state.archivedDeletionQuestion, question.canDelete else { return .none }
+        state.archivedDeletionQuestion?.isConfirming = true
+        return .run { [archivedWorktreesClient, now] send in
+          let expired = await Self.expired(archivedWorktreesClient.load(), after: question.period, now: now)
+          await send(.archivedLossesChecked(expired, archivedWorktreesClient.losses(expired.map(\.id))))
+        }
+        .cancellable(id: ArchivedLossesID(), cancelInFlight: true)
+
+      case .archivedLossesChecked(let worktrees, let losses):
+        guard var question = state.archivedDeletionQuestion else { return .none }
+        if question.isConfirming, question.covers(worktrees, losses: losses) {
+          state.archivedDeletionQuestion = nil
+          state.autoDeleteArchivedWorktreesAfterDays = question.period
+          return persist(state)
+        }
+        question.hasChanged = question.isConfirming
+        question.isConfirming = false
+        question.worktrees = worktrees
+        question.losses = losses
+        state.archivedDeletionQuestion = question
         return .none
 
-      case .alert(.presented(.confirmAutoDeleteDaysChange(let days))):
-        state.alert = nil
-        state.autoDeleteArchivedWorktreesAfterDays = days
-        return persist(state)
+      case .archivedDeletionCancelled:
+        state.archivedDeletionQuestion = nil
+        return .cancel(id: ArchivedLossesID())
 
       case .addGlobalScript:
         // Globals are always .custom; no kind picker needed.
@@ -792,8 +809,35 @@ public struct SettingsFeature {
         return .none
 
       case .setSelection(let selection):
+        if selection == nil {
+          state.lastSelection = state.selection ?? state.lastSelection
+          state.archivedDeletionQuestion = nil
+        }
+        state.markedSettingID = nil
         state.selection = selection
         synchronizeRepositorySelection(for: &state)
+        return selection == nil ? .cancel(id: ArchivedLossesID()) : .none
+
+      case .openTapped:
+        guard state.selection == nil else { return .none }
+        return .send(.setSelection(state.lastSelection ?? .general))
+
+      case .searchResultSelected(let result):
+        state.markedSettingID = result.settingID
+        guard state.selection != result.section else { return .none }
+        state.selection = result.section
+        synchronizeRepositorySelection(for: &state)
+        return .none
+
+      case .readRepositorySettings:
+        let repositories = state.repositorySummaries
+        return .run { send in
+          await send(.repositorySettingsRead(Self.settings(of: repositories)))
+        }
+        .cancellable(id: ReadRepositorySettingsID(), cancelInFlight: true)
+
+      case .repositorySettingsRead(let settings):
+        state.repositorySettingsByID = settings
         return .none
 
       case .alert(.dismiss):
@@ -819,6 +863,26 @@ public struct SettingsFeature {
     .ifLet(\.repositorySettings, action: \.repositorySettings) {
       RepositorySettingsFeature()
     }
+  }
+
+  private nonisolated static func expired(
+    _ worktrees: [ArchivedWorktree], after period: AutoDeletePeriod, now: Date
+  ) -> [ArchivedWorktree] {
+    let cutoff = now.addingTimeInterval(-Double(period.rawValue) * secondsPerDay)
+    return worktrees.filter { $0.archivedAt <= cutoff }
+  }
+
+  /// Reads a file for every repository, so off the main actor.
+  @concurrent
+  private nonisolated static func settings(
+    of repositories: [SettingsRepositorySummary]
+  ) async -> [String: RepositorySettings] {
+    var settings: [String: RepositorySettings] = [:]
+    for repository in repositories {
+      settings[repository.id] = RepositorySettingsKey(rootURL: repository.rootURL, host: repository.host)
+        .currentSettings()
+    }
+    return settings
   }
 
   private func persist(_ state: State) -> Effect<Action> {
@@ -927,12 +991,12 @@ public struct SettingsFeature {
     if state.repositorySettings?.rootURL != summary.rootURL
       || state.repositorySettings?.host != summary.host
     {
-      @Shared(.repositorySettings(summary.rootURL, host: summary.host)) var repositorySettings
       state.repositorySettings = RepositorySettingsFeature.State(
         rootURL: summary.rootURL,
         host: summary.host,
         isGitRepository: summary.isGitRepository,
-        settings: repositorySettings
+        // Not the shared reference: a live terminal keeps the value it was opened with.
+        settings: RepositorySettingsKey(rootURL: summary.rootURL, host: summary.host).currentSettings()
       )
     } else {
       // Summary can flip kind at runtime (git → folder or vice versa)
@@ -961,6 +1025,9 @@ private nonisolated struct AgentIntegrationProbe: Sendable {
 /// Cancellation key for the agent-state refresh effect so stacked scene
 /// activations supersede the prior one. See `.refreshAgentIntegrationStates`.
 private nonisolated struct RefreshAgentIntegrationStatesID: Hashable, Sendable {}
+
+private nonisolated struct ArchivedLossesID: Hashable, Sendable {}
+private nonisolated struct ReadRepositorySettingsID: Hashable, Sendable {}
 
 extension SettingsFeature.State {
   mutating func syncGlobalDefaults(from settings: GlobalSettings) {
