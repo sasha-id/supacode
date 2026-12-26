@@ -110,10 +110,10 @@ struct TabOverflowTests {
     var widths = TabWidths()
     var measured: [Int] = []
     func pass(_ titles: [String], room: CGFloat = 1000) -> [CGFloat] {
-      widths.widths(for: titles.map { .init(title: $0) }, room: room, spacing: 2, limits: 10...220) { index in
+      widths.row(for: titles.map { .init(title: $0) }, room: room, spacing: 2, limits: 10...220) { index in
         measured.append(index)
         return CGFloat(titles[index].count * 10)
-      }
+      }.widths
     }
     #expect(pass(["one", "three", "four"]) == [30, 50, 40])
     #expect(pass(["one", "three", "four"]) == [30, 50, 40])
@@ -144,6 +144,19 @@ struct TabOverflowTests {
   }
 
   @Test func noTabIsWiderThanWhatShows() {
-    #expect(TabWidths.fit([137, 60, 200], room: 180, visible: 100, spacing: 2, limits: 176...220) == [100, 60, 100])
+    let row = TabWidths.row([137, 60, 200], room: 180, visible: 100, spacing: 2, limits: 176...220)
+    #expect(row == TabWidths.Row(widths: [100, 60, 100], spacing: 2))
+  }
+
+  @Test(arguments: [1, 2, 5], [48, 80, 120, 180, 250, 310] as [CGFloat])
+  func aNarrowPaneShowsATabAndTheButtonForTheOthers(count: Int, room: CGFloat) {
+    let visible = max(48, room - 82)
+    let row = TabWidths.row(
+      Array(repeating: 137, count: count), room: room, visible: visible, spacing: 2, limits: 176...220)
+    #expect(row.widths.allSatisfy { $0 >= 48 })
+    // The button shows while the row is wider than the room.
+    let overflows = count == 5 || (count == 2 && room < 276)
+    #expect((row.width > room) == overflows)
+    #expect(row.widths.allSatisfy { $0 <= (overflows ? visible : room) })
   }
 }

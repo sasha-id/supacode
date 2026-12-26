@@ -788,6 +788,8 @@ final class WorktreeTerminalManager {
       self?.selectedWorktreeID == worktree.id
     }
     host.onSurfacesClosed = { [weak self] ids in
+      // A held idle report would bring the agent back.
+      self?.cancelPendingIdleHooks(forSurfaceIDs: ids)
       self?.emit(.surfacesClosed(worktreeID: worktree.id, ids))
       // The last surface closing leaves no focus target, so no focus event
       // follows; fall back to the theme background here.
@@ -941,7 +943,13 @@ final class WorktreeTerminalManager {
 
   /// Runs the script of a finished script tab again, in the same pane.
   func runScriptAgain(in tabID: TabID, worktreeID: Worktree.ID) {
-    guard let host = hosts[worktreeID], let script = host.scriptToRunAgain(in: tabID) else { return }
+    guard let host = hosts[worktreeID], let ran = host.finishedScript(in: tabID) else { return }
+    guard let script = host.scriptToRunAgain(in: tabID) else {
+      var message = SidebarMessage.failure("Script not found", id: ran.id)
+      message.detail = "It may have been removed."
+      appStore?.send(.repositories(.showMessage(message)))
+      return
+    }
     runBlockingScript(in: host.worktree, kind: .script(script), script: script.command, focusing: true)
   }
 

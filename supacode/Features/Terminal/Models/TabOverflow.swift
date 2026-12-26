@@ -61,12 +61,19 @@ nonisolated struct TabWidths {
   private var keys: [Key] = []
   private var room: CGFloat = 0
   private var visible: CGFloat = 0
-  private var fitted: [CGFloat] = []
+  private var fitted = Row()
 
-  mutating func widths(
+  /// The tabs side by side.
+  struct Row: Equatable {
+    var widths: [CGFloat] = []
+    var spacing: CGFloat = 0
+    var width: CGFloat { widths.reduce(0, +) + spacing * CGFloat(max(0, widths.count - 1)) }
+  }
+
+  mutating func row(
     for keys: [Key], room: CGFloat, visible: CGFloat = .infinity, spacing: CGFloat, limits: ClosedRange<CGFloat>,
     measure: (Int) -> CGFloat
-  ) -> [CGFloat] {
+  ) -> Row {
     guard keys != self.keys || room != self.room || visible != self.visible else { return fitted }
     var measured: [Key: CGFloat] = [:]
     for (index, key) in keys.enumerated() where measured[key] == nil {
@@ -76,14 +83,26 @@ nonisolated struct TabWidths {
     self.keys = keys
     self.room = room
     self.visible = visible
-    fitted = Self.fit(
+    fitted = Self.row(
       keys.map { measured[$0] ?? 0 }, room: room, visible: visible, spacing: spacing, limits: limits)
     return fitted
   }
 
   /// `visible` is what the overflow button leaves of `room`: no tab is wider, or it could never show whole.
+  /// Whether the tabs overflow is settled before that, and the row stays wider than `room` to say so.
+  static func row(
+    _ natural: [CGFloat], room: CGFloat, visible: CGFloat, spacing: CGFloat, limits: ClosedRange<CGFloat>
+  ) -> Row {
+    var row = Row(widths: fit(natural, room: room, spacing: spacing, limits: limits), spacing: spacing)
+    guard row.width > room, row.widths.count > 1 else { return row }
+    row.widths = row.widths.map { min($0, visible) }
+    let missing = room + 2 - row.widths.reduce(0, +)
+    row.spacing = max(spacing, missing / CGFloat(row.widths.count - 1))
+    return row
+  }
+
   static func fit(
-    _ natural: [CGFloat], room: CGFloat, visible: CGFloat = .infinity, spacing: CGFloat, limits: ClosedRange<CGFloat>
+    _ natural: [CGFloat], room: CGFloat, spacing: CGFloat, limits: ClosedRange<CGFloat>
   ) -> [CGFloat] {
     let natural = natural.map { min($0, limits.upperBound) }
     // A tab alone has nothing to overflow to.
@@ -94,7 +113,7 @@ nonisolated struct TabWidths {
     for (index, width) in natural.sorted().enumerated() {
       let share = left / CGFloat(natural.count - index)
       if width > share {
-        cap = share < cap ? min(cap, max(0, visible)) : share.rounded(.down)
+        cap = max(cap, share.rounded(.down))
         break
       }
       left -= width

@@ -170,9 +170,10 @@ final class TerminalTabChrome: TabChrome {
   }
 
   // A running program counts as work, but nothing reports when it began.
+  // What an agent said last is out of date once its terminal ended.
   var activity: ActivityState {
+    if let ending { return ActivityState(ending.status) }
     let agentState = agent?.state ?? .idle
-    if let ending { return .mostUrgent([agentState, ActivityState(ending.status)]) }
     if isScriptRunning { return .mostUrgent([agentState, ActivityState(.working)]) }
     guard let progress else { return agentState }
     return .mostUrgent([agentState, ActivityState(progress.style == .error ? .failed : .working)])
