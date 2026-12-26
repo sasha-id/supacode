@@ -223,6 +223,24 @@ struct GhosttySurfaceBridgeTests {
     #expect(invoked == false)
   }
 
+  @Test func onlyAChangedWorkingDirectoryIsReported() {
+    let bridge = GhosttySurfaceBridge(clock: TestClock())
+    var changes = 0
+    bridge.onWorkingDirectoryChange = { changes += 1 }
+
+    for path in ["/repo", "/repo", "/repo/src"] {
+      path.withCString { pointer in
+        var action = ghostty_action_s()
+        action.tag = GHOSTTY_ACTION_PWD
+        action.action.pwd = ghostty_action_pwd_s(pwd: pointer)
+        _ = bridge.handleAction(target: ghostty_target_s(), action: action)
+      }
+    }
+
+    #expect(changes == 2)
+    #expect(bridge.state.pwd == "/repo/src")
+  }
+
   @Test func coalescesBurstOfProgressReports() async {
     let clock = TestClock()
     let bridge = GhosttySurfaceBridge(clock: clock, progressThrottleInterval: .milliseconds(50))

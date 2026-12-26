@@ -50,6 +50,7 @@ final class GhosttySurfaceBridge {
   var surface: ghostty_surface_t?
   weak var surfaceView: GhosttySurfaceView?
   var onTitleChange: ((String) -> Void)?
+  var onWorkingDirectoryChange: (() -> Void)?
   var onPromptTitle: (() -> Void)?
   var onSplitAction: ((GhosttySplitAction) -> Bool)?
   var onCloseRequest: ((Bool) -> Void)?
@@ -285,6 +286,7 @@ final class GhosttySurfaceBridge {
       let pwd = string(from: action.action.pwd.pwd)
       guard pwd != state.pwd else { return true }
       state.pwd = pwd
+      onWorkingDirectoryChange?()
       if let surfaceView {
         NSAccessibility.post(element: surfaceView, notification: .valueChanged)
         // VoiceOver does not reliably re-read the label on `.valueChanged` alone.

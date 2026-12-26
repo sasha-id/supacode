@@ -12,8 +12,6 @@ private nonisolated let notificationsLogger = SupaLogger("Notifications")
 
 private enum CancelID {
   static let periodicRefresh = "app.periodicRefresh"
-  static let backgroundPersist = "app.backgroundPersist"
-  static let agentPresencePersist = "app.agentPresencePersist"
   static let installedOpenActions = "app.installedOpenActions"
   /// Arrow-keying the sidebar re-reads the newly selected repo's settings, so a
   /// held-down key must not queue a read per row it passed through.
@@ -410,19 +408,11 @@ struct AppFeature {
       case .applicationDidResignActive:
         captureAppLifecycleEvent(.deactivatedDebounced, state: &state)
         state.isApplicationActive = false
-        // Snapshot on the way out so a force-quit / crash doesn't drop
-        // running-agent state before `applicationWillTerminate` fires.
-        // Coalesce so rapid Cmd+Tab churn writes once per 1s burst.
-        let agentsBySurface = state.agentPresence.agentsBySurface()
+        // Titles and grids queue no save of their own, so pick them up here
+        // for a force-quit / crash before `applicationWillTerminate` fires.
         return .merge(
           .run { _ in await worktreeInfoWatcher.send(.setActive(false)) },
-          .run { [clock] _ in
-            try await clock.sleep(for: .seconds(1))
-            await MainActor.run {
-              terminalClient.saveLayoutsWithAgents(agentsBySurface)
-            }
-          }
-          .cancellable(id: CancelID.backgroundPersist, cancelInFlight: true)
+          .run { _ in await terminalClient.markLayoutsDirty(nil) }
         )
 
       case .periodicRefreshTick:
@@ -502,21 +492,13 @@ struct AppFeature {
         )
 
       case .agentPresence(.delegate(.surfacesChanged(let surfaces))):
-        // Persist on every presence delta, debounced, so a crash mid-session
-        // doesn't lose the most recent agent state. The save only touches
-        // worktrees with a live content host, so it can't write
-        // rows the user hasn't selected yet.
-        let agentsBySurface = state.agentPresence.agentsBySurface()
+        // Persist on every presence delta so a crash mid-session doesn't lose
+        // the most recent agent state. The manager coalesces the writes and
+        // skips worktrees the user hasn't opened yet.
         return .merge(
           agentPresenceFanOutEffect(surfaces: surfaces, state: state),
           imagePasteAgentFanOutEffect(surfaces: surfaces, state: state),
-          .run { [clock] _ in
-            try await clock.sleep(for: .seconds(1))
-            await MainActor.run {
-              terminalClient.saveLayoutsWithAgents(agentsBySurface)
-            }
-          }
-          .cancellable(id: CancelID.agentPresencePersist, cancelInFlight: true)
+          .run { _ in await terminalClient.markLayoutsDirty(surfaces) }
         )
 
       case .agentPresence:
