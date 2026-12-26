@@ -317,10 +317,58 @@ struct AppFeatureRunScriptTests {
       }
     }
 
-    await store.send(.stopRunScripts)
+    await store.send(.stopRunScripts())
     await store.finish()
 
     #expect(sent.value == scriptIDs.map { .stopScript(worktree, definitionID: $0) })
+  }
+
+  /// AppKit can keep the menu of the worktree before, and a script for every repository is in both.
+  @Test(.dependencies) func aMenuOfAnotherWorktreeDoesNothing() async {
+    let shown = makeWorktree()
+    let selected = Worktree(
+      id: "/tmp/repo/wt-2", name: "wt-2", detail: "detail",
+      workingDirectory: URL(fileURLWithPath: "/tmp/repo/wt-2"), repositoryRootURL: shown.repositoryRootURL)
+    let test = ScriptDefinition(kind: .custom, name: "Test", command: "npm test")
+    let deploy = ScriptDefinition(kind: .custom, name: "Deploy", command: "deploy")
+    var repositories = RepositoriesFeature.State()
+    repositories.repositories = [
+      Repository(id: "/tmp/repo", rootURL: shown.repositoryRootURL, name: "repo", worktrees: [shown, selected])
+    ]
+    repositories.selection = .worktree(selected.id)
+    repositories.reconcileSidebarForTesting()
+    for worktree in [shown, selected] {
+      repositories.sidebarItems[id: worktree.id]?.runningScripts = [.init(id: deploy.id, tint: .blue)]
+    }
+    let sent = LockIsolated<[TerminalClient.Command]>([])
+    var initialState = AppFeature.State(repositories: repositories, settings: SettingsFeature.State())
+    initialState.loadedRepoScripts = LoadedRepositoryScripts(
+      scripts: [], rootURL: selected.repositoryRootURL, host: selected.host)
+    initialState.globalScripts = [test, deploy]
+    let store = TestStore(initialState: initialState) {
+      AppFeature()
+    } withDependencies: {
+      $0.terminalClient.send = { command in sent.withValue { $0.append(command) } }
+    }
+
+    await store.send(.runNamedScript(test, shownIn: shown.id))
+    await store.send(.stopScript(deploy.id, shownIn: shown.id))
+    await store.send(.stopRunScripts(shownIn: shown.id))
+    await store.finish()
+    #expect(sent.value.isEmpty)
+
+    await store.send(.runNamedScript(test, shownIn: selected.id))
+    await store.finish()
+    await store.send(.stopScript(deploy.id, shownIn: selected.id))
+    await store.finish()
+    await store.send(.stopRunScripts(shownIn: selected.id))
+    await store.finish()
+    #expect(
+      sent.value == [
+        .runBlockingScript(selected, kind: .script(test), script: test.command),
+        .stopScript(selected, definitionID: deploy.id),
+        .stopScript(selected, definitionID: deploy.id),
+      ])
   }
 
   @Test(.dependencies) func stopScriptSendsTerminalCommand() async {

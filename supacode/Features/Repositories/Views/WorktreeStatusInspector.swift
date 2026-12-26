@@ -149,7 +149,7 @@ struct WorktreeGitInspectorView: View {
       HStack(spacing: metrics.scaled(7)) {
         PullRequestRefreshButton(worktreeID: worktreeID, checkAgain: checkAgain)
         KitToolButton(.external, label: "Open in Browser", key: openShortcut) { onPullRequestAction(.openOnGithub) }
-        InspectorCloseButton()
+        InspectorCloseRoom()
       }
     }
     .padding(.leading, metrics.scaled(14))

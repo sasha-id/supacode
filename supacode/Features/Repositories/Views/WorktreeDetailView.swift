@@ -355,7 +355,7 @@ struct WorktreeDetailView: View {
           store.send(.runScript)
         }
         .focusedSceneAction(\.stopRunScriptAction, enabled: hasRunningScript) {
-          store.send(.stopRunScripts)
+          store.send(.stopRunScripts())
         }
     }
   }

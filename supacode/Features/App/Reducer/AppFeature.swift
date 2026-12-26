@@ -211,6 +211,12 @@ struct AppFeature {
       allScripts.primaryScript
     }
 
+    /// The selected worktree, unless the person chose in the menu of another one.
+    func selectedWorktree(shownIn worktreeID: Worktree.ID?) -> Worktree? {
+      guard worktreeID == nil || worktreeID == repositories.selectedWorktreeID else { return nil }
+      return repositories.worktree(for: repositories.selectedWorktreeID)
+    }
+
     /// Running script IDs for the currently selected worktree. Sourced from
     /// the cached slice so an agent storm on the focused row doesn't pull
     /// observation through `sidebarItems[id:]`.
@@ -309,11 +315,12 @@ struct AppFeature {
     case menuBarWorktreeSelected(worktreeID: Worktree.ID)
     case markAllNotificationsRead
     case runScript
-    case runNamedScript(ScriptDefinition)
+    /// A menu or list names the worktree it was `shownIn`; it does nothing once another one is selected.
+    case runNamedScript(ScriptDefinition, shownIn: Worktree.ID? = nil)
     case manageRepositoryScripts
-    case stopScript(ScriptDefinition.ID)
+    case stopScript(ScriptDefinition.ID, shownIn: Worktree.ID? = nil)
     /// Stops every running script, of any kind.
-    case stopRunScripts
+    case stopRunScripts(shownIn: Worktree.ID? = nil)
     case closeTab
     case closeSurface
     case startSearch
@@ -1074,8 +1081,8 @@ struct AppFeature {
         guard let section = state.selectedRepositoryScriptsSection else { return .none }
         return .send(.settings(.setSelection(section)))
 
-      case .runNamedScript(let incoming):
-        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID),
+      case .runNamedScript(let incoming, let shownIn):
+        guard let worktree = state.selectedWorktree(shownIn: shownIn),
           !worktree.isMissing
         else {
           return .none
@@ -1108,16 +1115,16 @@ struct AppFeature {
           )
         }
 
-      case .stopScript(let scriptID):
-        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
+      case .stopScript(let scriptID, let shownIn):
+        guard let worktree = state.selectedWorktree(shownIn: shownIn) else {
           return .none
         }
         return .run { _ in
           await terminalClient.send(.stopScript(worktree, definitionID: scriptID))
         }
 
-      case .stopRunScripts:
-        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
+      case .stopRunScripts(let shownIn):
+        guard let worktree = state.selectedWorktree(shownIn: shownIn) else {
           return .none
         }
         let scriptIDs = state.repositories.sidebarItems[id: worktree.id]?.runningScripts.map(\.id) ?? []

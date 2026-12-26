@@ -317,7 +317,7 @@ final class PaneWindowManager {
     case .runScript:
       terminalManager.appStore?.send(.runScript)
     case .stopRunScripts:
-      terminalManager.appStore?.send(.stopRunScripts)
+      terminalManager.appStore?.send(.stopRunScripts())
     case .ignore:
       break
     }

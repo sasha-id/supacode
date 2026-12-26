@@ -63,14 +63,21 @@ extension ToolbarScripts {
 }
 
 extension ToolbarScripts.Button {
+  fileprivate var shortcut: AppShortcut? {
+    switch self {
+    case .run: AppShortcuts.runScript
+    case .stop: AppShortcuts.stopRunScript
+    case .setUp, .list: nil
+    }
+  }
+
   /// Does what the button said when it was drawn. False when it is the list that has to open.
   @MainActor
-  fileprivate func act(on store: StoreOf<AppFeature>) -> Bool {
+  fileprivate func act(on store: StoreOf<AppFeature>, shownIn worktreeID: Worktree.ID) -> Bool {
     switch self {
-    // Without a script this opens the settings to add one.
-    case .setUp: store.send(.runScript)
-    case .run(let script): store.send(.runNamedScript(script))
-    case .stop(let script): store.send(.stopScript(script.id))
+    case .setUp: store.send(.manageRepositoryScripts)
+    case .run(let script): store.send(.runNamedScript(script, shownIn: worktreeID))
+    case .stop(let script): store.send(.stopScript(script.id, shownIn: worktreeID))
     case .list: return false
     }
     return true
@@ -90,11 +97,11 @@ private struct ToolbarRunButton: View {
   var body: some View {
     Group {
       if button == .setUp {
-        KitButton(button.title, kind: .plain, icon: .run) { _ = button.act(on: store) }
+        KitButton(button.title, kind: .plain, icon: .run) { _ = button.act(on: store, shownIn: tools.worktreeID) }
       } else {
         HStack(spacing: 0) {
           Button {
-            showsList = !button.act(on: store)
+            showsList = !button.act(on: store, shownIn: tools.worktreeID)
           } label: {
             label
           }
@@ -131,12 +138,7 @@ private struct ToolbarRunButton: View {
   }
 
   private var key: String? {
-    let overrides = settingsFile.global.shortcutOverrides
-    return switch button {
-    case .run: AppShortcuts.runScript.effective(from: overrides)?.display
-    case .stop: AppShortcuts.stopRunScript.effective(from: overrides)?.display
-    case .setUp, .list: nil
-    }
+    button.shortcut?.effective(from: settingsFile.global.shortcutOverrides)?.display
   }
 }
 
@@ -148,15 +150,15 @@ private struct ToolbarMoreMenu: View {
   @State private var showsList = false
   @Shared(.settingsFile) private var settingsFile
 
-  /// What the entries say and which are on.
+  /// What the entries say, which are on, and whose they are.
   private struct Identity: Hashable {
+    let worktreeID: Worktree.ID
     let isActive: Bool
     let showsChanges: Bool
     let isRemote: Bool
     let pullRequestNumber: Int?
     let pane: WorktreeInspectorPane?
     let run: String
-    /// The script the entry runs or stops: another repository's has the same title.
     let scriptID: UUID?
   }
 
@@ -176,6 +178,11 @@ private struct ToolbarMoreMenu: View {
       if tools.isActive {
         runItem(scripts.button)
         Button {
+          showsList = true
+        } label: {
+          Label("Scripts…", kitIcon: .terminal)
+        }
+        Button {
           repositoriesStore.send(.toggleInspectorPane(.files))
         } label: {
           Label("Files", kitIcon: .files)
@@ -188,29 +195,32 @@ private struct ToolbarMoreMenu: View {
     // AppKit keeps the menu, and with it old names and items that are off, until the view is a new one.
     .id(
       Identity(
-        isActive: tools.isActive, showsChanges: tools.showsChanges, isRemote: tools.isRemote,
-        pullRequestNumber: tools.pullRequestNumber, pane: tools.pane, run: scripts.button.title,
+        worktreeID: tools.worktreeID, isActive: tools.isActive, showsChanges: tools.showsChanges,
+        isRemote: tools.isRemote, pullRequestNumber: tools.pullRequestNumber, pane: tools.pane,
+        run: scripts.button.title,
         scriptID: scripts.button.scriptID)
     )
     .transaction { $0.animation = nil }
     .modifier(ToolbarScriptPopover(isPresented: $showsList, store: store, tools: tools))
   }
 
-  private func runItem(_ button: ToolbarScripts.Button) -> some View {
+  /// What the Run button does; nothing where that is only opening the list, which has an entry of its own.
+  @ViewBuilder private func runItem(_ button: ToolbarScripts.Button) -> some View {
     let overrides = settingsFile.global.shortcutOverrides
-    let item: (shortcut: AppShortcut?, icon: KitIcon.Name) =
-      switch button {
-      case .setUp: (nil, .run)
-      case .run: (AppShortcuts.runScript.effective(from: overrides), .run)
-      case .stop: (AppShortcuts.stopRunScript.effective(from: overrides), .stop)
-      case .list: (nil, .terminal)
+    let shortcut = button.shortcut?.effective(from: overrides)
+    if case .list = button {
+    } else {
+      Button {
+        _ = button.act(on: store, shownIn: tools.worktreeID)
+      } label: {
+        if case .stop = button {
+          Label(button.title, kitIcon: .stop)
+        } else {
+          Label(button.title, kitIcon: .run)
+        }
       }
-    return Button {
-      showsList = !button.act(on: store)
-    } label: {
-      Label(button.title, kitIcon: item.icon)
+      .appKeyboardShortcut(shortcut)
     }
-    .appKeyboardShortcut(item.shortcut)
   }
 }
 
@@ -242,14 +252,20 @@ private struct ToolbarScriptList: View {
 
   var body: some View {
     let scripts = ToolbarScripts(store: store, tools: tools)
-    ScrollView {
-      VStack(alignment: .leading, spacing: 0) {
-        if !scripts.running.isEmpty { running(scripts.running) }
-        section(tools.repositoryName, scripts: scripts.repository)
-        section("Every repository", scripts: scripts.everywhere)
-        KitMenuRow("Edit Scripts…", mark: .icon(.edit), isHighlighted: highlighted == .edit) { choose(.edit) }
+    ScrollViewReader { proxy in
+      ScrollView {
+        VStack(alignment: .leading, spacing: 0) {
+          if !scripts.running.isEmpty { running(scripts.running) }
+          section(tools.repositoryName, scripts: scripts.repository)
+          section("Every repository", scripts: scripts.everywhere)
+          KitMenuRow("Edit Scripts…", mark: .icon(.edit), isHighlighted: highlighted == .edit) { choose(.edit) }
+            .id(ToolbarScripts.Entry.edit)
+        }
+        .padding(metrics.space1)
       }
-      .padding(metrics.space1)
+      .onChange(of: highlighted) { _, entry in
+        if let entry { proxy.scrollTo(entry) }
+      }
     }
     .scrollBounceBehavior(.basedOnSize)
     .frame(maxHeight: metrics.scaled(520))
@@ -285,6 +301,7 @@ private struct ToolbarScriptList: View {
       }
       .help("Stop \(script.title)")
       .accessibilityLabel("Stop \(script.title)")
+      .id(ToolbarScripts.Entry.stop(script.id))
     }
     if running.count > 1 {
       KitMenuRow(
@@ -292,6 +309,7 @@ private struct ToolbarScriptList: View {
         key: AppShortcuts.stopRunScript.effective(from: settingsFile.global.shortcutOverrides)?.display,
         isHighlighted: highlighted == .stopAll
       ) { choose(.stopAll) }
+      .id(ToolbarScripts.Entry.stopAll)
     }
     KitMenuDivider()
   }
@@ -305,6 +323,7 @@ private struct ToolbarScriptList: View {
           isHighlighted: highlighted == .run(script.id)
         ) { choose(.run(script.id)) }
         .disabled(!script.hasCommand)
+        .id(ToolbarScripts.Entry.run(script.id))
       }
       KitMenuDivider()
     }
@@ -317,10 +336,12 @@ private struct ToolbarScriptList: View {
 
   private func choose(_ entry: ToolbarScripts.Entry) {
     switch entry {
-    case .stop(let id): store.send(.stopScript(id))
-    case .stopAll: store.send(.stopRunScripts)
+    case .stop(let id): store.send(.stopScript(id, shownIn: tools.worktreeID))
+    case .stopAll: store.send(.stopRunScripts(shownIn: tools.worktreeID))
     case .run(let id):
-      if let script = store.state.resolveScript(id: id) { store.send(.runNamedScript(script)) }
+      if let script = store.state.resolveScript(id: id) {
+        store.send(.runNamedScript(script, shownIn: tools.worktreeID))
+      }
     case .edit: store.send(.manageRepositoryScripts)
     }
     onClose()

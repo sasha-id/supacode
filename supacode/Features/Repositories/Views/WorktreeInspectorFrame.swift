@@ -72,19 +72,33 @@ extension WorktreeDetailView {
     let repositoriesStore: StoreOf<RepositoriesFeature>
     let terminalManager: WorktreeTerminalManager
     @ViewBuilder let content: Content
+    @Shared(.settingsFile) private var settingsFile
 
     var body: some View {
       content
-        .environment(\.overlayInspectorStore, repositoriesStore)
+        .environment(\.isInspectorOverTerminal, true)
         // The pane's own margin goes outside the surface.
         .padding([.trailing, .bottom], -6)
         .clipShape(.rect(cornerRadius: KitMetrics.popoverRadius))
+        // Here for every pane and every state of it.
+        .overlay(alignment: .topTrailing) { closeButton }
         .kitSurface(.message)
         .padding([.trailing, .bottom], 6)
         .frame(width: metrics.scaled(266))
         .onDisappear {
           Task { @MainActor in returnKeyboard() }
         }
+    }
+
+    private var closeButton: some View {
+      let isFiles = repositoriesStore.inspectorPane == .files
+      let shortcut = isFiles ? AppShortcuts.toggleFilesInspector : AppShortcuts.togglePullRequestInspector
+      return KitToolButton(
+        .close, label: "Close", key: shortcut.effective(from: settingsFile.global.shortcutOverrides)?.display
+      ) { repositoriesStore.send(.setInspectorPresented(false)) }
+      // As high as the pane's header.
+      .frame(height: isFiles ? metrics.tabStrip : metrics.scaled(40))
+      .padding(.trailing, metrics.scaled(6))
     }
 
     /// The window holds the keyboard itself only when the view that had it is gone.
@@ -168,23 +182,16 @@ extension WorktreeDetailView {
 }
 
 extension EnvironmentValues {
-  /// Set while the pane lies over the terminal.
-  @Entry var overlayInspectorStore: StoreOf<RepositoriesFeature>?
+  /// The pane lies over the terminal and has a close button at its top right.
+  @Entry var isInspectorOverTerminal = false
 }
 
-/// Closes a pane that lies over the terminal. Beside the terminal the toolbar's button is in reach.
-struct InspectorCloseButton: View {
-  @Environment(\.overlayInspectorStore) private var repositoriesStore
-  @Shared(.settingsFile) private var settingsFile
+/// Keeps the end of a pane's header free for the close button.
+struct InspectorCloseRoom: View {
+  @Environment(\.isInspectorOverTerminal) private var isOverTerminal
+  @Environment(\.kitMetrics) private var metrics
 
   var body: some View {
-    if let repositoriesStore {
-      let shortcut =
-        repositoriesStore.inspectorPane == .files
-        ? AppShortcuts.toggleFilesInspector : AppShortcuts.togglePullRequestInspector
-      KitToolButton(
-        .close, label: "Close", key: shortcut.effective(from: settingsFile.global.shortcutOverrides)?.display
-      ) { repositoriesStore.send(.setInspectorPresented(false)) }
-    }
+    if isOverTerminal { Color.clear.frame(width: metrics.toolWidth, height: 1) }
   }
 }
