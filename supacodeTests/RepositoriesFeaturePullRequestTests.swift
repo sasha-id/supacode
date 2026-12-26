@@ -924,10 +924,18 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
 
     await confirmPullRequestAction(.merge, for: featureWorktree.id, in: store)
     await store.receive(\.showMessage) {
-      $0.messages = [.progress("Merging pull request…", id: .init("merge", featureWorktree.id))]
+      $0.messages = [
+        SidebarMessage(
+          id: SidebarMessage.ID("merge", featureWorktree.id).running, kind: .progress, title: "Merging pull request…",
+          subject: .init("feature"))
+      ]
     }
     await store.receive(\.showMessage) {
-      $0.messages = [.success("Pull request merged", id: .init("merge", featureWorktree.id))]
+      $0.messages = [
+        SidebarMessage(
+          id: SidebarMessage.ID("merge", featureWorktree.id), kind: .success, title: "Pull request merged",
+          subject: .init("feature"))
+      ]
     }
     await store.receive(\.worktreeInfoEvent)
     #expect(store.state.sidebarItems[id: featureWorktree.id]?.pullRequest?.state == .open)
@@ -965,10 +973,18 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
 
     await confirmPullRequestAction(.close, for: featureWorktree.id, in: store)
     await store.receive(\.showMessage) {
-      $0.messages = [.progress("Closing pull request…", id: .init("close", featureWorktree.id))]
+      $0.messages = [
+        SidebarMessage(
+          id: SidebarMessage.ID("close", featureWorktree.id).running, kind: .progress, title: "Closing pull request…",
+          subject: .init("feature"))
+      ]
     }
     await store.receive(\.showMessage) {
-      $0.messages = [.success("Pull request closed", id: .init("close", featureWorktree.id))]
+      $0.messages = [
+        SidebarMessage(
+          id: SidebarMessage.ID("close", featureWorktree.id), kind: .success, title: "Pull request closed",
+          subject: .init("feature"))
+      ]
     }
     await store.receive(\.worktreeInfoEvent)
     #expect(closedNumbers.value == [12])

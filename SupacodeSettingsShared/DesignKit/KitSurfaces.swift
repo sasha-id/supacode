@@ -176,7 +176,7 @@ public struct KitMessage<Actions: View>: View {
   private let actions: Actions
 
   /// `note` follows the text, dimmed, and makes the text strong, also when it is empty. `name` is the worktree
-  /// it is about, on a line of its own; the text then has one line too. `detail` is dimmed below, three lines at most.
+  /// it is about, on a line of its own; the text then has two at most. `detail` is dimmed below, three lines at most.
   /// Without `onDismiss` there is no close button.
   public init(
     _ text: String, note: String? = nil, name: String? = nil, repository: String? = nil, detail: String? = nil,
@@ -206,7 +206,7 @@ public struct KitMessage<Actions: View>: View {
             Text(text)
           }
         }
-        .lineLimit(name == nil ? nil : 1)
+        .lineLimit(name == nil ? nil : 2)
         .help(name == nil ? "" : text)
         if let name {
           HStack(spacing: metrics.space1) {

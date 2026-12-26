@@ -90,7 +90,11 @@ extension RepositoriesFeature {
   var messagesReducer: some Reducer<State, Action> {
     Reduce { state, action in
       switch action {
-      case .showMessage(let message):
+      case .showMessage(var message):
+        // Others say it in their title already.
+        if message.subject == nil, Self.pullRequestWorks.contains(message.id.work) {
+          message.subject = message.id.worktreeID.flatMap { state.place(of: $0) }
+        }
         state.show(message)
         let mark = markRow(of: message, state: state)
         let timer = CancelID.messageAutoDismiss(message.id)

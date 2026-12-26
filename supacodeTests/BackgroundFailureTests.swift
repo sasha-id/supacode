@@ -191,6 +191,7 @@ struct BackgroundFailureTests: RepositoriesFeatureTestSupport {
     await store.send(ForgeDispatch.failure("#12 was not merged", "A review is missing.", id: messageID))
     await store.receive(\.sidebarItems)
     #expect(failure("fox", in: store)?.title == "#12 was not merged")
+    #expect(store.state.messages.first?.subject == .init("fox"))
 
     await store.send(.showMessage(.progress("Merging pull request…", id: messageID)))
     await store.receive(\.sidebarItems)
@@ -199,6 +200,11 @@ struct BackgroundFailureTests: RepositoriesFeatureTestSupport {
 
     await store.send(.showMessage(.success("Pull request merged", id: messageID)))
     #expect(store.state.messages.map(\.title) == ["Pull request merged"])
+    #expect(store.state.messages.first?.subject == .init("fox"))
+
+    // Its title names it.
+    await store.send(.showMessage(.success("fox is back", id: .init("unarchive", worktree("fox").id))))
+    #expect(store.state.messages.last?.subject == nil)
     await store.skipInFlightEffects(strict: false)
   }
 

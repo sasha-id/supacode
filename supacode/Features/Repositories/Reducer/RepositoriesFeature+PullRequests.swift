@@ -751,6 +751,11 @@ extension RepositoriesFeature {
     }
   }
 
+  /// The works whose messages speak of the pull request and leave the worktree unsaid.
+  static let pullRequestWorks: Set<String> = [
+    "merge", "close", "ready", "copy logs", "rerun", "check pull request",
+  ]
+
   private static func pullRequestCheckID(_ worktreeID: Worktree.ID) -> SidebarMessage.ID {
     .init("check pull request", worktreeID)
   }

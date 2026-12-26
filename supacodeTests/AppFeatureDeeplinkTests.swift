@@ -1954,6 +1954,16 @@ struct AppFeatureDeeplinkTests {
     await store.skipInFlightEffects(strict: false)
   }
 
+  @Test(.dependencies) func repositorySettingsBringTheOpenWindowForward() async {
+    let store = makeStore(worktree: makeWorktree())
+    for requests in [0, 1] {
+      await store.send(.repositories(.delegate(.openRepositorySettings("/tmp/repo"))))
+      await store.receive(\.settings.setSelection)
+      #expect(store.state.commandPalette.settingsRequests == requests)
+    }
+    await store.skipInFlightEffects(strict: false)
+  }
+
   @Test(.dependencies) func settingsDeeplinkOpensSpecificSection() async {
     let worktree = makeWorktree()
     let store = makeStore(worktree: worktree)
