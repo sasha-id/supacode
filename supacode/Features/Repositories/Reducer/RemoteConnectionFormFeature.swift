@@ -204,6 +204,7 @@ struct RemoteConnectionFormFeature {
     case resolutionFinished(Result<String, RemoteConnectionProblem>)
     case delegate(Delegate)
 
+    @CasePathable
     enum Delegate: Equatable {
       /// A validated host + resolved absolute path; the parent derives the id,
       /// persists it (add or replace), and dismisses.
