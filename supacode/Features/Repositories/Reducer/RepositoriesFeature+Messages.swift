@@ -112,6 +112,12 @@ extension RepositoriesFeature {
           state.messages[id: id]?.action = nil
           return .none
         }
+        if case .showTab(let worktreeID, let tabID?) = action, !terminalClient.tabExists(worktreeID, tabID) {
+          state.messages[id: id]?.detail = ["Its output tab was closed.", message.detail].compactMap(\.self)
+            .joined(separator: "\n")
+          state.messages[id: id]?.action = .showTab(worktreeID, nil)
+          return Self.effect(of: .showTab(worktreeID, nil))
+        }
         return .concatenate(.send(.dismissMessage(id)), Self.effect(of: action))
 
       case .toggleNotificationsPane:

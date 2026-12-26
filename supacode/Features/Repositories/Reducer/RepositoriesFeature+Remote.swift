@@ -530,10 +530,14 @@ extension RepositoriesFeature {
             try await client.setUpstreamBranch(name, to: upstreamRef, for: repoRoot)
           }
         } catch {
+          let location = WorktreeLocation.remote(
+            host,
+            workingDirectory: RepositoryLocation.normalizedRemotePath(worktreePath.path(percentEncoded: false)),
+            repositoryRoot: repoRoot.path(percentEncoded: false))
           await send(
             .showMessage(
               .failure(
-                "Worktree created, upstream not updated", id: .init("set upstream", name),
+                "Worktree created, upstream not updated", id: Self.creationMessageID(location.id),
                 detail: error.localizedDescription)))
         }
         await send(.loadPersistedRepositories)

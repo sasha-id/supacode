@@ -1362,6 +1362,7 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     } withDependencies: {
       $0.date = .constant(Date(timeIntervalSince1970: 0))
+      $0.terminalClient.tabExists = { _, _ in true }
     }
     store.exhaustivity = .off
 
