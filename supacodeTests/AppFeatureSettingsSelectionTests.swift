@@ -375,7 +375,8 @@ struct AppFeatureSettingsSelectionTests {
   /// Settings list the repositories as the sidebar does, also after dragging one or sorting by name.
   @Test(.dependencies) func repositoriesStandInTheOrderOfTheSidebar() async {
     let repositories = ["zebra", "apple", "mango"].map { name in
-      Repository(id: "/tmp/\(name)", rootURL: URL(fileURLWithPath: "/tmp/\(name)"), name: name, worktrees: [])
+      Repository(
+        id: RepositoryID("/tmp/\(name)"), rootURL: URL(fileURLWithPath: "/tmp/\(name)"), name: name, worktrees: [])
     }
     @Shared(.sidebarSectionSort) var sort
     $sort.withLock { $0 = .manual }
