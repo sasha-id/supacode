@@ -277,16 +277,20 @@ extension ZmxClient {
   /// local first would strand the host session. Skips either side when unset.
   /// Under cancellation the local kill is skipped instead of spawning a child
   /// that would be terminated on arrival; the caller owns any retry.
-  func killSurfaceSessions(sessionID: String, remoteHost: RemoteHost?, killLocal: Bool) async {
+  /// Returns whether the local kill ran to its end. Asked right after the kill:
+  /// a cancellation that comes later must not make a finished kill look cut off.
+  @discardableResult
+  func killSurfaceSessions(sessionID: String, remoteHost: RemoteHost?, killLocal: Bool) async -> Bool {
     if let remoteHost {
       await killRemoteSession(remoteHost, sessionID)
     }
-    guard killLocal else { return }
+    guard killLocal else { return false }
     guard !Task.isCancelled else {
       zmxLogger.debug("Cancelled before local kill of \(sessionID); caller owns the retry")
-      return
+      return false
     }
     await killSession(sessionID)
+    return !Task.isCancelled
   }
 }
 
