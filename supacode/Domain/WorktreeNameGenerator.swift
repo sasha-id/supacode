@@ -88,6 +88,13 @@ enum WorktreeNameGenerator {
     "butterfly",
   ]
 
+  /// The name the New Worktree sheet offers. A number is added only when every plain name is taken.
+  static func suggestion(excluding existing: Set<String>) -> String? {
+    adjectives.flatMap { adjective in animals.map { "\(adjective)-\($0)" } }
+      .filter { !existing.contains($0) }
+      .randomElement() ?? nextName(excluding: existing)
+  }
+
   static func nextName(excluding existing: Set<String>) -> String? {
     let normalized = Set(existing.map { $0.lowercased() })
     let randomSuffix = Int.random(in: 0...999)

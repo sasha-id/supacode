@@ -276,6 +276,13 @@ struct WorktreeDetailView: View {
           ArchivedWorktreesDetailView(store: repositoriesStore)
         } else if showsMultiSelection {
           MultiSelectedWorktreesDetailView(rows: selectedWorktreeSummaries)
+        } else if let selectedSlice, selectedSlice.isFailedCreation,
+          let failed = repositories.pendingWorktree(for: selectedSlice.id)
+        {
+          KitEmptyState(failed.progress.titleText, text: failed.failure?.title) {
+            FailedCreationActions(worktreeID: failed.id, store: repositoriesStore)
+              .buttonStyle(KitButtonStyle())
+          }
         } else if let loadingInfo {
           WorktreeLoadingView(info: loadingInfo)
         } else if let failedRepositoryID = repositories.selectedFailedRepositoryID {

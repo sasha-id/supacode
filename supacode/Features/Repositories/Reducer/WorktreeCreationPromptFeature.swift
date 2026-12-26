@@ -4,156 +4,236 @@ import SupacodeSettingsShared
 
 @Reducer
 struct WorktreeCreationPromptFeature {
+  struct RepositoryChoice: Equatable, Identifiable {
+    let id: Repository.ID
+    let title: String
+  }
+
+  /// What is wrong, shown under its field; without a field it stands at the top.
+  struct Problem: Equatable {
+    enum Field { case name, folder }
+    var field: Field?
+    var message: String
+  }
+
+  /// The worktree this sheet started and is not closed for.
+  struct Creation: Equatable {
+    let id: Worktree.ID
+    let name: String
+    var hasFailed = false
+  }
+
+  /// What the main button does.
+  enum Step: Equatable {
+    case create, openExistingBranch, showWorktree
+
+    var title: String {
+      switch self {
+      case .create: "Create"
+      case .openExistingBranch: "Open Existing Branch"
+      case .showWorktree: "Show Worktree"
+      }
+    }
+  }
+
   @ObservableState
   struct State: Equatable {
-    let repositoryID: Repository.ID
+    var repositoryID: Repository.ID
     /// Canonical repository root, used to resolve relative path overrides in the
     /// preview the same way the reducer does (not reconstructed from the ID).
-    let repositoryRootURL: URL
-    let repositoryName: String
-    /// An existing branch can be reused only in a local repository.
-    var isRemote = false
-    /// The resolved auto base ref (e.g. `origin/main`), kept as the default.
-    let automaticBaseRef: String
-    /// Local branch matching the default ref (e.g. `main`), surfaced as a quick
-    /// pick. Cleared once the inventory confirms no such local branch exists.
-    var defaultBranch: String?
+    var repositoryRootURL: URL
+    var repositoryName: String
+    /// Set for a repository on another computer. Its existing branches cannot be opened.
+    var hostAlias: String?
+    var repositories: [RepositoryChoice] = []
+    /// Set while a command-line request waits for its worktree in this repository.
+    var isRepositoryFixed = false
+    /// The resolved auto base ref (e.g. `origin/main`); empty while it loads.
+    var automaticBaseRef = ""
     /// Configured remote names, used to classify the selected ref as local or remote.
-    let remoteNames: [String]
-    /// Pre-built local + per-remote branch menu trees; `nil` while still loading.
-    var branchMenu: BaseRefBranchMenu?
-    var branchName: String
+    var remoteNames: [String] = []
+    /// `nil` while loading.
+    var branches: BranchList?
+    var branchName = ""
+    /// Shown in the empty name field and used when it stays empty.
+    var suggestedName = ""
     var selectedBaseRef: String?
     /// Upstream tracking for the new branch; `.automatic` leaves it to Git.
     var selectedUpstream: WorktreeUpstreamPreference = .automatic
     var fetchOrigin: Bool
-    /// Resolved default base directory, used to compute the location preview.
-    let defaultWorktreeBaseDirectory: String
+    /// Resolved default base directory; empty while a remote one loads.
+    var defaultWorktreeBaseDirectory: String
     /// Leaf folder name override; empty falls back to the branch name.
-    var worktreeNameOverride: String = ""
+    var worktreeNameOverride = ""
     /// Parent directory override; empty falls back to `defaultWorktreeBaseDirectory`.
-    var worktreePathOverride: String = ""
-    /// Disclosure state for the advanced placement section. Collapsed by default.
-    var showAdvancedOptions: Bool = false
-    /// Disclosure state for the title / color appearance section. Collapsed by default.
-    var showAppearanceOptions: Bool = false
-    var validationMessage: String?
+    var worktreePathOverride = ""
+    var showAdvancedOptions = false
+    var addsAnother = false
+    var problem: Problem?
     var isValidating = false
     /// Where the current branch name stands, checked as it is typed; `nil` while unknown.
     var branchAvailability: GitBranchAvailability?
-    /// Check out the existing branch instead of creating one.
-    var reuseExistingBranch = false
-    /// Optional sidebar customization captured by the new Title / Color
-    /// section; transferred to `PendingWorktree.customization` on submit.
-    var title: String = ""
-    var color: RepositoryColor?
+    var creation: Creation?
+    /// The failed creation this sheet was reopened from. Its row stays until the next try starts.
+    var failedCreationID: Worktree.ID?
 
-    /// Default leaf folder name shown as the name-override placeholder.
-    var worktreeNamePlaceholder: String {
-      branchName.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
+    private var typedName: String { branchName.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var usesSuggestedName: Bool { typedName.isEmpty }
+    /// The name the worktree gets.
+    var resolvedBranchName: String { usesSuggestedName ? suggestedName : typedName }
 
-    /// Live validity of the current name override, so the footer can flag an
-    /// invalid leaf instead of previewing a destination submit will reject.
-    var worktreeNameValidationError: String? {
-      WorktreePlacementOverride.nameValidationError(worktreeNameOverride)
-    }
-
-    /// Full destination path the worktree will be created at, mirroring the
-    /// reducer's resolution.
-    var resolvedWorktreeLocationPreview: String {
-      SupacodePaths.previewWorktreeDirectory(
-        defaultBaseDirectory: URL(filePath: defaultWorktreeBaseDirectory, directoryHint: .isDirectory),
-        repositoryRootURL: repositoryRootURL,
-        nameOverride: worktreeNameOverride,
-        pathOverride: worktreePathOverride,
-        branchName: branchName
-      )
-      .path(percentEncoded: false)
-    }
-
-    /// Label shown on the base-ref menu button.
-    var baseRefMenuLabel: String {
-      if let selectedBaseRef, !selectedBaseRef.isEmpty {
-        return selectedBaseRef
-      }
-      return automaticBaseRef.isEmpty ? "Auto" : automaticBaseRef
-    }
-
-    /// Label shown on the upstream menu button.
-    var upstreamMenuLabel: String {
-      switch selectedUpstream {
-      case .automatic: "Auto"
-      case .unset: "None"
-      case .branch(let ref): ref
+    var step: Step {
+      switch branchAvailability {
+      case .reusable: .openExistingBranch
+      case .checkedOut: .showWorktree
+      case .absent, nil: .create
       }
     }
 
-    /// The explicitly chosen upstream branch, for selection marks in the picker.
-    var selectedUpstreamBranch: String? {
-      guard case .branch(let ref) = selectedUpstream else { return nil }
-      return ref
+    var nameProblem: String? {
+      problem(under: .name) ?? BranchNameRules.problem(in: typedName)
     }
 
-    /// The upstream picker only offers remote-tracking branches.
-    var upstreamBranchMenu: BaseRefBranchMenu? {
-      branchMenu?.remotesOnly()
+    var folderProblem: String? {
+      problem(under: .folder) ?? WorktreePlacementOverride.nameValidationError(worktreeNameOverride)
     }
 
-    var isLoadingBranches: Bool {
-      branchMenu == nil
-    }
-
-    /// Whether the effective base ref (selection, or the auto ref when unset)
-    /// has no remote to fetch from. A name-prefix heuristic, not a true ref
-    /// classification: anything without a known `<remote>/` prefix (a local
-    /// branch, but also a tag, SHA, or HEAD) counts as "nothing to fetch",
-    /// which is exactly when the fetch toggle should be off.
-    var isSelectedBaseRefLocal: Bool {
-      let ref = selectedBaseRef ?? automaticBaseRef
-      guard !ref.isEmpty else { return true }
+    /// A chosen branch that is not there stays chosen, so that nothing starts from another one unnoticed.
+    var baseRefProblem: String? {
+      guard let branches, step != .openExistingBranch, let ref = selectedBaseRef, ref != automaticBaseRef,
+        !branches.contains(ref)
+      else { return nil }
       return GitReferenceQueries.localBranchName(fromRemoteRef: ref, remoteNames: remoteNames) == nil
+        ? "This branch was not found. Pick another one."
+        : "This branch is no longer on the server. Pick another one."
     }
 
-    var canReuseExistingBranch: Bool {
-      branchAvailability == .reusable
+    var upstreamProblem: String? {
+      // The list has short names only, so the creation checks a qualified one.
+      guard let branches, step != .openExistingBranch, case .branch(let ref) = selectedUpstream,
+        !ref.hasPrefix("refs/"), !branches.contains(ref)
+      else { return nil }
+      return "This branch was not found. Pick another one."
     }
 
-    /// A reused branch has nothing to fetch, like a local base ref.
+    /// Something was typed or is being submitted, so no other request may take the sheet over.
+    var isInUse: Bool {
+      isValidating || !usesSuggestedName || !worktreeNameOverride.isEmpty || !worktreePathOverride.isEmpty
+    }
+
+    func problem(under field: Problem.Field?) -> String? {
+      problem.flatMap { $0.field == field ? $0.message : nil }
+    }
+
+    var isStepDisabled: Bool {
+      isValidating || nameProblem != nil || folderProblem != nil || baseRefProblem != nil || upstreamProblem != nil
+    }
+
+    /// Where the worktree will be, mirroring the reducer's resolution.
+    var locationPreview: String {
+      guard let hostAlias else {
+        let folder = SupacodePaths.previewWorktreeDirectory(
+          defaultBaseDirectory: URL(filePath: defaultWorktreeBaseDirectory, directoryHint: .isDirectory),
+          repositoryRootURL: repositoryRootURL,
+          nameOverride: worktreeNameOverride,
+          pathOverride: worktreePathOverride,
+          branchName: resolvedBranchName
+        )
+        return Self.displayPath(folder.path(percentEncoded: false))
+      }
+      let name = worktreeNameOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+      let typedParent = worktreePathOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+      let parent = typedParent.isEmpty ? defaultWorktreeBaseDirectory : typedParent
+      let separator = parent.isEmpty || parent.hasSuffix("/") ? "" : "/"
+      return "\(hostAlias):\(parent)\(separator)\(name.isEmpty ? resolvedBranchName : name)"
+    }
+
+    var parentFolderPlaceholder: String {
+      hostAlias == nil ? Self.displayPath(defaultWorktreeBaseDirectory) : defaultWorktreeBaseDirectory
+    }
+
+    /// `~` for the home folder, no slash at the end.
+    private static func displayPath(_ path: String) -> String {
+      (path as NSString).abbreviatingWithTildeInPath
+    }
+
+    var baseRefLabel: String {
+      if let selectedBaseRef, !selectedBaseRef.isEmpty { return selectedBaseRef }
+      return automaticBaseRef.isEmpty ? "Default branch" : automaticBaseRef
+    }
+
+    /// Whether the effective base ref has no remote to fetch from. A name-prefix heuristic: a tag, SHA or
+    /// HEAD counts as local too, which is exactly when there is nothing to fetch.
+    var isSelectedBaseRefLocal: Bool {
+      GitReferenceQueries.localBranchName(
+        fromRemoteRef: selectedBaseRef ?? automaticBaseRef, remoteNames: remoteNames) == nil
+    }
+
+    /// Unknown until the remotes are loaded; the creation then finds out itself.
     var isFetchOriginDisabled: Bool {
-      isSelectedBaseRefLocal || reuseExistingBranch
+      !automaticBaseRef.isEmpty && isSelectedBaseRefLocal
     }
 
     /// Records a check of `branch`, unless the field holds another name by now.
     mutating func setBranchAvailability(_ availability: GitBranchAvailability?, for branch: String) {
-      guard branchName.trimmingCharacters(in: .whitespacesAndNewlines) == branch else { return }
+      guard typedName == branch else { return }
       branchAvailability = availability
-      if !canReuseExistingBranch {
-        reuseExistingBranch = false
-      }
     }
 
-    fileprivate mutating func resetBranchAvailability() {
+    mutating func suggestName(excluding taken: Set<String>) {
+      suggestedName = WorktreeNameGenerator.suggestion(excluding: taken.union(branches?.names ?? [])) ?? ""
+    }
+
+    /// Takes over what belongs to another repository; what was typed stays.
+    mutating func move(to other: Self) {
+      repositoryID = other.repositoryID
+      repositoryRootURL = other.repositoryRootURL
+      repositoryName = other.repositoryName
+      hostAlias = other.hostAlias
+      automaticBaseRef = other.automaticBaseRef
+      remoteNames = other.remoteNames
+      branches = other.branches
+      suggestedName = other.suggestedName
+      selectedBaseRef = other.selectedBaseRef
+      defaultWorktreeBaseDirectory = other.defaultWorktreeBaseDirectory
+      problem = nil
+      isValidating = false
       branchAvailability = nil
-      reuseExistingBranch = false
+    }
+
+    /// Empties the sheet for the next worktree; where it starts and which folder it goes to stay.
+    mutating func startNext(after creation: Creation?, excluding taken: Set<String>) {
+      branchName = ""
+      worktreeNameOverride = ""
+      selectedUpstream = .automatic
+      problem = nil
+      isValidating = false
+      branchAvailability = nil
+      failedCreationID = nil
+      self.creation = creation
+      suggestName(excluding: taken)
     }
   }
 
   enum Action: BindableAction, Equatable {
     case binding(BindingAction<State>)
+    case repositorySelected(Repository.ID)
+    case checkBranch
     case branchAvailabilityLoaded(branch: String, GitBranchAvailability?)
+    /// The folder new worktrees go to on another computer.
+    case parentFolderLoaded(String)
     case baseRefSelected(String?)
     case upstreamSelected(WorktreeUpstreamPreference)
     case cancelButtonTapped
     case createButtonTapped
-    case setValidationMessage(String?)
-    case setValidating(Bool)
     case delegate(Delegate)
   }
 
   @CasePathable
   enum Delegate: Equatable {
     case cancel
+    case selectRepository(Repository.ID)
+    case showWorktree(branch: String)
     case submit(
       repositoryID: Repository.ID,
       branchName: String,
@@ -161,8 +241,6 @@ struct WorktreeCreationPromptFeature {
       upstream: WorktreeUpstreamPreference,
       fetchOrigin: Bool,
       placement: WorktreePlacementOverride,
-      title: String?,
-      color: RepositoryColor?,
       reuseExistingBranch: Bool = false
     )
   }
@@ -176,85 +254,49 @@ struct WorktreeCreationPromptFeature {
     BindingReducer()
       .onChange(of: \.branchName) { _, _ in
         Reduce { state, _ in
-          state.resetBranchAvailability()
+          state.branchAvailability = nil
           return checkBranch(state)
         }
       }
     Reduce { state, action in
       switch action {
-      case .binding:
-        state.validationMessage = nil
+      case .binding(\.branchName), .binding(\.worktreeNameOverride), .binding(\.worktreePathOverride):
+        state.problem = nil
         return .none
+
+      case .binding:
+        return .none
+
+      case .repositorySelected(let id):
+        guard id != state.repositoryID else { return .none }
+        return .send(.delegate(.selectRepository(id)))
+
+      case .checkBranch:
+        return checkBranch(state)
 
       case .branchAvailabilityLoaded(let branch, let availability):
         state.setBranchAvailability(availability, for: branch)
         return .none
 
+      case .parentFolderLoaded(let path):
+        state.defaultWorktreeBaseDirectory = path
+        return .none
+
       case .baseRefSelected(let ref):
         state.selectedBaseRef = ref
-        state.validationMessage = nil
+        state.problem = nil
         return .none
 
       case .upstreamSelected(let upstream):
         state.selectedUpstream = upstream
-        state.validationMessage = nil
+        state.problem = nil
         return .none
 
       case .cancelButtonTapped:
         return .send(.delegate(.cancel))
 
       case .createButtonTapped:
-        let trimmed = state.branchName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-          state.validationMessage = "Branch name required."
-          return .none
-        }
-        guard !trimmed.contains(where: \.isWhitespace) else {
-          state.validationMessage = "Branch names can't contain spaces."
-          return .none
-        }
-        let nameOverride = state.worktreeNameOverride.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let nameError = WorktreePlacementOverride.nameValidationError(nameOverride) {
-          state.validationMessage = nameError
-          return .none
-        }
-        state.validationMessage = nil
-        let pathOverride = state.worktreePathOverride.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Preserve the user's typed title verbatim, even when it equals the
-        // branch name. The render is identical (no override → fall back to
-        // branch name) but the round-trip into the Customize sheet relies
-        // on the value surviving.
-        let trimmedTitle = state.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedTitle = trimmedTitle.isEmpty ? nil : trimmedTitle
-        // The parent checks the submitted name again.
-        let submit: Effect<Action> = .send(
-          .delegate(
-            .submit(
-              repositoryID: state.repositoryID,
-              branchName: trimmed,
-              baseRef: state.selectedBaseRef,
-              upstream: state.selectedUpstream,
-              // Match the disabled toggle: a local base ref has nothing to fetch.
-              fetchOrigin: state.isFetchOriginDisabled ? false : state.fetchOrigin,
-              placement: WorktreePlacementOverride(
-                name: nameOverride.isEmpty ? nil : nameOverride,
-                path: pathOverride.isEmpty ? nil : pathOverride
-              ),
-              title: resolvedTitle,
-              color: state.color,
-              reuseExistingBranch: state.reuseExistingBranch
-            )
-          )
-        )
-        return .merge(.cancel(id: CancelID.branchCheck), submit)
-
-      case .setValidationMessage(let message):
-        state.validationMessage = message
-        return .none
-
-      case .setValidating(let isValidating):
-        state.isValidating = isValidating
-        return .none
+        return submit(&state)
 
       case .delegate:
         return .none
@@ -262,10 +304,52 @@ struct WorktreeCreationPromptFeature {
     }
   }
 
-  /// Looks the typed name up once typing pauses, so reuse is offered only for an unused branch.
+  private func submit(_ state: inout State) -> Effect<Action> {
+    guard !state.isValidating else { return .none }
+    let name = state.resolvedBranchName
+    let step = state.step
+    guard step != .showWorktree else { return .send(.delegate(.showWorktree(branch: name))) }
+    guard !name.isEmpty else {
+      state.problem = Problem(field: .name, message: "Type a name.")
+      return .none
+    }
+    if let message = BranchNameRules.problemWhenDone(in: name) {
+      state.problem = Problem(field: .name, message: message)
+      return .none
+    }
+    guard state.folderProblem == nil else {
+      state.showAdvancedOptions = true
+      return .none
+    }
+    let isReusing = step == .openExistingBranch
+    guard state.baseRefProblem == nil, state.upstreamProblem == nil else { return .none }
+    state.problem = nil
+    let nameOverride = state.worktreeNameOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+    let pathOverride = state.worktreePathOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+    // The parent checks the submitted name again.
+    let submit: Effect<Action> = .send(
+      .delegate(
+        .submit(
+          repositoryID: state.repositoryID,
+          branchName: name,
+          baseRef: state.selectedBaseRef,
+          upstream: state.selectedUpstream,
+          fetchOrigin: state.fetchOrigin && !state.isFetchOriginDisabled && !isReusing,
+          placement: WorktreePlacementOverride(
+            name: nameOverride.isEmpty ? nil : nameOverride,
+            path: pathOverride.isEmpty ? nil : pathOverride
+          ),
+          reuseExistingBranch: isReusing
+        )
+      )
+    )
+    return .merge(.cancel(id: CancelID.branchCheck), submit)
+  }
+
+  /// Looks the typed name up once typing pauses, so that the sheet can offer the branch or its worktree.
   private func checkBranch(_ state: State) -> Effect<Action> {
-    let branch = state.branchName.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !state.isRemote, !branch.isEmpty, !branch.contains(where: \.isWhitespace) else {
+    let branch = state.resolvedBranchName
+    guard state.hostAlias == nil, !state.usesSuggestedName, BranchNameRules.problemWhenDone(in: branch) == nil else {
       return .cancel(id: CancelID.branchCheck)
     }
     let rootURL = state.repositoryRootURL

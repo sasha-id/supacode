@@ -2718,7 +2718,7 @@ struct AppFeatureDeeplinkTests {
     await store.finish()
 
     #expect(checkedBranch.value == "feature-x")
-    #expect(store.state.repositories.alert?.title == TextState("Branch already checked out"))
+    #expect(store.state.repositories.messages.first?.detail?.contains("already checked out") == true)
   }
 
   @Test(.dependencies, arguments: [nil, "", "  "])
@@ -3861,6 +3861,31 @@ struct AppFeatureDeeplinkTests {
     await store.finish()
 
     #expect(store.state.alert != nil)
+  }
+
+  @Test(.dependencies) func failedCreationDoesNotHoldUpQuitting() async {
+    let worktree = makeWorktree()
+    var repositoriesState = makeRepositoriesState(worktree: worktree)
+    var failed = PendingWorktree(
+      id: "pending:1", repositoryID: repositoriesState.repositories[0].id,
+      progress: WorktreeCreationProgress(stage: .creatingWorktree, worktreeName: "feature/x"))
+    failed.failure = RowFailure(title: "boom", since: Date(timeIntervalSince1970: 0))
+    repositoriesState.pendingWorktrees = [failed]
+    repositoriesState.reconcileSidebarForTesting()
+    let store = TestStore(
+      initialState: AppFeature.State(repositories: repositoriesState, settings: SettingsFeature.State())
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.appLifecycleClient.terminate = {}
+      $0.terminalClient.hasInflightBlockingScripts = { false }
+    }
+    store.exhaustivity = .off
+
+    #expect(store.state.repositories.sidebarItems[id: failed.id]?.activity.status == .failed)
+    await store.send(.requestQuit)
+    await store.finish()
+    #expect(store.state.alert == nil)
   }
 
   @Test(.dependencies) func terminateAllTerminalSessionsClosesEveryTabAndNothingElse() async {

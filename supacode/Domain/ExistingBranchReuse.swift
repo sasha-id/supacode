@@ -35,6 +35,11 @@ nonisolated enum ExistingBranchReuse {
         title: "Branch is in use",
         message: "Another worktree named '\(branch)' exists or is being created.")
     }
+    return folderRefusal(folder)
+  }
+
+  /// For every creation, also of a new branch.
+  static func folderRefusal(_ folder: URL) -> Refusal? {
     // Git accepts an empty folder, and a cancel would then remove a folder this creation didn't make.
     let path = folder.path(percentEncoded: false)
     if FileManager.default.fileExists(atPath: path) {
