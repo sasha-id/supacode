@@ -49,7 +49,7 @@ runs:
     # script, zig version, patches) so unrelated action/project edits don't evict it.
     - name: Ghostty cache
       id: ghostty_cache
-      uses: actions/cache@v5
+      uses: actions/cache/restore@v5
       with:
         path: .build/ghostty
         key: ${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.XCODE_VERSION }}-ghostty-v3-${{ env.GHOSTTY_SHA }}-${{ hashFiles('scripts/build-ghostty.sh', 'mise.toml', '.gitmodules', 'patches/ghostty/*.patch') }}
@@ -59,9 +59,16 @@ runs:
       run: |
         set -euo pipefail
         make build-ghostty-xcframework
+    # Saved here, not in a post step, so a later failure in the job keeps the build.
+    - name: Save ghostty cache
+      if: steps.ghostty_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: .build/ghostty
+        key: ${{ steps.ghostty_cache.outputs.cache-primary-key }}
     - name: zmx cache
       id: zmx_cache
-      uses: actions/cache@v5
+      uses: actions/cache/restore@v5
       with:
         path: .build/zmx
         key: ${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.XCODE_VERSION }}-zmx-v1-${{ env.ZMX_SHA }}-${{ hashFiles('scripts/build-zmx.sh', 'mise.toml', '.gitmodules', 'patches/zmx/*.patch') }}
@@ -71,3 +78,9 @@ runs:
       run: |
         set -euo pipefail
         make build-zmx
+    - name: Save zmx cache
+      if: steps.zmx_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: .build/zmx
+        key: ${{ steps.zmx_cache.outputs.cache-primary-key }}
