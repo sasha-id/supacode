@@ -50,6 +50,32 @@ struct DesignKitTests {
     #expect([0, 1, 2].map(KitMetrics(scale: 1.5).rowIndent(level:)) == [12, 32, 53])
   }
 
+  // MARK: - The status filter
+
+  @Test(
+    arguments: [
+      // All at their full width, sharing what is left.
+      (200, [40, 40, 40, 40, 40]),
+      (150, [30, 30, 30, 30, 30]),
+      // The first loses its word, the others keep their gaps.
+      (149, [29, 30, 30, 30, 30]),
+      (130, [10, 30, 30, 30, 30]),
+      // Then the gaps shrink, equally.
+      (129, [21, 27, 27, 27, 27]),
+      (118, [10, 27, 27, 27, 27]),
+      // Every number stays, however narrow.
+      (60, [10, 27, 27, 27, 27]),
+    ] as [(CGFloat, [CGFloat])])
+  func filterChipsGiveWayInTurn(room: CGFloat, widths: [CGFloat]) {
+    #expect(
+      KitFilterBarLayout.widths(full: [30, 30, 30, 30, 30], least: [10, 27, 27, 27, 27], room: room) == widths)
+  }
+
+  @Test func aLongNumberTakesItsRoomFromTheOtherChips() {
+    let widths = KitFilterBarLayout.widths(full: [30, 60, 30, 30, 30], least: [10, 57, 27, 27, 27], room: 220)
+    #expect(widths == [40, 60, 40, 40, 40])
+  }
+
   // MARK: - Names. Every character is 6 points wide.
 
   @Test func neighboursKeepWhatTellsThemApart() {
