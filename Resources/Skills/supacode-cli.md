@@ -59,7 +59,8 @@ supacode pane split -d v -i "npm test"
 
 `supacode worktree archive` and `supacode worktree delete` remove the worktree
 from Supacode's active terminals. Run against the worktree you are working in,
-they close your own terminal: commands after the call do not run. Worktrees
+they close your own terminal: commands after the call do not run. Both require
+`-w <id>`; your own worktree is `$SUPACODE_WORKTREE_ID`. Worktrees
 removed directly through Git disappear the same way once Supacode refreshes.
 `--background` does not change this; it only leaves focus untouched.
 
@@ -86,10 +87,19 @@ Inside Supacode terminals, these environment variables are set automatically:
 | `SUPACODE_SURFACE_ID` | Deprecated. Current content UUID (used by `surface` commands). |
 | `SUPACODE_REPO_ID` | Deprecated. Current repository (percent-encoded path). |
 
-The id variables are **deprecated and will be removed in the next release**:
-new pane/tab commands ignore them and resolve an omitted worktree/pane/tab from
-the focused target instead. Only the deprecated `surface` commands still read
-them.
+The id variables are **deprecated and will be removed in the next release**.
+Today they are still read:
+
+- `worktree` commands default an omitted `-w` to `$SUPACODE_WORKTREE_ID`, the
+  worktree you call from, not the focused one. `worktree archive` and
+  `worktree delete` have no default and require `-w`.
+- `repo worktree-new` and `settings repo` default an omitted `-r` to
+  `$SUPACODE_REPO_ID`.
+- The deprecated `surface` commands default to the worktree, tab, and surface
+  variables.
+
+Pane and tab commands ignore them and resolve an omitted worktree/pane/tab from
+the focused target instead.
 
 ## Commands
 
@@ -109,9 +119,9 @@ supacode worktree focus [-w <id>]                   # Focus worktree.
 supacode worktree run [-w <id>] [-c <uuid>] [--background]         # Run script (default: primary run-kind; -c for a specific UUID).
 supacode worktree stop [-w <id>] [-c <uuid>] [--background]        # Stop script (default: all run-kind; -c for a specific UUID).
 supacode worktree script list [-w <id>]             # List configured scripts (id / kind / name).
-supacode worktree archive [-w <id>] [--background]                 # Archive worktree.
+supacode worktree archive -w <id> [--background]                   # Archive worktree.
 supacode worktree unarchive [-w <id>] [--background]               # Unarchive worktree.
-supacode worktree delete [-w <id>] [--background]                  # Delete worktree.
+supacode worktree delete -w <id> [--background]                    # Delete worktree.
 supacode worktree pin [-w <id>] [--background]                     # Pin worktree.
 supacode worktree unpin [-w <id>] [--background]                   # Unpin worktree.
 supacode worktree appearance [-w <id>] [--title <title>] [--color <value>]  # Read stored title/tint overrides; flags update them (empty title or color none clears).
@@ -221,7 +231,7 @@ For those two the flag governs only the script tab they may open.
 
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
-| `--worktree` | `-w` | focused worktree | Worktree ID. |
+| `--worktree` | `-w` | `worktree`: `$SUPACODE_WORKTREE_ID`; pane/tab: focused worktree | Worktree ID. Required by `worktree archive` and `delete`. |
 | `--pane` | `-p` | focused pane | Pane token: a pane, tab, or content UUID. |
 | `--tab` | `-t` | focused tab | Tab UUID. |
 | `--script` | `-c` | - | Script UUID (for `worktree run`/`stop`). |

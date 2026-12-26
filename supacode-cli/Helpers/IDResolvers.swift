@@ -14,6 +14,18 @@ enum IDResolvers {
     return id
   }
 
+  /// The worktree ID for `delete` / `archive`, from the flag only: defaulting
+  /// would aim them at the caller's own worktree.
+  nonisolated static func requireWorktreeID(_ explicit: String?, verb: String) throws -> String {
+    guard let id = Self.nonEmpty(explicit) else {
+      throw ValidationError(
+        "Name the worktree to \(verb): supacode worktree \(verb) -w <id>. "
+          + "This terminal's own worktree is $SUPACODE_WORKTREE_ID."
+      )
+    }
+    return id
+  }
+
   /// Resolves a tab ID from an explicit flag or `$SUPACODE_TAB_ID`.
   nonisolated static func resolveTabID(_ explicit: String?) throws -> String {
     guard let id = Self.nonEmpty(explicit) ?? EnvironmentDefaults.tabID else {
