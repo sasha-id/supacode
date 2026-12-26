@@ -66,13 +66,11 @@ struct WorktreeDetailView: View {
       selectedSlice: selectedRow,
       selectedWorktreeSummaries: selectedWorktreeSummaries
     )
-    .onGeometryChange(for: CGFloat.self, of: ToolbarRoom.width) { toolbarRoom.width = $0 }
     .toolbar(removing: .title)
     .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     .toolbar {
       WorktreeDetailToolbar(
         store: store,
-        terminalManager: terminalManager,
         repositoriesStore: repositoriesStore,
         scheme: toolbarScheme,
         showsToolbarPlaceholder: showsToolbarPlaceholder,
@@ -96,8 +94,8 @@ struct WorktreeDetailView: View {
       inspectorFrame(
         repositoriesStore: repositoriesStore,
         selectedWorktree: selectedWorktree,
-        selectedRow: selectedRow,
-        hasActiveWorktree: hasActiveWorktree
+        hasActiveWorktree: hasActiveWorktree,
+        room: toolbarRoom
       ) {
         content
       }
@@ -359,7 +357,7 @@ struct WorktreeDetailView: View {
         in: state,
         worktreeID: state.repositories.selectedWorktreeID
       )
-      let hasRunningRunScript = state.hasRunningRunScript
+      let hasRunningScript = state.hasRunningScript
       // Reveal in Finder is local-only; Open can target a remote worktree when
       // the resolved editor can express the host. `resolvedSelection` (nil when
       // it can't) drives the focused-action enablement and the menu-bar label.
@@ -424,7 +422,7 @@ struct WorktreeDetailView: View {
         .focusedSceneAction(\.runScriptAction, enabled: hasActiveWorktree) {
           store.send(.runScript)
         }
-        .focusedSceneAction(\.stopRunScriptAction, enabled: hasRunningRunScript) {
+        .focusedSceneAction(\.stopRunScriptAction, enabled: hasRunningScript) {
           store.send(.stopRunScripts)
         }
     }

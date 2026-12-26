@@ -30,8 +30,9 @@ struct WorktreeToolbarTitle: Equatable {
 
   /// The whole branch and its repository, for a name cut in the toolbar.
   var tooltip: String {
-    guard let branchName, let repositoryName else { return name }
-    return "\(branchName)\n\(repositoryName)"
+    let place = host.map { " on \($0.displayAuthority)" } ?? ""
+    guard let branchName, let repositoryName else { return name + place }
+    return "\(branchName)\(place)\n\(repositoryName)"
   }
 
   @MainActor
@@ -130,23 +131,48 @@ final class SchemeHostingView<Content: View>: NSHostingView<Content> {
   }
 }
 
-/// The width of the detail column, written by the detail view and read only by the toolbar's leading part.
+/// The width of the detail with its inspector, which the toolbar stands over.
 @MainActor
 @Observable
 final class ToolbarRoom {
-  var width: CGFloat?
+  private(set) var width: CGFloat?
+  /// Changes only from step to step, so that a window being resized redraws little. Nil until measured.
+  private(set) var fit: ToolbarFit?
 
-  /// An item wider than the space makes AppKit drop every item of the toolbar into its overflow menu, and they stay
-  /// there. So the leading part is capped by what the items on the right leave over.
-  static func leadingWidth(in width: CGFloat?, metrics: KitMetrics) -> CGFloat {
-    guard let width else { return metrics.scaled(320) }
-    return max(160, width - metrics.scaled(400))
+  func update(width: CGFloat, scale: CGFloat) {
+    self.width = width
+    let fit = ToolbarFit(width: width / scale)
+    if self.fit != fit { self.fit = fit }
   }
 
   /// The column's width without the window buttons, which stand over it while the sidebar is closed.
   nonisolated static func width(of proxy: GeometryProxy) -> CGFloat {
     let frame = proxy.frame(in: .global)
     return frame.minX < 1 ? frame.width - 130 : frame.width
+  }
+}
+
+/// Measures the detail for the toolbar.
+struct ToolbarRoomReader: ViewModifier {
+  @Environment(\.kitMetrics) private var metrics
+  let room: ToolbarRoom
+
+  func body(content: Content) -> some View {
+    content
+      .onGeometryChange(for: CGFloat.self, of: ToolbarRoom.width) { room.update(width: $0, scale: metrics.scale) }
+      .onChange(of: metrics.scale) { _, scale in
+        if let width = room.width { room.update(width: width, scale: scale) }
+      }
+  }
+}
+
+/// Reads the width by itself: every step of a window being resized comes through here.
+private struct ToolbarLeadingCap: ViewModifier {
+  @Environment(\.kitMetrics) private var metrics
+  let room: ToolbarRoom
+
+  func body(content: Content) -> some View {
+    content.frame(maxWidth: ToolbarFit.leadingWidth(in: room.width, scale: metrics.scale), alignment: .leading)
   }
 }
 
@@ -157,17 +183,46 @@ struct WorktreeToolbarLeadingView: View {
   let repositoriesStore: StoreOf<RepositoriesFeature>
   let title: WorktreeToolbarTitle
   let scheme: ColorScheme
-  let room: ToolbarRoom?
+  let room: ToolbarRoom
 
   var body: some View {
+    let fit = room.fit ?? .narrowest
     HStack(spacing: metrics.scaled(10)) {
       // The question gives way before the name does.
-      WorktreeToolbarTitleView(store: store, title: title).layoutPriority(1)
-      ToolbarAgentStateView(store: store, repositoriesStore: repositoriesStore, worktreeID: title.worktreeID)
+      WorktreeToolbarTitleView(store: store, title: title, showsRepository: fit.showsRepository).layoutPriority(1)
+      ToolbarAgentStateView(
+        store: store, repositoriesStore: repositoriesStore, worktreeID: title.worktreeID,
+        showsQuestion: fit.showsQuestion)
     }
-    .frame(maxWidth: ToolbarRoom.leadingWidth(in: room?.width, metrics: metrics), alignment: .leading)
+    .modifier(ToolbarLeadingCap(room: room))
     // Draws nothing: it gives the toolbar's own window in full screen the terminal's appearance.
     .background { TerminalSchemeHost(scheme: scheme) { Color.clear }.allowsHitTesting(false) }
+  }
+}
+
+/// The installed editors, and which of them can open the worktree.
+struct ToolbarEditors {
+  let all: [OpenWorktreeAction]
+  /// The one ⌘O opens; Finder is an entry of its own.
+  let usual: OpenWorktreeAction?
+  private let host: RemoteHost?
+
+  init(selection: OpenWorktreeAction, installed: [OpenWorktreeAction], host: RemoteHost?) {
+    all = installed.filter { $0 != .finder }
+    let resolved = OpenWorktreeAction.availableSelection(selection, installed: installed)
+    usual = resolved == .finder ? all.first : resolved
+    self.host = host
+  }
+
+  var isRemote: Bool { host != nil }
+
+  /// The path does not matter for whether an editor can.
+  func canOpen(_ editor: OpenWorktreeAction) -> Bool {
+    host.map { editor.remoteOpenInvocation(host: $0, remotePath: "") != nil } ?? true
+  }
+
+  func disabledReason(_ editor: OpenWorktreeAction) -> String? {
+    host.flatMap { editor.remoteOpenDisabledReason(host: $0, remotePath: "") }
   }
 }
 
@@ -177,10 +232,14 @@ struct WorktreeToolbarTitleView: View {
   @Environment(\.kitMetrics) private var metrics
   let store: StoreOf<AppFeature>
   let title: WorktreeToolbarTitle
+  let showsRepository: Bool
 
-  /// What decides which menu items are on.
+  /// What decides which menu items are on, and whose they are.
   private struct MenuIdentity: Hashable {
-    let open: WorktreeDetailView.OpenMenuIdentity
+    let repositoryID: Repository.ID
+    let host: RemoteHost?
+    let usualEditor: OpenWorktreeAction?
+    let editors: [OpenWorktreeAction]
     let hasPath: Bool
     let canOpen: Bool
     let canRenameBranch: Bool
@@ -189,25 +248,21 @@ struct WorktreeToolbarTitleView: View {
   }
 
   var body: some View {
-    let openState = WorktreeDetailView.OpenMenuState(
-      remoteOpenHost: title.host,
-      remoteOpenPath: title.path ?? "",
-      selection: store.openActionSelection,
-      installed: store.installedOpenActions
-    )
+    let editors = ToolbarEditors(
+      selection: store.openActionSelection, installed: store.installedOpenActions, host: title.host)
     Menu {
-      WorktreeToolbarTitleMenu(store: store, title: title, openState: openState)
+      WorktreeToolbarTitleMenu(store: store, title: title, editors: editors)
     } label: {
       HStack(spacing: metrics.scaled(7)) {
         KitStripe(title.color)
-        if let repositoryName = title.repositoryName {
+        if showsRepository, let repositoryName = title.repositoryName {
           Text("\(repositoryName) /").foregroundStyle(theme.text2).lineLimit(1)
         }
         // Its own tooltip would hide the one with the repository.
         KitName(title.name, isLarge: true, weight: .medium).allowsHitTesting(false)
         if title.isFolder { Text("Folder").foregroundStyle(theme.text2).fixedSize() }
         if let host = title.host {
-          Text("on \(host.displayAuthority)").foregroundStyle(theme.text2).lineLimit(1)
+          Text("on \(host.alias)").foregroundStyle(theme.text2).lineLimit(1)
         }
       }
       .kitFont(.large)
@@ -223,8 +278,9 @@ struct WorktreeToolbarTitleView: View {
     // AppKit keeps the menu, and with it items that are off, until the view is a new one.
     .id(
       MenuIdentity(
-        open: openState.menuIdentity, hasPath: title.path != nil, canOpen: title.canOpen,
-        canRenameBranch: title.canRenameBranch, canCustomize: title.canCustomize,
+        repositoryID: title.repositoryID, host: title.host, usualEditor: editors.usual, editors: editors.all,
+        hasPath: title.path != nil, canOpen: title.canOpen, canRenameBranch: title.canRenameBranch,
+        canCustomize: title.canCustomize,
         failedCreationID: title.isFailedCreation ? title.worktreeID : nil)
     )
     .transaction { $0.animation = nil }
@@ -241,7 +297,7 @@ struct WorktreeToolbarTitleView: View {
 private struct WorktreeToolbarTitleMenu: View {
   let store: StoreOf<AppFeature>
   let title: WorktreeToolbarTitle
-  let openState: WorktreeDetailView.OpenMenuState
+  let editors: ToolbarEditors
   @Shared(.settingsFile) private var settingsFile
   @FocusedValue(\.revealInSidebarAction) private var revealInSidebarAction
 
@@ -304,35 +360,31 @@ private struct WorktreeToolbarTitleMenu: View {
   }
 
   @ViewBuilder private var openItems: some View {
-    let state = openState
-    let editors = state.installed.filter { $0 != .finder }
-    let resolved = OpenWorktreeAction.availableSelection(state.selection, installed: state.installed)
     let overrides = settingsFile.global.shortcutOverrides
-    if let editor = resolved == .finder ? editors.first : resolved {
+    let openKey = AppShortcuts.openWorktree.effective(from: overrides)
+    if let editor = editors.usual {
       Button {
         store.send(.openWorktree(editor))
       } label: {
-        Label("Open in \(editor.labelTitle)", kitIcon: .external)
+        Label("Open in \(editor.labelTitle)\(editors.isRemote ? " over SSH" : "")", kitIcon: .external)
       }
-      .appKeyboardShortcut(AppShortcuts.openWorktree.effective(from: overrides))
-      .disabled(!title.canOpen || !state.canOpen(editor))
-      .help(state.remoteOpenDisabledReason(editor) ?? "Open in \(editor.labelTitle)")
+      .appKeyboardShortcut(openKey)
+      .disabled(!title.canOpen || !editors.canOpen(editor))
+      .help(editors.disabledReason(editor) ?? "Open in \(editor.labelTitle)")
     }
     Menu {
-      ForEach(editors) { editor in
-        Button {
-          store.send(.openActionSelectionChanged(editor))
-          store.send(.openWorktree(editor))
-        } label: {
-          OpenWorktreeActionMenuLabelView(action: editor)
+      editorItems(openKey: openKey) { store.send(.openWorktree($0)) }
+      Divider()
+      Menu("Always Use for \(title.repositoryName ?? title.name)") {
+        // The menu names the repository, so it sets that one, whatever is selected at the click.
+        editorItems(openKey: nil) {
+          store.send(.openActionSelectionChanged($0, repositoryID: title.repositoryID))
         }
-        .disabled(!state.canOpen(editor))
-        .help(state.remoteOpenDisabledReason(editor) ?? "Open in \(editor.labelTitle)")
       }
     } label: {
       Label("Open With", kitIcon: .window)
     }
-    .disabled(!title.canOpen || editors.isEmpty)
+    .disabled(!title.canOpen || editors.all.isEmpty)
     Button {
       store.send(.revealInFinder)
     } label: {
@@ -340,6 +392,19 @@ private struct WorktreeToolbarTitleMenu: View {
     }
     .appKeyboardShortcut(AppShortcuts.revealInFinder.effective(from: overrides))
     .disabled(!title.canOpen || title.host != nil)
+  }
+
+  /// Every editor, with a check at the usual one.
+  private func editorItems(openKey: AppShortcut?, choose: @escaping (OpenWorktreeAction) -> Void) -> some View {
+    ForEach(editors.all) { editor in
+      Toggle(
+        editors.canOpen(editor) ? editor.labelTitle : "\(editor.labelTitle) (not over SSH)",
+        isOn: Binding(get: { editor == editors.usual }, set: { _ in choose(editor) })
+      )
+      .appKeyboardShortcut(editor == editors.usual ? openKey : nil)
+      .disabled(!editors.canOpen(editor))
+      .help(editors.disabledReason(editor) ?? editor.labelTitle)
+    }
   }
 
   /// What an action works on. AppKit can keep the menu of the worktree before, so never use `title` in an action; the

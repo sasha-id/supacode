@@ -10,6 +10,7 @@ struct ToolbarChangesButton: View {
   let worktreeID: Worktree.ID
   /// Nil also while the known pull request belongs to another branch.
   let pullRequestNumber: Int?
+  let showsLineCounts: Bool
   let isOn: Bool
   @Shared(.settingsFile) private var settingsFile
 
@@ -19,7 +20,7 @@ struct ToolbarChangesButton: View {
     {
       let added = item.addedLines ?? 0
       let removed = item.removedLines ?? 0
-      let hasLines = added > 0 || removed > 0
+      let hasLines = showsLineCounts && (added > 0 || removed > 0)
       if hasLines || pullRequestNumber != nil {
         let key = AppShortcuts.togglePullRequestInspector.effective(from: settingsFile.global.shortcutOverrides)
         Button {
@@ -60,15 +61,20 @@ struct ToolbarAttentionButton: View {
 }
 
 struct ToolbarFilesButton: View {
+  static let remoteReason = "Files are not available over SSH"
+
   let isOn: Bool
+  let isRemote: Bool
   let onToggle: () -> Void
   @Shared(.settingsFile) private var settingsFile
 
   var body: some View {
+    // An open pane can still be closed.
+    let isOff = isRemote && !isOn
+    let key = AppShortcuts.toggleFilesInspector.effective(from: settingsFile.global.shortcutOverrides)?.display
     KitToolButton(
-      .files, label: "Files",
-      key: AppShortcuts.toggleFilesInspector.effective(from: settingsFile.global.shortcutOverrides)?.display,
-      isOn: isOn, action: onToggle
+      .files, label: isOff ? Self.remoteReason : "Files", key: isOff ? nil : key, isOn: isOn, action: onToggle
     )
+    .disabled(isOff)
   }
 }

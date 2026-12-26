@@ -100,6 +100,9 @@ struct SidebarItemFeature {
       /// Matches `ScriptDefinition.id`.
       let id: UUID
       var tint: RepositoryColor
+      /// The name it was started with.
+      var name: String?
+      var startedAt: Date?
     }
 
     var agentSnapshot: AgentPresenceFeature.RowSnapshot = .init()

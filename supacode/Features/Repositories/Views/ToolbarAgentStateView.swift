@@ -43,12 +43,14 @@ struct ToolbarAgentStateView: View {
   let store: StoreOf<AppFeature>
   let repositoriesStore: StoreOf<RepositoriesFeature>
   let worktreeID: Worktree.ID
+  let showsQuestion: Bool
 
   var body: some View {
     if let item = repositoriesStore.scope(
       state: \.sidebarItems[id: worktreeID], action: \.sidebarItems[id: worktreeID])
     {
-      ToolbarAgentStateContent(store: store, repositoriesStore: repositoriesStore, item: item)
+      ToolbarAgentStateContent(
+        store: store, repositoriesStore: repositoriesStore, item: item, showsQuestion: showsQuestion)
     }
   }
 }
@@ -58,6 +60,7 @@ private struct ToolbarAgentStateContent: View {
   let store: StoreOf<AppFeature>
   let repositoriesStore: StoreOf<RepositoriesFeature>
   let item: StoreOf<SidebarItemFeature>
+  let showsQuestion: Bool
   @State private var showsAgents = false
 
   var body: some View {
@@ -68,12 +71,12 @@ private struct ToolbarAgentStateContent: View {
         Button {
           repositoriesStore.send(.agentStatus(action))
         } label: {
-          ToolbarAgentStateLabel(state: state)
+          ToolbarAgentStateLabel(state: state, showsQuestion: showsQuestion)
         }
         .buttonStyle(.plain)
         .help(state.question.map { "\($0)\nGo to the agent" } ?? "Go to the agent")
       } else {
-        ToolbarAgentStateLabel(state: state)
+        ToolbarAgentStateLabel(state: state, showsQuestion: showsQuestion)
       }
       if !state.others.isEmpty {
         Button {
@@ -105,6 +108,7 @@ private struct ToolbarAgentStateLabel: View {
   @Environment(\.kitTheme) private var theme
   @Environment(\.kitMetrics) private var metrics
   let state: ToolbarAgentState
+  let showsQuestion: Bool
 
   var body: some View {
     let status = state.activity.status
@@ -112,7 +116,7 @@ private struct ToolbarAgentStateLabel: View {
       KitStatusMark(status).accessibilityHidden(true)
       Text(status.title).foregroundStyle(color(for: status)).fixedSize()
       if let since = state.activity.since { ToolbarAge(since: since) }
-      if let question = state.question {
+      if showsQuestion, let question = state.question {
         Text(question).foregroundStyle(theme.text2).lineLimit(1)
       }
     }

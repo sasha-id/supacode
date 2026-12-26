@@ -98,6 +98,7 @@ final class WorktreeContentHost {
   private var blockingScripts: [TabID: BlockingScriptKind] = [:] {
     didSet { scheduleRunningScriptsProjectionEmit() }
   }
+  @ObservationIgnored private var scriptStarts: [UUID: Date] = [:]
   @ObservationIgnored private var blockingScriptLaunchDirectories: [TabID: URL] = [:]
   @ObservationIgnored private var lastBlockingScriptTabByKind: [BlockingScriptKind: TabID] = [:]
   /// Blocking tabs whose script already finished; their parked shell must not
@@ -602,7 +603,10 @@ final class WorktreeContentHost {
         return definition
       }
       .sorted { $0.id.uuidString < $1.id.uuidString }
-      .map { SidebarItemFeature.State.RunningScript(id: $0.id, tint: $0.resolvedTintColor) }
+      .map {
+        SidebarItemFeature.State.RunningScript(
+          id: $0.id, tint: $0.resolvedTintColor, name: $0.displayName, startedAt: scriptStarts[$0.id])
+      }
     return IdentifiedArray(uniqueElements: scripts)
   }
 
@@ -1047,6 +1051,7 @@ final class WorktreeContentHost {
     tabID: TabID,
     launchDirectory: URL?
   ) {
+    if let id = kind.scriptDefinitionID { scriptStarts[id] = .now }
     blockingScripts[tabID] = kind
     lastBlockingScriptTabByKind[kind] = tabID
     if let launchDirectory {

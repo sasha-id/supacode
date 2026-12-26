@@ -88,6 +88,7 @@ private struct FilesHeader: View {
       .fixedSize()
       .help("More")
       .accessibilityLabel("More")
+      InspectorCloseButton()
     }
     .padding(.horizontal, metrics.scaled(6))
     .frame(height: metrics.tabStrip)

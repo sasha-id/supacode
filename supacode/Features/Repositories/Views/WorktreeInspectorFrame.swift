@@ -11,11 +11,12 @@ extension WorktreeDetailView {
   func inspectorFrame(
     repositoriesStore: StoreOf<RepositoriesFeature>,
     selectedWorktree: Worktree?,
-    selectedRow: SelectedWorktreeSlice?,
     hasActiveWorktree: Bool,
+    room: ToolbarRoom,
     @ViewBuilder content: () -> some View
   ) -> some View {
     let repositories = repositoriesStore.state
+    let selectedRow = repositories.selectedWorktreeSlice
     let pane = repositories.inspectorPane
     let isPresented = repositories.inspectorPresented
     let isCheckingPullRequest = Self.isCheckingPullRequest(
@@ -27,31 +28,70 @@ extension WorktreeDetailView {
       selectedWorktree: selectedWorktree,
       selectedRow: selectedRow
     )
-    let capabilities = Self.inspectorCapabilities(
-      repositories: repositories, selectedWorktree: selectedWorktree)
+    let capabilities = selectedRow.map { repositories.forgeCapabilities(for: $0.repositoryID) } ?? .github
+    let isNarrow = room.fit.map { !$0.showsButtons } ?? false
+    let host = WorktreeInspectorHost(
+      store: store,
+      pane: pane,
+      isFolder: selectedRow?.isFolder == true,
+      isCheckingPullRequest: isCheckingPullRequest,
+      pullRequest: pullRequest,
+      repositoriesStore: repositoriesStore,
+      capabilities: capabilities,
+      terminalManager: terminalManager,
+      hasActiveWorktree: hasActiveWorktree,
+      selectedWorktree: selectedWorktree,
+      onPullRequestAction: { sendPullRequestAction($0, worktree: selectedWorktree) }
+    )
+    // Match the inspector's accent to the terminal background; the appearance
+    // is forced inside `WorktreeStatusInspectorContainer`.
+    .tint(terminalManager.chromeOverlayTint())
     return content().inspector(
       isPresented: Binding(
-        get: { isPresented },
-        set: { repositoriesStore.send(.setInspectorPresented($0)) }
+        get: { isPresented && !isNarrow },
+        set: { isShown in
+          // A window that got narrow closes the column, not the pane.
+          guard room.fit?.showsButtons != false else { return }
+          repositoriesStore.send(.setInspectorPresented(isShown))
+        }
       )
     ) {
-      WorktreeInspectorHost(
-        store: store,
-        pane: pane,
-        isFolder: selectedRow?.isFolder == true,
-        isCheckingPullRequest: isCheckingPullRequest,
-        pullRequest: pullRequest,
-        repositoriesStore: repositoriesStore,
-        capabilities: capabilities,
-        terminalManager: terminalManager,
-        hasActiveWorktree: hasActiveWorktree,
-        selectedWorktree: selectedWorktree,
-        onPullRequestAction: { sendPullRequestAction($0, worktree: selectedWorktree) }
-      )
-      .inspectorColumnWidth(min: 280, ideal: 320, max: 480)
-      // Match the inspector's accent to the terminal background; the appearance
-      // is forced inside `WorktreeStatusInspectorContainer`.
-      .tint(terminalManager.chromeOverlayTint())
+      host.inspectorColumnWidth(min: 280, ideal: 320, max: 480)
+    }
+    .overlay(alignment: .trailing) {
+      if isPresented, isNarrow {
+        InspectorOverlay(repositoriesStore: repositoriesStore, terminalManager: terminalManager) { host }
+      }
+    }
+    .modifier(ToolbarRoomReader(room: room))
+  }
+
+  /// The pane in a narrow window: over the terminal, which keeps its size.
+  private struct InspectorOverlay<Content: View>: View {
+    @Environment(\.kitMetrics) private var metrics
+    let repositoriesStore: StoreOf<RepositoriesFeature>
+    let terminalManager: WorktreeTerminalManager
+    @ViewBuilder let content: Content
+
+    var body: some View {
+      content
+        .environment(\.overlayInspectorStore, repositoriesStore)
+        // The pane's own margin goes outside the surface.
+        .padding([.trailing, .bottom], -6)
+        .kitSurface(.message)
+        .padding([.trailing, .bottom], 6)
+        .frame(width: metrics.scaled(266))
+        .onDisappear {
+          Task { @MainActor in returnKeyboard() }
+        }
+    }
+
+    /// The window holds the keyboard itself only when the view that had it is gone.
+    private func returnKeyboard() {
+      guard let window = NSApp.keyWindow, window.firstResponder === window,
+        let selected = repositoriesStore.selectedWorktreeID
+      else { return }
+      terminalManager.hostIfExists(for: selected)?.focusSelectedTab()
     }
   }
 
@@ -115,26 +155,35 @@ extension WorktreeDetailView {
     }
   }
 
-  /// Capabilities of the selected repo's resolved forge; GitHub until resolved.
-  private static func inspectorCapabilities(
-    repositories: RepositoriesFeature.State,
-    selectedWorktree: Worktree?
-  ) -> ForgeCapabilities {
-    guard
-      let selectedWorktree,
-      let repositoryID = repositories.repositoryID(containing: selectedWorktree.id)
-    else { return .github }
-    return repositories.forgeCapabilities(for: repositoryID)
-  }
-
   /// Whether a pull-request refresh is in flight for the selected worktree's repo.
   private static func isCheckingPullRequest(
     selectedWorktree: Worktree?,
     selectedRow: SelectedWorktreeSlice?,
     repositories: RepositoriesFeature.State
   ) -> Bool {
-    guard selectedRow?.isFolder != true, let worktree = selectedWorktree else { return false }
-    guard let repositoryID = repositories.repositoryID(containing: worktree.id) else { return false }
-    return repositories.inFlightPullRequestRefreshRepositoryIDs.contains(repositoryID)
+    guard selectedWorktree != nil, let selectedRow, !selectedRow.isFolder else { return false }
+    return repositories.inFlightPullRequestRefreshRepositoryIDs.contains(selectedRow.repositoryID)
+  }
+}
+
+extension EnvironmentValues {
+  /// Set while the pane lies over the terminal.
+  @Entry var overlayInspectorStore: StoreOf<RepositoriesFeature>?
+}
+
+/// Closes a pane that lies over the terminal. Beside the terminal the toolbar's button is in reach.
+struct InspectorCloseButton: View {
+  @Environment(\.overlayInspectorStore) private var repositoriesStore
+  @Shared(.settingsFile) private var settingsFile
+
+  var body: some View {
+    if let repositoriesStore {
+      let shortcut =
+        repositoriesStore.inspectorPane == .files
+        ? AppShortcuts.toggleFilesInspector : AppShortcuts.togglePullRequestInspector
+      KitToolButton(
+        .close, label: "Close", key: shortcut.effective(from: settingsFile.global.shortcutOverrides)?.display
+      ) { repositoriesStore.send(.setInspectorPresented(false)) }
+    }
   }
 }
