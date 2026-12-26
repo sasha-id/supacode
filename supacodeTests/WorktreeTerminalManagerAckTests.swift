@@ -560,6 +560,39 @@ struct WorktreeTerminalManagerAckTests {
     #expect(killed.value == ["build-box", ZmxSessionID.make(surfaceID: contentID)])
   }
 
+  @Test(.dependencies) func forgettingARemoteRepositoryEndsNothingOnItsHost() async {
+    let (remoteKills, killSignal) = AsyncStream<String>.makeStream()
+    let harness = makeHarness(killRemoteSession: { _, session in killSignal.yield(session) })
+    let away = RemoteHost(alias: "gpu-lab")
+    let restored = RepositoriesFeature.remoteMainWorktree(host: away, remotePath: "/srv/tile-server")
+    let deleted = UUID()
+    harness.store.send(
+      .terminals(
+        .layoutsHydrated(
+          LayoutsFile(
+            worktrees: [
+              restored.id.rawValue: LayoutRecord(layout: singleTabLayout(contentID: UUID())),
+              harness.worktree.id.rawValue: LayoutRecord(layout: singleTabLayout(contentID: deleted)),
+            ]
+          )
+        )
+      )
+    )
+    _ = harness.manager.host(for: restored)
+
+    harness.manager.handleCommand(
+      .forgetRemoteRepository(
+        RepositoriesFeature.remoteRepositoryID(host: away, remotePath: "/srv/tile-server"), worktreeIDs: []))
+    harness.manager.handleCommand(.prune(keeping: [harness.worktree.id], protectingRepositoryIDs: []))
+    // The first session that ends on a host is the one of the worktree deleted after it.
+    harness.manager.handleCommand(.removeWorktreeLayout(worktreeID: harness.worktree.id, remoteHost: away))
+
+    var kills = remoteKills.makeAsyncIterator()
+    #expect(await kills.next() == ZmxSessionID.make(surfaceID: deleted))
+    #expect(harness.manager.hostIfExists(for: restored.id) == nil)
+    #expect(harness.store.withState { $0.terminals.layouts[id: restored.id] } == nil)
+  }
+
   @Test(.dependencies) func anchoredCreateLandsInTheAnchorsPane() async {
     let harness = makeHarness()
     let pump = CreationEvents(harness.manager)

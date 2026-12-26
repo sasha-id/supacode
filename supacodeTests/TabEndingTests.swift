@@ -110,7 +110,7 @@ struct TabEndingTests {
     #expect(harness.ending == .endedRightAway(exitCode: 127))
     #expect(harness.content.terminalChrome.status == .failed)
     #expect(!harness.content.isHibernatable)
-    #expect(!harness.content.isBusy)
+    #expect(harness.content.work == .none)
 
     // Ghostty asks at every key.
     harness.view.bridge.onCloseRequest?(false)
@@ -133,7 +133,7 @@ struct TabEndingTests {
     #expect(harness.ending == .connectionLost(since: now))
     #expect(harness.view.bridge.state.readOnly == GHOSTTY_READONLY_ON)
     // The session on the host may live on, so closing asks.
-    #expect(harness.content.isBusy)
+    #expect(harness.content.work == .connectionLost)
     harness.view.bridge.onCloseRequest?(false)
     #expect(harness.actions.value.isEmpty)
   }
@@ -150,7 +150,7 @@ struct TabEndingTests {
       harness.exit(255, after: 5_000)
     }
     #expect(harness.ending == .connectionLost(since: now))
-    #expect(!harness.content.isBusy)
+    #expect(harness.content.work == .none)
   }
 
   @Test(.dependencies) func anEndedTerminalForgetsItsAgents() throws {

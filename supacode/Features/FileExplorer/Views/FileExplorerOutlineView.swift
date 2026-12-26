@@ -4,6 +4,8 @@ import SwiftUI
 
 /// Callbacks the outline bridge fires back into SwiftUI / the reducer.
 struct FileExplorerOutlineActions {
+  /// Whether this worktree is still the one on show, at this place on disk.
+  var isShown: (Worktree.ID?, URL) -> Bool
   var toggleDirectory: (String) -> Void
   var select: (String?) -> Void
   var focusChanged: (Bool) -> Void
@@ -11,18 +13,21 @@ struct FileExplorerOutlineActions {
   var focusTerminal: () -> Void
   /// Open the diff of a changed file in a new tab; false when it cannot.
   var showChanges: (String) -> Bool
+  /// The agent that Send Path to Agent goes to, if there is one.
+  var agentForPath: () -> AgentStatus?
+  var sendPath: (URL, AgentStatus) -> Void
   /// Primary open (double-click): runs the open-file script, else the system app. Distinct
   /// from `openFile`, which targets a chosen editor.
   var activateFile: (URL) -> Void
   var openFile: (URL, OpenWorktreeAction?) -> Void
   var showMore: (String) -> Void
   var quickLook: (URL) -> Void
-  /// Stage or unstage the path, resolved from its current git state.
-  var stageToggle: (String) -> Void
+  /// Stage (`true`) or unstage the path.
+  var stage: (String, Bool) -> Void
   var discard: (String) -> Void
   /// Move the file or folder to the system Trash, regardless of git state.
   var trash: (String) -> Void
-  /// Move (drag) or paste file URLs into a destination directory (root-relative).
+  /// Drop or paste file URLs into a destination directory (root-relative).
   var transferFiles: ([URL], String, FileTransferOperation) -> Void
   /// Rename the entry at the path to a new leaf name.
   var rename: (String, String) -> Void
@@ -37,9 +42,12 @@ struct FileExplorerOutlineActions {
 /// the source of truth for expansion, selection, and listings, applied here on
 /// every update.
 struct FileExplorerOutlineView: NSViewRepresentable {
+  let worktreeID: Worktree.ID?
   let tree: FileExplorerFeature.TreeState
   /// Shown instead of the tree.
   let flatPaths: [String]?
+  /// How many of `flatPaths`, at its start, stand under a heading of their own.
+  let conflictCount: Int
   let showsIgnored: Bool
   let isPaneVisible: Bool
   let wantsFocus: Bool
@@ -75,7 +83,7 @@ struct FileExplorerOutlineView: NSViewRepresentable {
     // external mask stays copy so a dragged-out file escapes to the shell.
     outlineView.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
     outlineView.setDraggingSourceOperationMask(.copy, forLocal: false)
-    // Accept file drops (from the Finder or another row) to move them in.
+    // Accept file drops, from the Finder or another row.
     outlineView.registerForDraggedTypes([.fileURL])
     outlineView.target = context.coordinator
     outlineView.doubleAction = #selector(Coordinator.outlineViewDoubleClicked(_:))
@@ -134,6 +142,7 @@ struct FileExplorerOutlineView: NSViewRepresentable {
   final class OutlineItem {
     enum Kind {
       case entry(FileExplorerEntry)
+      case heading(String, count: Int)
       case showMore(remaining: Int, isLoading: Bool)
     }
 
@@ -160,8 +169,10 @@ struct FileExplorerOutlineView: NSViewRepresentable {
     let scrollLine = KitScrollLineView()
     private var wantsFocus = false
     private var keyMonitor: Any?
+    private var worktreeID: Worktree.ID?
     private(set) var tree: FileExplorerFeature.TreeState?
     private var flatPaths: [String]?
+    private var conflictCount = 0
     private var isFlat: Bool { flatPaths != nil }
     private var showsIgnored = false
     fileprivate private(set) var palette = FileExplorerPalette(theme: .system(.dark))
@@ -177,6 +188,10 @@ struct FileExplorerOutlineView: NSViewRepresentable {
     /// Children arrays memoized per directory; NSOutlineView queries the data
     /// source per row, so rebuilding these on access would be quadratic.
     private var childrenCache: [String: [OutlineItem]] = [:]
+    /// The row that says why it cannot take the name typed into it.
+    private var refusedRename: String?
+    /// Read once per drag, as validating it repeats with every move of the pointer.
+    private var drop: (sequence: Int, files: FileDrop)?
     /// Suppresses delegate feedback while state is applied programmatically.
     private var isApplyingState = false
 
@@ -197,10 +212,12 @@ struct FileExplorerOutlineView: NSViewRepresentable {
         scrollLine.update(theme: theme, marks: [])
       }
       let previous = self.tree
-      let listChanged = flatPaths != view.flatPaths
+      let listChanged = flatPaths != view.flatPaths || conflictCount != view.conflictCount
       let ignoredShownChanged = showsIgnored != view.showsIgnored
+      worktreeID = view.worktreeID
       self.tree = tree
       flatPaths = view.flatPaths
+      conflictCount = view.conflictCount
       outlineView.isFlat = isFlat
       showsIgnored = view.showsIgnored
       // A flat list never pays for comparing the tree: this runs on every arrow key.
@@ -213,6 +230,7 @@ struct FileExplorerOutlineView: NSViewRepresentable {
       let priorResponder = outlineView.window?.firstResponder
       if structureChanged {
         isApplyingState = true
+        refusedRename = nil
         refreshItems(for: tree)
         outlineView.reloadData()
         if !isFlat { applyExpansion(tree, outlineView: outlineView) }
@@ -264,7 +282,9 @@ struct FileExplorerOutlineView: NSViewRepresentable {
 
     private func selectFirstRowIfNone() {
       guard let outlineView, outlineView.selectedRow < 0, outlineView.numberOfRows > 0 else { return }
-      outlineView.selectRowIndexes([0], byExtendingSelection: false)
+      // Only a heading can stand before the first file.
+      let first = conflictCount > 0 ? 1 : 0
+      outlineView.selectRowIndexes([first], byExtendingSelection: false)
     }
 
     fileprivate func focusChanged(_ hasFocus: Bool) { actions?.focusChanged(hasFocus) }
@@ -310,7 +330,13 @@ struct FileExplorerOutlineView: NSViewRepresentable {
         }
         entryItems = Dictionary(items.map { ($0.path, $0) }) { first, _ in first }
         showMoreItems = [:]
-        childrenCache = [FileExplorerFeature.TreeState.rootPath: items]
+        var rows = items
+        if conflictCount > 0 {
+          let others = items.count - conflictCount
+          if others > 0 { rows.insert(heading("Changed", count: others), at: conflictCount) }
+          rows.insert(heading("Conflicts", count: conflictCount), at: 0)
+        }
+        childrenCache = [FileExplorerFeature.TreeState.rootPath: rows]
         return
       }
       var alivePaths: Set<String> = []
@@ -380,6 +406,10 @@ struct FileExplorerOutlineView: NSViewRepresentable {
         )
         childrenCache[parent] = items
       }
+    }
+
+    private func heading(_ title: String, count: Int) -> OutlineItem {
+      OutlineItem(path: "", kind: .heading(title, count: count))
     }
 
     private func applyExpansion(_ tree: FileExplorerFeature.TreeState, outlineView: NSOutlineView) {
@@ -467,10 +497,6 @@ struct FileExplorerOutlineView: NSViewRepresentable {
       }
     }
 
-    private func listing(for directory: String) -> FileExplorerListing? {
-      tree?.directories[directory]?.listing
-    }
-
     private func children(of directory: String) -> [OutlineItem] {
       childrenCache[directory] ?? []
     }
@@ -508,21 +534,30 @@ struct FileExplorerOutlineView: NSViewRepresentable {
         let cell = outlineView.view(atColumn: 0, row: row, makeIfNecessary: true) as? FileExplorerEntryCellView
       else { return }
       let path = item.path
-      cell.beginRename { [weak self] newName in self?.commitRename(path: path, newName: newName) }
+      cell.beginRename(
+        FileExplorerRename(
+          refusal: { [weak self] name in
+            self?.url(for: path).flatMap { FileExplorerClient.renameRefusal(of: $0, to: name) }
+          },
+          showsRefusal: { [weak self] in self?.setRefusedRename($0 ? path : nil, item: item) },
+          commit: { [weak self] in self?.commitRename(path: path, newName: $0) }
+        ))
     }
 
-    /// Validates the typed name and forwards it, blocking a collision with an
-    /// existing sibling (never silently overwriting) and any empty or slashed name.
+    /// Makes room for the line below the name.
+    private func setRefusedRename(_ path: String?, item: OutlineItem) {
+      guard refusedRename != path, let outlineView else { return }
+      refusedRename = path
+      let row = outlineView.row(forItem: item)
+      guard row >= 0 else { return }
+      outlineView.noteHeightOfRows(withIndexesChanged: [row])
+    }
+
+    /// Forwards a typed name that is new and neither empty nor slashed.
     private func commitRename(path: String, newName: String) {
       let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
       let oldName = (path as NSString).lastPathComponent
       guard !trimmed.isEmpty, trimmed != oldName, !trimmed.contains("/") else { return }
-      let parent = FileExplorerFeature.parentDirectory(of: path)
-      let siblings = Set((listing(for: parent)?.entries ?? []).map(\.name))
-      guard !siblings.contains(trimmed) else {
-        NSSound.beep()
-        return
-      }
       actions?.rename(path, trimmed)
     }
 
@@ -633,77 +668,87 @@ struct FileExplorerOutlineView: NSViewRepresentable {
 
     // MARK: Context menu actions.
 
+    /// What the command was offered for, or `nil` when another worktree is on show by now.
+    private func target(of sender: NSMenuItem) -> MenuTarget? {
+      guard let target = sender.representedObject as? MenuTarget, tree?.root == target.root,
+        actions?.isShown(target.worktreeID, target.root) == true
+      else { return nil }
+      return target
+    }
+
     @objc private func contextMenuShowChanges(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String else { return }
-      showChanges(path)
+      guard let target = target(of: sender) else { return }
+      showChanges(target.path)
     }
 
     @objc private func contextMenuOpen(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String, let url = url(for: path) else { return }
-      openInDefaultApp(url)
+      guard let target = target(of: sender) else { return }
+      openInDefaultApp(target.url)
     }
 
     @objc private func contextMenuOpenWith(_ sender: NSMenuItem) {
-      guard
-        let payload = sender.representedObject as? OpenWithPayload,
-        let url = url(for: payload.path)
-      else { return }
-      actions?.openFile(url, payload.action)
+      guard let target = target(of: sender), let action = target.choice as? OpenWorktreeAction else { return }
+      actions?.openFile(target.url, action)
     }
 
     @objc private func contextMenuQuickLook(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String, let url = url(for: path) else { return }
-      actions?.quickLook(url)
+      guard let target = target(of: sender) else { return }
+      actions?.quickLook(target.url)
     }
 
     @objc private func contextMenuStage(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String else { return }
-      actions?.stageToggle(path)
+      guard let target = target(of: sender), let stages = target.choice as? Bool else { return }
+      actions?.stage(target.path, stages)
     }
 
     @objc private func contextMenuDiscard(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String else { return }
-      actions?.discard(path)
+      guard let target = target(of: sender) else { return }
+      actions?.discard(target.path)
     }
 
     @objc private func contextMenuTrash(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String else { return }
-      actions?.trash(path)
+      guard let target = target(of: sender) else { return }
+      actions?.trash(target.path)
     }
 
     @objc private func contextMenuNewFolder(_ sender: NSMenuItem) {
-      guard let directory = sender.representedObject as? String else { return }
-      actions?.createItem(directory, true)
+      guard let target = target(of: sender) else { return }
+      actions?.createItem(target.path, true)
     }
 
     @objc private func contextMenuNewFile(_ sender: NSMenuItem) {
-      guard let directory = sender.representedObject as? String else { return }
-      actions?.createItem(directory, false)
+      guard let target = target(of: sender) else { return }
+      actions?.createItem(target.path, false)
     }
 
     @objc private func contextMenuRevealInFinder(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String, let url = url(for: path) else { return }
-      NSWorkspace.shared.activateFileViewerSelecting([url])
+      guard let target = target(of: sender) else { return }
+      NSWorkspace.shared.activateFileViewerSelecting([target.url])
     }
 
     @objc private func contextMenuRename(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String, let item = entryItems[path] else { return }
+      guard let target = target(of: sender), let item = entryItems[target.path] else { return }
       beginRename(item: item)
     }
 
     @objc private func contextMenuCopyFile(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String, let url = url(for: path) else { return }
-      copyFileToPasteboard(url)
+      guard let target = target(of: sender) else { return }
+      copyFileToPasteboard(target.url)
     }
 
     @objc private func contextMenuCopyPathname(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String, let url = url(for: path) else { return }
-      copyToPasteboard(url.path(percentEncoded: false))
+      guard let target = target(of: sender) else { return }
+      copyToPasteboard(target.url.path(percentEncoded: false))
     }
 
     @objc private func contextMenuCopyRelativePath(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String else { return }
-      copyToPasteboard(path)
+      guard let target = target(of: sender) else { return }
+      copyToPasteboard(target.path)
+    }
+
+    @objc private func contextMenuSendPath(_ sender: NSMenuItem) {
+      guard let target = target(of: sender), let agent = target.choice as? AgentStatus else { return }
+      actions?.sendPath(target.url, agent)
     }
 
     private func copyToPasteboard(_ value: String) {
@@ -719,7 +764,8 @@ struct FileExplorerOutlineView: NSViewRepresentable {
     }
 
     @objc private func contextMenuPaste(_ sender: NSMenuItem) {
-      _ = pasteFromClipboard(into: sender.representedObject as? String)
+      guard let target = target(of: sender) else { return }
+      pasteFromClipboard(into: target.path)
     }
 
     /// Copies any file URLs on the pasteboard into `directory` (from a right-click),
@@ -752,14 +798,22 @@ struct FileExplorerOutlineView: NSViewRepresentable {
       NSPasteboard.general.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
     }
 
-    private final class OpenWithPayload: NSObject {
+    /// AppKit keeps menus, so a command carries what it was offered for.
+    private final class MenuTarget: NSObject {
+      let worktreeID: Worktree.ID?
+      let root: URL
       let path: String
-      let action: OpenWorktreeAction
+      /// The editor, the agent, or whether to stage.
+      let choice: Any?
 
-      init(path: String, action: OpenWorktreeAction) {
+      init(worktreeID: Worktree.ID?, root: URL, path: String, choice: Any?) {
+        self.worktreeID = worktreeID
+        self.root = root
         self.path = path
-        self.action = action
+        self.choice = choice
       }
+
+      var url: URL { path == FileExplorerFeature.TreeState.rootPath ? root : root.appending(path: path) }
     }
   }
 }
@@ -801,14 +855,11 @@ extension FileExplorerOutlineView.Coordinator: NSOutlineViewDataSource {
   ) -> NSDragOperation {
     // A flat list has no folders to drop into.
     guard !isFlat, let destination = dropDestination(for: item) else { return [] }
-    // An internal move whose sources would land in their own parent, or a folder
-    // onto itself/a descendant, is a no-op or illegal, so refuse it.
-    let localSources = draggedTreePaths(info, outlineView: outlineView)
-    guard Self.isLegalMove(sources: localSources, into: destination.path) else { return [] }
+    guard let operation = files(in: info)?.operation(into: destination.path, info: info) else { return [] }
     // Retarget onto the resolved folder (or root) so a drop between rows or on a
     // file lands in the containing directory, and the folder highlights whole.
     outlineView.setDropItem(destination.item, dropChildIndex: NSOutlineViewDropOnItemIndex)
-    return .move
+    return operation == .move ? .move : .copy
   }
 
   func outlineView(
@@ -817,13 +868,23 @@ extension FileExplorerOutlineView.Coordinator: NSOutlineViewDataSource {
     item: Any?,
     childIndex index: Int
   ) -> Bool {
-    guard let destination = dropDestination(for: item) else { return false }
+    guard
+      let destination = dropDestination(for: item), let files = files(in: info),
+      let operation = files.operation(into: destination.path, info: info)
+    else { return false }
+    actions?.transferFiles(files.sources, destination.path, operation)
+    return true
+  }
+
+  private func files(in info: NSDraggingInfo) -> FileDrop? {
+    guard let root = tree?.root else { return nil }
+    if let drop, drop.sequence == info.draggingSequenceNumber, drop.files.root == root { return drop.files }
     let urls =
       info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
       as? [URL] ?? []
-    guard !urls.isEmpty else { return false }
-    actions?.transferFiles(urls, destination.path, .move)
-    return true
+    let files = FileDrop(sources: urls, root: root)
+    drop = (info.draggingSequenceNumber, files)
+    return files
   }
 
   /// The directory a drop lands in: a folder row itself, a file's parent, or the
@@ -836,25 +897,13 @@ extension FileExplorerOutlineView.Coordinator: NSOutlineViewDataSource {
     let parent = FileExplorerFeature.parentDirectory(of: outlineItem.path)
     return (entryItems[parent], parent)
   }
+}
 
-  /// Root-relative paths of the rows being dragged, empty for an external drag.
-  private func draggedTreePaths(_ info: NSDraggingInfo, outlineView: NSOutlineView) -> [String] {
-    guard (info.draggingSource as? NSOutlineView) === outlineView else { return [] }
-    return
-      (outlineView.selectedRowIndexes.compactMap {
-        (outlineView.item(atRow: $0) as? FileExplorerOutlineView.OutlineItem)?.path
-      })
-  }
-
-  /// Rejects an internal move into a source's own parent (a no-op) or of a
-  /// directory into itself or a descendant. External drags (no local sources)
-  /// are always allowed.
-  private static func isLegalMove(sources: [String], into destination: String) -> Bool {
-    for source in sources {
-      if FileExplorerFeature.parentDirectory(of: source) == destination { return false }
-      if destination == source || destination.hasPrefix(source + "/") { return false }
-    }
-    return true
+extension FileDrop {
+  /// The source allows no move while Option is held.
+  @MainActor fileprivate func operation(into directory: String, info: NSDraggingInfo) -> FileTransferOperation? {
+    let allowed = info.draggingSourceOperationMask
+    return operation(into: directory, canMove: allowed.contains(.move), canCopy: allowed.contains(.copy))
   }
 }
 
@@ -868,12 +917,6 @@ extension FileExplorerOutlineView.Coordinator: NSOutlineViewDelegate {
           withIdentifier: FileExplorerEntryCellView.identifier, owner: nil
         ) as? FileExplorerEntryCellView ?? FileExplorerEntryCellView()
       let childNode = entry.isDirectory ? tree?.directories[item.path] : nil
-      let isLoading = childNode?.isLoading ?? false
-      let hasListing = childNode?.listing != nil
-      // First-time expansion shimmers the row's own label; a refresh (with a
-      // previous listing) keeps the spinner. Reduced motion falls back to it too.
-      let reduceMotion = MotionPreference.reduceMotion
-      let isFirstTimeLoading = isLoading && !hasListing
       let decoration = tree?.gitStatus.decoration(
         for: item.path,
         isDirectory: entry.isDirectory,
@@ -881,16 +924,23 @@ extension FileExplorerOutlineView.Coordinator: NSOutlineViewDelegate {
       )
       cell.configure(
         with: entry,
-        isLoading: isLoading && (hasListing || reduceMotion),
-        isShimmering: isFirstTimeLoading && !reduceMotion,
+        // A refresh keeps the rows it had, so it needs no word.
+        isLoading: childNode?.isLoading == true && childNode?.listing == nil,
         failure: childNode?.failure,
         decoration: decoration,
         path: item.path,
         isFlat: isFlat,
         chromeTextSize: chromeTextSize,
         palette: palette
-      )
+      ) { [weak self] in
+        self?.actions?.toggleDirectory(item.path)
+      }
       return cell
+    case .heading(let title, let count):
+      return NSHostingView(
+        rootView: KitHeading(title, count: count, isOpaque: false)
+          .kitTheme(palette.theme)
+          .appChromeTextSize(chromeTextSize))
     case .showMore(let remaining, let isLoading):
       let cell =
         outlineView.makeView(
@@ -906,7 +956,21 @@ extension FileExplorerOutlineView.Coordinator: NSOutlineViewDelegate {
     }
   }
 
+  func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
+    let metrics = KitMetrics(scale: chromeTextSize.scale)
+    guard let item = item as? FileExplorerOutlineView.OutlineItem else { return metrics.control }
+    switch item.kind {
+    case .heading: return metrics.heading
+    case .showMore: return metrics.control
+    case .entry(let entry):
+      let hasSecondLine =
+        item.path == refusedRename || (entry.isDirectory && tree?.directories[item.path]?.failure != nil)
+      return hasSecondLine ? metrics.tallRow : metrics.control
+    }
+  }
+
   func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+    if case .heading? = (item as? FileExplorerOutlineView.OutlineItem)?.kind { return NSTableRowView() }
     let row =
       outlineView.makeView(withIdentifier: FileExplorerRowView.identifier, owner: nil) as? FileExplorerRowView
       ?? FileExplorerRowView()
@@ -955,109 +1019,55 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
       addEmptyAreaMenuItems(to: menu)
       return
     }
-    let path = item.path
-
-    addGitMenuItems(to: menu, path: path)
-
-    // Open with the system default app.
-    menu.addItem(
-      makeItem(
-        "Open", action: #selector(contextMenuOpen(_:)), symbolName: "arrow.up.right.square", representing: path,
-        keyEquivalent: "o", modifiers: .command
-      )
-    )
-
-    // Configured editors live on the right-click menu only: the resolved (or
-    // first) file-capable editor, then the full submenu below.
-    let primary =
-      (resolvedOpenAction?.canOpenFiles == true ? resolvedOpenAction : nil) ?? fileOpenActions.first
-    if let primary {
-      // No icon: only the system "Open" above carries the arrow glyph.
-      let openWith = NSMenuItem(
-        title: "Open with \(primary.labelTitle)",
-        action: #selector(contextMenuOpenWith(_:)),
-        keyEquivalent: ""
-      )
-      openWith.target = self
-      openWith.representedObject = OpenWithPayload(path: path, action: primary)
-      menu.addItem(openWith)
+    if item.entry?.isDirectory == true {
+      addFolderMenuItems(to: menu, path: item.path)
+    } else {
+      addFileMenuItems(to: menu, path: item.path)
     }
+  }
 
-    if !fileOpenActions.isEmpty {
-      let openWith = NSMenuItem(title: "Open With", action: nil, keyEquivalent: "")
-      let submenu = NSMenu()
-      for action in fileOpenActions {
-        let item = NSMenuItem(
-          title: action.labelTitle, action: #selector(contextMenuOpenWith(_:)), keyEquivalent: ""
-        )
-        item.target = self
-        item.image = menuIcon?(action)
-        item.representedObject = OpenWithPayload(path: path, action: action)
-        submenu.addItem(item)
-      }
-      openWith.submenu = submenu
-      menu.addItem(openWith)
+  private func addFileMenuItems(to menu: NSMenu, path: String) {
+    let status = tree?.gitStatus.statuses[path].flatMap { $0.hasVisibleChange ? $0 : nil }
+    if status != nil {
+      menu.addItem(makeItem("Show Changes", #selector(contextMenuShowChanges(_:)), path, key: "\r"))
     }
-
-    menu.addItem(
-      makeItem("Quick Look", action: #selector(contextMenuQuickLook(_:)), symbolName: "eye", representing: path)
-    )
+    menu.addItem(makeItem("Open", #selector(contextMenuOpen(_:)), path, key: "o", modifiers: .command))
+    addOpenWithMenu(to: menu, path: path)
     menu.addItem(.separator())
-    menu.addItem(
-      makeItem(
-        "Reveal in Finder", action: #selector(contextMenuRevealInFinder(_:)), symbolName: "folder",
-        representing: path, keyEquivalent: "r", modifiers: [.command, .option]
-      )
-    )
+    addPathMenuItems(to: menu, path: path)
+    menu.addItem(.separator())
+    if let status {
+      addGitMenuItems(to: menu, path: path, status: status)
+    }
+    let more = addMoreMenu(to: menu)
+    more.addItem(makeItem("Quick Look", #selector(contextMenuQuickLook(_:)), path, key: " "))
+    more.addItem(makeItem("Reveal in Finder", #selector(contextMenuRevealInFinder(_:)), path))
     let isNestedRepository = isNestedRepository(path)
     if !isNestedRepository {
-      menu.addItem(
-        makeItem("Rename", action: #selector(contextMenuRename(_:)), symbolName: "pencil", representing: path)
-      )
+      more.addItem(makeItem("Rename…", #selector(contextMenuRename(_:)), path))
     }
-    menu.addItem(.separator())
-    menu.addItem(
-      makeItem(
-        "Copy", action: #selector(contextMenuCopyFile(_:)), symbolName: "document.on.document.fill",
-        representing: path, keyEquivalent: "c", modifiers: .command
-      )
-    )
-    menu.addItem(
-      makeItem(
-        "Copy as Pathname", action: #selector(contextMenuCopyPathname(_:)), symbolName: "doc.on.doc",
-        representing: path, keyEquivalent: "c", modifiers: [.command, .option]
-      )
-    )
-    menu.addItem(
-      makeItem(
-        "Copy Relative Path", action: #selector(contextMenuCopyRelativePath(_:)), symbolName: nil,
-        representing: path
-      )
-    )
-    // Paste lands in the clicked folder, or a clicked file's parent. Disabled by
-    // `validateMenuItem` when the pasteboard holds no file.
-    let pasteDestination = item.entry?.isDirectory == true ? path : FileExplorerFeature.parentDirectory(of: path)
-    menu.addItem(
-      makeItem(
-        "Paste", action: #selector(contextMenuPaste(_:)), symbolName: "clipboard",
-        representing: pasteDestination, keyEquivalent: "v", modifiers: .command
-      )
-    )
+    more.addItem(makeItem("Copy File", #selector(contextMenuCopyFile(_:)), path, key: "c", modifiers: .command))
+    more.addItem(makeItem("Copy Relative Path", #selector(contextMenuCopyRelativePath(_:)), path))
     // A tombstone's file is already gone, so trashing it can only error.
     if !isTombstone(path), !isNestedRepository {
-      menu.addItem(.separator())
-      menu.addItem(
-        makeItem(
-          "Move to Trash…", action: #selector(contextMenuTrash(_:)), symbolName: "trash",
-          representing: path, keyEquivalent: "\u{8}", modifiers: .command
-        )
-      )
+      addTrashItem(to: more, path: path)
     }
-    guard !isFlat else { return }
-    // New Folder / New File at the tail, targeting the same directory as Paste,
-    // so creating is one click away from any row without duplicating Paste.
+  }
+
+  private func addFolderMenuItems(to menu: NSMenu, path: String) {
+    addCreationMenuItems(to: menu, directory: path)
     menu.addItem(.separator())
-    addCreationMenuItems(to: menu, directory: pasteDestination)
+    addPathMenuItems(to: menu, path: path)
+    menu.addItem(makeItem("Reveal in Finder", #selector(contextMenuRevealInFinder(_:)), path))
+    menu.addItem(.separator())
+    let more = addMoreMenu(to: menu)
+    addOpenWithMenu(to: more, path: path)
+    more.addItem(makeItem("Quick Look", #selector(contextMenuQuickLook(_:)), path, key: " "))
+    more.addItem(makeItem("Rename…", #selector(contextMenuRename(_:)), path))
+    more.addItem(makeItem("Copy Folder", #selector(contextMenuCopyFile(_:)), path, key: "c", modifiers: .command))
+    more.addItem(makeItem("Copy Relative Path", #selector(contextMenuCopyRelativePath(_:)), path))
+    addPasteItem(to: more, directory: path)
+    addTrashItem(to: more, path: path)
   }
 
   /// The off-row menu: create, paste, or reveal in the worktree root.
@@ -1066,21 +1076,56 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
     // The flat list would not show what is created here.
     if !isFlat {
       addCreationMenuItems(to: menu, directory: root)
-      menu.addItem(.separator())
-      menu.addItem(
-        makeItem(
-          "Paste", action: #selector(contextMenuPaste(_:)), symbolName: "clipboard",
-          representing: root, keyEquivalent: "v", modifiers: .command
-        )
-      )
+      addPasteItem(to: menu, directory: root)
       menu.addItem(.separator())
     }
+    menu.addItem(makeItem("Reveal in Finder", #selector(contextMenuRevealInFinder(_:)), root))
+  }
+
+  /// The installed editors, the toolbar's first.
+  private func addOpenWithMenu(to menu: NSMenu, path: String) {
+    guard !fileOpenActions.isEmpty else { return }
+    let submenu = NSMenu()
+    let first = fileOpenActions.filter { $0 == resolvedOpenAction }
+    for action in first + fileOpenActions.filter({ $0 != resolvedOpenAction }) {
+      let item = makeItem(action.labelTitle, #selector(contextMenuOpenWith(_:)), path, choice: action)
+      item.image = menuIcon?(action)
+      submenu.addItem(item)
+    }
+    let openWith = NSMenuItem(title: "Open With", action: nil, keyEquivalent: "")
+    openWith.submenu = submenu
+    menu.addItem(openWith)
+  }
+
+  private func addPathMenuItems(to menu: NSMenu, path: String) {
+    let agent = url(for: path).flatMap { AgentPath.text(for: $0) } == nil ? nil : actions?.agentForPath()
+    // Without an action the item is off.
+    let send = makeItem(
+      "Send Path to Agent", agent == nil ? nil : #selector(contextMenuSendPath(_:)), path, choice: agent)
+    send.toolTip =
+      agent.map { "Types the path into \($0.agent.displayName)" }
+      ?? "Needs an agent in this worktree and a path that is safe to type"
+    menu.addItem(send)
+    menu.addItem(makeItem("Copy Path", #selector(contextMenuCopyPathname(_:)), path))
+  }
+
+  private func addMoreMenu(to menu: NSMenu) -> NSMenu {
+    let more = NSMenuItem(title: "More", action: nil, keyEquivalent: "")
+    let submenu = NSMenu()
+    more.submenu = submenu
+    menu.addItem(more)
+    return submenu
+  }
+
+  /// Off without a file on the pasteboard, by `validateMenuItem`.
+  private func addPasteItem(to menu: NSMenu, directory: String) {
+    menu.addItem(makeItem("Paste", #selector(contextMenuPaste(_:)), directory, key: "v", modifiers: .command))
+  }
+
+  private func addTrashItem(to menu: NSMenu, path: String) {
+    menu.addItem(.separator())
     menu.addItem(
-      makeItem(
-        "Reveal in Finder", action: #selector(contextMenuRevealInFinder(_:)), symbolName: "folder",
-        representing: root, keyEquivalent: "r", modifiers: [.command, .option]
-      )
-    )
+      makeItem("Move to Trash…", #selector(contextMenuTrash(_:)), path, key: "\u{8}", modifiers: .command))
   }
 
   /// A git-deleted path whose working copy is gone from the listing, shown only
@@ -1102,19 +1147,10 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
     isFlat && url(for: path).map(FileExplorerClient.isDirectory(at:)) == true
   }
 
-  /// New Folder and New File, both creating in `directory` and starting an
-  /// inline rename on the result.
+  /// Both create in `directory` and start an inline rename on the result.
   private func addCreationMenuItems(to menu: NSMenu, directory: String) {
-    menu.addItem(
-      makeItem(
-        "New Folder", action: #selector(contextMenuNewFolder(_:)),
-        symbolName: "folder.badge.plus", representing: directory)
-    )
-    menu.addItem(
-      makeItem(
-        "New File", action: #selector(contextMenuNewFile(_:)),
-        symbolName: "doc.badge.plus", representing: directory)
-    )
+    menu.addItem(makeItem("New File", #selector(contextMenuNewFile(_:)), directory))
+    menu.addItem(makeItem("New Folder", #selector(contextMenuNewFolder(_:)), directory))
   }
 
   @objc func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -1122,60 +1158,34 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
     return pasteboardHasFiles
   }
 
-  /// Git actions for the clicked entry, above the rest of the menu. Nothing for
-  /// a clean or non-git row, only the diff for a conflicted one. Discard reverts a
-  /// tracked change; a brand-new file has nothing to revert, so it is deleted via
-  /// Move to Trash.
-  private func addGitMenuItems(to menu: NSMenu, path: String) {
-    guard let status = tree?.gitStatus.statuses[path], status.hasVisibleChange else { return }
-    menu.addItem(
-      makeItem(
-        "Show Changes", action: #selector(contextMenuShowChanges(_:)), icon: .diff, representing: path,
-        keyEquivalent: "\r"
-      )
-    )
-    menu.addItem(.separator())
-    guard !status.isConflicted else { return }
-    if status.hasUnstagedChange {
-      menu.addItem(
-        makeItem(
-          "Stage Changes", action: #selector(contextMenuStage(_:)), symbolName: "plus.circle", representing: path
-        )
-      )
-    } else if status.hasStagedChange {
-      menu.addItem(
-        makeItem(
-          "Unstage Changes", action: #selector(contextMenuStage(_:)), symbolName: "minus.circle", representing: path
-        )
-      )
+  /// Discard reverts a tracked change; a brand-new file has nothing to revert, so it
+  /// is deleted via Move to Trash.
+  private func addGitMenuItems(to menu: NSMenu, path: String, status: GitFileStatus) {
+    guard !status.isConflicted else {
+      menu.addItem(makeItem("Resolve the conflict to stage", nil, path))
+      return
     }
+    // Stage while there is an unstaged change to add, otherwise unstage.
+    let stages = status.hasUnstagedChange
+    menu.addItem(makeItem(stages ? "Stage" : "Unstage", #selector(contextMenuStage(_:)), path, choice: stages))
     if status.discardKind == .restore {
       menu.addItem(
         makeItem(
-          "Discard Changes…", action: #selector(contextMenuDiscard(_:)), symbolName: "arrow.uturn.backward",
-          representing: path, keyEquivalent: "\u{8}", modifiers: [.command, .shift]
-        )
-      )
+          "Discard Changes…", #selector(contextMenuDiscard(_:)), path, key: "\u{8}", modifiers: [.command, .shift]))
     }
     menu.addItem(.separator())
   }
 
   private func makeItem(
-    _ title: String,
-    action: Selector,
-    symbolName: String? = nil,
-    icon: KitIcon.Name? = nil,
-    representing path: String,
-    keyEquivalent: String = "",
+    _ title: String, _ action: Selector?, _ path: String, choice: Any? = nil, key: String = "",
     modifiers: NSEvent.ModifierFlags = []
   ) -> NSMenuItem {
-    let item = NSMenuItem(title: title, action: action, keyEquivalent: keyEquivalent)
+    let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
     item.keyEquivalentModifierMask = modifiers
     item.target = self
-    item.image =
-      icon.map(KitIcon.image)
-      ?? symbolName.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
-    item.representedObject = path
+    if let root = tree?.root {
+      item.representedObject = MenuTarget(worktreeID: worktreeID, root: root, path: path, choice: choice)
+    }
     return item
   }
 }
@@ -1190,6 +1200,9 @@ private final class FileExplorerNSOutlineView: NSOutlineView {
   private func indentation(ofRow row: Int) -> CGFloat { CGFloat(max(level(forRow: row), 0)) * metrics.scaled(14) }
 
   override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
+    if case .heading? = (item(atRow: row) as? FileExplorerOutlineView.OutlineItem)?.kind {
+      return rect(ofRow: row).insetBy(dx: metrics.scaled(6), dy: 0)
+    }
     let frame = rect(ofRow: row).insetBy(dx: metrics.scaled(14), dy: 0)
     guard !isFlat else { return frame }
     return frame.divided(atDistance: metrics.scaled(13) + indentation(ofRow: row), from: .minXEdge).remainder
@@ -1355,6 +1368,15 @@ enum FileExplorerCellFont {
   }
 }
 
+/// What the inline rename of a row asks and reports.
+private struct FileExplorerRename {
+  /// Why a name is refused, or `nil`.
+  let refusal: (String) -> String?
+  /// The reason appeared below the name or went away.
+  let showsRefusal: (Bool) -> Void
+  let commit: (String) -> Void
+}
+
 /// Entry cell: in the tree an icon and the name, in a flat list the name and its
 /// folder; at the end what changed.
 private final class FileExplorerEntryCellView: NSTableCellView {
@@ -1362,16 +1384,18 @@ private final class FileExplorerEntryCellView: NSTableCellView {
 
   private let iconView = NSImageView()
   private let label = NSTextField(labelWithString: "")
+  /// Below the name: why the folder cannot be read or the typed name not be taken.
+  private let subLabel = NSTextField(labelWithString: "")
   /// The folder of a file in a flat list; gives way before the name does.
   private let directoryLabel = NSTextField(labelWithString: "")
   private let stagedView = NSImageView()
   private let badge = NSTextField(labelWithString: "")
-  private let spinner = NSProgressIndicator()
-  private let warningView = NSImageView()
+  private let loadingLabel = NSTextField(labelWithString: "Loading…")
+  private let stack = NSStackView()
+  /// Only in a row whose folder could not be read.
+  private var retryView: NSView?
   /// Trailing alias mark, shown left of the git badge for a symbolic link.
   private let aliasView = NSImageView()
-  /// Sweeps the label while its directory loads for the first time.
-  private var shimmerLayer: CAGradientLayer?
   /// Last rendered name, restored after an inline rename.
   private var renderedName = ""
   private var renderedDecoration: GitRowDecoration?
@@ -1379,8 +1403,10 @@ private final class FileExplorerEntryCellView: NSTableCellView {
   private var palette: FileExplorerPalette?
   private var iconSizes: [NSLayoutConstraint] = []
   private var smallIconSizes: [NSLayoutConstraint] = []
+  private var failureText: String?
+  private lazy var renameWidth = label.widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
   /// Inline-rename callbacks and state, live only while the label is editable.
-  private var renameCommit: ((String) -> Void)?
+  private var rename: FileExplorerRename?
   private var renameCancelled = false
   /// Read by the coordinator so a git-status reload skips a row mid-rename.
   private(set) var isRenaming = false
@@ -1392,8 +1418,11 @@ private final class FileExplorerEntryCellView: NSTableCellView {
 
     label.lineBreakMode = .byTruncatingMiddle
     label.maximumNumberOfLines = 1
-    // Layer-backed so a gradient mask can drive the loading shimmer.
+    // Layer-backed for the border while its name is edited.
     label.wantsLayer = true
+    label.layer?.cornerRadius = KitMetrics.controlRadius
+    subLabel.lineBreakMode = .byTruncatingTail
+    subLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     // Truncation must win over widening the cell past the visible column.
     label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -1409,23 +1438,23 @@ private final class FileExplorerEntryCellView: NSTableCellView {
     badge.setContentCompressionResistancePriority(.required, for: .horizontal)
     badge.isHidden = true
 
-    spinner.style = .spinning
-    spinner.controlSize = .small
-
-    warningView.image = KitIcon.image(.warning)
     aliasView.image = KitIcon.image(.link)
     aliasView.toolTip = "Alias"
     aliasView.setAccessibilityLabel("Alias")
 
-    let stack = NSStackView()
+    let nameStack = NSStackView(views: [label, subLabel])
+    nameStack.orientation = .vertical
+    nameStack.alignment = .leading
+    nameStack.spacing = 0
+
     stack.orientation = .horizontal
     stack.spacing = 5
     stack.alignment = .centerY
     stack.translatesAutoresizingMaskIntoConstraints = false
     // The name leads and what changed ends the row, whatever stands between them.
-    for view in [iconView, label, directoryLabel, spinner] { stack.addView(view, in: .leading) }
-    for view in [iconView, label, directoryLabel] { stack.setCustomSpacing(8, after: view) }
-    for view in [warningView, aliasView, stagedView, badge] { stack.addView(view, in: .trailing) }
+    for view in [iconView, nameStack, directoryLabel] { stack.addView(view, in: .leading) }
+    for view in [iconView, nameStack, directoryLabel] { stack.setCustomSpacing(8, after: view) }
+    for view in [loadingLabel, aliasView, stagedView, badge] { stack.addView(view, in: .trailing) }
     addSubview(stack)
     NSLayoutConstraint.activate([
       stack.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -1435,7 +1464,7 @@ private final class FileExplorerEntryCellView: NSTableCellView {
     iconSizes = [
       iconView.widthAnchor.constraint(equalToConstant: 0), iconView.heightAnchor.constraint(equalToConstant: 0),
     ]
-    smallIconSizes = [warningView, aliasView, stagedView].flatMap {
+    smallIconSizes = [aliasView, stagedView].flatMap {
       [$0.widthAnchor.constraint(equalToConstant: 0), $0.heightAnchor.constraint(equalToConstant: 0)]
     }
     NSLayoutConstraint.activate(iconSizes + smallIconSizes)
@@ -1450,30 +1479,31 @@ private final class FileExplorerEntryCellView: NSTableCellView {
   func configure(
     with entry: FileExplorerEntry,
     isLoading: Bool,
-    isShimmering: Bool,
     failure: FileExplorerListingError?,
     decoration: GitRowDecoration?,
     path: String,
     isFlat: Bool,
     chromeTextSize: ChromeTextSize,
-    palette: FileExplorerPalette
+    palette: FileExplorerPalette,
+    onRetry: @escaping () -> Void
   ) {
     self.palette = palette
     let metrics = KitMetrics(scale: chromeTextSize.scale)
     for constraint in iconSizes { constraint.constant = metrics.icon }
     for constraint in smallIconSizes { constraint.constant = metrics.scaled(12) }
     label.font = FileExplorerCellFont.label(chromeTextSize)
-    directoryLabel.font = FileExplorerCellFont.small(chromeTextSize)
+    for view in [subLabel, directoryLabel, loadingLabel] { view.font = FileExplorerCellFont.small(chromeTextSize) }
+    renameWidth.constant = metrics.scaled(160)
     badge.font = FileExplorerCellFont.badge(chromeTextSize)
     iconView.isHidden = isFlat
     iconView.image = KitIcon.image(entry.isDirectory ? .folder : .file)
     iconView.setAccessibilityLabel(entry.isDirectory ? "Folder" : "File")
     directoryLabel.isHidden = !isFlat
     directoryLabel.stringValue = FileExplorerFeature.parentDirectory(of: path)
-    for view in [iconView, warningView, aliasView, stagedView] { view.contentTintColor = palette.text2 }
-    directoryLabel.textColor = palette.text2
+    for view in [iconView, aliasView, stagedView] { view.contentTintColor = palette.text2 }
+    for view in [directoryLabel, loadingLabel] { view.textColor = palette.text2 }
     toolTip = path
-    // A read failure owns the trailing slot, so its warning wins over a badge.
+    // A read failure owns the trailing slot, so its button wins over a badge.
     let effective = failure == nil ? decoration : nil
     renderedName = entry.name
     renderedDecoration = effective
@@ -1481,16 +1511,28 @@ private final class FileExplorerEntryCellView: NSTableCellView {
     applyLabel()
     applyBadge(effective)
     aliasView.isHidden = !entry.isSymbolicLink
-    spinner.isHidden = !isLoading
-    if isLoading {
-      spinner.startAnimation(nil)
-    } else {
-      spinner.stopAnimation(nil)
-    }
-    setShimmering(isShimmering)
-    warningView.isHidden = failure == nil
-    warningView.toolTip = failure.map(Self.failureHelp)
-    warningView.setAccessibilityLabel(failure.map(Self.failureHelp))
+    loadingLabel.isHidden = !isLoading
+    failureText = failure.map(Self.text(for:))
+    applySubLine(failureText, color: palette.text2)
+    showRetry(failure == nil ? nil : onRetry, chromeTextSize: chromeTextSize)
+  }
+
+  private func applySubLine(_ text: String?, color: NSColor?) {
+    subLabel.stringValue = text ?? ""
+    subLabel.textColor = color
+    subLabel.isHidden = text == nil
+  }
+
+  private func showRetry(_ action: (() -> Void)?, chromeTextSize: ChromeTextSize) {
+    retryView?.removeFromSuperview()
+    retryView = nil
+    guard let action, let palette else { return }
+    let view = NSHostingView(
+      rootView: KitButton("Retry", help: "Read this folder again", action: action)
+        .kitTheme(palette.theme)
+        .appChromeTextSize(chromeTextSize))
+    stack.addView(view, in: .trailing)
+    retryView = view
   }
 
   /// A deleted file is struck through in the tree, where its row would otherwise
@@ -1511,21 +1553,22 @@ private final class FileExplorerEntryCellView: NSTableCellView {
     label.attributedStringValue = NSAttributedString(string: renderedName, attributes: attributes)
   }
 
-  /// Turns the name label into an inline editor and focuses it. `commit` fires
-  /// with the typed name on Return or focus loss; Escape reverts silently.
-  func beginRename(commit: @escaping (String) -> Void) {
+  /// Turns the name label into an inline editor and focuses it. Commits the
+  /// typed name on Return or focus loss; Escape reverts silently. Return on a name
+  /// that is refused says why and goes on editing.
+  func beginRename(_ rename: FileExplorerRename) {
     guard !isRenaming, window != nil else { return }
     isRenaming = true
     renameCancelled = false
-    renameCommit = commit
-    // Stay borderless so the row keeps its height and the text doesn't shift; a
-    // white fill plus focus ring signal editing over the selection.
+    self.rename = rename
     label.isEditable = true
     label.isSelectable = true
     label.drawsBackground = true
-    label.backgroundColor = .textBackgroundColor
-    label.focusRingType = .default
-    label.textColor = .labelColor
+    label.backgroundColor = palette?.hover
+    label.layer?.borderWidth = 1
+    label.layer?.borderColor = palette?.text2.cgColor
+    label.textColor = palette?.text
+    renameWidth.isActive = true
     label.delegate = self
     window?.makeFirstResponder(label)
     label.currentEditor()?.selectAll(nil)
@@ -1537,19 +1580,29 @@ private final class FileExplorerEntryCellView: NSTableCellView {
     super.prepareForReuse()
     guard isRenaming else { return }
     renameCancelled = true
+    // The list is being laid out and sets its heights itself.
+    rename = nil
     endRename()
   }
 
   private func endRename() {
+    showRefusal(nil)
     isRenaming = false
-    renameCommit = nil
+    rename = nil
+    renameWidth.isActive = false
+    label.layer?.borderWidth = 0
     label.isEditable = false
     label.isSelectable = false
     label.drawsBackground = false
-    label.focusRingType = .none
     label.delegate = nil
     // Restore the rendered name and tint (a cancel keeps the edited text otherwise).
     applyLabel()
+  }
+
+  private func showRefusal(_ text: String?) {
+    applySubLine(text ?? failureText, color: text == nil ? palette?.text2 : palette?.red)
+    label.layer?.borderColor = (text == nil ? palette?.text2 : palette?.red)?.cgColor
+    rename?.showsRefusal(text != nil)
   }
 
   /// The letter of a changed file with a check once it is staged, or the number of
@@ -1583,68 +1636,42 @@ private final class FileExplorerEntryCellView: NSTableCellView {
     stagedView.isHidden = !isStaged
   }
 
-  override func layout() {
-    super.layout()
-    shimmerLayer?.frame = label.bounds
-  }
-
-  /// Matches `ShimmerModifier`'s look (0.6 dim floor, full-strength band); here
-  /// the band sweeps by animating the gradient mask's locations.
-  private func setShimmering(_ active: Bool) {
-    guard active else {
-      label.layer?.mask = nil
-      shimmerLayer = nil
-      return
-    }
-    // Cache only once the mask is actually installed: writing shimmerLayer when
-    // label.layer is nil would wedge the guard and never shimmer this cell again.
-    guard shimmerLayer == nil, let layer = label.layer else { return }
-    let gradient = CAGradientLayer()
-    gradient.startPoint = CGPoint(x: 0, y: 0.5)
-    gradient.endPoint = CGPoint(x: 1, y: 0.5)
-    gradient.colors = [
-      NSColor.black.withAlphaComponent(0.6).cgColor,
-      NSColor.black.cgColor,
-      NSColor.black.withAlphaComponent(0.6).cgColor,
-    ]
-    gradient.locations = [0, 0.5, 1]
-    gradient.frame = label.bounds
-    let sweep = CABasicAnimation(keyPath: "locations")
-    sweep.fromValue = [-1.0, -0.5, 0.0]
-    sweep.toValue = [1.0, 1.5, 2.0]
-    sweep.duration = 1.5
-    sweep.repeatCount = .infinity
-    gradient.add(sweep, forKey: "shimmer")
-    layer.mask = gradient
-    shimmerLayer = gradient
-  }
-
-  private static func failureHelp(_ failure: FileExplorerListingError) -> String {
+  private static func text(for failure: FileExplorerListingError) -> String {
     switch failure {
-    case .notFound: "This folder no longer exists. Expand it again to retry."
-    case .permissionDenied: "Supacode doesn't have permission to read this folder. Expand it again to retry."
-    case .unreadable: "Can't read this folder. Expand it again to retry."
+    case .notFound: "This folder no longer exists"
+    case .permissionDenied: "No permission to read this folder"
+    case .unreadable: "This folder cannot be read"
     }
   }
 }
 
 extension FileExplorerEntryCellView: NSTextFieldDelegate {
-  // Escape aborts the rename; every other end (Return, focus loss) commits.
+  // Escape aborts the rename; every other end commits, unless the name is refused.
   func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-    guard commandSelector == #selector(cancelOperation(_:)) else { return false }
-    renameCancelled = true
-    window?.makeFirstResponder(nil)
-    return true
+    switch commandSelector {
+    case #selector(cancelOperation(_:)):
+      renameCancelled = true
+      window?.makeFirstResponder(nil)
+      return true
+    case #selector(insertNewline(_:)):
+      guard let refusal = rename?.refusal(textView.string) else { return false }
+      showRefusal(refusal)
+      return true
+    default:
+      return false
+    }
   }
+
+  func controlTextDidChange(_ obj: Notification) { showRefusal(nil) }
 
   func controlTextDidEndEditing(_ obj: Notification) {
     guard isRenaming else { return }
-    let cancelled = renameCancelled
     let newName = label.stringValue
-    let commit = renameCommit
+    let rename = self.rename
+    let isRefused = renameCancelled || rename?.refusal(newName) != nil
     endRename()
-    guard !cancelled else { return }
-    commit?(newName)
+    guard !isRefused else { return }
+    rename?.commit(newName)
   }
 }
 

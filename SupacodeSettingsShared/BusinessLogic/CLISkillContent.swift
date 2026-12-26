@@ -28,11 +28,6 @@ public nonisolated enum CLISkillContent {
     }
   }
 
-  /// Bundled markdown files surfaced as links in Developer settings.
-  public static var cliSkillFileURL: URL? { skillURL(cliSkillName) }
-
-  public static var deeplinksSkillFileURL: URL? { skillURL(deeplinksSkillName) }
-
   private static func skillURL(_ skill: String) -> URL? {
     Bundle.module.url(forResource: skill, withExtension: "md", subdirectory: "Skills")
   }

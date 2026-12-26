@@ -297,8 +297,15 @@ extension RepositoriesFeature {
         guard let question = state.removalQuestion else { return .none }
         state.removalQuestion = nil
         var subject = question.subject
+        switch subject {
         // It has loaded meanwhile, so now it is known what runs there.
-        if case .unloaded(let id) = subject, state.repositories[id: id] != nil { subject = .repository(id) }
+        case .unloaded(let id) where state.repositories[id: id] != nil && !state.isUnavailable(id):
+          subject = .repository(id)
+        // The other way round: on a host that does not answer nothing ends.
+        case .repository(let id) where state.isUnavailable(id):
+          subject = .unloaded(id)
+        default: break
+        }
         guard var now = RemoveRepositoryQuestion(subject, origin: question.origin, in: state) else {
           return question.origin.map { .send(.deletionRefused($0)) } ?? .none
         }
@@ -346,6 +353,12 @@ extension RepositoriesFeature {
 }
 
 extension RepositoriesFeature.State {
+  /// A remote one that failed or is still being connected keeps an entry in `repositories`, without worktrees.
+  func isUnavailable(_ id: Repository.ID) -> Bool {
+    loadFailuresByID[id] != nil
+      || (repositories[id: id]?.worktrees.isEmpty == true && resolvingRemoteRepositoryIDs.contains(id))
+  }
+
   /// The window shows one at a time, so a question would wait unseen behind it.
   var isShowingDialog: Bool {
     alert != nil || deletionQuestion != nil || archiveQuestion != nil || removalQuestion != nil

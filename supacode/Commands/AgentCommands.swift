@@ -12,6 +12,7 @@ struct AgentCommands: Commands {
   var body: some Commands {
     let snapshot = store.worktreeMenuSnapshot
     let next = AppShortcuts.jumpToLatestUnread.effective(from: snapshot.shortcutOverrides)
+    let previous = AppShortcuts.previousAgent.effective(from: snapshot.shortcutOverrides)
     let notifications = AppShortcuts.toggleNotificationsInspector.effective(from: snapshot.shortcutOverrides)
     CommandMenu("Agents") {
       Button("Next Agent That Needs You") { store.send(.jumpToLatestUnread) }
@@ -19,7 +20,8 @@ struct AgentCommands: Commands {
         .help("Go to the agent that waits longest (\(next?.display ?? "none"))")
         .disabled(!snapshot.canShowNextAgent)
       Button("Previous Agent That Needs You") { store.send(.repositories(.agentStatus(.showPrevious))) }
-        .help("Go back to the agent before")
+        .appKeyboardShortcut(previous)
+        .help("Go back to the agent before (\(previous?.display ?? "none"))")
         .disabled(!snapshot.canShowNextAgent)
       Divider()
       Button("Show Notifications") { toggleNotificationsPaneAction?() }

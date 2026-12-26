@@ -3,6 +3,7 @@ import ComposableArchitecture
 import DependenciesTestSupport
 import Foundation
 import IdentifiedCollections
+import OrderedCollections
 import SwiftUI
 import Testing
 
@@ -480,7 +481,8 @@ struct DeletionQuestionTests {
     #expect(store.state.removalQuestion?.title == "Remove app from Supacode?")
     #expect(
       store.state.removalQuestion?.text
-        == "All files stay on the server. Its name, color and pins in Supacode do not. No agent is running in it.")
+        == "All files stay on the server. Its name, color and pins in Supacode do not. "
+        + "What runs in its terminals on \(host.alias) will be stopped. No agent is running in it.")
     #expect(remoteRepositoryRoots == [repository.id.rawValue])
 
     await store.send(.removalQuestion(.presented(.remove)))

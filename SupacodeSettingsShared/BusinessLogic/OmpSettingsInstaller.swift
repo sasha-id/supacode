@@ -82,7 +82,7 @@ nonisolated struct OmpSettingsInstaller {
     Self.extensionDirectoryURL(homeDirectoryURL: homeDirectoryURL)
   }
 
-  private var extensionIndexURL: URL {
+  var extensionIndexURL: URL {
     extensionDirectoryURL.appending(path: "index.ts", directoryHint: .notDirectory)
   }
 

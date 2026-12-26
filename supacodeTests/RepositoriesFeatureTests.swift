@@ -2962,7 +2962,8 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
       $0.repositoryRoots = [URL(fileURLWithPath: repoRoot)]
       $0.isInitialLoadComplete = true
       $0.loadFailuresByID = [
-        RepositoryID(repoRoot): "Directory not found at \(repoRoot). It may have been moved or deleted."
+        RepositoryID(repoRoot):
+          "Folder not found\nIt was moved or deleted outside Supacode. It used to be at \(repoRoot)"
       ]
       $0.reconcileSidebarForTesting()
     }

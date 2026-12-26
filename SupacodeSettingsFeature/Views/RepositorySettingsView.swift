@@ -1,177 +1,369 @@
+import AppKit
 import ComposableArchitecture
+import Foundation
 import SupacodeSettingsShared
 import SwiftUI
 
+/// The settings of one repository: each follows the global value, or says that it does not and can be put back.
 public struct RepositorySettingsView: View {
-  public static let searchEntries: [SettingsSearchEntry] = []
-
   @Bindable var store: StoreOf<RepositorySettingsFeature>
+  let settings: StoreOf<SettingsFeature>
 
-  public init(store: StoreOf<RepositorySettingsFeature>) {
+  public init(store: StoreOf<RepositorySettingsFeature>, settings: StoreOf<SettingsFeature>) {
     self.store = store
+    self.settings = settings
   }
 
   public var body: some View {
-    let baseRefOptions =
-      store.branchOptions.isEmpty ? [store.defaultWorktreeBaseRef] : store.branchOptions
-    let settings = $store.settings
-    let worktreeBaseDirectoryPath = Binding(
-      get: { settings.worktreeBaseDirectoryPath.wrappedValue ?? "" },
-      set: { settings.worktreeBaseDirectoryPath.wrappedValue = $0 },
-    )
-    let exampleWorktreePath = store.exampleWorktreePath
-    Form {
-      Section {
-        if store.isBranchDataLoaded {
-          Picker(selection: $store.settings.worktreeBaseRef) {
-            Text("Auto \(Text(store.defaultWorktreeBaseRef).foregroundStyle(.secondary))")
-              .tag(String?.none)
-            ForEach(baseRefOptions, id: \.self) { ref in
-              Text(ref).tag(Optional(ref))
-            }
-          } label: {
-            Text("Base branch")
-            Text("New worktrees branch from this ref.")
-          }
-        } else {
-          LabeledContent {
-            ProgressView()
-              .controlSize(.small)
-          } label: {
-            Text("Base branch")
-            Text("New worktrees branch from this ref.")
-          }
-        }
+    RepositoryPage(store: store, settings: settings) {
+      RepositoryFileLine(store: store)
+      KitSettingsSection("Creating") {
+        BaseBranchRow(store: store)
+        if store.host == nil { RepositoryFolderRow(store: store) }
+        CopyRow(store: store)
       }
-      Section {
-        Picker(selection: settings.copyIgnoredOnWorktreeCreate) {
-          Text("Global \(Text(store.globalCopyIgnoredOnWorktreeCreate ? "Yes" : "No").foregroundStyle(.secondary))")
-            .tag(Bool?.none)
-          Text("Yes").tag(Bool?.some(true))
-          Text("No").tag(Bool?.some(false))
-        } label: {
-          Text("Copy ignored files to new worktrees")
-          Text("Copies gitignored files from the main worktree.")
-        }
-        .disabled(store.isBareRepository || store.host != nil)
-        Picker(selection: settings.copyUntrackedOnWorktreeCreate) {
-          Text("Global \(Text(store.globalCopyUntrackedOnWorktreeCreate ? "Yes" : "No").foregroundStyle(.secondary))")
-            .tag(Bool?.none)
-          Text("Yes").tag(Bool?.some(true))
-          Text("No").tag(Bool?.some(false))
-        } label: {
-          Text("Copy untracked files to new worktrees")
-          Text("Copies untracked files from the main worktree.")
-        }
-        .disabled(store.isBareRepository || store.host != nil)
-        if store.isBareRepository {
-          Text("Copy flags are ignored for bare repositories.")
-            .appFont(.footnote)
-            .foregroundStyle(.tertiary)
-        } else if store.host != nil {
-          Text("Copying is available for local repositories only.")
-            .appFont(.footnote)
-            .foregroundStyle(.tertiary)
-        }
-        TextField(
-          text: worktreeBaseDirectoryPath,
-          prompt: Text(
-            SupacodePaths.worktreeBaseDirectory(
-              for: store.rootURL,
-              globalDefaultPath: store.globalDefaultWorktreeBaseDirectoryPath,
-              repositoryOverridePath: nil
-            ).path(percentEncoded: false)
-          )
-        ) {
-          Text("Default directory").monospaced(false)
-          Text("Parent path for new worktrees.").monospaced(false)
-        }.monospaced()
-      } header: {
-        Text("Worktree")
-      } footer: {
-        Text("e.g., `\(exampleWorktreePath)`")
+      KitSettingsSection("After a merge") {
+        OverrideChoiceRow(
+          setting: .afterMerge, store: store, global: store.globalMergedWorktreeAction.choice,
+          selection: $store.settings.mergedWorktreeAction, options: MergedWorktreeAction.allCases, title: \.choice)
       }
-      Section("Git Forge") {
-        Picker(selection: settings.forgeID) {
-          Text("Automatic").tag(String?.none)
-          Text("GitHub").tag(String?.some("github"))
-          Text("GitLab").tag(String?.some("gitlab"))
-          Text("None").tag(String?.some("none"))
-        } label: {
-          Text("Forge")
-          Text("Forge used for pull request data and actions.")
+      KitSettingsSection("Git hosting") {
+        KitSettingsRow("Service") {
+          KitPicker(
+            "Service", selection: $store.settings.forgeID, options: [nil, "github", "gitlab", "none"],
+            title: Self.service)
+          UndoSlot()
         }
+        OverrideChoiceRow(
+          setting: .mergeMethod, store: store, global: store.globalPullRequestMergeStrategy.title,
+          selection: $store.settings.pullRequestMergeStrategy, options: PullRequestMergeStrategy.allCases,
+          title: \.title)
       }
-      Section {
-        Picker(selection: settings.pullRequestMergeStrategy) {
-          Text("Global \(Text(store.globalPullRequestMergeStrategy.title).foregroundStyle(.secondary))")
-            .tag(PullRequestMergeStrategy?.none)
-          ForEach(PullRequestMergeStrategy.allCases) { strategy in
-            Text(strategy.title)
-              .tag(PullRequestMergeStrategy?.some(strategy))
-          }
-        } label: {
-          Text("Merge strategy")
-          Text("Used when merging PRs from the command palette.")
-        }
-        Picker(selection: settings.mergedWorktreeAction) {
-          Text("Global \(Text(store.globalMergedWorktreeAction.title).foregroundStyle(.secondary))")
-            .tag(MergedWorktreeAction?.none)
-          ForEach(MergedWorktreeAction.allCases) { action in
-            Text(action.title)
-              .tag(MergedWorktreeAction?.some(action))
-          }
-        } label: {
-          Text("When a pull request is merged")
-          Text("Archive or delete a worktree when its pull request is merged.")
-        }
-      } header: {
-        Text("Pull Requests")
-      } footer: {
-        Text("Worktree merge actions only affect pre-existing local worktrees.")
-      }
-      Section("Environment Variables") {
-        ScriptEnvironmentRow(
-          name: "SUPACODE_WORKTREE_PATH",
-          description: "Path to the active worktree."
-        )
-        ScriptEnvironmentRow(
-          name: "SUPACODE_ROOT_PATH",
-          description: "Path to the repository root."
-        )
+      KitSettingsSection("Opening files") {
+        editor
+        openFiles
       }
     }
-    .formStyle(.grouped)
-    .contentMargins(.trailing, 6, for: .scrollIndicators)
-    .padding(.top, -20)
-    .padding(.leading, -8)
-    .padding(.trailing, -6)
-    .task {
-      store.send(.task)
+    .task { store.send(.loadBranches) }
+  }
+
+  private static func service(_ id: String?) -> String {
+    switch id {
+    case nil: "Automatic"
+    case "github": "GitHub"
+    case "gitlab": "GitLab"
+    case "none": "None"
+    case let other?: other
+    }
+  }
+
+  private var editor: some View {
+    let installed = settings.installedOpenActions
+    let global = OpenWorktreeAction.normalizedDefaultEditorID(settings.defaultEditorID, installed: installed)
+    let settingsID = $store.settings.openActionID
+    let isSet = SettingOverride.editor.isSet(in: store.settings)
+    return OverrideChoiceRow(
+      setting: .editor, store: store, global: OpeningFilesSection.title(of: global, installed: installed),
+      selection: Binding(
+        get: { isSet ? settingsID.wrappedValue : nil },
+        set: { settingsID.wrappedValue = $0 ?? OpenWorktreeAction.automaticSettingsID }),
+      options: installed.map(\.settingsID),
+      title: { OpeningFilesSection.title(of: $0, installed: installed) })
+  }
+
+  private var openFiles: some View {
+    let isSet = SettingOverride.openFiles.isSet(in: store.settings)
+    let global = settings.openFileScript.allSatisfy(\.isWhitespace) ? "Default app" : "Your script"
+    return OverrideRow(setting: .openFiles, store: store, global: global) {
+      KitPopup(SettingOverride.openFiles.label, value: isSet ? "Your script" : "Global: \(global)") {
+        Button(isSet ? "Edit Script…" : "Use Another Script…") {
+          if let id = settings.selection?.repositoryID { settings.send(.setSelection(.repositoryScripts(id))) }
+        }
+      }
     }
   }
 }
 
-// MARK: - Environment row.
-
-private struct ScriptEnvironmentRow: View {
-  let name: String
-  let description: String
+/// What both pages of a repository share: the message about a broken file, and the questions.
+struct RepositoryPage<Content: View>: View {
+  @Environment(\.appearsActive) private var appearsActive
+  @Environment(\.kitMetrics) private var metrics
+  let store: StoreOf<RepositorySettingsFeature>
+  let settings: StoreOf<SettingsFeature>
+  @ViewBuilder let content: Content
 
   var body: some View {
-    LabeledContent {
-      Button {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(name, forType: .string)
-      } label: {
-        Image(systemName: "doc.on.doc")
-          .accessibilityLabel("Copy variable key")
+    SettingsPage {
+      if case .broken(let problem, let usesLastGood) = store.file {
+        KitMessage(
+          problem,
+          detail: (usesLastGood ? "Your last good settings are used." : "It is not used.")
+            + " Changes are off until it is fixed.",
+          mark: .icon(.warning), isInline: true
+        ) {
+          KitButton("Open File", help: "Open supacode.json in the app for JSON files") {
+            NSWorkspace.shared.open(SupacodePaths.repositorySettingsURL(for: store.rootURL))
+          }
+        }
+        .padding(.top, metrics.scaled(14))
       }
-      .buttonStyle(.borderless)
-      .help("Copy variable key.")
-    } label: {
-      Text(name).monospaced()
-      Text(description)
+      Group { content }.disabled(store.file?.isBroken == true)
     }
+    .task { store.send(.task) }
+    .onChange(of: appearsActive) { if appearsActive { store.send(.windowActivated) } }
+    .sheet(item: Binding(get: { store.question }, set: { if $0 == nil { answer(false) } })) { dialog(for: $0) }
+  }
+
+  @ViewBuilder private func dialog(for question: RepositorySettingsFeature.Question) -> some View {
+    switch question {
+    case .reset(let overrides, _):
+      let count = overrides.count == 1 ? "1 setting" : "\(overrides.count) settings"
+      // The app speaks English whatever the Mac does.
+      let english = Locale(identifier: "en")
+      let labels = overrides.map(\.label).formatted(.list(type: .and).locale(english))
+      KitDialog(
+        "Reset \(name) to the global values?",
+        text: "Changes \(count): \(labels). Scripts stay.",
+        actions: [
+          .cancel { answer(false) },
+          .confirm("Reset \(count.capitalized)") { answer(true) },
+        ])
+    case .remove(let script): RemoveScriptDialog(script: script, place: place, answer: answer)
+    }
+  }
+
+  private var name: String {
+    settings.repositorySummaries.first { $0.id == settings.selection?.repositoryID }?.name ?? "this repository"
+  }
+
+  private var place: String { store.file == .shared ? "supacode.json" : "the settings on this Mac" }
+
+  private func answer(_ isApproved: Bool) { store.send(.questionAnswered(isApproved)) }
+}
+
+struct RemoveScriptDialog: View {
+  let script: ScriptToRemove
+  let place: String
+  let answer: (Bool) -> Void
+
+  var body: some View {
+    KitDialog(
+      "Remove “\(script.name)”?", text: "The command is deleted from \(place). This cannot be undone here.",
+      actions: [
+        .cancel { answer(false) },
+        .destructive("Remove Script", hasKey: false) { answer(true) },
+      ])
+  }
+}
+
+/// Where changes go, how many settings are overridden, and the way back for all of them.
+private struct RepositoryFileLine: View {
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+  let store: StoreOf<RepositorySettingsFeature>
+
+  var body: some View {
+    let overridden = SettingOverride.overridden(in: store.state)
+    HStack(spacing: metrics.space2) {
+      if store.hasFailedToSave {
+        KitIcon(.warning)
+        Text("The last change could not be saved in supacode.json.").foregroundStyle(theme.redText)
+      } else if let file = store.file, !file.isBroken {
+        KitIcon(.file)
+        Text(file == .shared ? "Saved in supacode.json and shared through git." : "Saved on this Mac only.")
+      }
+      Spacer(minLength: 0)
+      Text(overridden.isEmpty ? "Nothing overridden" : "\(overridden.count) overridden")
+      if overridden.contains(where: { $0 != .openFiles }) {
+        KitButton("Reset All…", help: "Go back to the global values; scripts stay") { store.send(.resetAll) }
+      }
+    }
+    .kitFont(.body)
+    .foregroundStyle(theme.text2)
+    .frame(minHeight: metrics.control)
+    .padding(.top, metrics.scaled(14))
+  }
+}
+
+// MARK: - Rows
+
+/// Keeps controls below each other in rows without the undo button.
+private struct UndoSlot: View {
+  @Environment(\.kitMetrics) private var metrics
+
+  var body: some View { Color.clear.frame(width: metrics.toolWidth, height: 0) }
+}
+
+/// The control shows "Global: …" while the setting follows the global value.
+private struct OverrideRow<Control: View>: View {
+  let setting: SettingOverride
+  let store: StoreOf<RepositorySettingsFeature>
+  let global: String
+  var error: String?
+  @ViewBuilder let control: Control
+
+  var body: some View {
+    let isSet = setting.isSet(in: store.settings)
+    KitSettingsRow(setting.label, note: isSet ? "Global: \(global)" : nil, error: error) {
+      if isSet {
+        Text("Overridden").kitFont(.small)
+        control
+        KitToolButton(.undo, label: "Reset to global: \(global)") { store.send(.reset(setting)) }
+      } else {
+        control.help("Uses the global value")
+        UndoSlot()
+      }
+    }
+  }
+}
+
+/// The first choice always follows the global value.
+private struct OverrideChoiceRow<Value: Hashable>: View {
+  let setting: SettingOverride
+  let store: StoreOf<RepositorySettingsFeature>
+  let global: String
+  @Binding var selection: Value?
+  let options: [Value]
+  let title: (Value) -> String
+
+  var body: some View {
+    OverrideRow(setting: setting, store: store, global: global) {
+      KitPicker(setting.label, selection: $selection, options: [nil] + options.map(Optional.some)) {
+        $0.map(title) ?? "Global: \(global)"
+      }
+    }
+  }
+}
+
+private struct BaseBranchRow: View {
+  @Environment(\.kitTheme) private var theme
+  @Bindable var store: StoreOf<RepositorySettingsFeature>
+
+  var body: some View {
+    KitSettingsRow("Base branch") {
+      if store.branches == .failed {
+        Text("Could not be read" + (store.host.map { " from \($0.alias)" } ?? ""))
+          .kitFont(.body)
+          .foregroundStyle(theme.redText)
+        KitButton("Try Again", help: "Read the branches again") { store.send(.loadBranches) }
+      } else {
+        let selection = $store.settings.worktreeBaseRef
+        let automatic = store.defaultWorktreeBaseRef.map { "Automatic (\($0))" } ?? "Automatic"
+        KitBranchPicker(
+          "Base branch", value: selection.wrappedValue ?? automatic,
+          selection: selection.wrappedValue, others: [nil], branches: { branches }, title: { $0 ?? automatic },
+          onSelect: { selection.wrappedValue = $0 })
+      }
+      UndoSlot()
+    }
+  }
+
+  private var branches: [String?]? {
+    guard case .loaded(let branches) = store.branches else { return nil }
+    // One that is gone stays in the list while it is chosen.
+    let missing = store.settings.worktreeBaseRef.flatMap { branches.contains($0) ? nil : $0 }
+    return (branches + [missing].compactMap(\.self)).map(Optional.some)
+  }
+}
+
+private struct RepositoryFolderRow: View {
+  let store: StoreOf<RepositorySettingsFeature>
+  @State private var isEntering = false
+
+  var body: some View {
+    let own = store.settings.worktreeBaseDirectoryPath
+    let global = SupacodePaths.worktreeBaseDirectory(
+      for: store.rootURL, globalDefaultPath: store.globalDefaultWorktreeBaseDirectoryPath, repositoryOverridePath: nil
+    ).path(percentEncoded: false)
+    let title = WorktreeFolderField.shortened(global)
+    let current = own.map(WorktreeFolderField.shortened) ?? title
+    let problem = "This folder cannot be used. New worktrees still go to \(current)."
+    OverrideRow(
+      setting: .folder, store: store, global: title, error: store.refusedWorktreeFolder == nil ? nil : problem
+    ) {
+      if own != nil || isEntering || store.refusedWorktreeFolder != nil {
+        WorktreeFolderField(
+          folder: store.refusedWorktreeFolder ?? own ?? "", placeholder: global,
+          isWrong: store.refusedWorktreeFolder != nil, startsFocused: isEntering
+        ) {
+          // A field that goes with a reset must not bring its folder back.
+          guard store.settings.worktreeBaseDirectoryPath == own else { return }
+          if $0.isEmpty { isEntering = false }
+          store.send(.worktreeFolderEntered($0))
+        }
+      } else {
+        KitPopup(SettingOverride.folder.label, value: "Global: \(KitBranchPickerLabel.shortened(title))") {
+          Button("Use Another Folder…") { isEntering = true }
+        }
+      }
+    }
+    .onChange(of: own) { isEntering = false }
+  }
+}
+
+private struct CopyRow: View {
+  @Environment(\.kitTheme) private var theme
+  @Bindable var store: StoreOf<RepositorySettingsFeature>
+
+  private struct Files: Hashable {
+    let ignored: Bool
+    let untracked: Bool
+
+    static let choices = [
+      Files(ignored: false, untracked: false), Files(ignored: true, untracked: false),
+      Files(ignored: false, untracked: true), Files(ignored: true, untracked: true),
+    ]
+
+    var title: String {
+      switch (ignored, untracked) {
+      case (false, false): "Nothing"
+      case (true, false): "Ignored files"
+      case (false, true): "Untracked files"
+      case (true, true): "Ignored and untracked files"
+      }
+    }
+  }
+
+  var body: some View {
+    if store.host != nil || store.isBareRepository {
+      KitSettingsRow(SettingOverride.copy.label) {
+        Text(store.host != nil ? "Not possible over SSH" : "Not possible for a bare repository")
+          .kitFont(.body)
+          .foregroundStyle(theme.text2)
+        UndoSlot()
+      }
+    } else {
+      let settings = store.settings
+      let global = Files(
+        ignored: store.globalCopyIgnoredOnWorktreeCreate, untracked: store.globalCopyUntrackedOnWorktreeCreate)
+      let files = Files(
+        ignored: settings.copyIgnoredOnWorktreeCreate ?? global.ignored,
+        untracked: settings.copyUntrackedOnWorktreeCreate ?? global.untracked)
+      OverrideRow(setting: .copy, store: store, global: global.title) {
+        if SettingOverride.copy.isSet(in: settings) {
+          Toggle(
+            "Ignored files",
+            isOn: Binding(
+              get: { files.ignored }, set: { $store.settings.copyIgnoredOnWorktreeCreate.wrappedValue = $0 }))
+          Toggle(
+            "Untracked files",
+            isOn: Binding(
+              get: { files.untracked }, set: { $store.settings.copyUntrackedOnWorktreeCreate.wrappedValue = $0 }))
+        } else {
+          KitPicker(
+            SettingOverride.copy.label, selection: Binding(get: { nil }, set: { if let files = $0 { choose(files) } }),
+            options: [nil] + Files.choices.map(Optional.some)
+          ) { $0?.title ?? "Global: \(global.title)" }
+        }
+      }
+      .toggleStyle(.kitCheckbox)
+    }
+  }
+
+  private func choose(_ files: Files) {
+    var settings = store.settings
+    settings.copyIgnoredOnWorktreeCreate = files.ignored
+    settings.copyUntrackedOnWorktreeCreate = files.untracked
+    $store.settings.wrappedValue = settings
   }
 }

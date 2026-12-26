@@ -85,6 +85,24 @@ struct RemoveRepositoryQuestionTests: RepositoriesFeatureTestSupport {
     #expect(store.state.repositories.count == 1)
   }
 
+  @Test(.dependencies) func saysThatARemoteOneEndsThereUnlessItsHostIsGone() async {
+    let host = RemoteHost(alias: "gpu-lab")
+    let main = RepositoriesFeature.remoteMainWorktree(host: host, remotePath: "/srv/tiles")
+    let repository = Repository(
+      location: .remote(host, path: "/srv/tiles"), kind: .git, name: "tiles", worktrees: [main])
+    var state = makeState(repositories: [repository])
+    state.removalQuestion = RemoveRepositoryQuestion(.repository(repository.id), in: state)
+    #expect(state.removalQuestion?.text.contains("What runs in its terminals on gpu-lab will be stopped.") == true)
+
+    state.loadFailuresByID = [repository.id: "Can’t reach gpu-lab"]
+    let store = TestStore(initialState: state) { RepositoriesFeature() }
+    store.exhaustivity = .off
+    await store.send(.removalQuestion(.presented(.remove)))
+    #expect(store.state.removalQuestion?.subject == .unloaded(repository.id))
+    #expect(store.state.removalQuestion?.text.hasPrefix("Something changed since you were asked.") == true)
+    #expect(store.state.removalQuestion?.text.hasSuffix("programs there keep running.") == true)
+  }
+
   @Test(.dependencies) func aFolderGoesToTheTrashOnlyByItsOwnButton() async {
     let store = makeStore([], isFolder: true)
     let row = store.state.repositories[0].worktrees[0].id

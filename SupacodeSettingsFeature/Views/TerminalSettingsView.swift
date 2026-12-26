@@ -47,16 +47,31 @@ enum GhosttyUserConfigFile {
 
 public struct TerminalSettingsView: View {
   public static let searchEntries: [SettingsSearchEntry] = [
-    SettingsSearchEntry(
-      id: "confirmCloseTab", title: "Ask before closing a tab", words: ["confirm", "kill"], section: .terminal),
-    SettingsSearchEntry(
-      id: "confirmQuitMode", title: "Ask before quitting", words: ["confirm", "quit", "exit"], section: .terminal),
-    SettingsSearchEntry(
-      id: "hoverFocusMode", title: "Focus a pane when the pointer is over it", words: ["hover", "mouse", "split"],
-      section: .terminal),
+    entry("terminalThemeSyncEnabled", "Use Supacode’s colours", ["theme", "colors", "ghostty"]),
+    entry("terminalTranslucencyEnabled", "Translucent background", ["transparent", "blur", "opacity"]),
+    entry("hoverFocusMode", "Focus a pane when the pointer is over it", ["hover", "mouse", "split"]),
+    entry(
+      "terminalHibernationEnabled", "Free memory of terminals in the background", ["hibernate", "inactive", "ram"]),
+    entry("confirmCloseTab", "Ask before closing a tab", ["confirm", "kill"]),
+    entry("terminateSessionsOnQuit", "When quitting", ["kill", "stop", "sessions", "keep running", "zmx"]),
+    entry("confirmQuitMode", "Ask before quitting", ["confirm", "quit", "exit"]),
+    entry("remoteSessionPersistenceEnabled", "Keep remote sessions after a disconnect", ["ssh", "persist", "zmx"]),
+    entry(remoteStatusID, "Receive agent status over SSH", ["remote", "forward", "socket", "advanced"]),
+    entry("ghosttyConfig", "Your Ghostty settings", ["config", "file", "font"]),
+    entry("supacodeGhosttyConfig", "Settings for Supacode only", ["ghostty", "config", "file", "font", "reload"]),
+    entry("ghosttyUserConfigMode", "Ignore my Ghostty settings", ["config", "exclusive", "only"]),
   ]
 
+  private static let remoteStatusID = "remoteAgentPresenceForwardingEnabled"
+
+  private static func entry(_ id: String, _ title: String, _ words: [String]) -> SettingsSearchEntry {
+    SettingsSearchEntry(id: id, title: title, words: words, section: .terminal)
+  }
+
+  @Environment(\.kitMetrics) private var metrics
+  @Environment(\.markedSettingID) private var markedSettingID
   @Bindable var store: StoreOf<SettingsFeature>
+  @State private var showsAdvanced = false
   let standardConfigPath: String?
   let reloadTerminalConfig: () -> Void
 
@@ -73,264 +88,165 @@ public struct TerminalSettingsView: View {
   }
 
   public var body: some View {
-    Form {
-      Section {
-        Toggle(isOn: $store.terminalThemeSyncEnabled) {
-          Text("Supacode terminal theme")
-          Text("When off, honors your Ghostty config theme.")
-        }
-        Toggle(isOn: $store.terminalTranslucencyEnabled) {
-          Text("Translucent background")
-          Text("Blurs the window behind the terminal. Costs GPU time on every frame.")
-        }
-      }
-      Section {
-        Picker("Focus a pane when the pointer is over it", selection: $store.hoverFocusMode) {
-          ForEach(HoverFocusMode.allCases, id: \.self) { Text($0.label).tag($0) }
-        }
-        Picker(selection: $store.confirmCloseTab) {
-          ForEach(ConfirmCloseTabMode.allCases, id: \.self) { Text($0.label).tag($0) }
-        } label: {
-          Text("Ask before closing a tab")
-          Text(store.confirmCloseTab.subtitle)
-        }
-        Picker(selection: $store.confirmQuitMode) {
-          ForEach(ConfirmQuitMode.allCases, id: \.self) { Text($0.label).tag($0) }
-        } label: {
-          Text("Ask before quitting")
-          Text(store.confirmQuitMode.subtitle)
-        }
-      }
-      Section("Persistence") {
-        Toggle(isOn: $store.terminateSessionsOnQuit) {
-          Text("Stop all terminals on quit")
-          Text(
-            """
-            Close all tabs and stop background shells when quitting.
-            Terminal persistence is powered by [zmx\u{00A0}\u{2197}](https://github.com/neurosnap/zmx).
-            """
-          )
-        }
-        Toggle(isOn: $store.terminalHibernationEnabled) {
-          HStack(spacing: 6) {
-            Text("Hibernate inactive terminals")
-            BetaBadge()
-          }
-          Text(
-            "Background terminal tabs release their renderer after a few minutes of inactivity "
-              + "and reconnect instantly when viewed. Sessions and running agents are unaffected."
-          )
-        }
-      }
-      Section {
-        Toggle(isOn: $store.remoteSessionPersistenceEnabled) {
-          HStack(spacing: 6) {
-            Text("Persist sessions on remote host")
-            BetaBadge()
-          }
-          Text(
-            """
-            Keeps SSH sessions alive across disconnects. Ignored when \
-            [zmx\u{00A0}\u{2197}](https://github.com/neurosnap/zmx) is not installed on the host.
-            """
-          )
-        }
-        Toggle(isOn: $store.remoteAgentPresenceForwardingEnabled) {
-          HStack(spacing: 6) {
-            Text("Forward agent presence from remote hosts")
-            BetaBadge()
-          }
-          Text(
-            """
-            Reports agent activity over a forwarded socket instead of the terminal stream, \
-            which keeps hook output from corrupting the agent's own display. Turn off for \
-            hosts that disallow socket forwarding, where the attempt costs an extra login.
-            """
-          )
-        }
-      }
-      GhosttyConfigurationSection(
-        store: store,
-        standardConfigPath: standardConfigPath,
-        reloadTerminalConfig: reloadTerminalConfig
-      )
+    SettingsPage {
+      look
+      behaviour
+      closing
+      remote
+      GhosttyFilesSection(
+        store: store, standardConfigPath: standardConfigPath, reloadTerminalConfig: reloadTerminalConfig)
     }
-    .formStyle(.grouped)
-    .contentMargins(.trailing, 6, for: .scrollIndicators)
-    .padding(.top, -20)
-    .padding(.leading, -8)
-    .padding(.trailing, -6)
-    .navigationTitle("Terminal")
+  }
+
+  private var look: some View {
+    KitSettingsSection("Look") {
+      SettingsSwitchRow(
+        label: "Use Supacode’s colours", id: "terminalThemeSyncEnabled",
+        note: "Off: the colours of your Ghostty theme.", isOn: $store.terminalThemeSyncEnabled)
+      SettingsSwitchRow(
+        label: "Translucent background", id: "terminalTranslucencyEnabled", isOn: $store.terminalTranslucencyEnabled)
+    }
+  }
+
+  private var behaviour: some View {
+    KitSettingsSection("Behaviour") {
+      let mode = $store.hoverFocusMode
+      SettingsSwitchRow(
+        label: "Focus a pane when the pointer is over it", id: "hoverFocusMode",
+        isOn: Binding(
+          get: { mode.wrappedValue == .terminals }, set: { mode.wrappedValue = $0 ? .terminals : .never }))
+      SettingsSwitchRow(
+        label: "Free memory of terminals in the background", id: "terminalHibernationEnabled",
+        note: "Programs keep running. The text comes back when you open the tab.",
+        isOn: $store.terminalHibernationEnabled)
+    }
+  }
+
+  private var closing: some View {
+    KitSettingsSection("Closing and quitting") {
+      SettingsRow("Ask before closing a tab", id: "confirmCloseTab") {
+        KitPicker(
+          "Ask before closing a tab", selection: $store.confirmCloseTab, options: ConfirmCloseTabMode.allCases,
+          title: \.label)
+      }
+      SettingsRow("When quitting", id: "terminateSessionsOnQuit") {
+        KitPicker("When quitting", selection: $store.terminateSessionsOnQuit, options: [false, true]) {
+          $0 ? "Stop all terminals" : "Keep agents running"
+        }
+      }
+      SettingsRow(
+        "Ask before quitting", id: "confirmQuitMode",
+        note: store.confirmQuitMode == .auto
+          ? "If an agent is working or needs you, or a script is running." : nil
+      ) {
+        KitPicker(
+          "Ask before quitting", selection: $store.confirmQuitMode, options: ConfirmQuitMode.allCases, title: \.label)
+      }
+    }
+  }
+
+  private var remote: some View {
+    KitSettingsSection("Remote hosts") {
+      SettingsSwitchRow(
+        label: "Keep remote sessions after a disconnect", id: "remoteSessionPersistenceEnabled",
+        note: "Only on hosts that have zmx installed.", isOn: $store.remoteSessionPersistenceEnabled)
+      let isMarked = markedSettingID == Self.remoteStatusID
+      KitDisclosure(
+        "Advanced", isExpanded: Binding(get: { showsAdvanced || isMarked }, set: { showsAdvanced = $0 })
+      )
+      .frame(minHeight: metrics.settingsRow)
+      if showsAdvanced || isMarked {
+        SettingsSwitchRow(
+          label: "Receive agent status over SSH", id: Self.remoteStatusID,
+          note: "Shows working, finished and needs you for agents on the host.",
+          isOn: $store.remoteAgentPresenceForwardingEnabled)
+      }
+    }
   }
 }
 
-/// The Ghostty configuration section: where the config is read from, plus the
-/// optional Supacode config and its merge/exclusive mode.
-private struct GhosttyConfigurationSection: View {
+/// Where Ghostty's settings are read from: the user's own file, then one for Supacode alone.
+private struct GhosttyFilesSection: View {
+  @Environment(\.appearsActive) private var appearsActive
   @Bindable var store: StoreOf<SettingsFeature>
   let standardConfigPath: String?
   let reloadTerminalConfig: () -> Void
-
-  @State private var supacodeConfigHasContent = false
-  @State private var declaresConfigFileInclude = false
-  @State private var createErrorMessage: String?
-
-  private var isExclusiveActive: Bool {
-    store.ghosttyUserConfigMode == .exclusive && supacodeConfigHasContent
-  }
+  @State private var hasStandardFile = false
+  @State private var hasOwnFile = false
+  @State private var hasInclude = false
+  @State private var problem: String?
 
   var body: some View {
-    Section {
-      ConfigSourceRow(
-        title: "Ghostty config",
-        path: standardConfigPath,
-        isIgnored: isExclusiveActive
+    let ownURL = GhosttyUserConfigFile.url
+    let mode = $store.ghosttyUserConfigMode
+    let isExclusive = mode.wrappedValue == .exclusive
+    KitSettingsSection("Ghostty files") {
+      SettingsRow(
+        "Your Ghostty settings", id: "ghosttyConfig",
+        note: hasStandardFile ? standardConfigPath.map { Self.shortened($0) } : "Not created yet"
+      ) {
+        if hasStandardFile, let standardConfigPath { fileButtons(URL(filePath: standardConfigPath)) }
+      }
+      SettingsRow(
+        "Settings for Supacode only", id: "supacodeGhosttyConfig",
+        note: hasOwnFile
+          ? "\(Self.shortened(ownURL.path)), read \(isExclusive ? "instead of" : "after") your Ghostty settings"
+          : "For terminal settings that apply only here.",
+        error: problem
+          ?? (hasInclude ? "“config-file” does not work in this file. Put the settings here instead." : nil)
+      ) {
+        if hasOwnFile {
+          KitButton("Reload", help: "Read the Ghostty files again", action: reloadTerminalConfig)
+          fileButtons(ownURL)
+        } else {
+          KitButton("Create and Open", help: "Create \(Self.shortened(ownURL.path)) and open it", action: create)
+        }
+      }
+      SettingsSwitchRow(
+        label: "Ignore my Ghostty settings", id: "ghosttyUserConfigMode",
+        note: hasOwnFile ? nil : "Needs a file for Supacode only.",
+        isOn: Binding(
+          get: { isExclusive },
+          set: { mode.wrappedValue = $0 ? .exclusive : .mergeAfterDefault })
       )
-      if supacodeConfigHasContent {
-        SupacodeConfigPresentRows(store: store)
-      } else {
-        SupacodeConfigMissingRow(onCreate: createSupacodeConfig)
-      }
-      if declaresConfigFileInclude {
-        Label(
-          "`config-file` includes here may not apply. Put their settings directly in this file instead.",
-          systemImage: "exclamationmark.triangle"
-        )
-        .appFont(.caption)
-        .foregroundStyle(.secondary)
-      }
-      if let createErrorMessage {
-        Label(
-          "Could not create the Supacode config: \(createErrorMessage)",
-          systemImage: "exclamationmark.triangle"
-        )
-        .appFont(.caption)
-        .foregroundStyle(.secondary)
-      }
-    } header: {
-      Text("Ghostty Configuration")
-    } footer: {
-      Text(
-        "Configs apply top to bottom, so a later one overrides an earlier one. "
-          + "Some changes take effect only in new terminals."
-      )
+      .disabled(!hasOwnFile)
     }
-    .task { refresh() }
+    // Also after he was in the editor.
+    .onChange(of: appearsActive, initial: true) { refresh() }
   }
+
+  @ViewBuilder private func fileButtons(_ url: URL) -> some View {
+    KitButton("Open", help: "Open this file") { open(url) }
+    KitToolButton(.folder, label: "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+  }
+
+  private static func shortened(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
 
   private func refresh() {
-    supacodeConfigHasContent = GhosttyUserConfigFile.hasContent
-    declaresConfigFileInclude = GhosttyUserConfigFile.declaresConfigFileInclude
+    hasStandardFile = standardConfigPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
+    hasOwnFile = GhosttyUserConfigFile.hasContent
+    hasInclude = hasOwnFile && GhosttyUserConfigFile.declaresConfigFileInclude
   }
 
-  private func createSupacodeConfig() {
+  private func create() {
     do {
       try GhosttyUserConfigFile.createWithTemplateIfNeeded()
     } catch {
-      createErrorMessage = error.localizedDescription
+      problem = "The file could not be created: \(error.localizedDescription)"
       SupaLogger("Settings").error(
         "Failed to create Supacode Ghostty config: \(error.localizedDescription)")
       return
     }
-    createErrorMessage = nil
+    problem = nil
     refresh()
     // Rebuild so the new file takes effect (in exclusive mode its presence now
     // suppresses the standard config).
     reloadTerminalConfig()
-    // A bare .config file often has no default app; reveal it rather than fail silently.
-    if !NSWorkspace.shared.open(GhosttyUserConfigFile.url) {
-      NSWorkspace.shared.activateFileViewerSelecting([GhosttyUserConfigFile.url])
-    }
-  }
-}
-
-/// Rows shown once `~/.supacode/ghostty.config` exists: its path plus the
-/// merge/exclusive mode picker.
-private struct SupacodeConfigPresentRows: View {
-  @Bindable var store: StoreOf<SettingsFeature>
-
-  var body: some View {
-    ConfigSourceRow(
-      title: "Supacode config",
-      path: GhosttyUserConfigFile.url.path,
-      isIgnored: false
-    )
-    Picker(selection: $store.ghosttyUserConfigMode) {
-      ForEach(GhosttyUserConfigMode.allCases, id: \.self) { mode in
-        DefaultTaggedLabel(label: mode.label, isDefault: mode == .mergeAfterDefault)
-          .tag(mode)
-      }
-    } label: {
-      Text("Config mode")
-      Text(store.ghosttyUserConfigMode.subtitle)
-    }
-  }
-}
-
-private struct SupacodeConfigMissingRow: View {
-  let onCreate: () -> Void
-
-  var body: some View {
-    LabeledContent {
-      Button("Create and Open", action: onCreate)
-        .help("Create ~/.supacode/ghostty.config and open it in your editor")
-    } label: {
-      Text("Supacode config")
-      Text("An extra Ghostty config applied only inside Supacode.")
-    }
-  }
-}
-
-/// One config-source row: a monospaced path plus a Reveal affordance.
-private struct ConfigSourceRow: View {
-  let title: String
-  let path: String?
-  let isIgnored: Bool
-
-  private var fileExists: Bool {
-    guard let path else { return false }
-    return FileManager.default.fileExists(atPath: path)
+    open(GhosttyUserConfigFile.url)
   }
 
-  var body: some View {
-    LabeledContent {
-      HStack(spacing: 10) {
-        if let path {
-          Text(path)
-            .appFont(.caption)
-            .monospaced()
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-        } else {
-          Text("Not created yet")
-            .appFont(.caption)
-            .foregroundStyle(.tertiary)
-        }
-        if fileExists {
-          Button {
-            revealInFinder()
-          } label: {
-            Label("Reveal in Finder", systemImage: "folder")
-              .labelStyle(.iconOnly)
-          }
-          .buttonStyle(.borderless)
-          .help("Reveal \(title) in Finder")
-        }
-      }
-    } label: {
-      HStack(spacing: 6) {
-        Text(title)
-        if isIgnored {
-          CapsuleBadge("Ignored")
-        }
-      }
-    }
-    .opacity(isIgnored ? 0.55 : 1)
-  }
-
-  private func revealInFinder() {
-    guard let path else { return }
-    NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: path)])
+  /// A bare config file often has no default app; reveal it rather than fail silently.
+  private func open(_ url: URL) {
+    if !NSWorkspace.shared.open(url) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
   }
 }

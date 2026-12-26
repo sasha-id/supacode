@@ -51,6 +51,10 @@ struct SidebarListView: View {
     let groupAboveDivider = structure.groupAboveDivider
     let isFiltered = state.statusFilter != .all
     let narrowWidth = metrics.scaled(280)
+    let isFailureSelected = { (section: SidebarStructure.Section) in
+      section.repositoryID.map { currentSelections.contains(.failedRepository($0)) } ?? false
+    }
+    let isEmpty = state.isInitialLoadComplete && state.repositories.isEmpty && state.repositoryRoots.isEmpty
 
     return ScrollViewReader { scrollProxy in
       VStack(spacing: 0) {
@@ -77,9 +81,8 @@ struct SidebarListView: View {
               isClosed: structure.isPinnedClosed && section.id == .highlight(.pinned),
               isNarrow: isNarrow,
               newWorktreeKey: AppShortcuts.newWorktree.effective(from: overrides)?.display,
-              isFailureSelected: section.repositoryID.map {
-                currentSelections.contains(.failedRepository($0))
-              } ?? false,
+              isFailureSelected: isFailureSelected(section),
+              isFailureFocused: isSidebarFocused && isFailureSelected(section),
               missingRowIDs: section.repositoryID.flatMap { structure.missingRowIDs[$0] } ?? [],
               headingRenaming: section.repositoryID.flatMap { state.renaming?.ofHeading($0) },
               store: store
@@ -122,10 +125,7 @@ struct SidebarListView: View {
           store.send(.sidebarSectionSortChanged, animation: oldValue == newValue ? nil : .default)
         }
         .dropDestination(for: URL.self) { urls, _ in
-          let fileURLs = urls.filter(\.isFileURL)
-          guard !fileURLs.isEmpty else { return false }
-          store.send(.openRepositories(fileURLs))
-          return true
+          openFolders(urls)
         }
         .onKeyPress { keyPress in
           // What is typed for a name is for the field alone.
@@ -175,7 +175,14 @@ struct SidebarListView: View {
         .environment(\.defaultMinListRowHeight, 1)
         .kitScrollLine(marks: structure.scrollMarks)
         .overlay {
-          if isFiltered, case .highlight(let kind, let rowIDs) = structure.sections.first, rowIDs.isEmpty {
+          if isEmpty {
+            SidebarNoRepositories(
+              key: AppShortcuts.openRepository.effective(from: overrides)?.keyboardShortcut.kitHint
+            ) {
+              store.send(.setOpenPanelPresented(true))
+            }
+            .dropDestination(for: URL.self) { urls, _ in openFolders(urls) }
+          } else if isFiltered, case .highlight(let kind, let rowIDs) = structure.sections.first, rowIDs.isEmpty {
             SidebarNoMatches(kind: kind) { store.send(.setStatusFilter(.all)) }
           }
         }
@@ -200,6 +207,13 @@ struct SidebarListView: View {
         }
       }
     }
+  }
+
+  private func openFolders(_ urls: [URL]) -> Bool {
+    let folders = urls.filter(\.isFileURL)
+    guard !folders.isEmpty else { return false }
+    store.send(.openRepositories(folders))
+    return true
   }
 
   /// SwiftUI's `.onMove` reports offsets in the flat ForEach data array. The
@@ -290,6 +304,23 @@ extension SidebarStructure.Section {
   }
 }
 
+/// The sidebar before the first repository is added.
+private struct SidebarNoRepositories: View {
+  @Environment(\.kitMetrics) private var metrics
+  let key: String?
+  let add: () -> Void
+
+  var body: some View {
+    KitEmptyState("No repositories yet", text: "Drop a folder here, or add one.") {
+      KitButton("Add Repository…", key: key, action: add)
+    }
+    .fixedSize(horizontal: false, vertical: true)
+    .padding(.top, metrics.scaled(20))
+    .frame(maxHeight: .infinity, alignment: .top)
+    .contentShape(.rect)
+  }
+}
+
 /// What a filter without matches shows instead of rows.
 private struct SidebarNoMatches: View {
   @Environment(\.kitMetrics) private var metrics
@@ -319,7 +350,6 @@ private struct SidebarNoMatches: View {
 /// Turns one `SidebarStructure.Section` into its view. The structure already answered what stands where; this only
 /// receives what its own section shows, so that a change in one leaves the others alone.
 private struct SidebarSectionDispatcher: View {
-  @Environment(\.kitTheme) private var theme
   let section: SidebarStructure.Section
   let heading: SidebarRepositoryHeading?
   let repositoryHighlightByID: [Repository.ID: SidebarHighlightRepoTag]
@@ -331,6 +361,7 @@ private struct SidebarSectionDispatcher: View {
   let isNarrow: Bool
   let newWorktreeKey: String?
   let isFailureSelected: Bool
+  let isFailureFocused: Bool
   let missingRowIDs: [Worktree.ID]
   let headingRenaming: SidebarRenaming?
   let store: StoreOf<RepositoriesFeature>
@@ -338,7 +369,7 @@ private struct SidebarSectionDispatcher: View {
   var body: some View {
     switch section {
     case .placeholder:
-      SidebarPlaceholderView()
+      SidebarPlaceholderView(store: store)
         .moveDisabled(true)
     case .highlight(let kind, let rowIDs):
       SidebarHighlightSection(
@@ -353,20 +384,25 @@ private struct SidebarSectionDispatcher: View {
         store: store
       )
       .moveDisabled(true)
-    case .failedRepository(let repositoryID, let rootURL, let customTitle, _, let isRemote):
-      SidebarFailedRepositorySection(
+    case .failedRepository(let repositoryID, let rootURL, let customTitle, let color, _):
+      SidebarUnavailableRepositorySection(
         repositoryID: repositoryID,
         rootURL: rootURL,
         customTitle: customTitle,
-        isRemote: isRemote,
+        color: color,
+        isSelected: isFailureSelected,
+        isFocused: isFailureFocused,
+        isRaised: isRaised,
         store: store
       )
-      .listRowBackground(isFailureSelected ? theme.selected : .clear)
-    case .environmentBlockedRepository(let repositoryID, let rootURL, let customTitle, _):
-      SidebarBlockedRepositorySection(
+    case .environmentBlockedRepository(let repositoryID, let rootURL, let customTitle, let color):
+      SidebarUnavailableRepositorySection(
         repositoryID: repositoryID,
         rootURL: rootURL,
         customTitle: customTitle,
+        color: color,
+        isWaitingForGit: true,
+        isRaised: isRaised,
         store: store
       )
     case .folder(let repositoryID, let rowID), .singleWorktree(let repositoryID, let rowID):
@@ -460,7 +496,6 @@ private struct SidebarRepositoryHeadingRow: View {
           heading: heading,
           counts: counts,
           isRemoving: isRemoving,
-          isConnecting: store.resolvingRemoteRepositoryIDs.contains(repositoryID),
           newWorktreeKey: newWorktreeKey,
           store: store
         )
@@ -504,7 +539,6 @@ private struct SidebarRepositoryHeadingView: View {
   let heading: SidebarRepositoryHeading
   let counts: StatusCounts
   let isRemoving: Bool
-  let isConnecting: Bool
   let newWorktreeKey: String?
   let store: StoreOf<RepositoriesFeature>
 
@@ -521,11 +555,7 @@ private struct SidebarRepositoryHeadingView: View {
       repository: heading.name, color: heading.color, count: counts[.all], isExpanded: isExpanded, isOpaque: false
     ) {
       if let host = heading.hostInfo { SidebarHostLabel(host: host) }
-      if isRemoving {
-        KitStatusMark(.deleting)
-      } else if isConnecting {
-        KitStatusMark(.working)
-      }
+      if isRemoving { KitStatusMark(.deleting) }
       if isHovered {
         // Room for the buttons.
         Color.clear.frame(width: 2 * metrics.toolWidth - metrics.scaled(6), height: 1)

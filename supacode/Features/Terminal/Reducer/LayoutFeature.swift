@@ -130,10 +130,20 @@ struct LayoutFeature {
     /// Panes shown in their own windows; the tree keeps their leaves as
     /// placeholders. Never persisted: a relaunch re-attaches them inline.
     var windowedPaneIDs: Set<PaneID> = []
-    /// The pane whose close request raised the pending alert, so the host in
-    /// that pane's window (main layout or pane window) presents it.
-    var alertPaneID: PaneID?
-    @Presents var alert: AlertState<Action.Alert>?
+    /// The pending question whether to close tabs.
+    var closeQuestion: CloseQuestion?
+  }
+
+  /// Which tabs a question is about. What runs in them belongs to their
+  /// content, so the view that asks reads it there.
+  struct CloseQuestion: Equatable, Identifiable {
+    /// The pane that raised it: its window (main layout or pane window) asks.
+    let paneID: PaneID
+    let tabs: [TabID]
+    /// Grows when it is asked again: more would stop than it showed, or
+    /// another close request came, which then has to wait.
+    var round = 1
+    var id: [TabID] { tabs }
   }
 
   /// Events pushed by the content-runtime plumbing. Individual title reports
@@ -229,11 +239,10 @@ struct LayoutFeature {
     /// A content asked to reorder its tab by `amount` strip positions,
     /// wrapping at the ends.
     case contentRequestedMoveTab(content: ContentID, amount: Int)
-    case alert(PresentationAction<Alert>)
-
-    nonisolated enum Alert: Equatable, Sendable {
-      case confirmClose(tabs: [TabID])
-    }
+    /// The answer to the question the person saw. `stopping` are the tabs it
+    /// showed with something to stop; `onlyIdle` keeps one that became busy.
+    case closeConfirmed(CloseQuestion, tabs: [TabID], stopping: Set<TabID>, onlyIdle: Bool = false)
+    case closeCancelled(CloseQuestion)
   }
 
   private static let logger = SupaLogger("LayoutFeature")
@@ -250,7 +259,7 @@ struct LayoutFeature {
       .runtime(.wakeCompleted), .runtime(.contentCommitted), .contentRequestedClose, .contentRequestedNewTab,
       .contentRequestedSplit, .contentRequestedFocus, .contentRequestedFocusSplit,
       .contentRequestedToggleZoom, .contentRequestedResize, .contentRequestedGotoTab,
-      .contentRequestedMoveTab, .alert:
+      .contentRequestedMoveTab, .closeConfirmed, .closeCancelled:
       return false
     }
   }
@@ -324,7 +333,7 @@ struct LayoutFeature {
         return reduceEnterWindowMode(&state, paneID: paneID)
       case .exitWindowMode(let paneID):
         state.windowedPaneIDs.remove(paneID)
-        cancelAlert(&state, ifOwnedBy: paneID)
+        cancelCloseQuestion(&state, ifOwnedBy: paneID)
         return .none
       case .resizePane(let node, let ratio):
         return reduceResizePane(&state, node: node, ratio: ratio)
@@ -370,15 +379,14 @@ struct LayoutFeature {
         return reduceContentRequestedGotoTab(&state, contentID: contentID, target: target)
       case .contentRequestedMoveTab(let contentID, let amount):
         return reduceContentRequestedMoveTab(&state, contentID: contentID, amount: amount)
-      case .alert(.presented(.confirmClose(let tabIDs))):
-        state.alertPaneID = nil
-        return closeTabs(&state, tabIDs: tabIDs)
-      case .alert:
-        state.alertPaneID = nil
+      case .closeConfirmed(let question, let tabIDs, let stopping, let onlyIdle):
+        return reduceCloseConfirmed(
+          &state, question: question, tabIDs: tabIDs, stopping: stopping, onlyIdle: onlyIdle)
+      case .closeCancelled(let question):
+        if state.closeQuestion?.id == question.id { state.closeQuestion = nil }
         return .none
       }
     }
-    .ifLet(\.$alert, action: \.alert)
   }
 }
 
@@ -442,7 +450,7 @@ extension LayoutFeature {
 
   /// A content-originated close request: resolve the scope's tabs, then close
   /// directly or raise the confirmation, per the confirm-close-tab mode and
-  /// each target's busy state.
+  /// what each target would lose. One question at a time.
   private func reduceContentRequestedClose(
     _ state: inout State,
     contentID: ContentID,
@@ -462,7 +470,7 @@ extension LayoutFeature {
         Array(pane.tabs.ids)
       }
     guard !targets.isEmpty else { return .none }
-    let interrupts = targets.contains { closeWouldInterrupt(pane.tabs[id: $0]?.content) }
+    let interrupts = targets.contains { closeWouldInterrupt(pane.tabs[id: $0]) }
     @Shared(.settingsFile) var settingsFile: SettingsFile
     let confirms: Bool =
       switch settingsFile.global.confirmCloseTab {
@@ -471,48 +479,33 @@ extension LayoutFeature {
       case .busy: interrupts
       }
     guard confirms else { return closeTabs(&state, tabIDs: targets) }
-    if let pending = state.alertPaneID, pending != pane.id {
-      Self.logger.warning("Replacing pane \(pending.rawValue)'s pending close confirmation.")
+    guard state.closeQuestion == nil else {
+      state.closeQuestion?.round += 1
+      return .none
     }
-    state.alertPaneID = pane.id
-    state.alert = Self.closeConfirmationAlert(tabs: targets, interrupts: interrupts)
+    state.closeQuestion = CloseQuestion(paneID: pane.id, tabs: targets)
     return .none
   }
 
-  /// Whether closing this content now would interrupt real work: live and
-  /// busy, or a terminal with no live renderer, whose zmx session may still
-  /// host a process nothing can ask about.
-  private func closeWouldInterrupt(_ snapshot: ContentSnapshot?) -> Bool {
-    guard let snapshot else { return false }
-    guard let content = contentRuntime.content(for: snapshot.id) else {
-      return snapshot.kind == .terminal
+  /// Work that began after the question was shown is never stopped by its answer.
+  private func reduceCloseConfirmed(
+    _ state: inout State, question: CloseQuestion, tabIDs: [TabID], stopping: Set<TabID>, onlyIdle: Bool
+  ) -> Effect<Action> {
+    guard state.closeQuestion == question else { return .none }
+    let unseen = tabIDs.filter { tabID in
+      let tab = state.layout.pane(containingTab: tabID)?.tabs[id: tabID]
+      return !stopping.contains(tabID) && closeWouldInterrupt(tab)
     }
-    if content.isBusy { return true }
-    return content.kind == .terminal && content.renderer == nil
+    guard unseen.isEmpty || onlyIdle else {
+      state.closeQuestion?.round += 1
+      return .none
+    }
+    state.closeQuestion = nil
+    return closeTabs(&state, tabIDs: tabIDs.filter { !unseen.contains($0) })
   }
 
-  private static func closeConfirmationAlert(tabs targets: [TabID], interrupts: Bool) -> AlertState<Action.Alert> {
-    AlertState {
-      TextState(targets.count == 1 ? "Close Tab?" : "Close \(targets.count) Tabs?")
-    } actions: {
-      ButtonState(role: .destructive, action: .confirmClose(tabs: targets)) {
-        TextState("Close")
-      }
-      ButtonState(role: .cancel) {
-        TextState("Cancel")
-      }
-    } message: {
-      TextState(Self.closeConfirmationMessage(count: targets.count, interrupts: interrupts))
-    }
-  }
-
-  private static func closeConfirmationMessage(count: Int, interrupts: Bool) -> String {
-    switch (interrupts, count == 1) {
-    case (true, true): "This tab has work that closing would interrupt."
-    case (true, false): "These tabs have work that closing would interrupt."
-    case (false, true): "Closing will end this tab's session."
-    case (false, false): "Closing will end these tabs' sessions."
-    }
+  private func closeWouldInterrupt(_ tab: TabItem?) -> Bool {
+    tab.map { contentRuntime.work(of: $0.content) != .none } ?? false
   }
 
   /// Closes every listed tab that still exists; the per-tab close guards make
@@ -614,6 +607,9 @@ extension LayoutFeature {
       pane.selectedTabID = index > 0 ? pane.tabs[index - 1].id : pane.tabs.first?.id
     }
     state.layout.panes[id: pane.id] = pane
+    if let question = state.closeQuestion, question.tabs.allSatisfy({ state.layout.pane(containingTab: $0) == nil }) {
+      state.closeQuestion = nil
+    }
     return .merge(released, reap(contentID, worktree: state.id))
   }
 
@@ -851,12 +847,6 @@ extension LayoutFeature {
       Self.logger.warning("splitPane at unknown anchor \(anchorID.rawValue)")
       return .none
     }
-    // A windowed pane's keybinds must not grow the main layout behind its
-    // placeholder.
-    guard !state.windowedPaneIDs.contains(anchorID) else {
-      Self.logger.info("splitPane refused: anchor \(anchorID.rawValue) is windowed")
-      return .none
-    }
     guard let identity = mintedIdentity(in: state.layout, for: spec, operation: "splitPane") else { return .none }
     let request = ContentRequest(
       worktreeID: state.id,
@@ -873,7 +863,14 @@ extension LayoutFeature {
     let paneID = PaneID(rawValue: uuid())
     do {
       // `inserting` clears zoom by design: the new pane must be visible.
+      let zoomed = state.layout.tree.zoomed
       state.layout.tree = try state.layout.tree.inserting(view: paneID, at: anchorID, direction: direction)
+      // Split in its own window, the new pane opens beside it in one more; the
+      // main layout only keeps its place and does not change what it shows.
+      if state.windowedPaneIDs.contains(anchorID) {
+        state.windowedPaneIDs.insert(paneID)
+        state.layout.tree = state.layout.tree.settingZoomed(zoomed)
+      }
     } catch {
       // Defense in depth behind the anchor pre-check; reaping routes the
       // started session into the kill path instead of leaking it.
@@ -914,18 +911,17 @@ extension LayoutFeature {
       state.layout.tree = state.layout.tree.settingZoomed(nil)
     }
     state.windowedPaneIDs.insert(paneID)
-    cancelAlert(&state, ifOwnedBy: paneID)
+    cancelCloseQuestion(&state, ifOwnedBy: paneID)
     return .none
   }
 
-  /// The pane's alert host lives in whichever window shows the pane; a
+  /// The pane's question lives in whichever window shows the pane; a
   /// window-mode flip swaps that host, so a pending confirmation would
   /// survive unpresented and re-materialize as a phantom.
-  private func cancelAlert(_ state: inout State, ifOwnedBy paneID: PaneID) {
-    guard state.alertPaneID == paneID, state.alert != nil else { return }
+  private func cancelCloseQuestion(_ state: inout State, ifOwnedBy paneID: PaneID) {
+    guard state.closeQuestion?.paneID == paneID else { return }
     Self.logger.info("Cancelling the pending close confirmation for pane \(paneID.rawValue).")
-    state.alert = nil
-    state.alertPaneID = nil
+    state.closeQuestion = nil
   }
 
   private func reduceContentRequestedSplit(
@@ -1039,11 +1035,10 @@ extension LayoutFeature {
     }
     state.layout.panes.remove(id: paneID)
     state.windowedPaneIDs.remove(paneID)
-    // An alert whose owning pane is gone can never present and would wedge
+    // A question whose owning pane is gone can never present and would wedge
     // hibernation; clear it when that pane collapses or the host unmounts.
-    if state.layout.panes.isEmpty || state.alertPaneID == paneID {
-      state.alert = nil
-      state.alertPaneID = nil
+    if state.layout.panes.isEmpty || state.closeQuestion?.paneID == paneID {
+      state.closeQuestion = nil
     }
     let focusSurvives = state.layout.focusedPaneID.flatMap { state.layout.panes[id: $0] } != nil
     guard !focusSurvives else { return }

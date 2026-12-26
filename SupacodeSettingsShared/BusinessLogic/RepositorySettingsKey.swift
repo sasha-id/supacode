@@ -10,6 +10,37 @@ public nonisolated struct RepositorySettingsKeyID: Hashable, Sendable {
   }
 }
 
+/// Where the settings of a repository are kept.
+public nonisolated enum RepositorySettingsFile: Equatable, Sendable {
+  /// In its `supacode.json`.
+  case shared
+  case onThisMac
+  /// Its `supacode.json` cannot be used, for the reason given, and must not be written.
+  case broken(String, usesLastGood: Bool)
+
+  public var isBroken: Bool {
+    if case .broken = self { true } else { false }
+  }
+
+  static func problem(in error: any Error) -> String {
+    let context: DecodingError.Context
+    switch error as? DecodingError {
+    case .dataCorrupted(let corrupted): context = corrupted
+    case .typeMismatch(_, let mismatch): context = mismatch
+    case .valueNotFound(_, let missing): context = missing
+    case .keyNotFound(_, let missing): context = missing
+    default: return "supacode.json cannot be read"
+    }
+    if let key = context.codingPath.first?.stringValue { return "supacode.json has a wrong value for “\(key)”" }
+    // Foundation gives the line only in words.
+    let detail = context.underlyingError.flatMap { ($0 as NSError).userInfo[NSDebugDescriptionErrorKey] as? String }
+    if let line = detail?.firstMatch(of: #/line (\d+)/#)?.output.1 {
+      return "supacode.json has a mistake in line \(line)"
+    }
+    return "supacode.json is not complete"
+  }
+}
+
 public nonisolated struct RepositorySettingsKey: SharedKey {
   public let repositoryID: String
   public let rootURL: URL
@@ -62,6 +93,7 @@ public nonisolated struct RepositorySettingsKey: SharedKey {
     do {
       let settings = try JSONDecoder().decode(RepositorySettings.self, from: localData)
       repositoryLocalSettingsStorage.lastGood[repositorySettingsURL] = settings
+      try RepositorySettings.checkScripts(in: localData, readAs: settings)
       return .success(settings)
     } catch {
       return .failure(error)
@@ -80,10 +112,18 @@ public nonisolated struct RepositorySettingsKey: SharedKey {
   /// so nothing ever re-loads it: read through the cache and a `supacode.json` edited
   /// out of band stays invisible for the lifetime of that terminal.
   public func currentSettings(initialValue: RepositorySettings? = nil) -> RepositorySettings {
+    read(initialValue: initialValue).settings
+  }
+
+  /// `currentSettings` and where they came from.
+  public func read(
+    initialValue: RepositorySettings? = nil
+  ) -> (settings: RepositorySettings, file: RepositorySettingsFile) {
+    var file = RepositorySettingsFile.onThisMac
     switch loadLocalSettings() {
     case .success(let settings):
       RepositorySettingsFailureLog.shared.clear(repositoryID)
-      return settings
+      return (settings, .shared)
     case .failure(let error):
       if RepositorySettingsFailureLog.shared.shouldReport(error, .read, for: repositoryID) {
         let path = SupacodePaths.repositorySettingsURL(for: rootURL).path(percentEncoded: false)
@@ -93,8 +133,9 @@ public nonisolated struct RepositorySettingsKey: SharedKey {
       }
       @Dependency(\.repositoryLocalSettingsStorage) var repositoryLocalSettingsStorage
       if let lastGood = repositoryLocalSettingsStorage.lastGood[SupacodePaths.repositorySettingsURL(for: rootURL)] {
-        return lastGood
+        return (lastGood, .broken(RepositorySettingsFile.problem(in: error), usesLastGood: true))
       }
+      file = .broken(RepositorySettingsFile.problem(in: error), usesLastGood: false)
     case nil:
       RepositorySettingsFailureLog.shared.clear(repositoryID)
     }
@@ -105,7 +146,7 @@ public nonisolated struct RepositorySettingsKey: SharedKey {
     // reader that observes `settingsFile` then re-renders, re-loads, and loops.
     // `save` still creates the entry on the first real change.
     @Shared(.settingsFile) var settingsFile: SettingsFile
-    return settingsFile.repositories[repositoryID] ?? initialValue ?? .default
+    return (settingsFile.repositories[repositoryID] ?? initialValue ?? .default, file)
   }
 
   public func load(
@@ -133,9 +174,7 @@ public nonisolated struct RepositorySettingsKey: SharedKey {
       @Dependency(\.repositoryLocalSettingsStorage) var repositoryLocalSettingsStorage
       let repositorySettingsURL = SupacodePaths.repositorySettingsURL(for: rootURL)
       do {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(value)
+        let data = try value.written(over: repositoryLocalSettingsStorage.load(repositorySettingsURL))
         try repositoryLocalSettingsStorage.save(data, repositorySettingsURL)
         RepositorySettingsFailureLog.shared.clear(repositoryID)
         continuation.resume()

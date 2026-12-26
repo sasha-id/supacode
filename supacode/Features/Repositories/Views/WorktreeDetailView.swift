@@ -193,7 +193,7 @@ struct WorktreeDetailView: View {
       // view, and only the selected worktree may raise a window alert.
       .background {
         if let worktree = terminalWorktree {
-          WorktreeLayoutAlertHost(terminalsStore: terminalsStore, worktreeID: worktree.id)
+          WorktreeLayoutAlertHost(terminalsStore: terminalsStore, worktreeID: worktree.id, host: worktree.host)
         }
       }
       // The subtree survives a switch now, so `onAppear` no longer fires per
@@ -212,12 +212,7 @@ struct WorktreeDetailView: View {
         } else if let loadingInfo {
           WorktreeLoadingView(info: loadingInfo, store: repositoriesStore)
         } else if let failedRepositoryID = repositories.selectedFailedRepositoryID {
-          FailedRepositoryDetailView(
-            repositoryID: failedRepositoryID,
-            failureMessage: repositories.loadFailuresByID[failedRepositoryID]
-          ) {
-            store.send(.repositories(.requestRemoveFailedRepository(failedRepositoryID)))
-          }
+          FailedRepositoryDetailView(repositoryID: failedRepositoryID, store: repositoriesStore)
         } else if let selectedWorktree, selectedWorktree.isMissing {
           MissingWorktreeDetailView(worktree: selectedWorktree) {
             repositoriesStore.send(.reloadRepositories(animated: false, sweepsExpired: false))
@@ -367,13 +362,14 @@ struct WorktreeDetailView: View {
   fileprivate struct WorktreeLayoutAlertHost: View {
     let terminalsStore: StoreOf<TerminalsFeature>
     let worktreeID: Worktree.ID
+    let host: RemoteHost?
 
     var body: some View {
       if let layoutStore = terminalsStore.scope(
         state: \.layouts[id: worktreeID],
         action: \.layouts[id: worktreeID]
       ) {
-        WorktreeLayoutAlertPresenter(store: layoutStore)
+        WorktreeLayoutAlertPresenter(store: layoutStore, host: host)
       }
     }
   }

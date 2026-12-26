@@ -25,20 +25,16 @@ public struct SettingsFeature {
       }
     }
 
-    public var isInstalled: Bool {
-      if case .installed = self { return true }
-      return false
-    }
-
-    public var isFailure: Bool {
-      if case .failed = self { return true }
-      return false
-    }
-
     public var errorMessage: String? {
       guard case .failed(let message) = self else { return nil }
       return message
     }
+  }
+
+  public nonisolated enum AlertChoice: CaseIterable, Sendable {
+    case notifications
+    case sound
+    case nothing
   }
 
   @ObservableState
@@ -102,6 +98,18 @@ public struct SettingsFeature {
     /// in the reducer (`agentInstallSheetOpenTapped`) so the sheet is never
     /// reachable empty.
     public var agentInstallSheetPresented = false
+    /// What was missing when it opened, so that an installed agent keeps its row.
+    public var agentInstallSheetAgents: [SkillAgent] = []
+    /// The ones among them that can be installed now.
+    public var installableAgents: [SkillAgent] {
+      agentInstallSheetAgents.filter { agentIntegrationStates[$0]?.isNotInstalled == true }
+    }
+    /// The sheet stays until every result is in it.
+    public var isInstallingAgents: Bool {
+      agentInstallSheetAgents.contains { agentIntegrationStates[$0] == .installing }
+    }
+    /// The agent whose integration he is asked about before it is uninstalled.
+    public var agentUninstallQuestion: SkillAgent?
     /// `nil` when the settings window is closed; non-nil selects the visible section.
     public var selection: SettingsSection?
     /// What was visible when the window closed.
@@ -114,12 +122,28 @@ public struct SettingsFeature {
     /// The folder for new worktrees that he entered, but that cannot be used. The one before stays.
     public var refusedWorktreeFolder: String?
     public var repositorySettings: RepositorySettingsFeature.State?
+    /// Whether it goes is asked.
+    public var globalScriptToRemove: ScriptToRemove?
+    /// What he typed into a global script a moment ago is not written yet.
+    var hasUnsavedText = false
     @Presents public var alert: AlertState<Alert>?
 
-    /// True when at least one notification delivery channel (macOS banner or
-    /// the fallback sound) can fire, so surface-mute has something to mute.
-    public var hasActiveNotificationChannel: Bool {
-      systemNotificationsEnabled || notificationSound != .never
+    /// macOS does not allow notifications; found out when it matters, never saved.
+    public var areNotificationsBlocked = false
+
+    /// The one choice for what is saved as two settings.
+    public var alertChoice: AlertChoice {
+      get { systemNotificationsEnabled ? .notifications : notificationSound == .never ? .nothing : .sound }
+      set {
+        systemNotificationsEnabled = newValue == .notifications
+        switch newValue {
+        // The sound stays: it plays where macOS blocks notifications.
+        case .notifications: break
+        case .sound:
+          if notificationSound == .never { notificationSound = GlobalSettings.default.notificationSound }
+        case .nothing: notificationSound = .never
+        }
+      }
     }
 
     /// Rows for the main "Coding Agents" list
@@ -133,11 +157,6 @@ public struct SettingsFeature {
     /// avatar lineup.
     public var uninstalledAgents: [SkillAgent] {
       SkillAgent.allCasesByDisplayName.filter { (agentIntegrationStates[$0] ?? .checking).isNotInstalled }
-    }
-
-    /// Rows for the install modal (see `AgentIntegrationRowState.isInstallSheetCandidate`).
-    public var agentInstallSheetAgents: [SkillAgent] {
-      SkillAgent.allCasesByDisplayName.filter { (agentIntegrationStates[$0] ?? .checking).isInstallSheetCandidate }
     }
 
     public init(settings: GlobalSettings = .default) {
@@ -240,15 +259,16 @@ public struct SettingsFeature {
     /// The page that was open last, or General.
     case openTapped
     case searchResultSelected(SettingsSearch.Result)
-    case setSystemNotificationsEnabled(Bool)
+    case notificationPermissionCheckRequested
+    case notificationPermissionChecked(isBlocked: Bool)
+    case notificationSettingsTapped
+    case playSoundTapped
+    case testAlertTapped
     case setAppVisibility(AppVisibility)
-    case setGlobalToggleHotkey(AppShortcutOverride?)
     case setGlobalHotkeyRegistrationFailed(Bool)
     case setAutomatedActionPolicy(AutomatedActionPolicy)
-    case showNotificationPermissionAlert(errorMessage: String?)
-    case updateShortcut(id: AppShortcutID, override: AppShortcutOverride?)
-    case toggleShortcutEnabled(id: AppShortcutID, enabled: Bool)
-    case resetAllShortcuts
+    /// Whatever uses the keys now gives them up.
+    case changeShortcuts(ShortcutKeys.Change)
     case requestAutoDeleteDaysChange(AutoDeletePeriod?)
     /// Every worktree that goes at once was approved.
     case archivePeriodAccepted(AutoDeletePeriod)
@@ -271,12 +291,17 @@ public struct SettingsFeature {
     )
     /// The write succeeded but the follow-up read failed, so it can be neither
     /// confirmed nor called a failure. Carries the verdict from before the write.
-    case agentIntegrationUnverified(SkillAgent, lastKnown: AgentIntegrationState?, reason: String)
+    case agentIntegrationUnverified(SkillAgent, lastKnown: AgentIntegrationState?, reason: String, file: URL?)
     case agentInstallSheetOpenTapped
+    case agentInstallAllTapped
+    case agentUninstallQuestionChanged(SkillAgent?)
     case setAgentInstallSheetPresented(Bool)
     case repositorySettings(RepositorySettingsFeature.Action)
     case addGlobalScript
     case removeGlobalScript(ScriptDefinition.ID)
+    case removeGlobalScriptAnswered(Bool)
+    /// He paused, closed the editor, or is about to quit.
+    case saveTypedText
     case alert(PresentationAction<Alert>)
     case delegate(Delegate)
     case binding(BindingAction<State>)
@@ -284,25 +309,33 @@ public struct SettingsFeature {
 
   public enum Alert: Equatable {
     case dismiss
-    case openSystemNotificationSettings
-    case confirmRemoveGlobalScript(ScriptDefinition.ID)
   }
 
   @CasePathable
   public enum Delegate: Equatable {
     case settingsChanged(GlobalSettings)
     case shorterArchivePeriodRequested(AutoDeletePeriod)
+    /// For a page that closes with this action, so that it cannot tell itself.
+    case repositorySettingsChanged(URL, host: RemoteHost?, editorChanged: Bool)
   }
 
   @Dependency(CLIInstallerClient.self) private var cliInstallerClient
   @Dependency(AgentIntegrationClient.self) private var agentIntegrationClient
   @Dependency(SystemNotificationClient.self) private var systemNotificationClient
   @Dependency(NotificationSoundClient.self) private var notificationSoundClient
+  @Dependency(\.continuousClock) private var clock
 
   public init() {}
 
   public var body: some Reducer<State, Action> {
     BindingReducer()
+    // Before the page can go.
+    Reduce { state, action in
+      switch action {
+      case .setSelection, .searchResultSelected, .repositoriesChanged, .saveTypedText: saveTypedText(&state)
+      default: .none
+      }
+    }
     Reduce { state, action in
       switch action {
       case .task:
@@ -410,32 +443,47 @@ public struct SettingsFeature {
           shouldPreview ? .run { _ in await notificationSoundClient.play(sound) } : .none
         )
 
+      case .binding(\.globalScripts), .binding(\.openFileScript):
+        state.hasUnsavedText = true
+        return .run { [clock] send in
+          try await clock.sleep(for: .milliseconds(500))
+          await send(.saveTypedText)
+        }
+        .cancellable(id: TypingID(), cancelInFlight: true)
+
+      case .saveTypedText:
+        return .none
+
       case .binding:
         state.syncGlobalDefaults(from: state.globalSettings)
         return persist(state)
 
-      case .setSystemNotificationsEnabled(let isEnabled):
-        state.systemNotificationsEnabled = isEnabled
-        state.syncGlobalDefaults(from: state.globalSettings)
-        return persist(state)
+      case .notificationPermissionCheckRequested:
+        return .run { [systemNotificationClient] send in
+          let status = await systemNotificationClient.authorizationStatus()
+          await send(.notificationPermissionChecked(isBlocked: status == .denied))
+        }
+
+      case .notificationPermissionChecked(let isBlocked):
+        state.areNotificationsBlocked = isBlocked
+        return .none
+
+      case .notificationSettingsTapped:
+        return .run { [systemNotificationClient] _ in await systemNotificationClient.openSettings() }
+
+      case .playSoundTapped:
+        return .run { [notificationSoundClient, sound = state.notificationSound] _ in
+          await notificationSoundClient.play(sound)
+        }
+
+      case .testAlertTapped:
+        return testAlertEffect(state.alertChoice, sound: state.notificationSound)
 
       case .setAppVisibility(let visibility):
         // MenuBarExtra echoes the current value on every scene evaluation;
         // persisting each echo would loop scene -> persist -> scene.
         guard state.appVisibility != visibility else { return .none }
         state.appVisibility = visibility
-        state.syncGlobalDefaults(from: state.globalSettings)
-        return persist(state)
-
-      case .setGlobalToggleHotkey(let override):
-        // Presence encodes "bound", so collapse a disabled chord to nil; the row
-        // and the monitor both read nil-or-enabled and would otherwise disagree.
-        let normalized = override?.isEnabled == true ? override : nil
-        guard state.globalToggleVisibilityHotkey != normalized else { return .none }
-        state.globalToggleVisibilityHotkey = normalized
-        // A fresh chord clears the stale registration-failure warning; the
-        // pending registration decides whether it comes back.
-        state.globalHotkeyRegistrationFailed = false
         state.syncGlobalDefaults(from: state.globalSettings)
         return persist(state)
 
@@ -447,29 +495,6 @@ public struct SettingsFeature {
         state.automatedActionPolicy = policy
         state.syncGlobalDefaults(from: state.globalSettings)
         return persist(state)
-
-      case .showNotificationPermissionAlert(let errorMessage):
-        let message: String
-        if let errorMessage, !errorMessage.isEmpty {
-          message =
-            "Supacode cannot send system notifications.\n\n"
-            + "Error: \(errorMessage)"
-        } else {
-          message = "Supacode cannot send system notifications while permission is denied."
-        }
-        state.alert = AlertState {
-          TextState("Enable Notifications in System Settings")
-        } actions: {
-          ButtonState(action: .openSystemNotificationSettings) {
-            TextState("Open System Settings")
-          }
-          ButtonState(role: .cancel, action: .dismiss) {
-            TextState("Cancel")
-          }
-        } message: {
-          TextState(message)
-        }
-        return .none
 
       case .cliInstallChecked(let installed):
         state.cliInstallState = installed ? .installed : .notInstalled
@@ -536,15 +561,12 @@ public struct SettingsFeature {
           settingsFeatureLogger.warning("\(agent.rawValue) integration state unreadable: \(error)")
           state.agentIntegrationStates[agent] = .undetermined(
             lastKnown: previous?.lastKnownState,
-            reason: Self.probeFailureMessage(error)
+            reason: Self.probeFailureMessage(error),
+            file: (error as? AgentFileUnreadableError)?.fileURL
           )
-          dismissInstallSheetIfSettled(&state)
           return .none
         }
         state.agentIntegrationStates[agent] = .ready(resolved)
-        // A refresh (not just a completed install) can be what finally empties
-        // the modal, e.g. an agent installed externally between activations.
-        dismissInstallSheetIfSettled(&state)
         // Re-install an outdated integration, but only once per session: our
         // hooks are matched by signal, so `.outdated` means our own components
         // drifted. Re-arming on every activation would be a silent, unbounded
@@ -559,7 +581,9 @@ public struct SettingsFeature {
         // already-present integration keeps them as a main-list row.
         let failureIsTransient: Bool
         switch state.agentIntegrationStates[agent] {
-        case .ready(.installed), .ready(.outdated), .failed, .undetermined: failureIsTransient = false
+        // Nothing is written to a file that could not be read.
+        case .undetermined: return .none
+        case .ready(.installed), .ready(.outdated), .failed: failureIsTransient = false
         case nil, .checking, .installing, .uninstalling, .ready(.notInstalled), .failedTransient:
           failureIsTransient = true
         }
@@ -590,7 +614,14 @@ public struct SettingsFeature {
         // race the same `~/.codex/hooks.json` read-modify-write.
         .cancellable(id: AgentIntegrationCancelID(agent: agent), cancelInFlight: true)
 
+      case .agentUninstallQuestionChanged(let agent):
+        if let agent, state.agentIntegrationStates[agent]?.isUndetermined == true { return .none }
+        state.agentUninstallQuestion = agent
+        return .none
+
       case .agentIntegrationUninstallTapped(let agent):
+        state.agentUninstallQuestion = nil
+        guard state.agentIntegrationStates[agent]?.isUndetermined != true else { return .none }
         let lastKnown = state.agentIntegrationStates[agent]?.lastKnownState
         state.agentIntegrationStates[agent] = .uninstalling
         return .run { [agentIntegrationClient] send in
@@ -614,54 +645,45 @@ public struct SettingsFeature {
         }
         .cancellable(id: AgentIntegrationCancelID(agent: agent), cancelInFlight: true)
 
-      case .agentIntegrationCompleted(let agent, .success(let integrationState), _, let expected):
+      case .agentIntegrationCompleted(let agent, .success(let integrationState), let failureIsTransient, let expected):
         // The operation reported success, so trust the disk, not the report: a
         // write that did not land must not render as a healthy row.
         guard integrationState == expected else {
-          state.agentIntegrationStates[agent] = .failed(
-            Self.unlandedWriteMessage(agent: agent, expected: expected, actual: integrationState))
-          dismissInstallSheetIfSettled(&state)
-          return .none
+          let message = Self.unlandedWriteMessage(agent: agent, expected: expected, actual: integrationState)
+          return showFailure(message, of: agent, isNew: failureIsTransient, expected: expected, in: &state)
         }
         state.agentIntegrationStates[agent] = .ready(integrationState)
-        dismissInstallSheetIfSettled(&state)
         return .none
 
-      case .agentIntegrationUnverified(let agent, let lastKnown, let reason):
+      case .agentIntegrationUnverified(let agent, let lastKnown, let reason, let file):
         // Only the confirming read failed, so claiming either outcome would be
         // a guess.
         settingsFeatureLogger.warning("\(agent.rawValue) integration could not be verified: \(reason)")
-        state.agentIntegrationStates[agent] = .undetermined(lastKnown: lastKnown, reason: reason)
-        dismissInstallSheetIfSettled(&state)
+        state.agentIntegrationStates[agent] = .undetermined(lastKnown: lastKnown, reason: reason, file: file)
         return .none
 
-      case .agentIntegrationCompleted(let agent, .failure(let error), let failureIsTransient, _):
+      case .agentIntegrationCompleted(let agent, .failure(let error), let failureIsTransient, let expected):
         if error is AgentIntegrationError {
           settingsFeatureLogger.warning("\(agent.rawValue) integration install skipped: \(error.localizedDescription)")
         } else {
           settingsFeatureLogger.error("\(agent.rawValue) integration operation failed: \(error)")
         }
-        // A transient error has no home once its modal is gone: re-resolve the
-        // real state instead of stranding an invisible row.
-        if failureIsTransient, !state.agentInstallSheetPresented {
-          state.agentIntegrationStates[agent] = .checking
-          return .send(.refreshAgentIntegrationStates)
-        }
-        let message = error.localizedDescription
-        state.agentIntegrationStates[agent] = failureIsTransient ? .failedTransient(message) : .failed(message)
-        // A persistent failure can be the last modal candidate settling, which
-        // would otherwise leave the sheet presented over an empty form.
-        dismissInstallSheetIfSettled(&state)
-        return .none
+        return showFailure(
+          error.localizedDescription, of: agent, isNew: failureIsTransient, expected: expected, in: &state)
 
       case .agentInstallSheetOpenTapped:
         // Never present the modal empty. The prompt row that sends this is
         // itself hidden when nothing is installable, so this is belt-and-braces.
         guard !state.uninstalledAgents.isEmpty else { return .none }
+        state.agentInstallSheetAgents = state.uninstalledAgents
         state.agentInstallSheetPresented = true
         return .none
 
+      case .agentInstallAllTapped:
+        return .merge(state.installableAgents.map { Effect<Action>.send(.agentIntegrationInstallTapped($0)) })
+
       case .setAgentInstallSheetPresented(let presented):
+        guard presented || !state.isInstallingAgents else { return .none }
         state.agentInstallSheetPresented = presented
         guard !presented else { return .none }
         // Dismissing the modal clears its transient install errors: drop those
@@ -675,44 +697,16 @@ public struct SettingsFeature {
         }
         return clearedFailure ? .send(.refreshAgentIntegrationStates) : .none
 
-      case .updateShortcut(let id, let override):
-        // A non-customizable shortcut ignores overrides; refuse to persist one.
-        guard AppShortcuts.all.first(where: { $0.id == id })?.isCustomizable != false else { return .none }
-        if let override {
-          state.shortcutOverrides[id] = override
-        } else {
-          state.shortcutOverrides.removeValue(forKey: id)
+      case .changeShortcuts(let change):
+        let before = state.shortcutKeys
+        let after = before.applying(change)
+        guard after != before else { return .none }
+        state.shortcutOverrides = after.overrides
+        if after.hotkey != before.hotkey {
+          state.globalToggleVisibilityHotkey = after.hotkey
+          // The pending registration decides whether the warning comes back.
+          state.globalHotkeyRegistrationFailed = false
         }
-        return persist(state)
-
-      case .toggleShortcutEnabled(let id, let enabled):
-        // A non-customizable shortcut is always enabled; refuse to persist a toggle.
-        guard AppShortcuts.all.first(where: { $0.id == id })?.isCustomizable != false else { return .none }
-        if enabled {
-          // A real binding just flips its enabled flag. A sentinel (or no override)
-          // carries no binding, so restore the default: a disabled-by-default
-          // shortcut needs its default key bound, an enabled-by-default one drops
-          // the sentinel.
-          if var existing = state.shortcutOverrides[id], existing.keyCode != 0 || !existing.modifiers.isEmpty {
-            existing.isEnabled = true
-            state.shortcutOverrides[id] = existing
-          } else if let override = AppShortcuts.defaultEnabledOverride(for: id) {
-            state.shortcutOverrides[id] = override
-          } else {
-            state.shortcutOverrides.removeValue(forKey: id)
-          }
-        } else {
-          if var existing = state.shortcutOverrides[id] {
-            existing.isEnabled = false
-            state.shortcutOverrides[id] = existing
-          } else {
-            state.shortcutOverrides[id] = .disabled
-          }
-        }
-        return persist(state)
-
-      case .resetAllShortcuts:
-        state.shortcutOverrides = [:]
         return persist(state)
 
       case .requestAutoDeleteDaysChange(let newPeriod):
@@ -757,27 +751,14 @@ public struct SettingsFeature {
         return persist(state)
 
       case .removeGlobalScript(let id):
-        guard let script = state.globalScripts.first(where: { $0.id == id }) else { return .none }
-        state.alert = AlertState {
-          TextState("Remove \"\(script.displayName)\" script?")
-        } actions: {
-          ButtonState(role: .destructive, action: .confirmRemoveGlobalScript(id)) {
-            TextState("Remove")
-          }
-          ButtonState(role: .cancel, action: .dismiss) {
-            TextState("Cancel")
-          }
-        } message: {
-          TextState(
-            "This action cannot be undone. Any running instance keeps running in its terminal "
-              + "tab until you close it manually."
-          )
-        }
+        state.globalScriptToRemove = state.globalScripts.first { $0.id == id }.map(ScriptToRemove.script)
         return .none
 
-      case .alert(.presented(.confirmRemoveGlobalScript(let id))):
-        state.alert = nil
-        state.globalScripts.removeAll { $0.id == id }
+      case .removeGlobalScriptAnswered(let isApproved):
+        guard case .script(let script) = state.globalScriptToRemove else { return .none }
+        state.globalScriptToRemove = nil
+        guard isApproved else { return .none }
+        state.globalScripts.removeAll { $0 == script }
         return persist(state)
 
       case .repositoriesChanged(let repositories):
@@ -820,12 +801,6 @@ public struct SettingsFeature {
         state.alert = nil
         return .none
 
-      case .alert(.presented(.openSystemNotificationSettings)):
-        state.alert = nil
-        return .run { _ in
-          await systemNotificationClient.openSettings()
-        }
-
       case .alert:
         return .none
 
@@ -844,6 +819,23 @@ public struct SettingsFeature {
     }
     .ifLet(\.repositorySettings, action: \.repositorySettings) {
       RepositorySettingsFeature()
+    }
+  }
+
+  /// As a real alert: a banner, or the sound where macOS does not show one.
+  private func testAlertEffect(_ choice: AlertChoice, sound: NotificationSound) -> Effect<Action> {
+    guard choice != .nothing else { return .none }
+    return .run { [systemNotificationClient, notificationSoundClient] send in
+      if choice == .notifications {
+        if await systemNotificationClient.authorizationStatus() == .notDetermined {
+          _ = await systemNotificationClient.requestAuthorization()
+        }
+        let isShown = await systemNotificationClient.send(
+          SystemNotificationClient.Message(title: "Supacode", body: "This is how an alert looks.", threadID: "test"))
+        await send(.notificationPermissionCheckRequested)
+        guard !isShown else { return }
+      }
+      await notificationSoundClient.play(sound)
     }
   }
 
@@ -885,6 +877,24 @@ public struct SettingsFeature {
     return settings
   }
 
+  private func saveTypedText(_ state: inout State) -> Effect<Action> {
+    var effects: [Effect<Action>] = []
+    if state.hasUnsavedText {
+      state.hasUnsavedText = false
+      effects.append(persist(state))
+    }
+    if state.repositorySettings?.hasUnsavedText == true,
+      case .settingsChanged(let rootURL, let host, let editorChanged)? = state.repositorySettings?.save()
+    {
+      if let id = state.selection?.repositoryID {
+        state.repositorySettingsByID[id] = state.repositorySettings?.savedSettings
+      }
+      effects.append(
+        .send(.delegate(.repositorySettingsChanged(rootURL, host: host, editorChanged: editorChanged))))
+    }
+    return .merge(effects)
+  }
+
   private func persist(_ state: State) -> Effect<Action> {
     let settings = persistGlobalSettings(state.globalSettings)
     return .send(.delegate(.settingsChanged(settings)))
@@ -897,6 +907,20 @@ public struct SettingsFeature {
       $0.global = settings
     }
     return settings
+  }
+
+  /// The failure of a new installation belongs to the install sheet. Without the sheet the real
+  /// state is read again instead of stranding an invisible row.
+  private func showFailure(
+    _ message: String, of agent: SkillAgent, isNew: Bool, expected: AgentIntegrationState, in state: inout State
+  ) -> Effect<Action> {
+    if isNew, !state.agentInstallSheetPresented {
+      state.agentIntegrationStates[agent] = .checking
+      return .send(.refreshAgentIntegrationStates)
+    }
+    state.agentIntegrationStates[agent] =
+      isNew ? .failedTransient(message) : .failed(message, uninstalling: expected == .notInstalled)
+    return .none
   }
 
   /// Re-read the state after a successful write. An unreadable follow-up is
@@ -916,7 +940,9 @@ public struct SettingsFeature {
       let detail = Self.sentence(
         "\(Self.writeVerb(for: expected)) the \(agent.displayName) integration, but couldn't "
           + "read it back to confirm. \(error.localizedDescription)")
-      return .agentIntegrationUnverified(agent, lastKnown: lastKnown, reason: Self.withRetryNote(detail))
+      return .agentIntegrationUnverified(
+        agent, lastKnown: lastKnown, reason: Self.withRetryNote(detail),
+        file: (error as? AgentFileUnreadableError)?.fileURL)
     }
   }
 
@@ -963,13 +989,6 @@ public struct SettingsFeature {
     case .notInstalled: "not installed"
     case .outdated: "out of date"
     }
-  }
-
-  /// Close the install modal once nothing installable remains, so it never
-  /// lingers empty after the last install settles or a refresh resolves it.
-  private func dismissInstallSheetIfSettled(_ state: inout State) {
-    guard state.agentInstallSheetPresented, state.agentInstallSheetAgents.isEmpty else { return }
-    state.agentInstallSheetPresented = false
   }
 
   private func synchronizeRepositorySelection(for state: inout State) {
@@ -1024,6 +1043,7 @@ private nonisolated struct AgentIntegrationProbe: Sendable {
 /// activations supersede the prior one. See `.refreshAgentIntegrationStates`.
 private nonisolated struct RefreshAgentIntegrationStatesID: Hashable, Sendable {}
 
+private nonisolated struct TypingID: Hashable, Sendable {}
 private nonisolated struct WorktreeFolderID: Hashable, Sendable {}
 private nonisolated struct ReadRepositorySettingsID: Hashable, Sendable {}
 

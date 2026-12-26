@@ -1211,8 +1211,9 @@ extension RepositoriesFeature {
       let inventory = (try? await gitClient.branchInventory(rootURL, remoteNames)) ?? GitBranchInventory()
       guard !Task.isCancelled else { return }
       await send(.promptedWorktreeBranchesLoaded(repositoryID: repositoryID, inventory: inventory))
-      guard let host else { return }
-      let folder = await Self.remoteWorktreeParentDirectory(host: host, repoRoot: rootURL, placementPath: nil)
+      guard let host,
+        let folder = try? await Self.remoteWorktreeParentDirectory(host: host, repoRoot: rootURL, placementPath: nil)
+      else { return }
       await send(.worktreeCreationPrompt(.presented(.parentFolderLoaded(folder.path(percentEncoded: false)))))
     }
     .cancellable(id: CancelID.worktreePromptLoad, cancelInFlight: true)

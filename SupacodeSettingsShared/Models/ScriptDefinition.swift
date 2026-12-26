@@ -9,15 +9,13 @@ public nonisolated struct ScriptDefinition: Identifiable, Codable, Equatable, Ha
   public var name: String
   public var command: String
 
-  /// Per-instance overrides — only meaningful for `.custom` kinds.
-  /// Predefined kinds always resolve to the kind default.
+  /// Only for `.custom` kinds; the others have the icon of their kind.
   public var systemImage: String?
   public var tintColor: RepositoryColor?
 
-  /// Display name for toolbar labels: predefined types show their
-  /// kind name ("Run", "Test"), custom types show user-defined name.
+  /// Its name, or that of its kind while it has none.
   public nonisolated var displayName: String {
-    kind == .custom ? name : kind.defaultName
+    name.isEmpty ? kind.defaultName : name
   }
 
   /// Resolved SF Symbol name: predefined types always use the kind
@@ -26,10 +24,8 @@ public nonisolated struct ScriptDefinition: Identifiable, Codable, Equatable, Ha
     kind == .custom ? (systemImage ?? kind.defaultSystemImage) : kind.defaultSystemImage
   }
 
-  /// Resolved tint color: predefined types always use the kind
-  /// default so future color changes propagate automatically.
   public nonisolated var resolvedTintColor: RepositoryColor {
-    kind == .custom ? (tintColor ?? kind.defaultTintColor) : kind.defaultTintColor
+    tintColor ?? kind.defaultTintColor
   }
 
   public nonisolated init(
@@ -76,6 +72,13 @@ public enum ScriptScope: String, Codable, Hashable, Sendable {
 // MARK: - Collection helpers
 
 extension [ScriptDefinition] {
+  /// Puts a script in the place of another, which moves up or down for it.
+  public mutating func move(_ id: UUID, to target: UUID) {
+    guard let from = firstIndex(where: { $0.id == id }), let place = firstIndex(where: { $0.id == target })
+    else { return }
+    insert(remove(at: from), at: place)
+  }
+
   /// The first `.run`-kind script — the primary toolbar action.
   public var primaryScript: ScriptDefinition? {
     first { $0.kind == .run }

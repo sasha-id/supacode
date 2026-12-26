@@ -48,6 +48,24 @@ struct GhosttySurfaceSearchTests {
     #expect(recorder.actions == ["search:nee"])
   }
 
+  /// The bar shows no count while the typed text waits, as the count is that of the text before.
+  @Test func theCountOfTheTextBeforeIsKnownAsOld() async {
+    let clock = TestClock()
+    let search = makeSearch(clock: clock, recorder: Recorder())
+    search.search(for: "error")
+    await settle()
+    search.report(total: 16)
+    #expect(search.pendingSearch == nil)
+
+    search.search(for: "ok")
+    #expect(search.pendingSearch != nil)
+    await settle()
+    await clock.advance(by: .milliseconds(300))
+    await settle()
+    #expect(search.pendingSearch == nil)
+    #expect(search.total == nil)
+  }
+
   @Test func shortNeedleIsSentAfterAPauseAndAClearedOneAtOnce() async {
     let clock = TestClock()
     let recorder = Recorder()

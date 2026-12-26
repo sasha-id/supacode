@@ -30,6 +30,8 @@ struct RemoveRepositoryQuestion: Equatable {
   private let names: [String]
   private let isFolder: Bool
   private let localCount: Int
+  /// The computers it is on, other than this Mac.
+  private let hosts: [String]
   private let surfaces: Set<UUID>
   /// Nothing is known about what still runs there.
   private let isUnchecked: Bool
@@ -51,7 +53,8 @@ struct RemoveRepositoryQuestion: Equatable {
       busy = []
       scriptFacts = []
       isFolder = false
-      localCount = 1
+      hosts = RepositoriesFeature.parseRemoteRoot(id.rawValue).map { [DeeplinkQuestion.oneLine($0.host.alias)] } ?? []
+      localCount = hosts.isEmpty ? 1 : 0
       surfaces = []
       isUnchecked = true
       return
@@ -66,6 +69,7 @@ struct RemoveRepositoryQuestion: Equatable {
       return state.repositoryName(for: id).map { DeeplinkQuestion.oneLine($0) }
     }
     localCount = repositories.count { $0.host == nil }
+    hosts = Set(repositories.compactMap { $0.host.map { DeeplinkQuestion.oneLine($0.alias) } }).sorted()
     busy = state.busyWorktrees(in: Set(ids))
     let worktrees = repositories.flatMap(\.worktrees)
     surfaces = Set(worktrees.flatMap { state.sidebarItems[id: $0.id]?.surfaceIDs ?? [] })
@@ -97,10 +101,19 @@ struct RemoveRepositoryQuestion: Equatable {
       let asker = origin.ackToken == nil ? "A link opened outside Supacode" : "A supacode command"
       sentences.append("\(asker) asks for this.")
     }
+    if case .unloaded = subject, let host = hosts.first {
+      sentences.append("It leaves the sidebar, with its color, name and pins.")
+      sentences.append("Nothing on \(host) is deleted, and programs there keep running.")
+      return sentences.joined(separator: " ")
+    }
     if names.count > 1 { sentences.append("They are \(names.joined(separator: ", ")).") }
     sentences.append(offersTrash ? "“Remove from Supacode” leaves the files on disk." : filesStay)
     if offersTrash, localCount < names.count {
       sentences.append("Only what is on this Mac can be moved to the Trash.")
+    }
+    if !hosts.isEmpty {
+      let owner = names.count == 1 ? "its" : "their"
+      sentences.append("What runs in \(owner) terminals on \(hosts.joined(separator: " and ")) will be stopped.")
     }
     sentences.append(stopped)
     return sentences.joined(separator: " ")

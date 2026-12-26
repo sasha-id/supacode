@@ -197,21 +197,39 @@ struct AppShortcutsTests {
   @Test func displayNameFromID() {
     #expect(AppShortcuts.newWorktree.displayName == "New Worktree")
     #expect(AppShortcuts.openPullRequest.displayName == "Open Pull Request")
-    #expect(AppShortcuts.toggleLeftSidebar.displayName == "Toggle Left Sidebar")
+    #expect(AppShortcuts.toggleLeftSidebar.displayName == "Show Sidebar")
     #expect(AppShortcuts.selectWorktree1.displayName == "Select Worktree 1")
     #expect(AppShortcuts.selectWorktree9.displayName == "Select Worktree 9")
     #expect(AppShortcutID.selectWorktree(0).displayName == "Select Worktree 10")
     #expect(AppShortcuts.renameTab.displayName == "Rename Tab")
   }
 
+  /// The Shortcuts page and the menu bar call the same thing the same.
+  @Test func namesAreThoseOfTheMenus() {
+    for direction in TerminalSplitMenuDirection.allCases {
+      #expect(direction.appShortcut.displayName == direction.title)
+      #expect(direction.focusAppShortcut.displayName == direction.focusMenuBarTitle)
+    }
+    for (title, shortcut) in GhosttySurfaceView.constantMenuShortcuts {
+      #expect(shortcut.displayName == title)
+    }
+    #expect(AppShortcuts.toggleSplitZoom.displayName == "Zoom Pane")
+    #expect(AppShortcuts.previousAgent.displayName == "Previous Agent That Needs You")
+  }
+
+  @Test func aShortcutWithoutKeysWorksOnceTheUserRecordsSome() {
+    let shortcut = AppShortcuts.previousAgent
+    #expect(shortcut.display.isEmpty)
+    #expect(shortcut.effective(from: [:]) == nil)
+    #expect(AppShortcuts.defaultEnabledOverride(for: .previousAgent) == nil)
+    let own = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_U), modifiers: [.command, .option])
+    #expect(shortcut.effective(from: [.previousAgent: own])?.display == own.displayString)
+  }
+
   @Test func toggleWindowModeKeyRoundTrips() {
     let decoded = AppShortcutID(codingKey: PlainCodingKey("toggleWindowMode"))
     #expect(decoded == .toggleWindowMode)
     #expect(decoded?.codingKey.stringValue == "toggleWindowMode")
-  }
-
-  @Test func toggleWindowModeShortcutHasNoDefaultConflict() {
-    #expect(AppShortcuts.conflictWarnings(from: [:])[.toggleWindowMode] == nil)
   }
 
   @Test func toggleWindowModeShortcutUnbindsInGhostty() {
@@ -246,10 +264,6 @@ struct AppShortcutsTests {
     let decoded = AppShortcutID(codingKey: PlainCodingKey("renameTab"))
     #expect(decoded == .renameTab)
     #expect(decoded?.codingKey.stringValue == "renameTab")
-  }
-
-  @Test func renameTabShortcutHasNoDefaultConflict() {
-    #expect(AppShortcuts.conflictWarnings(from: [:])[.renameTab] == nil)
   }
 
   @Test func renameTabShortcutUnbindsInGhostty() {
@@ -415,7 +429,7 @@ struct AppShortcutsTests {
   @Test func categoryDisplayNames() {
     expectNoDifference(
       AppShortcutCategory.allCases.map(\.displayName),
-      ["General", "Sidebar", "Worktrees", "Worktree Selection", "Layout", "Tab", "Actions"]
+      ["General", "Sidebar", "Worktrees", "Tabs", "Panes", "Pull requests and files", "Scripts"]
     )
   }
 
@@ -461,13 +475,6 @@ struct AppShortcutsTests {
     }
   }
 
-  @Test func inspectorShortcutsHaveNoDefaultConflict() {
-    let warnings = AppShortcuts.conflictWarnings(from: [:])
-    #expect(warnings[.togglePullRequestInspector] == nil)
-    #expect(warnings[.toggleFilesInspector] == nil)
-    #expect(warnings[.toggleNotificationsInspector] == nil)
-  }
-
   @Test func inspectorShortcutsUnbindInGhostty() {
     #expect(AppShortcuts.togglePullRequestInspector.ghosttyUnbindConfigLine == "keybind = alt+super+g=unbind")
     #expect(AppShortcuts.toggleFilesInspector.ghosttyUnbindConfigLine == "keybind = alt+super+f=unbind")
@@ -508,13 +515,6 @@ struct AppShortcutsTests {
     #expect(AppShortcutOverride.appKitReservedDisplayStrings == ["⌘Q", "⌘H", "⌘M", "⌘W"])
   }
 
-  @Test func rebindingOntoCloseTabChordIsFlaggedAsAConflict() {
-    let override = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_W), modifiers: [.command])
-    let warnings = AppShortcuts.conflictWarnings(from: [.runScript: override])
-    #expect(warnings[.runScript]?.contains("Close Tab") == true)
-    #expect(warnings[.closeTab]?.contains("Run Script") == true)
-  }
-
   @Test func defaultShortcutChordsAreUnique() {
     let displays = AppShortcuts.all.compactMap { $0.effective(from: [:])?.display }
     #expect(Set(displays).count == displays.count)
@@ -523,7 +523,7 @@ struct AppShortcutsTests {
   // MARK: - Disabled-by-default round trip.
 
   @Test func everyDisabledByDefaultShortcutCanBeTurnedBackOn() {
-    for shortcut in AppShortcuts.all where !shortcut.isEnabledByDefault {
+    for shortcut in AppShortcuts.all where !shortcut.isEnabledByDefault && shortcut.hasKeys {
       guard let override = AppShortcuts.defaultEnabledOverride(for: shortcut.id) else {
         Issue.record("\(shortcut.displayName) cannot be re-enabled from settings")
         continue
@@ -671,13 +671,14 @@ struct PaneWindowShortcutTests {
   }
 
   @Test func unavailableLayoutChordsAreConsumedNotForwarded() {
-    // A split chord leaking to the menu would split the selected worktree's
-    // layout while the user is working in a pane window.
-    let pane = Self.pane(tabs: [Self.tab()])
+    // A chord leaking to the menu would change the selected worktree's layout
+    // while the user is working in a pane window; a split acts on this pane.
+    let tab = Self.tab()
+    let pane = Self.pane(tabs: [tab])
     let split = Self.keyEvent(keyCode: kVK_ANSI_D, modifiers: .command)
     #expect(
       PaneWindowShortcut.intent(for: split, pane: pane, overrides: [:], isWorktreeSelected: true)
-        == .ignore
+        == .split(tab.content.id, .right)
     )
     let zoom = Self.keyEvent(keyCode: kVK_Return, modifiers: [.command, .shift])
     #expect(
@@ -697,7 +698,7 @@ struct PaneWindowShortcutTests {
     let lines = Set(AppShortcuts.ghosttyKeybindConfigLines(from: [:]))
     // Guards the "topology owned by the app" invariant: a newly added layout or
     // tab-selection shortcut cannot silently leave its chord bound in Ghostty.
-    let groups = AppShortcuts.groups.filter { $0.category == .layout || $0.category == .tabSelection }
+    let groups = AppShortcuts.groups.filter { $0.category == .panes || $0.category == .tabs }
     for shortcut in groups.flatMap(\.shortcuts) {
       guard let effective = shortcut.effective(from: [:]) else { continue }
       let keybind = effective.ghosttyKeybind
