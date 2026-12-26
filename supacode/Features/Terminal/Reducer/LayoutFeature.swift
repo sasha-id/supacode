@@ -46,9 +46,9 @@ nonisolated struct NewTabSpec: Equatable, Sendable {
 }
 
 /// Creates live content for a tab; the real surface-backed factory is wired
-/// by the integration layer.
+/// by the integration layer. `nil` refuses the request, leaving the layout untouched.
 nonisolated struct LayoutContentFactory: Sendable {
-  var make: @MainActor @Sendable (ContentRequest) -> any TabContent
+  var make: @MainActor @Sendable (ContentRequest) -> (any TabContent)?
 }
 
 extension LayoutContentFactory: DependencyKey {
@@ -805,7 +805,7 @@ extension LayoutFeature {
             inheritedFrom: nil
           )
         )
-        if !contentRuntime.provision(content, at: geometry) {
+        if content.map({ contentRuntime.provision($0, at: geometry) }) != true {
           Self.logger.warning("wakeTab provision refused for \(snapshot.id.rawValue)")
         }
       }
@@ -1186,19 +1186,23 @@ extension LayoutFeature {
     }
   }
 
-  /// Creates and provisions content; false when the runtime refuses
-  /// (tombstoned or already registered), dropping the freshly made content
-  /// unprovisioned. `splitAxis`, when given, halves `geometry` along that
-  /// axis first: a split's new surface spawns near its post-layout size
-  /// instead of the anchor's full size, one PTY grid alloc/reflow/SIGWINCH
-  /// cheaper than spawning full-size and correcting after mount.
+  /// Creates and provisions content; false when the factory refuses the
+  /// request or the runtime refuses the content (tombstoned or already
+  /// registered), dropping the freshly made content unprovisioned.
+  /// `splitAxis`, when given, halves `geometry` along that axis first: a
+  /// split's new surface spawns near its post-layout size instead of the
+  /// anchor's full size, one PTY grid alloc/reflow/SIGWINCH cheaper than
+  /// spawning full-size and correcting after mount.
   private func provisionContent(
     _ request: ContentRequest,
     at geometry: ContentGeometry,
     splitAxis: SplitDirection? = nil,
     operation: StaticString
   ) -> Bool {
-    let content = layoutContentFactory.make(request)
+    guard let content = layoutContentFactory.make(request) else {
+      Self.logger.info("\(operation) refused by the content factory for \(request.contentID.rawValue)")
+      return false
+    }
     let geometry = splitAxis.map(geometry.halved(along:)) ?? geometry
     guard contentRuntime.provision(content, at: geometry) else {
       Self.logger.warning("\(operation) provision refused for content \(request.contentID.rawValue)")
