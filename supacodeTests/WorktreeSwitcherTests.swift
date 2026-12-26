@@ -275,7 +275,7 @@ struct WorktreeSwitcherTests {
     #expect(store.state.repositories.worktreeCreationPrompt?.branchAvailability == .reusable)
   }
 
-  @Test(.dependencies) func supersededRequestDropsTheTypedName() async {
+  @Test(.dependencies) func supersededRequestKeepsTheNameInTheOpenSheet() async {
     let store = makePromptStore()
     let repositoryID = store.state.repositories.repositories[0].id
 
@@ -286,8 +286,9 @@ struct WorktreeSwitcherTests {
     await store.send(.repositories(.createRandomWorktreeInRepository(repositoryID)))
     await store.finish()
     await store.skipReceivedActions()
-    #expect(store.state.repositories.parkedWorktreeRequests.isEmpty)
-    #expect(store.state.repositories.worktreeCreationPrompt?.branchName.isEmpty == true)
+    #expect(store.state.repositories.parkedWorktreeRequests[repositoryID]?.branchName == "print-margins")
+    // The sheet is open already, and nothing in it is lost.
+    #expect(store.state.repositories.worktreeCreationPrompt?.branchName == "print-margins")
   }
 
   @Test(.dependencies) func typedNameIsUsedWithoutThePrompt() async {

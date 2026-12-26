@@ -52,33 +52,24 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       }
     }
 
-    let expectedDefaultBase = expectedDefaultWorktreeBaseDirectory(for: repository.rootURL)
+    // The suggested name is random.
+    store.exhaustivity = .off
+
     await store.send(.createRandomWorktreeInRepository(repository.id))
-    await store.receive(\.promptedWorktreeCreationDataLoaded) {
-      $0.worktreeCreationPrompt = WorktreeCreationPromptFeature.State(
-        repositoryID: repository.id,
-        repositoryRootURL: repository.rootURL,
-        repositoryName: repository.name,
-        automaticBaseRef: "origin/main",
-        defaultBranch: "main",
-        remoteNames: ["origin"],
-        branchMenu: nil,
-        branchName: "",
-        selectedBaseRef: nil,
-        fetchOrigin: true,
-        defaultWorktreeBaseDirectory: expectedDefaultBase,
-        validationMessage: nil
-      )
-    }
-    await store.receive(\.promptedWorktreeBranchesLoaded) {
-      $0.worktreeCreationPrompt?.branchMenu = BaseRefBranchMenu(
-        inventory: GitBranchInventory(
-          localBranches: ["dev", "main"],
-          remotes: [GitRemoteBranchGroup(name: "origin", branches: ["dev", "main"])]
-        ),
-        hoistedLocalBranch: "main"
-      )
-    }
+    // Shown before Git has answered.
+    let prompt = store.state.worktreeCreationPrompt
+    #expect(prompt?.repositoryID == repository.id)
+    #expect(prompt?.repositories == [.init(id: repository.id, title: repository.name)])
+    #expect(prompt?.suggestedName.isEmpty == false)
+    #expect(prompt?.fetchOrigin == true)
+    #expect(prompt?.defaultWorktreeBaseDirectory == expectedDefaultWorktreeBaseDirectory(for: repository.rootURL))
+    #expect(prompt?.branches == nil)
+    await store.receive(\.promptedWorktreeCreationDataLoaded)
+    #expect(store.state.worktreeCreationPrompt?.automaticBaseRef == "origin/main")
+    #expect(store.state.worktreeCreationPrompt?.remoteNames == ["origin"])
+    await store.receive(\.promptedWorktreeBranchesLoaded)
+    #expect(store.state.worktreeCreationPrompt?.branches?.remote == ["origin/dev", "origin/main"])
+    #expect(store.state.worktreeCreationPrompt?.branches?.local == ["dev", "main"])
   }
 
   @Test func createRandomWorktreePromptUsesCustomizedRepositoryTitle() async {
@@ -152,14 +143,11 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       repositoryRootURL: repository.rootURL,
       repositoryName: repository.name,
       automaticBaseRef: "origin/main",
-      defaultBranch: "main",
       remoteNames: ["origin"],
-      branchMenu: nil,
       branchName: "feature/new",
       selectedBaseRef: "origin/deleted-branch",
       fetchOrigin: true,
-      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees",
-      validationMessage: nil
+      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees"
     )
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
@@ -171,10 +159,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       remotes: [GitRemoteBranchGroup(name: "origin", branches: ["main"])]
     )
     await store.send(.promptedWorktreeBranchesLoaded(repositoryID: repository.id, inventory: inventory)) {
-      $0.worktreeCreationPrompt?.branchMenu = BaseRefBranchMenu(
-        inventory: inventory,
-        hoistedLocalBranch: "main"
-      )
+      $0.worktreeCreationPrompt?.branches = BranchList(inventory, automatic: "origin/main")
       $0.worktreeCreationPrompt?.selectedBaseRef = nil
     }
   }
@@ -189,14 +174,11 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       repositoryRootURL: repository.rootURL,
       repositoryName: repository.name,
       automaticBaseRef: "origin/main",
-      defaultBranch: "main",
       remoteNames: ["origin"],
-      branchMenu: nil,
       branchName: "feature/new",
       selectedBaseRef: "origin/dev",
       fetchOrigin: true,
-      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees",
-      validationMessage: nil
+      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees"
     )
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
@@ -208,14 +190,11 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       remotes: [GitRemoteBranchGroup(name: "origin", branches: ["dev", "main"])]
     )
     await store.send(.promptedWorktreeBranchesLoaded(repositoryID: repository.id, inventory: inventory)) {
-      $0.worktreeCreationPrompt?.branchMenu = BaseRefBranchMenu(
-        inventory: inventory,
-        hoistedLocalBranch: "main"
-      )
+      $0.worktreeCreationPrompt?.branches = BranchList(inventory, automatic: "origin/main")
     }
   }
 
-  @Test func promptedWorktreeBranchesLoadedResetsDeadSeededUpstream() async {
+  @Test func promptedWorktreeBranchesLoadedKeepsAndMarksADeadUpstream() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
@@ -225,15 +204,12 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       repositoryRootURL: repository.rootURL,
       repositoryName: repository.name,
       automaticBaseRef: "origin/main",
-      defaultBranch: "main",
       remoteNames: ["origin"],
-      branchMenu: nil,
       branchName: "feature/new",
       selectedBaseRef: nil,
       selectedUpstream: .branch("origin/tpyo"),
       fetchOrigin: true,
-      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees",
-      validationMessage: nil
+      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees"
     )
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
@@ -245,12 +221,12 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       remotes: [GitRemoteBranchGroup(name: "origin", branches: ["main"])]
     )
     await store.send(.promptedWorktreeBranchesLoaded(repositoryID: repository.id, inventory: inventory)) {
-      $0.worktreeCreationPrompt?.branchMenu = BaseRefBranchMenu(
-        inventory: inventory,
-        hoistedLocalBranch: "main"
-      )
-      $0.worktreeCreationPrompt?.selectedUpstream = .automatic
+      $0.worktreeCreationPrompt?.branches = BranchList(inventory, automatic: "origin/main")
+      $0.worktreeCreationPrompt?.showAdvancedOptions = true
     }
+    #expect(store.state.worktreeCreationPrompt?.selectedUpstream == .branch("origin/tpyo"))
+    #expect(store.state.worktreeCreationPrompt?.upstreamProblem == "This branch was not found. Pick another one.")
+    #expect(store.state.worktreeCreationPrompt?.isStepDisabled == true)
   }
 
   @Test func promptedWorktreeBranchesLoadedKeepsSeededUpstreamPresentInInventory() async {
@@ -263,15 +239,12 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       repositoryRootURL: repository.rootURL,
       repositoryName: repository.name,
       automaticBaseRef: "origin/main",
-      defaultBranch: "main",
       remoteNames: ["origin"],
-      branchMenu: nil,
       branchName: "feature/new",
       selectedBaseRef: nil,
       selectedUpstream: .branch("origin/dev"),
       fetchOrigin: true,
-      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees",
-      validationMessage: nil
+      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees"
     )
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
@@ -283,10 +256,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       remotes: [GitRemoteBranchGroup(name: "origin", branches: ["dev", "main"])]
     )
     await store.send(.promptedWorktreeBranchesLoaded(repositoryID: repository.id, inventory: inventory)) {
-      $0.worktreeCreationPrompt?.branchMenu = BaseRefBranchMenu(
-        inventory: inventory,
-        hoistedLocalBranch: "main"
-      )
+      $0.worktreeCreationPrompt?.branches = BranchList(inventory, automatic: "origin/main")
     }
   }
 
@@ -302,15 +272,12 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       repositoryRootURL: repository.rootURL,
       repositoryName: repository.name,
       automaticBaseRef: "origin/main",
-      defaultBranch: "main",
       remoteNames: ["origin"],
-      branchMenu: nil,
       branchName: "feature/new",
       selectedBaseRef: nil,
       selectedUpstream: .branch("refs/heads/main"),
       fetchOrigin: true,
-      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees",
-      validationMessage: nil
+      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees"
     )
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
@@ -322,10 +289,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       remotes: [GitRemoteBranchGroup(name: "origin", branches: ["main"])]
     )
     await store.send(.promptedWorktreeBranchesLoaded(repositoryID: repository.id, inventory: inventory)) {
-      $0.worktreeCreationPrompt?.branchMenu = BaseRefBranchMenu(
-        inventory: inventory,
-        hoistedLocalBranch: "main"
-      )
+      $0.worktreeCreationPrompt?.branches = BranchList(inventory, automatic: "origin/main")
     }
   }
 
@@ -339,14 +303,11 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       repositoryRootURL: repository.rootURL,
       repositoryName: repository.name,
       automaticBaseRef: "origin/main",
-      defaultBranch: "main",
       remoteNames: ["origin"],
-      branchMenu: nil,
       branchName: "feature/new",
       selectedBaseRef: "origin/dev",
       fetchOrigin: true,
-      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees",
-      validationMessage: nil
+      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees"
     )
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
@@ -357,12 +318,11 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     await store.send(
       .promptedWorktreeBranchesLoaded(repositoryID: repository.id, inventory: GitBranchInventory())
     ) {
-      $0.worktreeCreationPrompt?.branchMenu = BaseRefBranchMenu(
-        inventory: GitBranchInventory(), hoistedLocalBranch: "main")
+      $0.worktreeCreationPrompt?.branches = BranchList(GitBranchInventory(), automatic: "origin/main")
     }
   }
 
-  @Test func promptedWorktreeBranchesLoadedClearsDefaultBranchWhenLocalBranchMissing() async {
+  @Test func promptedWorktreeBranchesLoadedListsRemoteBranchesWithoutLocalOnes() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
@@ -372,31 +332,23 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       repositoryRootURL: repository.rootURL,
       repositoryName: repository.name,
       automaticBaseRef: "origin/main",
-      defaultBranch: "main",
       remoteNames: ["origin"],
-      branchMenu: nil,
       branchName: "feature/new",
       selectedBaseRef: nil,
       fetchOrigin: true,
-      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees",
-      validationMessage: nil
+      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees"
     )
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     }
 
-    // Only `origin/main` exists remotely; there is no local `main` to base off.
     let inventory = GitBranchInventory(
       localBranches: [],
       remotes: [GitRemoteBranchGroup(name: "origin", branches: ["main"])]
     )
     await store.send(.promptedWorktreeBranchesLoaded(repositoryID: repository.id, inventory: inventory)) {
-      $0.worktreeCreationPrompt?.defaultBranch = nil
-      $0.worktreeCreationPrompt?.branchMenu = BaseRefBranchMenu(
-        inventory: inventory,
-        hoistedLocalBranch: nil
-      )
+      $0.worktreeCreationPrompt?.branches = BranchList(inventory, automatic: "origin/main")
     }
   }
 
@@ -410,14 +362,11 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       repositoryRootURL: repository.rootURL,
       repositoryName: repository.name,
       automaticBaseRef: "origin/main",
-      defaultBranch: "main",
       remoteNames: ["origin"],
-      branchMenu: nil,
       branchName: "feature/new-branch",
       selectedBaseRef: nil,
       fetchOrigin: true,
-      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees",
-      validationMessage: nil
+      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees"
     )
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
@@ -445,14 +394,11 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       repositoryRootURL: repository.rootURL,
       repositoryName: repository.name,
       automaticBaseRef: "origin/main",
-      defaultBranch: "main",
       remoteNames: ["origin"],
-      branchMenu: nil,
       branchName: "feature/new",
       selectedBaseRef: nil,
       fetchOrigin: true,
-      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees",
-      validationMessage: nil
+      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees"
     )
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
@@ -489,9 +435,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
               baseRef: nil,
               upstream: .automatic,
               fetchOrigin: true,
-              placement: WorktreePlacementOverride(name: nil, path: nil),
-              title: nil,
-              color: nil
+              placement: WorktreePlacementOverride(name: nil, path: nil)
             )
           )
         )
@@ -513,14 +457,11 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       repositoryRootURL: repository.rootURL,
       repositoryName: repository.name,
       automaticBaseRef: "origin/main",
-      defaultBranch: "main",
       remoteNames: ["origin"],
-      branchMenu: nil,
       branchName: "feature/existing",
       selectedBaseRef: nil,
       fetchOrigin: true,
-      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees",
-      validationMessage: nil
+      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees"
     )
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
@@ -538,11 +479,11 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
         placement: WorktreePlacementOverride(name: nil, path: nil)
       )
     ) {
-      $0.worktreeCreationPrompt?.validationMessage = nil
+      $0.worktreeCreationPrompt?.problem = nil
       $0.worktreeCreationPrompt?.isValidating = true
     }
     await store.receive(\.promptedWorktreeCreationChecked) {
-      $0.worktreeCreationPrompt?.validationMessage = "Branch name already exists."
+      $0.worktreeCreationPrompt?.problem = .init(field: .name, message: "Branch name already exists.")
       $0.worktreeCreationPrompt?.branchAvailability = .absent
       $0.worktreeCreationPrompt?.isValidating = false
     }
@@ -601,35 +542,17 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       }
     }
 
+    store.exhaustivity = .off
+
     await store.send(.createRandomWorktreeInRepository(repoA.id))
     await promptLoadGate.waitUntilArmed()
     await store.send(.createRandomWorktreeInRepository(repoB.id))
     await promptLoadGate.resume()
-    await store.receive(\.promptedWorktreeCreationDataLoaded) {
-      $0.worktreeCreationPrompt = WorktreeCreationPromptFeature.State(
-        repositoryID: repoB.id,
-        repositoryRootURL: repoB.rootURL,
-        repositoryName: repoB.name,
-        automaticBaseRef: "origin/main",
-        defaultBranch: "main",
-        remoteNames: ["origin"],
-        branchMenu: nil,
-        branchName: "",
-        selectedBaseRef: nil,
-        fetchOrigin: true,
-        defaultWorktreeBaseDirectory: expectedDefaultWorktreeBaseDirectory(for: repoB.rootURL),
-        validationMessage: nil
-      )
-    }
-    await store.receive(\.promptedWorktreeBranchesLoaded) {
-      $0.worktreeCreationPrompt?.branchMenu = BaseRefBranchMenu(
-        inventory: GitBranchInventory(
-          localBranches: ["main"],
-          remotes: [GitRemoteBranchGroup(name: "origin", branches: ["main"])]
-        ),
-        hoistedLocalBranch: "main"
-      )
-    }
+    await store.receive(\.promptedWorktreeCreationDataLoaded)
+    await store.receive(\.promptedWorktreeBranchesLoaded)
+    #expect(store.state.worktreeCreationPrompt?.repositoryID == repoB.id)
+    #expect(store.state.worktreeCreationPrompt?.automaticBaseRef == "origin/main")
+    #expect(store.state.worktreeCreationPrompt?.branches != nil)
     await store.finish()
   }
 
@@ -644,14 +567,11 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       repositoryRootURL: repository.rootURL,
       repositoryName: repository.name,
       automaticBaseRef: "origin/main",
-      defaultBranch: "main",
       remoteNames: ["origin"],
-      branchMenu: nil,
       branchName: "feature/new-branch",
       selectedBaseRef: nil,
       fetchOrigin: true,
-      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees",
-      validationMessage: nil
+      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees"
     )
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
@@ -672,7 +592,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
         placement: WorktreePlacementOverride(name: nil, path: nil)
       )
     ) {
-      $0.worktreeCreationPrompt?.validationMessage = nil
+      $0.worktreeCreationPrompt?.problem = nil
       $0.worktreeCreationPrompt?.isValidating = true
     }
     await store.send(.worktreeCreationPrompt(.presented(.delegate(.cancel)))) {
@@ -695,15 +615,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     }
     store.exhaustivity = .off
 
-    let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Branch name invalid")
-    } actions: {
-      ButtonState(role: .cancel) {
-        TextState("OK")
-      }
-    } message: {
-      TextState("Enter a valid git branch name and try again.")
-    }
+    let expectedDetail = "A branch name cannot contain two dots in a row."
 
     await store.send(
       .createWorktreeInRepository(
@@ -713,9 +625,39 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
         fetchOrigin: false
       )
     )
-    await store.receive(\.createRandomWorktreeFailed) {
-      $0.alert = expectedAlert
+    await store.receive(\.createRandomWorktreeFailed)
+    #expect(store.state.alert == nil)
+    #expect(store.state.messages.map(\.detail) == [expectedDetail])
+    #expect(store.state.pendingWorktrees.isEmpty)
+    await store.finish()
+  }
+
+  /// Name, base and upstream.
+  @Test(
+    .dependencies,
+    arguments: [
+      ["feature/x", "-D", nil], ["feature/x", "main", "--force"], ["feature x", nil, nil], ["-x", nil, nil],
+    ] as [[String?]], [nil, "build-box"])
+  func aRequestGitCouldMisreadIsRefusedBeforeAnyGit(request: [String?], host: String?) async {
+    let repoRoot = "/tmp/repo"
+    var repository = makeRepository(id: repoRoot, worktrees: [])
+    if let host {
+      repository = Repository(
+        id: repository.id, rootURL: repository.rootURL, name: "repo", worktrees: [], host: RemoteHost(alias: host))
     }
+    // No git client is set up, so any call to it fails the test.
+    let store = TestStore(initialState: makeState(repositories: [repository])) {
+      RepositoriesFeature()
+    }
+    store.exhaustivity = .off
+
+    await store.send(
+      .createWorktreeInRepository(
+        repositoryID: repository.id, nameSource: .explicit(request[0] ?? ""), baseRefSource: .explicit(request[1]),
+        upstream: request[2].map { .branch($0) } ?? .automatic, fetchOrigin: false,
+        pendingID: "pending:cli-1"))
+    await store.receive(\.createRandomWorktreeFailed)
+    #expect(store.state.messages.first?.detail?.isEmpty == false)
     #expect(store.state.pendingWorktrees.isEmpty)
     await store.finish()
   }
@@ -772,15 +714,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       $0.gitClient.isValidBranchName = { _, _ in false }
     }
 
-    let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Branch name invalid")
-    } actions: {
-      ButtonState(role: .cancel) {
-        TextState("OK")
-      }
-    } message: {
-      TextState("Enter a valid git branch name and try again.")
-    }
+    let expectedDetail = "Enter a valid git branch name and try again."
 
     await store.send(
       RepositoriesFeature.Action.createWorktreeInRepository(
@@ -819,7 +753,11 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       $0.pendingWorktrees = []
       $0.selection = nil
       $0.sidebarSelectedWorktreeIDs = []
-      $0.alert = expectedAlert
+      $0.messages = [
+        SidebarMessage(
+          id: RepositoriesFeature.creationMessageID(pendingID), kind: .failure, title: "Worktree not created",
+          subject: "feature/new-branch", detail: expectedDetail)
+      ]
       $0.reconcileSidebarForTesting()
     }
     await store.finish()
@@ -840,15 +778,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       $0.gitClient.worktrees = { _ in [mainWorktree] }
     }
 
-    let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Unable to create worktree")
-    } actions: {
-      ButtonState(role: .cancel) {
-        TextState("OK")
-      }
-    } message: {
-      TextState("boom")
-    }
+    let expectedDetail = "boom"
 
     await store.send(
       .createRandomWorktreeFailed(
@@ -859,7 +789,11 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
         repositoryID: repository.id
       )
     ) {
-      $0.alert = expectedAlert
+      $0.messages = [
+        SidebarMessage(
+          id: RepositoriesFeature.creationMessageID("pending:1"), kind: .failure, title: "Worktree not created",
+          subject: nil, detail: expectedDetail)
+      ]
       $0.applyPostReduceCacheRecomputes()
     }
     await store.finish()
@@ -1062,12 +996,12 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
 
     await store.send(.createRandomWorktreeInRepository(repository.id))
     await store.receive(\.createRandomWorktreeSucceeded)
-    await store.receive(\.presentAlert)
+    await store.receive(\.showMessage)
     await store.finish()
 
     // The worktree still lands; the copy failure is only an advisory.
     #expect(store.state.repositories[id: repository.id]?.worktrees[id: createdWorktree.id] != nil)
-    #expect(store.state.alert?.title == TextState("Worktree created, some files not copied"))
+    #expect(store.state.messages.first?.title == "Worktree created, some files not copied")
   }
 
   @Test(.dependencies) func supaignorePlanFailureCopiesNothingAndAdvises() async {
@@ -1110,7 +1044,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
 
     await store.send(.createRandomWorktreeInRepository(repository.id))
     await store.receive(\.createRandomWorktreeSucceeded)
-    await store.receive(\.presentAlert)
+    await store.receive(\.showMessage)
     await store.finish()
 
     // Never fall back to wt's unfiltered copy, and never run the copier.
@@ -1118,8 +1052,8 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     #expect(wtFlags.value?.untracked == false)
     #expect(copyCalled.value == false)
     #expect(store.state.repositories[id: repository.id]?.worktrees[id: createdWorktree.id] != nil)
-    #expect(store.state.alert?.title == TextState("Worktree created, some files not copied"))
-    #expect(store.state.alert?.message == TextState("The filtered file copy was skipped: planboom"))
+    #expect(store.state.messages.first?.title == "Worktree created, some files not copied")
+    #expect(store.state.messages.first?.detail == "The filtered file copy was skipped: planboom")
   }
 
   @Test(.dependencies) func supaignoreResolutionFailureFailsSafe() async {
@@ -1166,7 +1100,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
 
     await store.send(.createRandomWorktreeInRepository(repository.id))
     await store.receive(\.createRandomWorktreeSucceeded)
-    await store.receive(\.presentAlert)
+    await store.receive(\.showMessage)
     await store.finish()
 
     #expect(wtFlags.value?.ignored == false)
@@ -1174,10 +1108,10 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     #expect(planCalled.value == false)
     #expect(copyCalled.value == false)
     #expect(store.state.repositories[id: repository.id]?.worktrees[id: createdWorktree.id] != nil)
-    #expect(store.state.alert?.title == TextState("Worktree created, some files not copied"))
+    #expect(store.state.messages.first?.title == "Worktree created, some files not copied")
     #expect(
-      store.state.alert?.message
-        == TextState("The filtered file copy was skipped: permission denied"))
+      store.state.messages.first?.detail
+        == "The filtered file copy was skipped: permission denied")
   }
 
   @Test(.dependencies) func supaignoreResolvedButEmptyPlanCopiesNothingWithoutWarning() async {
@@ -1230,7 +1164,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     #expect(store.state.alert == nil)
   }
 
-  @Test(.dependencies) func supaignoreCopyAndUpstreamFailuresCoalesceIntoOneAlert() async {
+  @Test(.dependencies) func supaignoreCopyAndUpstreamFailuresCoalesceIntoOneMessage() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
@@ -1271,16 +1205,16 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     await store.send(
       .createRandomWorktreeInRepository(repository.id, upstream: .branch("origin/feature-x")))
     await store.receive(\.createRandomWorktreeSucceeded)
-    await store.receive(\.presentAlert)
+    await store.receive(\.showMessage)
     await store.finish()
 
     // The "with warnings" title is only produced when BOTH messages are present,
-    // so this proves the copy + upstream advisories coalesced into one alert
+    // so this proves the copy + upstream advisories coalesced into one message
     // rather than clobbering each other.
-    #expect(store.state.alert?.title == TextState("Worktree created with warnings"))
+    #expect(store.state.messages.first?.title == "Worktree created with warnings")
     #expect(
-      store.state.alert?.message
-        == TextState("1 file(s) could not be copied. copyboom\n\nupstreamboom"))
+      store.state.messages.first?.detail
+        == "1 file(s) could not be copied. copyboom\n\nupstreamboom")
   }
 
   @Test(.dependencies) func upstreamFailureWithoutSupaignoreAdvises() async {
@@ -1314,11 +1248,11 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     await store.send(
       .createRandomWorktreeInRepository(repository.id, upstream: .branch("origin/feature-x")))
     await store.receive(\.createRandomWorktreeSucceeded)
-    await store.receive(\.presentAlert)
+    await store.receive(\.showMessage)
     await store.finish()
 
-    #expect(store.state.alert?.title == TextState("Worktree created, upstream not updated"))
-    #expect(store.state.alert?.message == TextState("upstreamboom"))
+    #expect(store.state.messages.first?.title == "Worktree created, upstream not updated")
+    #expect(store.state.messages.first?.detail == "upstreamboom")
   }
 
   @Test(.dependencies) func createWorktreeFetchesRemoteWhenEnabled() async {
@@ -1794,24 +1728,16 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     await store.receive(\.createRandomWorktreeFailed)
     await store.finish()
 
-    let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Unable to create worktree")
-    } actions: {
-      ButtonState(role: .cancel) {
-        TextState("OK")
-      }
-    } message: {
-      TextState(
-        "Git command failed: wt sw\nboom\n\n"
-          + "Supacode didn't remove anything. Git may have left a branch or worktree behind. "
-          + "Check the sidebar before trying again."
-      )
-    }
+    let expectedDetail =
+      "Git command failed: wt sw\nboom\n\n"
+      + "Supacode didn't remove anything. Git may have left a branch or worktree behind. "
+      + "Check the sidebar before trying again."
 
     #expect(!didRemove.value)
     #expect(store.state.pendingWorktrees.isEmpty)
     #expect(store.state.selection == nil)
-    #expect(store.state.alert == expectedAlert)
+    #expect(store.state.alert == nil)
+    #expect(store.state.messages.map(\.detail) == [expectedDetail])
     #expect(store.state.repositories[id: repository.id]?.worktrees[id: mainWorktree.id] != nil)
   }
 
@@ -1930,15 +1856,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     }
 
-    let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Unable to create worktree")
-    } actions: {
-      ButtonState(role: .cancel) {
-        TextState("OK")
-      }
-    } message: {
-      TextState("boom")
-    }
+    let expectedDetail = "boom"
 
     await store.send(
       .createRandomWorktreeFailed(
@@ -1951,7 +1869,11 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     ) {
       $0.pendingWorktrees = []
       $0.selection = nil
-      $0.alert = expectedAlert
+      $0.messages = [
+        SidebarMessage(
+          id: RepositoriesFeature.creationMessageID(pendingID), kind: .failure, title: "Worktree not created",
+          subject: "swift-otter", detail: expectedDetail)
+      ]
       $0.reconcileSidebarForTesting()
     }
 
@@ -2334,14 +2256,11 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       repositoryRootURL: repository.rootURL,
       repositoryName: repository.name,
       automaticBaseRef: "origin/main",
-      defaultBranch: "main",
       remoteNames: ["origin"],
-      branchMenu: nil,
       branchName: "",
       selectedBaseRef: nil,
       fetchOrigin: false,
-      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees",
-      validationMessage: nil
+      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees"
     )
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
@@ -2365,8 +2284,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
 
   @Test(.dependencies) func automaticRequestDoesNotClobberAPickedUpstream() async {
     // A default request (plain New Worktree, no CLI flag) must not touch an
-    // explicitly picked upstream in the open prompt before the reload lands;
-    // the reload then rebuilds the whole prompt (pre-existing full reset).
+    // explicitly picked upstream in the open prompt, nor may the reload.
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
@@ -2378,15 +2296,12 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       repositoryRootURL: repository.rootURL,
       repositoryName: repository.name,
       automaticBaseRef: "origin/main",
-      defaultBranch: "main",
       remoteNames: ["origin"],
-      branchMenu: nil,
       branchName: "",
       selectedBaseRef: nil,
       selectedUpstream: .branch("origin/picked"),
       fetchOrigin: false,
-      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees",
-      validationMessage: nil
+      defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees"
     )
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
@@ -2401,8 +2316,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     await store.send(.createRandomWorktreeInRepository(repository.id))
     #expect(store.state.worktreeCreationPrompt?.selectedUpstream == .branch("origin/picked"))
     await store.receive(\.promptedWorktreeCreationDataLoaded)
-    // The rebuilt prompt starts fresh, matching the parked (default) request.
-    #expect(store.state.worktreeCreationPrompt?.selectedUpstream == .automatic)
+    #expect(store.state.worktreeCreationPrompt?.selectedUpstream == .branch("origin/picked"))
     await store.finish()
   }
 

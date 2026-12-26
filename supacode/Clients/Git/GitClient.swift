@@ -332,7 +332,7 @@ struct GitClient {
   ) async throws {
     let rootPath = repoRoot.standardizedFileURL.path(percentEncoded: false)
     let wtPath = worktreePath.standardizedFileURL.path(percentEncoded: false)
-    var arguments = ["-C", rootPath, "worktree", "add", wtPath, "-b", name]
+    var arguments = ["-C", rootPath, "worktree", "add", "-b", name, "--", wtPath]
     if !baseRef.isEmpty {
       arguments.append(baseRef)
     }
@@ -682,7 +682,7 @@ struct GitClient {
     let path = repoRoot.path(percentEncoded: false)
     _ = try await runGit(
       operation: .setUpstream,
-      arguments: ["-C", path, "branch", "--set-upstream-to", upstream, branch]
+      arguments: ["-C", path, "branch", "--set-upstream-to", upstream, "--", branch]
     )
   }
 
@@ -694,7 +694,7 @@ struct GitClient {
     do {
       _ = try await runGit(
         operation: .unsetUpstream,
-        arguments: ["-C", path, "branch", "--unset-upstream", branch],
+        arguments: ["-C", path, "branch", "--unset-upstream", "--", branch],
         localePinned: true
       )
     } catch let error as GitClientError {
@@ -949,6 +949,10 @@ struct GitClient {
                 guard let pathLine else {
                   throw GitClientError.commandFailed(command: command, message: "Empty output")
                 }
+                guard didAddWorktree else {
+                  throw GitClientError.commandFailed(
+                    command: command, message: ExistingBranchReuse.checkedOutMessage(pathLine))
+                }
                 let worktreeURL = (reuseDestination ?? URL(fileURLWithPath: pathLine)).standardizedFileURL
                 let detail = Self.relativePath(from: repositoryRootURL, to: worktreeURL)
                 let resourceValues = try? worktreeURL.resourceValues(forKeys: [
@@ -962,7 +966,7 @@ struct GitClient {
                   detail: detail,
                   createdAt: createdAt
                 )
-                if didAddWorktree, let adminDir = Self.adminDirectory(forWorktreeAt: worktreeURL) {
+                if let adminDir = Self.adminDirectory(forWorktreeAt: worktreeURL) {
                   Self.writeSupacodeLock(at: adminDir)
                 }
                 continuation.yield(.finished(worktree))

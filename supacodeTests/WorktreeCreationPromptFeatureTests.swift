@@ -9,53 +9,42 @@ import Testing
 struct WorktreeCreationPromptFeatureTests {
   private func makeState(
     automaticBaseRef: String = "origin/main",
-    defaultBranch: String? = "main",
     remoteNames: [String] = ["origin"],
-    branchMenu: BaseRefBranchMenu? = nil,
     selectedBaseRef: String? = nil,
-    defaultWorktreeBaseDirectory: String = "/tmp/repo/.worktrees",
-    title: String = "",
-    color: RepositoryColor? = nil
+    defaultWorktreeBaseDirectory: String = "/tmp/repo/.worktrees"
   ) -> WorktreeCreationPromptFeature.State {
-    var state = WorktreeCreationPromptFeature.State(
+    WorktreeCreationPromptFeature.State(
       repositoryID: "/tmp/repo/",
       repositoryRootURL: URL(fileURLWithPath: "/tmp/repo"),
       repositoryName: "repo",
       automaticBaseRef: automaticBaseRef,
-      defaultBranch: defaultBranch,
       remoteNames: remoteNames,
-      branchMenu: branchMenu,
-      branchName: "",
       selectedBaseRef: selectedBaseRef,
       fetchOrigin: true,
-      defaultWorktreeBaseDirectory: defaultWorktreeBaseDirectory,
-      validationMessage: nil
+      defaultWorktreeBaseDirectory: defaultWorktreeBaseDirectory
     )
-    state.title = title
-    state.color = color
-    return state
   }
 
   @Test func baseRefSelectedUpdatesSelectionAndClearsValidation() async {
     var state = makeState()
-    state.validationMessage = "stale"
+    state.problem = .init(message: "stale")
     let store = TestStore(initialState: state) {
       WorktreeCreationPromptFeature()
     }
 
     await store.send(.baseRefSelected("origin/feature")) {
       $0.selectedBaseRef = "origin/feature"
-      $0.validationMessage = nil
+      $0.problem = nil
     }
     await store.send(.baseRefSelected(nil)) {
       $0.selectedBaseRef = nil
     }
   }
 
-  @Test func baseRefMenuLabelPrefersSelectionThenAuto() {
-    #expect(makeState(selectedBaseRef: nil).baseRefMenuLabel == "origin/main")
-    #expect(makeState(selectedBaseRef: "dev").baseRefMenuLabel == "dev")
-    #expect(makeState(automaticBaseRef: "", selectedBaseRef: nil).baseRefMenuLabel == "Auto")
+  @Test func baseRefLabelPrefersSelectionThenAuto() {
+    #expect(makeState(selectedBaseRef: nil).baseRefLabel == "origin/main")
+    #expect(makeState(selectedBaseRef: "dev").baseRefLabel == "dev")
+    #expect(makeState(automaticBaseRef: "", selectedBaseRef: nil).baseRefLabel == "Default branch")
   }
 
   @Test func isSelectedBaseRefLocalClassifiesRemoteVsLocal() {
@@ -74,14 +63,14 @@ struct WorktreeCreationPromptFeatureTests {
 
   @Test func upstreamSelectedUpdatesSelectionAndClearsValidation() async {
     var state = makeState()
-    state.validationMessage = "stale"
+    state.problem = .init(message: "stale")
     let store = TestStore(initialState: state) {
       WorktreeCreationPromptFeature()
     }
 
     await store.send(.upstreamSelected(.branch("origin/feature"))) {
       $0.selectedUpstream = .branch("origin/feature")
-      $0.validationMessage = nil
+      $0.problem = nil
     }
     await store.send(.upstreamSelected(.unset)) {
       $0.selectedUpstream = .unset
@@ -89,32 +78,6 @@ struct WorktreeCreationPromptFeatureTests {
     await store.send(.upstreamSelected(.automatic)) {
       $0.selectedUpstream = .automatic
     }
-  }
-
-  @Test func upstreamMenuLabelDescribesSelection() {
-    var state = makeState()
-    #expect(state.upstreamMenuLabel == "Auto")
-    state.selectedUpstream = .unset
-    #expect(state.upstreamMenuLabel == "None")
-    state.selectedUpstream = .branch("origin/feature")
-    #expect(state.upstreamMenuLabel == "origin/feature")
-  }
-
-  @Test func upstreamBranchMenuOnlyOffersRemoteTrackingBranches() {
-    let menu = BaseRefBranchMenu(
-      inventory: GitBranchInventory(
-        localBranches: ["main", "feature/local"],
-        remotes: [GitRemoteBranchGroup(name: "origin", branches: ["dev", "main"])]
-      ),
-      hoistedLocalBranch: "main"
-    )
-    let state = makeState(branchMenu: menu)
-
-    #expect(state.upstreamBranchMenu?.refs(matching: "") == ["origin/dev", "origin/main"])
-    #expect(state.upstreamBranchMenu?.localBranches.isEmpty == true)
-    #expect(state.upstreamBranchMenu?.hoistedLocalBranch == nil)
-    // The base-ref menu keeps offering everything.
-    #expect(state.branchMenu?.refs(matching: "") == ["main", "feature/local", "origin/dev", "origin/main"])
   }
 
   @Test func createButtonTappedThreadsSelectedUpstream() async {
@@ -138,9 +101,7 @@ struct WorktreeCreationPromptFeatureTests {
           baseRef: "origin/dev",
           upstream: .branch("origin/feature"),
           fetchOrigin: true,
-          placement: WorktreePlacementOverride(name: nil, path: nil),
-          title: nil,
-          color: nil
+          placement: WorktreePlacementOverride(name: nil, path: nil)
         )
       )
     )
@@ -165,9 +126,7 @@ struct WorktreeCreationPromptFeatureTests {
           baseRef: "origin/dev",
           upstream: .automatic,
           fetchOrigin: true,
-          placement: WorktreePlacementOverride(name: nil, path: nil),
-          title: nil,
-          color: nil
+          placement: WorktreePlacementOverride(name: nil, path: nil)
         )
       )
     )
@@ -194,9 +153,7 @@ struct WorktreeCreationPromptFeatureTests {
           baseRef: "main",
           upstream: .automatic,
           fetchOrigin: false,
-          placement: WorktreePlacementOverride(name: nil, path: nil),
-          title: nil,
-          color: nil
+          placement: WorktreePlacementOverride(name: nil, path: nil)
         )
       )
     )
@@ -230,18 +187,10 @@ struct WorktreeCreationPromptFeatureTests {
           placement: WorktreePlacementOverride(
             name: "feature_new",
             path: "~/Repos"
-          ),
-          title: nil,
-          color: nil
+          )
         )
       )
     )
-  }
-
-  @Test func worktreeNamePlaceholderTracksTrimmedBranchName() {
-    var state = makeState()
-    state.branchName = "  feature/foo  "
-    #expect(state.worktreeNamePlaceholder == "feature/foo")
   }
 
   @Test func createButtonTappedRejectsNameOverrideWithSlash() async {
@@ -253,7 +202,7 @@ struct WorktreeCreationPromptFeatureTests {
     }
 
     await store.send(.createButtonTapped) {
-      $0.validationMessage = "Worktree name can't contain slashes."
+      $0.showAdvancedOptions = true
     }
   }
 
@@ -266,7 +215,7 @@ struct WorktreeCreationPromptFeatureTests {
     }
 
     await store.send(.createButtonTapped) {
-      $0.validationMessage = "Worktree name is invalid."
+      $0.showAdvancedOptions = true
     }
   }
 
@@ -279,7 +228,7 @@ struct WorktreeCreationPromptFeatureTests {
     }
 
     await store.send(.createButtonTapped) {
-      $0.validationMessage = "Worktree name is invalid."
+      $0.showAdvancedOptions = true
     }
   }
 
@@ -292,7 +241,7 @@ struct WorktreeCreationPromptFeatureTests {
     }
 
     await store.send(.createButtonTapped) {
-      $0.validationMessage = "Worktree name can't contain slashes."
+      $0.showAdvancedOptions = true
     }
   }
 
@@ -303,104 +252,20 @@ struct WorktreeCreationPromptFeatureTests {
     #expect(WorktreePlacementOverride.nameValidationError(".gitignore") == nil)
   }
 
-  @Test func resolvedWorktreeLocationPreviewFallsBackToBaseAndBranch() {
+  @Test func locationPreviewFallsBackToBaseAndBranch() {
     var state = makeState(defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees")
     state.branchName = "feature/foo"
-    #expect(state.resolvedWorktreeLocationPreview == "/tmp/repo/.worktrees/feature/foo/")
+    #expect(state.locationPreview == "/tmp/repo/.worktrees/feature/foo")
   }
 
-  @Test func resolvedWorktreeLocationPreviewUsesNameOverride() {
+  @Test func locationPreviewUsesNameOverride() {
     var state = makeState(defaultWorktreeBaseDirectory: "/tmp/repo/.worktrees")
     state.branchName = "feature/foo"
     state.worktreeNameOverride = "feature_foo"
-    #expect(state.resolvedWorktreeLocationPreview == "/tmp/repo/.worktrees/feature_foo/")
+    #expect(state.locationPreview == "/tmp/repo/.worktrees/feature_foo")
   }
 
-  // MARK: - Title / Color customization
-
-  @Test func submitTrimsBranchAndForwardsTitleAndColor() async {
-    var state = makeState(title: "  Spicy  ", color: .blue)
-    state.branchName = "  feature/x  "
-    let store = TestStore(initialState: state) {
-      WorktreeCreationPromptFeature()
-    }
-
-    await store.send(.createButtonTapped)
-    await store.receive(
-      .delegate(
-        .submit(
-          repositoryID: "/tmp/repo/",
-          branchName: "feature/x",
-          baseRef: nil,
-          upstream: .automatic,
-          fetchOrigin: true,
-          placement: WorktreePlacementOverride(name: nil, path: nil),
-          title: "Spicy",
-          color: .blue
-        )
-      )
-    )
-  }
-
-  @Test func submitPreservesTitleWhenItMatchesBranch() async {
-    var state = makeState(title: "feature/x")
-    state.branchName = "feature/x"
-    let store = TestStore(initialState: state) {
-      WorktreeCreationPromptFeature()
-    }
-
-    await store.send(.createButtonTapped)
-    await store.receive(
-      .delegate(
-        .submit(
-          repositoryID: "/tmp/repo/",
-          branchName: "feature/x",
-          baseRef: nil,
-          upstream: .automatic,
-          fetchOrigin: true,
-          placement: WorktreePlacementOverride(name: nil, path: nil),
-          title: "feature/x",
-          color: nil
-        )
-      )
-    )
-  }
-
-  @Test func submitWithNoCustomizationForwardsNilTitleAndColor() async {
-    var state = makeState()
-    state.branchName = "feature/x"
-    let store = TestStore(initialState: state) {
-      WorktreeCreationPromptFeature()
-    }
-
-    await store.send(.createButtonTapped)
-    await store.receive(
-      .delegate(
-        .submit(
-          repositoryID: "/tmp/repo/",
-          branchName: "feature/x",
-          baseRef: nil,
-          upstream: .automatic,
-          fetchOrigin: true,
-          placement: WorktreePlacementOverride(name: nil, path: nil),
-          title: nil,
-          color: nil
-        )
-      )
-    )
-  }
-
-  @Test func emptyBranchNameBlocksSubmit() async {
-    let store = TestStore(initialState: makeState()) {
-      WorktreeCreationPromptFeature()
-    }
-
-    await store.send(.createButtonTapped) {
-      $0.validationMessage = "Branch name required."
-    }
-  }
-
-  @Test func typingAnUnusedBranchOffersReuse() async {
+  @Test func existingBranchOffersOpen() async {
     let clock = TestClock()
     let checked = LockIsolated<[String]>([])
     let store = TestStore(initialState: makeState()) {
@@ -416,7 +281,7 @@ struct WorktreeCreationPromptFeatureTests {
     await store.send(.set(\.branchName, "feature")) {
       $0.branchName = "feature"
     }
-    #expect(!store.state.canReuseExistingBranch)
+    #expect(store.state.step == .create)
     await store.send(.set(\.branchName, "feature/x")) {
       $0.branchName = "feature/x"
     }
@@ -425,13 +290,9 @@ struct WorktreeCreationPromptFeatureTests {
       $0.branchAvailability = .reusable
     }
     #expect(checked.value == ["feature/x"])
-    #expect(store.state.canReuseExistingBranch)
+    #expect(store.state.step == .openExistingBranch)
 
-    await store.send(.set(\.reuseExistingBranch, true)) {
-      $0.reuseExistingBranch = true
-    }
-    #expect(store.state.isFetchOriginDisabled)
-    // Return in the field writes the same name again, which must not drop the choice.
+    // Return in the field writes the same name again, which must not drop what is known.
     await store.send(.set(\.branchName, "feature/x"))
     await store.send(.createButtonTapped)
     await store.receive(
@@ -443,8 +304,6 @@ struct WorktreeCreationPromptFeatureTests {
           upstream: .automatic,
           fetchOrigin: false,
           placement: WorktreePlacementOverride(name: nil, path: nil),
-          title: nil,
-          color: nil,
           reuseExistingBranch: true
         )
       )
@@ -462,14 +321,13 @@ struct WorktreeCreationPromptFeatureTests {
     await store.send(.branchAvailabilityLoaded(branch: "feature/x", availability)) {
       $0.branchAvailability = availability
     }
-    #expect(!store.state.canReuseExistingBranch)
+    #expect(store.state.step != .openExistingBranch)
   }
 
-  @Test func anotherNameDropsTheReuseChoiceAndIgnoresTheOldResult() async {
+  @Test func anotherNameDropsWhatIsKnownAndIgnoresTheOldResult() async {
     var state = makeState()
     state.branchName = "feature/x"
     state.branchAvailability = .reusable
-    state.reuseExistingBranch = true
     let store = TestStore(initialState: state) {
       WorktreeCreationPromptFeature()
     }
@@ -477,14 +335,13 @@ struct WorktreeCreationPromptFeatureTests {
     await store.send(.set(\.branchName, "")) {
       $0.branchName = ""
       $0.branchAvailability = nil
-      $0.reuseExistingBranch = false
     }
     await store.send(.branchAvailabilityLoaded(branch: "feature/x", .reusable))
   }
 
   @Test func remoteRepositoriesNeverCheckForReuse() async {
     var state = makeState()
-    state.isRemote = true
+    state.hostAlias = "build-box"
     let store = TestStore(initialState: state) {
       WorktreeCreationPromptFeature()
     }
@@ -492,5 +349,105 @@ struct WorktreeCreationPromptFeatureTests {
     await store.send(.set(\.branchName, "feature/x")) {
       $0.branchName = "feature/x"
     }
+  }
+
+  @Test func blankUsesSuggestion() async {
+    var state = makeState()
+    state.suggestedName = "swift-otter"
+    #expect(state.locationPreview == "/tmp/repo/.worktrees/swift-otter")
+    let store = TestStore(initialState: state) {
+      WorktreeCreationPromptFeature()
+    }
+
+    await store.send(.createButtonTapped)
+    await store.receive(
+      .delegate(
+        .submit(
+          repositoryID: "/tmp/repo/",
+          branchName: "swift-otter",
+          baseRef: nil,
+          upstream: .automatic,
+          fetchOrigin: true,
+          placement: WorktreePlacementOverride(name: nil, path: nil)
+        )
+      )
+    )
+  }
+
+  @Test func dotsDisableTheButtonAndSayWhy() {
+    var state = makeState()
+    state.branchName = "feature/print..view"
+    #expect(state.nameProblem == "A branch name cannot contain two dots in a row.")
+    #expect(state.isStepDisabled)
+  }
+
+  @Test func anUnfinishedNameIsRefusedOnlyWhenUsed() async {
+    var state = makeState()
+    state.branchName = "feature/"
+    #expect(!state.isStepDisabled)
+    let store = TestStore(initialState: state) {
+      WorktreeCreationPromptFeature()
+    }
+
+    await store.send(.createButtonTapped) {
+      $0.problem = .init(field: .name, message: "A branch name cannot end with a slash.")
+    }
+  }
+
+  @Test func existingBranchWithWorktree() async {
+    var state = makeState()
+    state.branchName = "feature/x"
+    state.branchAvailability = .checkedOut(worktreePath: "/tmp/busy")
+    let store = TestStore(initialState: state) {
+      WorktreeCreationPromptFeature()
+    }
+
+    await store.send(.createButtonTapped)
+    await store.receive(.delegate(.showWorktree(branch: "feature/x")))
+  }
+
+  @Test func aMissingBaseStopsTheCreationUntilAnotherIsPicked() async {
+    var state = makeState(selectedBaseRef: "origin/gone")
+    state.branches = BranchList(
+      GitBranchInventory(
+        localBranches: ["main"],
+        remotes: [
+          GitRemoteBranchGroup(name: "origin", branches: ["main"])
+        ]))
+    #expect(state.baseRefProblem == "This branch is no longer on the server. Pick another one.")
+    #expect(state.isStepDisabled)
+    let store = TestStore(initialState: state) {
+      WorktreeCreationPromptFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+    }
+
+    await store.send(.set(\.branchName, "feature/x")) {
+      $0.branchName = "feature/x"
+    }
+    await store.send(.createButtonTapped)
+    await store.send(.baseRefSelected("origin/main")) {
+      $0.selectedBaseRef = "origin/main"
+    }
+    await store.send(.createButtonTapped)
+    await store.receive(\.delegate.submit)
+  }
+
+  @Test func remotePathNamesTheComputer() async {
+    var state = makeState(defaultWorktreeBaseDirectory: "")
+    state.hostAlias = "build-box"
+    state.branchName = "feature/early-stopping"
+    let store = TestStore(initialState: state) {
+      WorktreeCreationPromptFeature()
+    }
+
+    await store.send(.parentFolderLoaded("/home/me/worktrees/")) {
+      $0.defaultWorktreeBaseDirectory = "/home/me/worktrees/"
+    }
+    #expect(store.state.locationPreview == "build-box:/home/me/worktrees/feature/early-stopping")
+    await store.send(.set(\.worktreePathOverride, "~/other")) {
+      $0.worktreePathOverride = "~/other"
+    }
+    #expect(store.state.locationPreview == "build-box:~/other/feature/early-stopping")
   }
 }

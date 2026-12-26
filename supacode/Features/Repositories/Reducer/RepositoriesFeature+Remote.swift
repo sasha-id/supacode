@@ -464,11 +464,11 @@ extension RepositoriesFeature {
         name = generated
       case .explicit(let explicit):
         let trimmed = explicit.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains(where: \.isWhitespace) else {
+        guard !trimmed.isEmpty else {
           await send(
             .presentAlert(
               title: "Branch name invalid",
-              message: "Enter a branch name without spaces to create a worktree."
+              message: "Enter a branch name to create a worktree."
             )
           )
           return

@@ -409,11 +409,13 @@ struct AppFeatureCommandAckTests {
     store.exhaustivity = .off
 
     // Cancelling the creation prompt drains the parked ack as a failure.
-    await store.send(.repositories(.cliWorktreeAckCancelled(pendingID: pendingID)))
+    await store.send(.repositories(.cliWorktreeAckCancelled(pendingID: pendingID, message: "The dialog is open.")))
     await store.finish()
 
     #expect(store.state.pendingCommandAcks.isEmpty)
-    #expect(readPipeJSON(readFD)?["ok"] as? Bool == false)
+    let response = readPipeJSON(readFD)
+    #expect(response?["ok"] as? Bool == false)
+    #expect(response?["error"] as? String == "The dialog is open.")
   }
 
   // MARK: - duplicate creation id.

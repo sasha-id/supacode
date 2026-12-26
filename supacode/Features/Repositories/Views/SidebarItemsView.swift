@@ -257,6 +257,19 @@ private struct SidebarCopyPathnameButton: View {
   }
 }
 
+/// All there is to do with a creation that failed, in its menus and on its page.
+struct FailedCreationActions: View {
+  let worktreeID: Worktree.ID
+  let store: StoreOf<RepositoriesFeature>
+
+  var body: some View {
+    Button("Edit…") { store.send(.reopenFailedCreation(worktreeID)) }
+      .help("Open the New Worktree sheet with what was typed")
+    Button("Discard", role: .destructive) { store.send(.dismissFailedCreation(worktreeID)) }
+      .help("Remove this row; files and branches are left alone")
+  }
+}
+
 private struct SidebarItemContextMenu: View {
   /// The right-clicked row, projected from its own leaf store. Sole input: the
   /// menu resolves nothing from the parent's repository roster.
@@ -309,7 +322,9 @@ private struct SidebarItemContextMenu: View {
     let slice = store.sidebarSelectionSlice
     let contextRows = slice.contextRows(rightClicked: row)
     let isBulkSelection = contextRows.count > 1
-    if !isActionable {
+    if row.isFailedCreation, !isRepositoryRemoving {
+      FailedCreationActions(worktreeID: rowID, store: store)
+    } else if !isActionable {
       // Mirror the actionable path's mixed-selection suppression.
       if row.lifecycle.isPending, !isRepositoryRemoving, !(isBulkSelection && slice.hasMixedKindSelection) {
         pinActions(contextRows: contextRows, isBulkSelection: isBulkSelection)
@@ -436,12 +451,15 @@ private struct SidebarItemContextMenu: View {
           repositoryID: $0.repositoryID
         )
       }
-    let deleteTargets = contextRows.map {
-      RepositoriesFeature.DeleteWorktreeTarget(
-        worktreeID: $0.id,
-        repositoryID: $0.repositoryID
-      )
-    }
+    let deleteTargets =
+      contextRows
+      .filter { $0.lifecycle == .idle }
+      .map {
+        RepositoriesFeature.DeleteWorktreeTarget(
+          worktreeID: $0.id,
+          repositoryID: $0.repositoryID
+        )
+      }
 
     if !archiveTargets.isEmpty {
       let archiveLabel = isBulkSelection ? "Archive Worktrees…" : "Archive Worktree…"

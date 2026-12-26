@@ -80,7 +80,7 @@ extension AppFeature {
   private func hasActiveWorkBlockingQuit(state: State) -> Bool {
     if terminalClient.hasInflightBlockingScripts() { return true }
     return state.repositories.sidebarItems.contains { item in
-      if item.lifecycle.isTerminating || item.lifecycle == .pending { return true }
+      if item.lifecycle.isTerminating || (item.lifecycle == .pending && !item.isFailedCreation) { return true }
       if !item.runningScripts.isEmpty { return true }
       return item.agents.contains { $0.activity != .idle }
     }

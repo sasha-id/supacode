@@ -1230,10 +1230,10 @@ struct AppFeature {
           return false
         }
 
-      case .repositories(.cliWorktreeAckCancelled(let pendingID)):
-        // The creation prompt was cancelled before it produced a worktree.
+      case .repositories(.cliWorktreeAckCancelled(let pendingID, let message)):
+        // The creation prompt was cancelled before it produced a worktree, or never opened.
         return resolveCommandAcks(
-          ok: false, error: "Worktree creation cancelled.", state: &state
+          ok: false, error: message, state: &state
         ) { match in
           if case .worktreeNew(let ackPendingID, _) = match { return ackPendingID == pendingID }
           return false
