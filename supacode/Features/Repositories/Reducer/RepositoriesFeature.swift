@@ -726,6 +726,8 @@ struct RepositoriesFeature {
     case openDiff(Worktree, title: String, input: String)
     /// The address of a remote repository leaves the list. The roster prune would end its sessions on the host.
     case remoteRepositoryForgotten(Repository.ID, worktreeIDs: Set<Worktree.ID>)
+    /// A reachable one was removed: its sessions end there, also of worktrees not opened since launch.
+    case remoteRepositoryRemoved(host: RemoteHost, worktreeIDs: Set<Worktree.ID>)
   }
 
   @Dependency(GitClientDependency.self) var gitClient
