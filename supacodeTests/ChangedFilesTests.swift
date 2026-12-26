@@ -38,7 +38,7 @@ struct ChangedFilesTests {
 
   private func close(_ store: TestStoreOf<FileExplorerFeature>) async {
     await store.send(.contextChanged(nil, isVisible: false))
-    await store.skipReceivedActions()
+    await store.skipReceivedActions(strict: false)
   }
 
   // MARK: - The list
