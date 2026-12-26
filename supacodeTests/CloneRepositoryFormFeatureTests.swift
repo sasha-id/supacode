@@ -98,6 +98,8 @@ struct CloneRepositoryFormFeatureTests {
     var initial = CloneRepositoryFormFeature.State(repositoryURL: "x")
     initial.cloneFailureMessage = "stale"
     let store = TestStore(initialState: initial) { CloneRepositoryFormFeature() }
+    // What the field does when it gets the focus.
+    await store.send(.binding(.set(\.repositoryURL, "x")))
     await store.send(.binding(.set(\.repositoryURL, "y"))) {
       $0.repositoryURL = "y"
       $0.cloneFailureMessage = nil

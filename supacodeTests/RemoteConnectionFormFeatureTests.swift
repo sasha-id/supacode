@@ -142,6 +142,9 @@ struct RemoteConnectionFormFeatureTests {
     #expect(store.state.folderNote?.error == "build-box has no such folder.")
     // Looking under Advanced keeps the message, an edit takes it away.
     await store.send(.set(\.showsAdvanced, true)) { $0.showsAdvanced = true }
+    // So does the field, which writes its text back when it gets the focus.
+    await store.send(.set(\.remotePath, "~"))
+    await store.send(.set(\.server, "build-box"))
     await store.send(.set(\.remotePath, "~/ml-train")) {
       $0.remotePath = "~/ml-train"
       $0.problem = nil

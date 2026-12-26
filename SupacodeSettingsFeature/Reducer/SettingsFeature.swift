@@ -323,6 +323,13 @@ public struct SettingsFeature {
 
   public var body: some Reducer<State, Action> {
     BindingReducer()
+      // A text field writes its unchanged text back when it gets the focus.
+      .onChange(of: \.globalScripts) { _, _ in
+        Reduce { state, _ in saveAfterPause(&state) }
+      }
+      .onChange(of: \.openFileScript) { _, _ in
+        Reduce { state, _ in saveAfterPause(&state) }
+      }
     // Before the page can go.
     Reduce { state, action in
       switch action {
@@ -437,15 +444,7 @@ public struct SettingsFeature {
           shouldPreview ? .run { _ in await notificationSoundClient.play(sound) } : .none
         )
 
-      case .binding(\.globalScripts), .binding(\.openFileScript):
-        state.hasUnsavedText = true
-        return .run { [clock] send in
-          try await clock.sleep(for: .milliseconds(500))
-          await send(.saveTypedText)
-        }
-        .cancellable(id: TypingID(), cancelInFlight: true)
-
-      case .saveTypedText:
+      case .binding(\.globalScripts), .binding(\.openFileScript), .saveTypedText:
         return .none
 
       case .binding:
@@ -862,6 +861,15 @@ public struct SettingsFeature {
         .currentSettings()
     }
     return settings
+  }
+
+  private func saveAfterPause(_ state: inout State) -> Effect<Action> {
+    state.hasUnsavedText = true
+    return .run { [clock] send in
+      try await clock.sleep(for: .milliseconds(500))
+      await send(.saveTypedText)
+    }
+    .cancellable(id: TypingID(), cancelInFlight: true)
   }
 
   private func saveTypedText(_ state: inout State) -> Effect<Action> {

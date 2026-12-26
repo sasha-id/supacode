@@ -174,6 +174,9 @@ struct SettingOverrideTests {
     await store.send(.saveTypedText)
     #expect(store.state.hasFailedToSave)
     #expect(store.state.settings.setupScript == "npm ci")
+    // The same text again is no edit: "Not saved" stays.
+    await store.send(.binding(.set(\.settings.setupScript, "npm ci")))
+    #expect(store.state.saving == .failed)
 
     store.dependencies.repositoryLocalSettingsStorage = storage.storage
     await store.send(.binding(.set(\.settings.archiveScript, "make stop")))

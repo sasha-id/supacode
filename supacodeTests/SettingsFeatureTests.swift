@@ -1396,6 +1396,10 @@ struct SettingsFeatureTests {
     await store.receive(\.saveTypedText)
     #expect(settingsFile.global.openFileScript == "nvim")
 
+    // The same text again is no edit.
+    await store.send(.binding(.set(\.openFileScript, "nvim")))
+    #expect(!store.state.hasUnsavedText)
+
     // Quitting before the pause.
     await store.send(.binding(.set(\.openFileScript, "vim")))
     await store.send(.saveTypedText)

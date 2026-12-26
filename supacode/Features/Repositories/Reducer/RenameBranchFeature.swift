@@ -63,12 +63,15 @@ struct RenameBranchFeature {
 
   var body: some Reducer<State, Action> {
     BindingReducer()
+      // A text field writes its unchanged text back when it gets the focus.
+      .onChange(of: \.newName) { _, _ in
+        Reduce { state, _ in
+          state.validationMessage = nil
+          return .none
+        }
+      }
     Reduce { state, action in
       switch action {
-      case .binding(\.newName):
-        state.validationMessage = nil
-        return .none
-
       case .binding:
         return .none
 
