@@ -676,6 +676,7 @@ private struct WindowedPaneRootView: View {
     // Windowed panes host in their own `NSHostingView`, so republish the chrome
     // text size here the same way the main pane tree does.
     .appChromeTextSize(settingsFile.global.chromeTextSize)
+    .kitTheme(ghosttyShortcuts?.kitTheme)
   }
 
   private func requestCloseSelectedTab(of pane: Pane) {

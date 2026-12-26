@@ -292,7 +292,7 @@ final class WorktreeContentHost {
       if !isViewed {
         incrementUnseenCount(surfaceID)
       }
-      _ = trimNotificationsToRetentionLimit()
+      trimNotificationsToLimit()
       emitNotificationStateChanged()
     }
     onNotificationReceived?(surfaceID, trimmedTitle, trimmedBody, isViewed)
@@ -392,17 +392,14 @@ final class WorktreeContentHost {
     emitNotificationStateChanged()
   }
 
-  func enforceNotificationRetentionLimit() {
-    guard trimNotificationsToRetentionLimit() else { return }
-    emitNotificationStateChanged()
-  }
+  /// Bounds memory and the list's cost in a long-lived worktree.
+  static let notificationLimit = 200
 
   /// Evicts read entries before unread regardless of age, oldest first within
   /// each class. Never touches unseen counters.
-  private func trimNotificationsToRetentionLimit() -> Bool {
-    @Shared(.settingsFile) var settingsFile: SettingsFile
-    let limit = settingsFile.global.notificationRetentionLimit.limit
-    guard notifications.count > limit else { return false }
+  private func trimNotificationsToLimit() {
+    let limit = Self.notificationLimit
+    guard notifications.count > limit else { return }
     var excess = notifications.count - limit
     var kept: [WorktreeTerminalNotification] = []
     // The log is newest-first; walk oldest-first so age order decides ties.
@@ -418,7 +415,6 @@ final class WorktreeContentHost {
       kept.removeFirst(min(excess, kept.count))
     }
     notifications = kept.reversed()
-    return true
   }
 
   private func incrementUnseenCount(_ surfaceID: UUID) {

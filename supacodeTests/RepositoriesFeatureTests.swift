@@ -25,23 +25,33 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
       $0.inspectorPresented = true
     }
     // A different pane swaps the inspector content while staying open.
-    await store.send(.toggleInspectorPane(.notifications)) {
-      $0.inspectorPane = .notifications
+    await store.send(.toggleInspectorPane(.files)) {
+      $0.inspectorPane = .files
+    }
+    await store.receive(\.fileExplorer.contextChanged) {
+      $0.fileExplorer.isVisible = true
     }
     // Re-toggling the active pane closes the inspector but keeps the pane.
-    await store.send(.toggleInspectorPane(.notifications)) {
+    await store.send(.toggleInspectorPane(.files)) {
       $0.inspectorPresented = false
+    }
+    await store.receive(\.fileExplorer.contextChanged) {
+      $0.fileExplorer.isVisible = false
     }
     // Toggling the retained pane while closed reopens it (the guard leans on
     // `inspectorPresented`, not the pane, to decide open vs close).
-    await store.send(.toggleInspectorPane(.notifications)) {
+    await store.send(.toggleInspectorPane(.files)) {
       $0.inspectorPresented = true
+    }
+    await store.receive(\.fileExplorer.contextChanged) {
+      $0.fileExplorer.isVisible = true
     }
   }
 
   @Test func setInspectorPresentedKeepsSelectedPane() async {
     var initialState = RepositoriesFeature.State()
-    initialState.inspectorPane = .notifications
+    initialState.inspectorPane = .files
+    initialState.fileExplorer.isVisible = true
     initialState.inspectorPresented = true
     let store = TestStore(initialState: initialState) {
       RepositoriesFeature()
@@ -54,8 +64,14 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     await store.send(.setInspectorPresented(false)) {
       $0.inspectorPresented = false
     }
+    await store.receive(\.fileExplorer.contextChanged) {
+      $0.fileExplorer.isVisible = false
+    }
     await store.send(.setInspectorPresented(true)) {
       $0.inspectorPresented = true
+    }
+    await store.receive(\.fileExplorer.contextChanged) {
+      $0.fileExplorer.isVisible = true
     }
   }
 
@@ -1862,7 +1878,7 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     }
   }
 
-  @Test func successToastAutoDismissesAfterTheDelay() async {
+  @Test func successMessageAutoDismissesAfterTheDelay() async {
     var state = makeState(repositories: [])
     state.reconcileSidebarForTesting()
     let clock = TestClock()
@@ -1872,20 +1888,20 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
       $0.continuousClock = clock
     }
 
-    await store.send(.showToast(.success("Pull request merged"))) {
-      $0.statusToast = .success("Pull request merged")
+    await store.send(.showMessage(.success("Pull request merged"))) {
+      $0.messages = [.success("Pull request merged")]
     }
-    await clock.advance(by: .milliseconds(2400))
-    #expect(store.state.statusToast == .success("Pull request merged"))
+    await clock.advance(by: .milliseconds(3900))
+    #expect(store.state.messages == [.success("Pull request merged")])
 
     await clock.advance(by: .milliseconds(100))
-    await store.receive(\.dismissToast) {
-      $0.statusToast = nil
+    await store.receive(\.dismissMessage) {
+      $0.messages = []
     }
     await store.finish()
   }
 
-  @Test func replacingASuccessToastDoesNotInheritTheCancelledAutoDismiss() async {
+  @Test func replacingASuccessMessageDoesNotInheritTheCancelledAutoDismiss() async {
     var state = makeState(repositories: [])
     state.reconcileSidebarForTesting()
     let clock = TestClock()
@@ -1895,25 +1911,25 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
       $0.continuousClock = clock
     }
 
-    await store.send(.showToast(.success("Pull request merged"))) {
-      $0.statusToast = .success("Pull request merged")
+    await store.send(.showMessage(.success("Pull request merged"))) {
+      $0.messages = [.success("Pull request merged")]
     }
-    await store.send(.showToast(.success("Pull request closed"))) {
-      $0.statusToast = .success("Pull request closed")
+    await store.send(.showMessage(.success("Pull request closed"))) {
+      $0.messages = [.success("Pull request closed")]
     }
-    // `cancelInFlight` re-arms a single fresh 2.5s timer for the replacement toast rather than stacking a
-    // second dismissal: the toast survives the first timer's original deadline and dismisses once, later.
-    await clock.advance(by: .milliseconds(2400))
-    #expect(store.state.statusToast == .success("Pull request closed"))
+    // `cancelInFlight` re-arms a single fresh timer for the replacement rather than stacking a
+    // second dismissal: it survives the first timer's original deadline and dismisses once, later.
+    await clock.advance(by: .milliseconds(3900))
+    #expect(store.state.messages == [.success("Pull request closed")])
 
     await clock.advance(by: .milliseconds(100))
-    await store.receive(\.dismissToast) {
-      $0.statusToast = nil
+    await store.receive(\.dismissMessage) {
+      $0.messages = []
     }
     await store.finish()
   }
 
-  @Test func inProgressToastCancelsAPendingSuccessAutoDismiss() async {
+  @Test func progressMessageCancelsAPendingSuccessAutoDismiss() async {
     var state = makeState(repositories: [])
     state.reconcileSidebarForTesting()
     let clock = TestClock()
@@ -1923,15 +1939,15 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
       $0.continuousClock = clock
     }
 
-    await store.send(.showToast(.success("Pull request merged"))) {
-      $0.statusToast = .success("Pull request merged")
+    await store.send(.showMessage(.success("Pull request merged"))) {
+      $0.messages = [.success("Pull request merged")]
     }
-    await store.send(.showToast(.inProgress("Closing pull request…"))) {
-      $0.statusToast = .inProgress("Closing pull request…")
+    await store.send(.showMessage(.progress("Closing pull request…"))) {
+      $0.messages = [.progress("Closing pull request…")]
     }
-    // An in-progress toast schedules no auto-dismiss and cancels the success timer, so it never self-dismisses.
+    // A progress message schedules no auto-dismiss and cancels the success timer, so it never self-dismisses.
     await clock.advance(by: .seconds(5))
-    #expect(store.state.statusToast == .inProgress("Closing pull request…"))
+    #expect(store.state.messages == [.progress("Closing pull request…")])
     await store.finish()
   }
 

@@ -3,7 +3,9 @@ import SupacodeSettingsFeature
 import SupacodeSettingsShared
 import SwiftUI
 
-struct DeveloperSettingsView: View {
+struct AgentsSettingsView: View {
+  static let searchEntries: [SettingsSearchEntry] = []
+
   @Bindable var store: StoreOf<SettingsFeature>
 
   var body: some View {
@@ -25,12 +27,8 @@ struct DeveloperSettingsView: View {
           Text("Rich notifications")
           Text("Stop and notification hooks deliver the agent's last message instead of a generic alert.")
         }
-        Toggle(isOn: $store.agentPresenceBadgesEnabled) {
-          Text("Agent badges")
-          Text("Show an icon in the sidebar and tab while a coding agent is running in that surface.")
-        }
       } footer: {
-        Text("These features require an installed agent integration.")
+        Text("This requires an installed agent integration.")
       }
       Section("Advanced") {
         Picker(selection: $store.automatedActionPolicy.sending(\.setAutomatedActionPolicy)) {

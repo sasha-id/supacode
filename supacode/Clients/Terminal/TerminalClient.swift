@@ -117,7 +117,6 @@ struct TerminalClient {
     /// go with it, host or no host.
     case removeWorktreeLayout(worktreeID: Worktree.ID, remoteHost: RemoteHost?)
     case setNotificationsEnabled(Bool)
-    case enforceNotificationRetentionLimit
     case setSelectedWorktreeID(Worktree.ID?)
     /// Fans a hibernation Beta-flag flip into every worktree state: enabling
     /// re-arms grace timers for hidden tabs, disabling cancels pending ones.

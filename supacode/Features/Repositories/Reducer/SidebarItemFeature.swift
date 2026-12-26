@@ -115,6 +115,7 @@ struct SidebarItemFeature {
       case .idle: break
       }
       if isMissing { return ActivityState(.missing) }
+      if let failure { return ActivityState(.failed, since: failure.since) }
       // Read for every row on every tick; `statuses` is sorted, so the first leads.
       let agents = agentSnapshot.statuses.first?.state ?? .idle
       guard hasRunningProgram else { return agents }
@@ -124,6 +125,9 @@ struct SidebarItemFeature {
     fileprivate var hasRunningProgram: Bool { isProgressBusy || !runningScripts.isEmpty }
     /// When the first of the programs running now began.
     var programSince: Date?
+
+    /// What went wrong outside an agent, such as a script. Wins over the agents while set.
+    var failure: RowFailure?
 
     var surfaceIDs: [UUID] = []
     /// Sticky once `terminalProjectionChanged` arrives, so a subsequent
@@ -155,6 +159,7 @@ struct SidebarItemFeature {
     case pullRequestDetailApplied(pullRequestNumber: Int, ForgePullRequestDetail)
     case agentSnapshotChanged(AgentPresenceFeature.RowSnapshot)
     case terminalProjectionChanged(WorktreeRowProjection)
+    case failureChanged(RowFailure?)
     case dragSessionChanged(isDragging: Bool)
     case focusTerminalRequested
     case focusTerminalConsumed
@@ -222,6 +227,11 @@ struct SidebarItemFeature {
           @Dependency(\.date) var date
           state.programSince = state.hasRunningProgram ? date.now : nil
         }
+        return .none
+
+      case .failureChanged(let failure):
+        guard state.failure != failure else { return .none }
+        state.failure = failure
         return .none
 
       case .dragSessionChanged(let isDragging):

@@ -441,7 +441,7 @@ extension SidebarItemFeature.Action {
     // / rename on the selected rows' lifecycle.
     case .lifecycleChanged:
       return [.sidebarStructure, .selectedWorktreeSlice, .sidebarSelectionSlice, .agentOverview]
-    case .agentSnapshotChanged:
+    case .agentSnapshotChanged, .failureChanged:
       return [.sidebarStructure, .agentOverview]
     // `.selectedWorktreeSlice` because the projection carries the focused row's
     // `runningScripts` (toolbar Run/Stop state). Never `.sidebarSelectionSlice`:
@@ -508,7 +508,7 @@ extension RepositoriesFeature.Action {
       return []
 
     // Worktree-set changes inside an unchanged repo roster.
-    case .archiveWorktreeCommit, .unarchiveWorktree,
+    case .archiveWorktreeCommit, .unarchiveWorktree, .unarchiveWorktrees,
       .deleteWorktreeApply, .worktreeDeleted,
       .createWorktreeInRepository, .createRandomWorktreeInRepository,
       .autoDeleteExpiredArchivedWorktrees:
@@ -547,6 +547,7 @@ extension RepositoriesFeature.Action {
     // roster, or the selection, all of which the selection slice projects.
     case .createRandomWorktreeSucceeded, .createRandomWorktreeFailed,
       .pendingWorktreeProgressUpdated, .cancelPendingWorktree,
+      .reopenFailedCreation, .dismissFailedCreation,
       .archiveScriptCompleted, .deleteScriptCompleted, .scriptCompleted,
       .worktreeCreationSettled,
       .pinWorktree, .unpinWorktree:
@@ -588,7 +589,7 @@ extension RepositoriesFeature.Action {
     case .worktreeCustomization(.presented(.delegate(.save))):
       return .allSidebar
     // Deeplink / CLI appearance update mutates the same fields as the sheet save.
-    case .setWorktreeAppearance:
+    case .setWorktreeAppearance, .setColor, .commitRename:
       return .allSidebar
     case .worktreeCustomization:
       return []
@@ -597,6 +598,12 @@ extension RepositoriesFeature.Action {
     case .renameBranchPrompt(.presented(.delegate(.renamed))):
       return .allSidebar
     case .renameBranchPrompt:
+      return []
+
+    // Their answers mark rows as being archived or deleted.
+    case .archiveQuestion(.presented), .deletionQuestion(.presented):
+      return .allSidebar
+    case .archiveQuestion, .deletionQuestion:
       return []
 
     // The two confirm handlers that seed `removingRepositoryIDs` and resync the
@@ -649,7 +656,8 @@ extension RepositoriesFeature.Action {
       .setAutoDeleteArchivedWorktreesAfterDays,
       .pullRequestAction,
       .openSelectedWorktreePullRequest, .pullRequestOpenFetchFailed,
-      .showToast, .dismissToast,
+      .showMessage, .dismissMessage, .messageActionTapped, .toggleNotificationsPane,
+      .retryRepository, .beginRename, .cancelRename, .pullRequestQuestion,
       .toggleInspectorPane, .setInspectorPresented,
       .fileExplorer,
       .delayedPullRequestRefresh,

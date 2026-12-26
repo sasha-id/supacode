@@ -165,7 +165,7 @@ struct WorktreeFilesToolbarButton: View {
   }
 }
 
-/// Trailing toolbar bell that toggles the notifications inspector pane. Switches
+/// Trailing toolbar bell that shows the notifications in the sidebar. Switches
 /// to `bell.badge` with an orange dot when there are unread notifications.
 struct WorktreeNotificationsToolbarButton: View {
   let unreadCount: Int
@@ -204,7 +204,7 @@ struct WorktreeNotificationsToolbarButton: View {
       }
     }
     .tint(tint)
-    .help("Toggle Notifications Inspector (\(shortcut))")
+    .help("Show Notifications (\(shortcut))")
     .accessibilityLabel(unreadCount > 0 ? "Notifications, \(unreadCount) unread" : "Notifications")
   }
 

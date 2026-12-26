@@ -674,6 +674,7 @@ struct SupacodeApp: App {
           .environment(commandKeyObserver)
           .environment(openActionIcons)
           .appChromeTextSize(store.settings.chromeTextSize)
+          .kitTheme(ghosttyShortcuts.kitTheme)
           .background { GlobalHotkeyInstaller(monitor: globalHotkeyMonitor) }
       }
       .openSettingsOnSelection(store: store)
@@ -745,6 +746,7 @@ struct SupacodeApp: App {
         .environment(commandKeyObserver)
         .appChromeTextSize(store.settings.chromeTextSize)
         .appChromeBaseFont(store.settings.chromeTextSize)
+        .kitTheme(ghosttyShortcuts.kitTheme)
         .toolbarBackground(.hidden, for: .windowToolbar)
         .toolbarColorScheme(store.settings.appearanceMode.colorScheme, for: .windowToolbar)
         .movesSettingsWindowToActiveSpace()
@@ -757,6 +759,7 @@ struct SupacodeApp: App {
       DeeplinkReferenceView()
         .appChromeTextSize(store.settings.chromeTextSize)
         .appChromeBaseFont(store.settings.chromeTextSize)
+        .kitTheme(ghosttyShortcuts.kitTheme)
     }
     .handlesExternalEvents(matching: [])
     .windowToolbarStyle(.unified)
@@ -766,6 +769,7 @@ struct SupacodeApp: App {
       CLIReferenceView()
         .appChromeTextSize(store.settings.chromeTextSize)
         .appChromeBaseFont(store.settings.chromeTextSize)
+        .kitTheme(ghosttyShortcuts.kitTheme)
     }
     .handlesExternalEvents(matching: [])
     .windowToolbarStyle(.unified)
@@ -774,6 +778,7 @@ struct SupacodeApp: App {
     MenuBarExtra(isInserted: menuBarInserted) {
       MenuBarNotificationsMenu(store: store)
         .appChromeTextSize(store.settings.chromeTextSize)
+        .kitTheme(ghosttyShortcuts.kitTheme)
     } label: {
       MenuBarNotificationsLabel(unreadCount: store.notificationIndicatorCount)
     }

@@ -14,7 +14,7 @@ struct ContentView: View {
   @Bindable var store: StoreOf<AppFeature>
   @Bindable var repositoriesStore: StoreOf<RepositoriesFeature>
   let terminalManager: WorktreeTerminalManager
-  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.kitTheme) private var theme
   @Environment(GhosttyShortcutManager.self) private var ghosttyShortcuts
   @State private var leftSidebarVisibility: NavigationSplitViewVisibility = .all
 
@@ -32,12 +32,8 @@ struct ContentView: View {
           SidebarBottomCardView(store: store)
         }
         // Applied outside the safe-area inset so the bottom card sits on the
-        // same ground as the rows. Only in dark appearance: light appearance
-        // keeps the translucent sidebar material, which its dark row text
-        // needs to stay legible.
-        .background {
-          if colorScheme == .dark { Color.sidebarInk }
-        }
+        // same ground as the rows.
+        .background(theme.frame)
     } detail: {
       WorktreeDetailView(store: store, terminalManager: terminalManager)
     }
@@ -100,6 +96,7 @@ struct ContentView: View {
     ) { renameStore in
       RenameBranchView(store: renameStore)
     }
+    .modifier(QuestionSheets(store: repositoriesStore))
     .focusedSceneAction(\.toggleLeftSidebarAction, enabled: true) {
       withAnimation(.easeOut(duration: 0.2)) {
         leftSidebarVisibility = leftSidebarVisibility == .detailOnly ? .all : .detailOnly
@@ -149,6 +146,24 @@ struct ContentView: View {
       )
     )
     .background(OpenActionIconWarmHost(store: store))
+  }
+}
+
+/// Apart from `ContentView.body` to keep it within the type-checker's limit.
+private struct QuestionSheets: ViewModifier {
+  @Bindable var store: StoreOf<RepositoriesFeature>
+
+  func body(content: Content) -> some View {
+    content
+      .sheet(item: $store.scope(state: \.deletionQuestion, action: \.deletionQuestion)) {
+        DeletionQuestionView(store: $0)
+      }
+      .sheet(item: $store.scope(state: \.archiveQuestion, action: \.archiveQuestion)) {
+        ArchiveQuestionView(store: $0)
+      }
+      .sheet(item: $store.scope(state: \.pullRequestQuestion, action: \.pullRequestQuestion)) {
+        PullRequestQuestionView(store: $0)
+      }
   }
 }
 

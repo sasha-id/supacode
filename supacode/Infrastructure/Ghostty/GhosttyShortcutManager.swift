@@ -10,6 +10,9 @@ import SwiftUI
 final class GhosttyShortcutManager {
   private let runtime: GhosttyRuntime
   private var generation: Int = 0
+  /// The terminal theme's colours, built once per theme change. It lives here because this
+  /// object already follows the config and reaches every window's hosting view.
+  private(set) var kitTheme: KitTheme?
   @ObservationIgnored
   @Shared(.settingsFile) private var settingsFile: SettingsFile
   @ObservationIgnored
@@ -17,6 +20,7 @@ final class GhosttyShortcutManager {
 
   init(runtime: GhosttyRuntime) {
     self.runtime = runtime
+    kitTheme = runtime.kitTheme()
     runtime.onConfigChange = { [weak self] in
       self?.refresh()
     }
@@ -39,6 +43,8 @@ final class GhosttyShortcutManager {
 
   func refresh() {
     generation += 1
+    let theme = runtime.kitTheme()
+    if kitTheme != theme { kitTheme = theme }
   }
 
   /// Reloads the generated Ghostty config now, e.g. after the user creates their
