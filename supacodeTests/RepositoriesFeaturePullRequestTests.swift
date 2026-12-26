@@ -100,6 +100,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
+      $0.uuid = .incrementing
       $0.gitClient.deletionVerdict = { order in
         orders.withValue { $0.append(order) }
         return orders.value.count == 1
@@ -186,6 +187,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     }
+    store.dependencies.uuid = .incrementing
     store.exhaustivity = .off
     let mergedPullRequest = makePullRequest(
       state: .merged,
