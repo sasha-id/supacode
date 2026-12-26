@@ -77,6 +77,12 @@ final class AgentHookSocketServer {
   /// is already acked by the time this fires, so handlers must not block.
   var onContextSignal: ((String, String, UUID) -> Void)?
 
+  /// Set by `scripts/bench`, so a benchmarked build never binds, prunes or probes
+  /// the sockets of the Supacode the user is running.
+  nonisolated static func benchSocketPath(in environment: [String: String]) -> String? {
+    environment["SUPACODE_BENCH_SOCKET_PATH"].flatMap { $0.isEmpty ? nil : $0 }
+  }
+
   /// `socketPathOverride` lets tests bind a unique path; the default is the
   /// pid-derived path the CLI discovers.
   ///

@@ -199,7 +199,10 @@ final class WorktreeTerminalManager {
         }
       }
     )
-    let resolvedServer = socketServer ?? AgentHookSocketServer()
+    let resolvedServer =
+      socketServer
+      ?? AgentHookSocketServer(
+        socketPathOverride: AgentHookSocketServer.benchSocketPath(in: ProcessInfo.processInfo.environment))
     guard resolvedServer.socketPath != nil else {
       self.socketServer = nil
       terminalLogger.warning("Agent hook socket server unavailable")

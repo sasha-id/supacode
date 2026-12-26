@@ -8,6 +8,16 @@ import Testing
 
 @MainActor
 struct AgentHookSocketServerTests {
+  // MARK: - Bench socket path.
+
+  @Test(arguments: [
+    ([:], nil), (["SUPACODE_BENCH_SOCKET_PATH": ""], nil),
+    (["SUPACODE_BENCH_SOCKET_PATH": "/tmp/bench/s/app"], "/tmp/bench/s/app"),
+  ] as [([String: String], String?)])
+  func benchSocketPathIsOnlyUsedWhenSet(environment: [String: String], expected: String?) {
+    #expect(AgentHookSocketServer.benchSocketPath(in: environment) == expected)
+  }
+
   // MARK: - CLI protocol framing.
 
   @Test func nonJSONPayloadIsRejected() {
