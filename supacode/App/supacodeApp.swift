@@ -341,8 +341,8 @@ struct SupacodeApp: App {
         reapOrphanSessions: { knownSurfaceIDs in
           await terminalManager.reapOrphanSessions(knownSurfaceIDs: knownSurfaceIDs)
         },
-        saveLayoutsWithAgents: { agentsBySurface in
-          terminalManager.saveAllLayoutSnapshots(agentsBySurface: agentsBySurface)
+        markLayoutsDirty: { surfaceIDs in
+          terminalManager.markLayoutsDirty(surfaceIDs: surfaceIDs)
         }
       )
       values.worktreeInfoWatcher = WorktreeInfoWatcherClient(

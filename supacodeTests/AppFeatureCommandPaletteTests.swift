@@ -84,7 +84,7 @@ struct AppFeatureCommandPaletteTests {
       $0.continuousClock = ImmediateClock()
       $0.date = DateGenerator { Date(timeIntervalSince1970: 1_000) }
       // Deactivation snapshots the terminal layouts on the way out.
-      $0[TerminalClient.self].saveLayoutsWithAgents = { _ in }
+      $0[TerminalClient.self].markLayoutsDirty = { _ in }
       $0.worktreeInfoWatcher.send = { command in
         watcherCommands.withValue { $0.append(command) }
       }
@@ -123,13 +123,13 @@ struct AppFeatureCommandPaletteTests {
   /// Resigning snapshots the terminal layouts so a force-quit can't drop
   /// running-agent state.
   @Test(.dependencies) func deactivationPersistsLayouts() async {
-    let saved = LockIsolated(false)
+    let marked = LockIsolated<[Set<UUID>?]>([])
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
     } withDependencies: {
       $0.continuousClock = ImmediateClock()
       $0.date = DateGenerator { Date(timeIntervalSince1970: 1_000) }
-      $0[TerminalClient.self].saveLayoutsWithAgents = { _ in saved.setValue(true) }
+      $0[TerminalClient.self].markLayoutsDirty = { surfaces in marked.withValue { $0.append(surfaces) } }
     }
     store.exhaustivity = .off
 
@@ -137,7 +137,7 @@ struct AppFeatureCommandPaletteTests {
       $0.isApplicationActive = false
     }
     await store.finish()
-    #expect(saved.value)
+    #expect(marked.value == [nil])
   }
 
   /// The backstop tick discovers worktrees while the app stays foreground-active,
@@ -149,7 +149,7 @@ struct AppFeatureCommandPaletteTests {
       $0.continuousClock = ImmediateClock()
       $0.date = DateGenerator { Date(timeIntervalSince1970: 1_000) }
       // Deactivation snapshots the terminal layouts on the way out.
-      $0[TerminalClient.self].saveLayoutsWithAgents = { _ in }
+      $0[TerminalClient.self].markLayoutsDirty = { _ in }
     }
     store.exhaustivity = .off
 

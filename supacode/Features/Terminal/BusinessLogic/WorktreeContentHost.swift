@@ -28,10 +28,11 @@ final class WorktreeContentHost {
   /// Routes a topology mutation into the worktree's `LayoutFeature`.
   @ObservationIgnored var sendLayoutAction: (LayoutFeature.Action) -> Void = { _ in }
   @ObservationIgnored var onNotificationReceived: ((UUID, String, String, Bool) -> Void)?
-  /// A content reported a new title. Nothing in TCA moved — the title lives on
-  /// the content's chrome — so this exists only to re-arm the persistence
-  /// debounce, which pulls the title back at snapshot time.
+  /// A content reported a new title, which lives on its chrome; queues a save.
   @ObservationIgnored var onReportedTitleChanged: (() -> Void)?
+  /// A live terminal changed directory. The path lives on the surface, so this
+  /// exists only to queue a save, which reads it back at snapshot time.
+  @ObservationIgnored var onWorkingDirectoryChanged: (() -> Void)?
   @ObservationIgnored var onNotificationIndicatorChanged: (() -> Void)?
   @ObservationIgnored var onFocusChanged: ((UUID) -> Void)?
   @ObservationIgnored var onFocusedSurfaceColorChanged: (() -> Void)?

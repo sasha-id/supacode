@@ -39,12 +39,9 @@ struct TerminalClient {
   /// references. Called at launch to clean up crash / force-quit orphans, and
   /// after the menu closed every tab.
   var reapOrphanSessions: @MainActor @Sendable (_ knownSurfaceIDs: Set<UUID>) async -> Void
-  /// Persist layouts with embedded per-surface agent records. Called on
-  /// background and on quit so a force-quit between them caps staleness.
-  var saveLayoutsWithAgents:
-    @MainActor @Sendable (
-      _ agentsBySurface: [UUID: [TerminalLayoutSnapshot.SurfaceAgentRecord]]
-    ) -> Void
+  /// Queue an off-main layout save for the opened worktrees holding these
+  /// surfaces, or for every opened worktree when nil.
+  var markLayoutsDirty: @MainActor @Sendable (_ surfaceIDs: Set<UUID>?) -> Void
 
   enum Command: Equatable {
     case createTab(
@@ -193,7 +190,7 @@ extension TerminalClient: DependencyKey {
     hasInflightBlockingScripts: { fatalError("TerminalClient.hasInflightBlockingScripts not configured") },
     terminateAllSessions: { fatalError("TerminalClient.terminateAllSessions not configured") },
     reapOrphanSessions: { _ in fatalError("TerminalClient.reapOrphanSessions not configured") },
-    saveLayoutsWithAgents: { _ in fatalError("TerminalClient.saveLayoutsWithAgents not configured") }
+    markLayoutsDirty: { _ in fatalError("TerminalClient.markLayoutsDirty not configured") }
   )
 
   static let testValue = TerminalClient(
@@ -217,7 +214,7 @@ extension TerminalClient: DependencyKey {
     hasInflightBlockingScripts: unimplemented("TerminalClient.hasInflightBlockingScripts", placeholder: false),
     terminateAllSessions: unimplemented("TerminalClient.terminateAllSessions"),
     reapOrphanSessions: unimplemented("TerminalClient.reapOrphanSessions"),
-    saveLayoutsWithAgents: unimplemented("TerminalClient.saveLayoutsWithAgents")
+    markLayoutsDirty: unimplemented("TerminalClient.markLayoutsDirty")
   )
 }
 
