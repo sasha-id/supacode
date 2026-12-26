@@ -152,7 +152,7 @@ final class ToolbarRoom {
     _ tools: ToolbarTools, button: ToolbarScripts.Button, repositoriesStore: StoreOf<RepositoriesFeature>,
     scale: CGFloat
   ) -> ToolbarFit {
-    let item = repositoriesStore.scope(
+    let item: StoreOf<SidebarItemFeature>? = repositoriesStore.scope(
       state: \.sidebarItems[id: tools.worktreeID], action: \.sidebarItems[id: tools.worktreeID])
     return ToolbarFit(
       width: (width ?? 400) / scale,
