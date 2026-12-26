@@ -56,12 +56,12 @@ extension DeeplinkQuestion {
       return starting(
         input, title: "Run a command in \(worktree)?", detail: "It is typed into \(tab)", button: "Run Command")
     case .archive:
-      let stopping = stopping(subject)
+      let stopped = stopping(subject)
       return DeeplinkQuestion(
         title: "Archive \(worktree)?",
-        detail: [stopping ?? (subject.surfaces.isEmpty ? nil : "Its terminals close."), "Files and the branch stay."]
+        detail: [stopped ?? (subject.surfaces.isEmpty ? nil : "Its terminals close."), "Files and the branch stay."]
           .compactMap(\.self).joined(separator: " "),
-        button: stopping == nil ? "Archive" : "Stop and Archive", subject: subject)
+        button: stopped == nil ? "Archive" : "Stop and Archive", subject: subject)
     case .tabDestroy, .surfaceDestroy:
       let place = subject.tabs.isEmpty ? "" : "It is in \(worktree). "
       return DeeplinkQuestion(
@@ -92,9 +92,12 @@ extension DeeplinkQuestion {
   private static func starting(_ command: String, title: String, detail: String, button: String) -> Self {
     let command = visible(command.trimmingCharacters(in: .newlines))
     let lines = command.split(separator: "\n", omittingEmptySubsequences: false).count
-    return DeeplinkQuestion(
-      title: title, detail: detail + (lines > 5 ? ". The command has \(lines) lines:" : ":"), button: button,
-      command: command)
+    // Said in words, because the end is out of sight until it is scrolled to.
+    let size =
+      lines > 5
+      ? ". The command has \(lines) lines:"
+      : command.count > 300 ? ". The command has \(command.count) characters:" : ":"
+    return DeeplinkQuestion(title: title, detail: detail + size, button: button, command: command)
   }
 
   private static func stopping(_ subject: Subject) -> String? {

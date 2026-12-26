@@ -116,6 +116,10 @@ struct DeeplinkInputConfirmationFeatureTests {
     let question = DeeplinkQuestion.text(for: .tabNew(input: input, id: nil), subject: .init(worktree: "tiles"))
     #expect(question?.command == "echo safe\\u{202E}\\u{D}rm -rf ~\n2\n3\n4\n5\n6")
     #expect(question?.detail == "The new tab starts with this command. The command has 6 lines:")
+    let padded = "ls" + String(repeating: " ", count: 400) + "; rm -rf ~"
+    #expect(
+      DeeplinkQuestion.text(for: .tabNew(input: padded, id: nil), subject: .init(worktree: "tiles"))?.detail
+        == "The new tab starts with this command. The command has 412 characters:")
   }
 
   @Test func namesFromOutsideStayOneShortLine() {
