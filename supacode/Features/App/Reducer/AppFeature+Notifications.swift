@@ -17,14 +17,26 @@ extension AppFeature {
 
       // Runs before `agentPresence` takes the event, so the record still holds what was reported before.
       case .agentPresence(.hookEventReceived(let event, _)):
-        return agentAlertEffect(event, state: state)
+        let activity: AgentPresenceFeature.Activity? =
+          switch event.eventName {
+          case .awaitingInput: .awaitingInput
+          case .error: .error
+          default: nil
+          }
+        return agentAlertEffect(
+          SkillAgent(rawValue: event.agent), activity: activity, surfaceID: event.surfaceID, state: state)
 
-      case .agentAlertDue(let key, let status):
-        return showAgentAlertEffect(key, status: status, state: state)
+      case .agentPresence(.programStatusReceived(let surfaceID, let report, _)):
+        return agentAlertEffect(
+          report.agent, activity: AgentPresenceFeature.Activity(report.state), surfaceID: surfaceID, state: state)
+
+      case .agentAlertDue(let key, let status, let question):
+        return showAgentAlertEffect(key, status: status, question: question, state: state)
 
       case .terminalEvent(
         .notificationReceived(let worktreeID, let surfaceID, let title, let body, let isViewed)):
         guard state.agentPresence.agents(forSurface: surfaceID).isEmpty else {
+          if let effect = questionEffect(body, surfaceID: surfaceID, state: state) { return effect }
           // What an agent sends through a hook comes with its status, which decides. The words it writes to the
           // terminal have no title; they can be a question of an agent that never reports waiting.
           guard title.isEmpty else { return .none }
@@ -71,25 +83,40 @@ extension AppFeature {
   }
 
   /// Agents repeat their state; only a new one alerts.
-  private func agentAlertEffect(_ event: AgentHookEvent, state: State) -> Effect<Action> {
-    let status: ActivityStatus
-    switch event.eventName {
-    case .awaitingInput: status = .waiting
-    case .error: status = .failed
-    default: return .none
-    }
-    guard let agent = SkillAgent(rawValue: event.agent) else { return .none }
-    let key = AgentPresenceFeature.PresenceKey(agent: agent, surfaceID: event.surfaceID)
-    guard state.agentPresence.records[key]?.activity.status != status else { return .none }
-    return .run { [clock] send in
+  private func agentAlertEffect(
+    _ agent: SkillAgent?, activity: AgentPresenceFeature.Activity?, surfaceID: UUID, state: State
+  ) -> Effect<Action> {
+    guard let agent, let activity, activity.isAttention else { return .none }
+    let key = AgentPresenceFeature.PresenceKey(agent: agent, surfaceID: surfaceID)
+    guard state.agentPresence.records[key]?.activity != activity else { return .none }
+    return scheduleAgentAlert(key, status: activity.status)
+  }
+
+  private func scheduleAgentAlert(
+    _ key: AgentPresenceFeature.PresenceKey, status: ActivityStatus, question: String? = nil
+  ) -> Effect<Action> {
+    .run { [clock] send in
       try await clock.sleep(for: Self.alertDelay)
-      await send(.agentAlertDue(key, status))
+      await send(.agentAlertDue(key, status, question: question))
     }
-    .cancellable(id: AgentAlertID(surfaceID: key.surfaceID, agent: agent), cancelInFlight: true)
+    .cancellable(id: AgentAlertID(surfaceID: key.surfaceID, agent: key.agent), cancelInFlight: true)
+  }
+
+  /// Puts the text into the alert that is still held back. Nil when none is, or when two agents of the tab wait and
+  /// nothing tells whose question it is.
+  private func questionEffect(_ text: String, surfaceID: UUID, state: State) -> Effect<Action>? {
+    @Dependency(\.date.now) var now
+    let waiting = state.agentPresence.records.filter {
+      $0.key.surfaceID == surfaceID && $0.value.state.status == .waiting
+    }
+    guard !text.isEmpty, waiting.count == 1, let (key, record) = waiting.first, let since = record.state.since,
+      Duration.seconds(now.timeIntervalSince(since)) < Self.alertDelay
+    else { return nil }
+    return scheduleAgentAlert(key, status: .waiting, question: text)
   }
 
   private func showAgentAlertEffect(
-    _ key: AgentPresenceFeature.PresenceKey, status: ActivityStatus, state: State
+    _ key: AgentPresenceFeature.PresenceKey, status: ActivityStatus, question: String?, state: State
   ) -> Effect<Action> {
     // Gone when the agent went on, was read, or its tab was closed meanwhile.
     guard let item = state.repositories.agentOverview.items.first(where: { $0.id == key && $0.status == status }),
@@ -99,14 +126,11 @@ extension AppFeature {
     let place = host.map { " on \($0.alias)" } ?? ""
     let isWaiting = status == .waiting
     let event = "\(key.agent.displayName)\(place) \(isWaiting ? "needs you" : "failed")"
-    let entry = state.repositories.menuBarSectionsCache.needsYou.first {
-      $0.surfaceID == key.surfaceID && $0.agent == key.agent
-    }
     return alertEffect(
       worktreeID: item.worktreeID,
       surfaceID: key.surfaceID,
       event: event,
-      body: isWaiting ? entry?.question ?? "" : "The session stopped on an error.",
+      body: isWaiting ? question ?? "" : "The session stopped on an error.",
       state: state
     )
   }
