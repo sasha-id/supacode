@@ -37,7 +37,7 @@ struct AppFeatureDeeplinkTests {
     await store.send(.deeplink(.worktree(id: worktree.id, action: .run))) {
       $0.repositories.messages = [
         .failure(
-          "Working directory missing",
+          "Working directory missing", id: .init("Working directory missing", worktree.id),
           detail: "\(worktree.name) has no working directory on disk. Restore it or delete the worktree.")
       ]
     }
@@ -1305,6 +1305,22 @@ struct AppFeatureDeeplinkTests {
     await store.send(.deeplink(.worktree(id: worktree.id, action: .runScript(scriptID: UUID()))))
     #expect(!store.state.repositories.messages.isEmpty)
     #expect(store.state.deeplinkInputConfirmation == nil)
+  }
+
+  @Test(.dependencies) func failuresOfDifferentTargetsHideNoneOfThem() async {
+    let worktree = makeWorktree()
+    let store = makeStore(worktree: worktree)
+    let links: [Deeplink] = [
+      .worktree(id: "/tmp/gone-a", action: .run),
+      .worktree(id: "/tmp/gone-b", action: .run),
+      .worktree(id: worktree.id, action: .runScript(scriptID: UUID())),
+      .worktree(id: worktree.id, action: .runScript(scriptID: UUID())),
+    ]
+    for link in links + links { await store.send(.deeplink(link)) }
+    #expect(
+      store.state.repositories.messages.map(\.title)
+        == ["Worktree not found", "Worktree not found", "Script not found", "Script not found"])
+    await store.skipReceivedActions(strict: false)
   }
 
   @Test(.dependencies) func stopScriptDeeplinkSendsStopCommand() async {

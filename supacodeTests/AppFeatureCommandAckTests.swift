@@ -882,7 +882,8 @@ struct AppFeatureCommandAckTests {
     #expect(store.state.repositories.messages == raised)
   }
 
-  @Test(.dependencies) func confirmedTabNewFailsWhenWorktreeVanishes() async {
+  @Test(.dependencies, arguments: [true, false])
+  func confirmedTabNewFailsWhenWorktreeVanishes(callerWaits: Bool) async {
     let worktree = makeWorktree()
     let sent = LockIsolated<[TerminalClient.Command]>([])
     var settings = SettingsFeature.State()
@@ -906,7 +907,11 @@ struct AppFeatureCommandAckTests {
     // deferred (and never resolved) if the dispatch failure did not suppress it.
     let tabID = UUID()
     let (readFD, writeFD) = makePipe()
-    defer { close(readFD) }
+    if !callerWaits {
+      _ = fcntl(writeFD, F_SETNOSIGPIPE, 1)
+      close(readFD)
+    }
+    defer { if callerWaits { close(readFD) } }
     await store.send(
       .deeplink(
         .worktree(id: worktree.id, action: .tabNew(input: "omp", id: tabID)),
@@ -937,9 +942,15 @@ struct AppFeatureCommandAckTests {
     }
     await store.finish()
 
-    let response = readPipeJSON(readFD)
-    #expect(response?["ok"] as? Bool == false)
-    #expect((response?["error"] as? String)?.localizedCaseInsensitiveContains("worktree") == true)
+    await store.skipReceivedActions(strict: false)
+
+    // Its answer reaches the caller, or else the app tells it.
+    #expect(store.state.repositories.messages.map(\.title) == (callerWaits ? [] : ["Worktree not found"]))
+    if callerWaits {
+      let response = readPipeJSON(readFD)
+      #expect(response?["ok"] as? Bool == false)
+      #expect((response?["error"] as? String)?.localizedCaseInsensitiveContains("worktree") == true)
+    }
     #expect(store.state.pendingCommandAcks.isEmpty)
     #expect(!sent.value.contains { if case .createTabWithInput = $0 { true } else { false } })
   }

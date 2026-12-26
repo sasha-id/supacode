@@ -123,6 +123,26 @@ struct BackgroundFailureTests: RepositoriesFeatureTestSupport {
     await store.skipInFlightEffects(strict: false)
   }
 
+  @Test(.dependencies) func showSaysThatTheOutputTabWasClosed() async {
+    let store = makeStore(["owl", "fox"], open: "owl")
+    store.dependencies.terminalClient.tabExists = { _, _ in false }
+    let fox = worktree("fox").id
+    await store.send(.scriptCompleted(worktreeID: fox, kind: .script(Self.script), exitCode: 1, tabId: TabID()))
+    await store.receive(\.showMessage)
+
+    let messageID = SidebarMessage.ID("script \(Self.script.id.uuidString)", fox)
+    await store.send(.messageActionTapped(messageID))
+    await store.receive(\.selectWorktree)
+    #expect(store.state.selectedWorktreeID == fox)
+    #expect(store.state.messages[id: messageID]?.detail == "Its output tab was closed.")
+
+    // There is no tab left to look for.
+    await store.send(.messageActionTapped(messageID))
+    await store.receive(\.dismissMessage)
+    #expect(store.state.messages.isEmpty)
+    await store.skipInFlightEffects(strict: false)
+  }
+
   @Test(.dependencies) func theFailedNumberAlwaysLeadsSomewhere() async {
     let store = makeStore(["owl", "fox"], open: "owl")
     #expect(store.state.attentionTarget(isSidebarHidden: true) == .agent)
