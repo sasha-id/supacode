@@ -26,7 +26,8 @@ struct SidebarMessagesView: View {
       }
     }
     .padding(messages.isEmpty ? 0 : 8)
-    .animation(.easeInOut(duration: 0.2), value: messages)
+    // The array, not the `IdentifiedArray`: a Release build links without its `Equatable`, and the view then aborts.
+    .animation(.easeInOut(duration: 0.2), value: messages.elements)
   }
 }
 
