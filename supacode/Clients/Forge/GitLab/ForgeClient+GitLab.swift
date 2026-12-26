@@ -9,7 +9,7 @@ extension ForgeID {
 extension ForgeClient {
   /// The GitLab witness cannot act without a resolved project.
   nonisolated private static func requireGitLabProject(_ project: ForgeProjectRef?) throws -> ForgeProjectRef {
-    guard let project else {
+    guard let project, project.forgeID == .gitlab else {
       throw GitLabCLIError.commandFailed("Could not resolve the GitLab project for this repository.")
     }
     return project
