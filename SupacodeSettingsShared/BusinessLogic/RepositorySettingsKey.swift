@@ -93,6 +93,7 @@ public nonisolated struct RepositorySettingsKey: SharedKey {
     do {
       let settings = try JSONDecoder().decode(RepositorySettings.self, from: localData)
       repositoryLocalSettingsStorage.lastGood[repositorySettingsURL] = settings
+      try RepositorySettings.checkScripts(in: localData, readAs: settings)
       return .success(settings)
     } catch {
       return .failure(error)
@@ -173,9 +174,7 @@ public nonisolated struct RepositorySettingsKey: SharedKey {
       @Dependency(\.repositoryLocalSettingsStorage) var repositoryLocalSettingsStorage
       let repositorySettingsURL = SupacodePaths.repositorySettingsURL(for: rootURL)
       do {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(value)
+        let data = try value.written(over: repositoryLocalSettingsStorage.load(repositorySettingsURL))
         try repositoryLocalSettingsStorage.save(data, repositorySettingsURL)
         RepositorySettingsFailureLog.shared.clear(repositoryID)
         continuation.resume()

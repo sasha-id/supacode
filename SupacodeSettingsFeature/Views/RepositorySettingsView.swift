@@ -44,6 +44,7 @@ public struct RepositorySettingsView: View {
         openFiles
       }
     }
+    .task { store.send(.loadBranches) }
   }
 
   private static func service(_ id: String?) -> String {
@@ -119,7 +120,7 @@ struct RepositoryPage<Content: View>: View {
 
   @ViewBuilder private func dialog(for question: RepositorySettingsFeature.Question) -> some View {
     switch question {
-    case .reset(let overrides):
+    case .reset(let overrides, _):
       let count = overrides.count == 1 ? "1 setting" : "\(overrides.count) settings"
       KitDialog(
         "Reset \(name) to the global values?",
@@ -128,8 +129,7 @@ struct RepositoryPage<Content: View>: View {
           .cancel { answer(false) },
           .confirm("Reset \(count.capitalized)") { answer(true) },
         ])
-    case .removeScript(let script): RemoveScriptDialog(script.displayName, from: place, answer: answer)
-    case .removeOpenFileScript: RemoveScriptDialog(ScriptHook.openingFile.title, from: place, answer: answer)
+    case .remove(let script): RemoveScriptDialog(script: script, place: place, answer: answer)
     }
   }
 
@@ -143,19 +143,13 @@ struct RepositoryPage<Content: View>: View {
 }
 
 struct RemoveScriptDialog: View {
-  private let name: String
-  private let place: String
-  private let answer: (Bool) -> Void
-
-  init(_ name: String, from place: String, answer: @escaping (Bool) -> Void) {
-    self.name = name
-    self.place = place
-    self.answer = answer
-  }
+  let script: ScriptToRemove
+  let place: String
+  let answer: (Bool) -> Void
 
   var body: some View {
     KitDialog(
-      "Remove “\(name)”?", text: "The command is deleted from \(place). This cannot be undone here.",
+      "Remove “\(script.name)”?", text: "The command is deleted from \(place). This cannot be undone here.",
       actions: [
         .cancel { answer(false) },
         .destructive("Remove Script", hasKey: false) { answer(true) },
@@ -225,23 +219,6 @@ private struct OverrideRow<Control: View>: View {
 }
 
 /// The first choice always follows the global value.
-private struct OverrideChoices<Value: Hashable>: View {
-  let global: String
-  @Binding var selection: Value?
-  let options: [Value]
-  let title: (Value) -> String
-
-  var body: some View {
-    Picker("Value", selection: $selection) {
-      Text("Use global: \(global)").tag(Value?.none)
-      Divider()
-      ForEach(options, id: \.self) { Text(title($0)).tag(Value?.some($0)) }
-    }
-    .pickerStyle(.inline)
-    .labelsHidden()
-  }
-}
-
 private struct OverrideChoiceRow<Value: Hashable>: View {
   let setting: SettingOverride
   let store: StoreOf<RepositorySettingsFeature>
@@ -252,8 +229,8 @@ private struct OverrideChoiceRow<Value: Hashable>: View {
 
   var body: some View {
     OverrideRow(setting: setting, store: store, global: global) {
-      KitPopup(setting.label, value: selection.map(title) ?? "Global: \(global)") {
-        OverrideChoices(global: global, selection: $selection, options: options, title: title)
+      KitPicker(setting.label, selection: $selection, options: [nil] + options.map(Optional.some)) {
+        $0.map(title) ?? "Global: \(global)"
       }
     }
   }
@@ -269,7 +246,7 @@ private struct BaseBranchRow: View {
         Text("Could not be read" + (store.host.map { " from \($0.alias)" } ?? ""))
           .kitFont(.body)
           .foregroundStyle(theme.redText)
-        KitButton("Try Again", help: "Read the branches again") { store.send(.loadBranchesAgain) }
+        KitButton("Try Again", help: "Read the branches again") { store.send(.loadBranches) }
       } else {
         let selection = $store.settings.worktreeBaseRef
         let automatic = store.defaultWorktreeBaseRef.map { "Automatic (\($0))" } ?? "Automatic"
@@ -310,6 +287,8 @@ private struct RepositoryFolderRow: View {
           folder: store.refusedWorktreeFolder ?? own ?? "", placeholder: global,
           isWrong: store.refusedWorktreeFolder != nil, startsFocused: isEntering
         ) {
+          // A field that goes with a reset must not bring its folder back.
+          guard store.settings.worktreeBaseDirectoryPath == own else { return }
           if $0.isEmpty { isEntering = false }
           store.send(.worktreeFolderEntered($0))
         }
@@ -325,7 +304,7 @@ private struct RepositoryFolderRow: View {
 
 private struct CopyRow: View {
   @Environment(\.kitTheme) private var theme
-  let store: StoreOf<RepositorySettingsFeature>
+  @Bindable var store: StoreOf<RepositorySettingsFeature>
 
   private struct Files: Hashable {
     let ignored: Bool
@@ -365,16 +344,17 @@ private struct CopyRow: View {
         if SettingOverride.copy.isSet(in: settings) {
           Toggle(
             "Ignored files",
-            isOn: Binding(get: { files.ignored }, set: { choose(Files(ignored: $0, untracked: files.untracked)) }))
+            isOn: Binding(
+              get: { files.ignored }, set: { $store.settings.copyIgnoredOnWorktreeCreate.wrappedValue = $0 }))
           Toggle(
             "Untracked files",
-            isOn: Binding(get: { files.untracked }, set: { choose(Files(ignored: files.ignored, untracked: $0)) }))
+            isOn: Binding(
+              get: { files.untracked }, set: { $store.settings.copyUntrackedOnWorktreeCreate.wrappedValue = $0 }))
         } else {
-          KitPopup(SettingOverride.copy.label, value: "Global: \(global.title)") {
-            OverrideChoices(
-              global: global.title, selection: Binding(get: { nil }, set: { if let files = $0 { choose(files) } }),
-              options: Files.choices, title: \.title)
-          }
+          KitPicker(
+            SettingOverride.copy.label, selection: Binding(get: { nil }, set: { if let files = $0 { choose(files) } }),
+            options: [nil] + Files.choices.map(Optional.some)
+          ) { $0?.title ?? "Global: \(global.title)" }
         }
       }
       .toggleStyle(.kitCheckbox)
@@ -382,6 +362,9 @@ private struct CopyRow: View {
   }
 
   private func choose(_ files: Files) {
-    store.send(.filesToCopyChosen(ignored: files.ignored, untracked: files.untracked))
+    var settings = store.settings
+    settings.copyIgnoredOnWorktreeCreate = files.ignored
+    settings.copyUntrackedOnWorktreeCreate = files.untracked
+    $store.settings.wrappedValue = settings
   }
 }

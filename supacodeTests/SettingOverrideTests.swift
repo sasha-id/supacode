@@ -1,3 +1,4 @@
+import Clocks
 import ComposableArchitecture
 import DependenciesTestSupport
 import Foundation
@@ -24,13 +25,16 @@ struct SettingOverrideTests {
       copyIgnoredOnWorktreeCreate: true, copyUntrackedOnWorktreeCreate: false, pullRequestMergeStrategy: .squash)
   }
 
-  private func makeStore(_ settings: RepositorySettings, host: RemoteHost? = nil) -> PageStore {
+  private func makeStore(
+    _ settings: RepositorySettings, host: RemoteHost? = nil, clock: TestClock<Duration> = TestClock()
+  ) -> PageStore {
     let store = TestStore(
       initialState: RepositorySettingsFeature.State(rootURL: rootURL, host: host, settings: settings)
     ) {
       RepositorySettingsFeature()
     } withDependencies: {
       $0.repositoryLocalSettingsStorage = storage.storage
+      $0.continuousClock = clock
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
     return store
@@ -85,7 +89,7 @@ struct SettingOverrideTests {
     try save(settings)
     let store = makeStore(settings)
 
-    await store.send(.resetAll) { $0.question = .reset([.copy, .mergeMethod, .editor]) }
+    await store.send(.resetAll) { $0.question = .reset([.copy, .mergeMethod, .editor], seen: settings) }
     await store.send(.questionAnswered(false)) { $0.question = nil }
     #expect(store.state.settings == settings)
 
@@ -101,7 +105,7 @@ struct SettingOverrideTests {
 
   @Test(.dependencies) func resettingTheScriptForFilesAsks() async throws {
     let store = makeStore(overridden)
-    await store.send(.reset(.openFiles)) { $0.question = .removeOpenFileScript }
+    await store.send(.reset(.openFiles)) { $0.question = .remove(.openFile(command: "nvim")) }
     #expect(store.state.settings.openFileScript == "nvim")
     await store.send(.questionAnswered(true))
     #expect(store.state.settings.openFileScript.isEmpty)
@@ -113,6 +117,7 @@ struct SettingOverrideTests {
     let store = makeStore(overridden)
 
     await store.send(.binding(.set(\.settings.setupScript, "rm -rf node_modules")))
+    await store.send(.saveTypedText)
     await store.send(.reset(.copy))
 
     #expect(store.state.file == .broken("supacode.json has a mistake in line 3", usesLastGood: false))
@@ -154,6 +159,7 @@ struct SettingOverrideTests {
     try save(.default)
     let store = makeStore(.default)
     await store.send(.binding(.set(\.settings.setupScript, "npm ci")))
+    await store.send(.saveTypedText)
     await store.send(.fileRead(.default, .shared, since: .default))
     #expect(store.state.settings.setupScript == "npm ci")
   }
@@ -165,13 +171,84 @@ struct SettingOverrideTests {
     store.dependencies.repositoryLocalSettingsStorage = RepositoryLocalSettingsStorage(
       load: reading.load, save: { _, _ in throw CocoaError(.fileWriteNoPermission) })
     await store.send(.binding(.set(\.settings.setupScript, "npm ci")))
+    await store.send(.saveTypedText)
     #expect(store.state.hasFailedToSave)
     #expect(store.state.settings.setupScript == "npm ci")
 
     store.dependencies.repositoryLocalSettingsStorage = storage.storage
     await store.send(.binding(.set(\.settings.archiveScript, "make stop")))
+    await store.send(.saveTypedText)
     #expect(!store.state.hasFailedToSave)
     #expect(try written()["setupScript"] as? String == "npm ci")
+  }
+
+  @Test(.dependencies) func fastTypingWritesOnce() async throws {
+    try save(.default)
+    let clock = TestClock()
+    let store = makeStore(.default, clock: clock)
+    for text in ["n", "np", "npm", "npm ci"] {
+      await store.send(.binding(.set(\.settings.setupScript, text)))
+      await clock.advance(by: .milliseconds(100))
+    }
+    #expect(storage.saveCount == 0)
+    #expect(store.state.saving == .pending)
+
+    await clock.advance(by: .milliseconds(500))
+    await store.receive(\.saveTypedText)
+    await store.receive(\.delegate, .settingsChanged(rootURL, host: nil, editorChanged: false))
+    #expect(storage.saveCount == 1)
+    #expect(store.state.saving == .saved)
+    #expect(try written()["setupScript"] as? String == "npm ci")
+  }
+
+  @Test(.dependencies) func readingTheFileKeepsWhatIsBeingTyped() async throws {
+    let store = makeStore(.default)
+    await store.send(.binding(.set(\.settings.setupScript, "npm ci")))
+    var pulled = RepositorySettings.default
+    pulled.archiveScript = "make stop"
+    await store.send(.fileRead(pulled, .shared, since: .default))
+    #expect(store.state.settings.setupScript == "npm ci")
+    #expect(store.state.settings.archiveScript == "make stop")
+  }
+
+  @Test(.dependencies) func aValueChangedSinceTheQuestionStays() async throws {
+    let settings = overridden
+    try save(settings)
+    let store = makeStore(settings)
+    await store.send(.resetAll)
+    var pulled = settings
+    pulled.pullRequestMergeStrategy = .rebase
+    try save(pulled)
+    await store.send(.questionAnswered(true))
+    #expect(store.state.settings.pullRequestMergeStrategy == .rebase)
+    #expect(store.state.settings.copyIgnoredOnWorktreeCreate == nil)
+
+    let script = settings.scripts[0]
+    await store.send(.removeScript(script.id))
+    pulled.scripts = [ScriptDefinition(kind: .run, command: "npm run dev")]
+    try save(pulled)
+    await store.send(.questionAnswered(true))
+    #expect(store.state.settings.scripts == pulled.scripts)
+  }
+
+  @Test(.dependencies) func resetCancelsAFolderCheck() async throws {
+    let store = makeStore(overridden)
+    await store.send(.worktreeFolderEntered("/tmp"))
+    await store.send(.reset(.folder))
+    await store.finish()
+    #expect(store.state.settings.worktreeBaseDirectoryPath == nil)
+  }
+
+  @Test(.dependencies) func scriptsPageStartsNoGit() async {
+    let store = makeStore(.default)
+    let asked = LockIsolated(false)
+    store.dependencies[RepositorySettingsGitClient.self].isBareRepository = { _, _ in
+      asked.setValue(true)
+      return false
+    }
+    await store.send(.task)
+    await store.finish()
+    #expect(!asked.value)
   }
 
   @Test(.dependencies) func unusableFolderIsNotSaved() async throws {
@@ -191,13 +268,13 @@ struct SettingOverrideTests {
         return false
       },
       branchRefs: { _, _ in ["origin/main"] }, automaticWorktreeBaseRef: { _, _ in "origin/main" })
-    await store.send(.loadBranchesAgain)
+    await store.send(.loadBranches)
     await store.receive(\.branchDataLoaded)
     #expect(store.state.branches == .loaded(["origin/main"]))
     #expect(store.state.defaultWorktreeBaseRef == "origin/main")
 
     store.dependencies[RepositorySettingsGitClient.self].branchRefs = { _, _ in throw CocoaError(.fileNoSuchFile) }
-    await store.send(.loadBranchesAgain)
+    await store.send(.loadBranches)
     await store.receive(\.branchDataFailed)
     #expect(store.state.branches == .failed)
   }

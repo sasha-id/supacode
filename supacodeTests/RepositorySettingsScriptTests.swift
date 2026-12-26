@@ -361,7 +361,7 @@ struct RepositorySettingsScriptTests {
     let store = makeStore(scripts: [run, test])
     store.exhaustivity = .off(showSkippedAssertions: false)
 
-    await store.send(.removeScript(test.id)) { $0.question = .removeScript(test) }
+    await store.send(.removeScript(test.id)) { $0.question = .remove(.script(test)) }
     #expect(store.state.settings.scripts == [run, test])
     await store.send(.questionAnswered(false)) { $0.question = nil }
     #expect(store.state.settings.scripts == [run, test])
@@ -391,14 +391,14 @@ struct RepositorySettingsScriptTests {
     #expect(moved.map(\.name) == ["a", "b", "c"])
   }
 
-  @Test func plainFolderHasOnlyDelete() {
-    #expect(ScriptHook.all(isGitRepository: false) == [.beforeDeleting, .openingFile])
-    #expect(ScriptHook.all(isGitRepository: true) == ScriptHook.allCases)
+  @Test func plainFolderHasNoScriptsForCreatingAndArchiving() {
+    #expect(ScriptHook.all(isGitRepository: false, isRemote: false) == [.beforeRemovingFolder, .openingFile])
   }
 
   @Test func setupScriptDoesNotRunOnAnotherMachine() {
-    #expect(ScriptHook.allCases.filter { !$0.runs(isRemote: true) } == [.afterCreating])
-    #expect(ScriptHook.allCases.allSatisfy { $0.runs(isRemote: false) })
+    let remote = ScriptHook.all(isGitRepository: true, isRemote: true)
+    #expect(remote.filter { !$0.runs } == [.afterCreatingRemotely])
+    #expect(ScriptHook.all(isGitRepository: true, isRemote: false).allSatisfy(\.runs))
   }
 
   @Test func scriptOfAnyKindKeepsItsOwnNameAndColour() {

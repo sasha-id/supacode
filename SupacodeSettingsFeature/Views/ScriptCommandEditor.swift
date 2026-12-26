@@ -10,6 +10,16 @@ enum ScriptSlot: Hashable {
   case script(UUID)
 }
 
+enum ScriptSaving {
+  case saved
+  case pending
+  case failed
+}
+
+extension RepositorySettingsFeature.State {
+  var saving: ScriptSaving { hasUnsavedText ? .pending : hasFailedToSave ? .failed : .saved }
+}
+
 /// The button at the right of a section's title.
 struct SectionEnd<Content: View>: View {
   @Environment(\.kitMetrics) private var metrics
@@ -26,7 +36,7 @@ struct ScriptsSection<Add: View>: View {
   @Binding var open: ScriptSlot?
   let settings: StoreOf<SettingsFeature>
   let emptyText: String
-  let hasFailedToSave: Bool
+  let saving: ScriptSaving
   let remove: (UUID) -> Void
   @ViewBuilder let add: Add
 
@@ -66,7 +76,7 @@ struct ScriptsSection<Add: View>: View {
 
   private func editor(_ script: Binding<ScriptDefinition>, key: String?) -> some View {
     let value = script.wrappedValue
-    return ScriptEditor(command: script.command, name: value.displayName, hasFailedToSave: hasFailedToSave) {
+    return ScriptEditor(command: script.command, name: value.displayName, saving: saving) {
       KitTextField(value.kind.defaultName, text: script.name)
         .frame(width: metrics.scaled(170))
         .accessibilityLabel("Name")
@@ -134,6 +144,32 @@ struct ScriptLine: View {
   }
 }
 
+struct ScriptHookRow: View {
+  let hook: ScriptHook
+  let note: String
+  @Binding var command: String
+  let saving: ScriptSaving
+  @Binding var open: ScriptSlot?
+
+  var body: some View {
+    let slot = ScriptSlot.hook(hook)
+    ScriptLine(
+      icon: hook.icon, name: hook.title, command: hook.runs ? command : "",
+      placeholder: hook.runs ? "Not set" : "Does not run on another machine", isOpen: open == slot
+    ) { open = open == slot ? nil : slot }
+    if open == slot {
+      ScriptEditor(
+        command: $command, name: hook.title, saving: saving,
+        variables: hook == .openingFile ? ScriptVariable.forFile : ScriptVariable.common
+      ) {
+        ScriptNote(note)
+      } end: {
+        EmptyView()
+      }
+    }
+  }
+}
+
 struct ScriptNote: View {
   @Environment(\.kitTheme) private var theme
   private let text: String
@@ -145,14 +181,14 @@ struct ScriptNote: View {
   }
 }
 
-/// What stands below an open `ScriptLine`. Every key is saved at once.
+/// What stands below an open `ScriptLine`. Text is saved after a pause.
 struct ScriptEditor<Header: View, End: View>: View {
   @Environment(\.kitTheme) private var theme
   @Environment(\.kitMetrics) private var metrics
   @State private var showsVariables = false
   @Binding var command: String
   let name: String
-  let hasFailedToSave: Bool
+  let saving: ScriptSaving
   var variables = ScriptVariable.common
   @ViewBuilder let header: Header
   @ViewBuilder let end: End
@@ -169,10 +205,10 @@ struct ScriptEditor<Header: View, End: View>: View {
       HStack(spacing: metrics.space2) {
         KitButton("Variables", icon: .tag, help: "Show what the script can use") { showsVariables = true }
           .popover(isPresented: $showsVariables, arrowEdge: .bottom) { ScriptVariablesList(variables: variables) }
-        if hasFailedToSave {
-          Text("Not saved").foregroundStyle(theme.redText)
-        } else {
-          Text("Saved").foregroundStyle(theme.text2)
+        switch saving {
+        case .saved: Text("Saved").foregroundStyle(theme.text2)
+        case .pending: EmptyView()
+        case .failed: Text("Not saved").foregroundStyle(theme.redText)
         }
         Spacer(minLength: 0)
         end

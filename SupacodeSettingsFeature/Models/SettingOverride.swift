@@ -27,27 +27,30 @@ public enum SettingOverride: CaseIterable {
 
   func isSet(in settings: RepositorySettings) -> Bool {
     switch self {
-    case .folder: settings.worktreeBaseDirectoryPath != nil
-    case .copy: settings.copyIgnoredOnWorktreeCreate != nil || settings.copyUntrackedOnWorktreeCreate != nil
-    case .afterMerge: settings.mergedWorktreeAction != nil
-    case .mergeMethod: settings.pullRequestMergeStrategy != nil
-    case .editor:
-      settings.openActionID != OpenWorktreeAction.automaticSettingsID
-        && OpenWorktreeAction.allCases.contains { $0.settingsID == settings.openActionID }
+    case .folder, .copy, .afterMerge, .mergeMethod: !isSame(in: settings, .default)
+    case .editor: OpenWorktreeAction.allCases.contains { $0.settingsID == settings.openActionID }
     case .openFiles: !settings.openFileScript.allSatisfy(\.isWhitespace)
     }
   }
 
-  func reset(_ settings: inout RepositorySettings) {
+  func reset(_ settings: inout RepositorySettings) { assign(from: .default, to: &settings) }
+
+  func isSame(in settings: RepositorySettings, _ other: RepositorySettings) -> Bool {
+    var copy = settings
+    assign(from: other, to: &copy)
+    return copy == settings
+  }
+
+  private func assign(from source: RepositorySettings, to settings: inout RepositorySettings) {
     switch self {
-    case .folder: settings.worktreeBaseDirectoryPath = nil
+    case .folder: settings.worktreeBaseDirectoryPath = source.worktreeBaseDirectoryPath
     case .copy:
-      settings.copyIgnoredOnWorktreeCreate = nil
-      settings.copyUntrackedOnWorktreeCreate = nil
-    case .afterMerge: settings.mergedWorktreeAction = nil
-    case .mergeMethod: settings.pullRequestMergeStrategy = nil
-    case .editor: settings.openActionID = OpenWorktreeAction.automaticSettingsID
-    case .openFiles: settings.openFileScript = ""
+      settings.copyIgnoredOnWorktreeCreate = source.copyIgnoredOnWorktreeCreate
+      settings.copyUntrackedOnWorktreeCreate = source.copyUntrackedOnWorktreeCreate
+    case .afterMerge: settings.mergedWorktreeAction = source.mergedWorktreeAction
+    case .mergeMethod: settings.pullRequestMergeStrategy = source.pullRequestMergeStrategy
+    case .editor: settings.openActionID = source.openActionID
+    case .openFiles: settings.openFileScript = source.openFileScript
     }
   }
 

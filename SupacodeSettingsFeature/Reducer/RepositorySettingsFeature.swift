@@ -15,6 +15,8 @@ public struct RepositorySettingsFeature {
     var savedSettings: RepositorySettings
     /// Where they are saved, `nil` until it was looked up.
     var file: RepositorySettingsFile?
+    /// What he typed a moment ago is not written yet.
+    var hasUnsavedText = false
     /// The last change could not be written.
     var hasFailedToSave = false
     /// The folder that he entered, but that cannot be used. The one before stays.
@@ -64,16 +66,14 @@ public struct RepositorySettingsFeature {
 
   /// What is lost only after he said so.
   public enum Question: Equatable, Identifiable {
-    /// Exactly these, as he sees them.
-    case reset([SettingOverride])
-    case removeScript(ScriptDefinition)
-    case removeOpenFileScript
+    /// Exactly these, while they have the values he saw.
+    case reset([SettingOverride], seen: RepositorySettings)
+    case remove(ScriptToRemove)
 
     public var id: String {
       switch self {
       case .reset: "reset"
-      case .removeScript(let script): script.id.uuidString
-      case .removeOpenFileScript: "openFileScript"
+      case .remove(let script): script.id
       }
     }
   }
@@ -83,7 +83,9 @@ public struct RepositorySettingsFeature {
     case bareRepositoryChecked(Bool)
     case branchDataLoaded([String], defaultBaseRef: String)
     case branchDataFailed
-    case loadBranchesAgain
+    case loadBranches
+    /// He paused, or closed the editor.
+    case saveTypedText
     /// The file may have changed while he was in another window.
     case windowActivated
     /// `since` is what the page had saved when the file was read.
@@ -91,7 +93,6 @@ public struct RepositorySettingsFeature {
     case reset(SettingOverride)
     case resetAll
     case questionAnswered(Bool)
-    case filesToCopyChosen(ignored: Bool, untracked: Bool)
     case worktreeFolderEntered(String)
     case worktreeFolderChecked(String, isUsable: Bool)
     case addScript(ScriptKind)
@@ -102,10 +103,11 @@ public struct RepositorySettingsFeature {
 
   @CasePathable
   public enum Delegate: Equatable {
-    case settingsChanged(URL, host: RemoteHost?)
+    case settingsChanged(URL, host: RemoteHost?, editorChanged: Bool)
   }
 
   @Dependency(RepositorySettingsGitClient.self) private var gitClient
+  @Dependency(\.continuousClock) private var clock
 
   public init() {}
 
@@ -115,9 +117,9 @@ public struct RepositorySettingsFeature {
       switch action {
       // The settings themselves come with the state, so a late answer from Git cannot undo an edit.
       case .task:
-        return .merge(readFile(state), loadBranches(&state))
+        return readFile(state)
 
-      case .loadBranchesAgain:
+      case .loadBranches:
         return loadBranches(&state)
 
       case .bareRepositoryChecked(let isBare):
@@ -141,24 +143,22 @@ public struct RepositorySettingsFeature {
         guard state.savedSettings == since else { return .none }
         state.file = file
         guard settings != since else { return .none }
-        state.settings = settings
-        state.savedSettings = settings
-        return .send(.delegate(.settingsChanged(state.rootURL, host: state.host)))
+        state.adopt(settings)
+        return .send(.delegate(state.change(since: since)))
 
       case .reset(.openFiles):
-        state.question = .removeOpenFileScript
+        state.question = .remove(.openFile(command: state.settings.openFileScript))
         return .none
 
       case .reset(let setting):
         state.refusedWorktreeFolder = nil
-        setting.reset(&state.settings)
-        return persistAndNotify(state: &state)
+        return .merge(.cancel(id: CancelID.folder), save(&state) { setting.reset(&$0) })
 
       case .resetAll:
         // Scripts stay.
         let settings = SettingOverride.overridden(in: state).filter { $0 != .openFiles }
         guard !settings.isEmpty else { return .none }
-        state.question = .reset(settings)
+        state.question = .reset(settings, seen: state.settings)
         return .none
 
       case .questionAnswered(let isApproved):
@@ -166,18 +166,17 @@ public struct RepositorySettingsFeature {
         state.question = nil
         guard isApproved else { return .none }
         switch question {
-        case .reset(let settings):
+        case .reset(let overrides, let seen):
           state.refusedWorktreeFolder = nil
-          for setting in settings { setting.reset(&state.settings) }
-        case .removeScript(let script): state.settings.scripts.removeAll { $0.isSameScript(as: script) }
-        case .removeOpenFileScript: SettingOverride.openFiles.reset(&state.settings)
+          let saving = save(&state) { settings in
+            for setting in overrides where setting.isSame(in: settings, seen) { setting.reset(&settings) }
+          }
+          return .merge(.cancel(id: CancelID.folder), saving)
+        case .remove(.script(let script)):
+          return save(&state) { $0.scripts.removeAll { $0 == script } }
+        case .remove(.openFile(let command)):
+          return save(&state) { if $0.openFileScript == command { $0.openFileScript = "" } }
         }
-        return persistAndNotify(state: &state)
-
-      case .filesToCopyChosen(let ignored, let untracked):
-        state.settings.copyIgnoredOnWorktreeCreate = ignored
-        state.settings.copyUntrackedOnWorktreeCreate = untracked
-        return persistAndNotify(state: &state)
 
       case .worktreeFolderEntered(let text):
         let rootURL = state.rootURL
@@ -198,7 +197,7 @@ public struct RepositorySettingsFeature {
         state.refusedWorktreeFolder = isUsable ? nil : path
         guard isUsable else { return .none }
         state.settings.worktreeBaseDirectoryPath = path.isEmpty ? nil : path
-        return persistAndNotify(state: &state)
+        return save(&state)
 
       case .addScript(let kind):
         // Predefined kinds are unique; reject duplicates.
@@ -206,15 +205,24 @@ public struct RepositorySettingsFeature {
           return .none
         }
         state.settings.scripts.append(ScriptDefinition(kind: kind))
-        return persistAndNotify(state: &state)
+        return save(&state)
 
       case .removeScript(let id):
         guard let script = state.settings.scripts.first(where: { $0.id == id }) else { return .none }
-        state.question = .removeScript(script)
+        state.question = .remove(.script(script))
         return .none
 
       case .binding:
-        return persistAndNotify(state: &state)
+        guard state.settings.differsOnlyInText(from: state.savedSettings) else { return save(&state) }
+        state.hasUnsavedText = true
+        return .run { [clock] send in
+          try await clock.sleep(for: .milliseconds(500))
+          await send(.saveTypedText)
+        }
+        .cancellable(id: CancelID.typing, cancelInFlight: true)
+
+      case .saveTypedText:
+        return state.hasUnsavedText ? save(&state) : .none
 
       case .delegate:
         return .none
@@ -226,6 +234,7 @@ public struct RepositorySettingsFeature {
     case file
     case branches
     case folder
+    case typing
   }
 
   /// Reads off the main actor, as the folder may be on a slow disk.
@@ -265,36 +274,46 @@ public struct RepositorySettingsFeature {
     .cancellable(id: CancelID.branches, cancelInFlight: true)
   }
 
-  /// Persists the current settings and notifies the delegate. Changes nothing while the file is broken.
-  private func persistAndNotify(state: inout State) -> Effect<Action> {
-    let rootURL = state.rootURL
-    let host = state.host
-    let typedPath = state.settings.worktreeBaseDirectoryPath
-    var normalizedSettings = state.settings
-    if typedPath != state.savedSettings.worktreeBaseDirectoryPath {
-      normalizedSettings.worktreeBaseDirectoryPath = SupacodePaths.normalizedWorktreeBaseDirectoryPath(
-        typedPath, repositoryRootURL: rootURL)
-    }
+  private func save(_ state: inout State, _ edit: (inout RepositorySettings) -> Void = { _ in }) -> Effect<Action> {
+    guard let change = state.save(edit) else { return .none }
+    return .send(.delegate(change))
+  }
+}
+
+extension RepositorySettingsFeature.State {
+  /// Takes over what a pull, an agent or the editor menu changed in the file, and keeps what he changed here.
+  mutating func adopt(_ current: RepositorySettings) {
+    settings = settings.changes(since: savedSettings, appliedTo: current)
+    savedSettings = current
+  }
+
+  func change(since before: RepositorySettings) -> RepositorySettingsFeature.Delegate {
+    .settingsChanged(rootURL, host: host, editorChanged: savedSettings.openActionID != before.openActionID)
+  }
+
+  /// Writes what he changed, and `edit` made to what the file says now. Changes nothing while the file is broken.
+  mutating func save(
+    _ edit: (inout RepositorySettings) -> Void = { _ in }
+  ) -> RepositorySettingsFeature.Delegate? {
+    hasUnsavedText = false
+    let before = savedSettings
     let (current, file) = RepositorySettingsKey(rootURL: rootURL, host: host).read()
-    state.file = file
+    self.file = file
     guard !file.isBroken else {
-      state.settings = state.savedSettings
-      return .none
+      settings = savedSettings
+      return nil
     }
-    // A pull, an agent or the editor menu may have changed the file since the page read it.
-    let merged = normalizedSettings.changes(since: state.savedSettings, appliedTo: current)
-    @Shared(.repositorySettings(rootURL, host: host)) var repositorySettings
-    $repositorySettings.withLock { $0 = merged }
-    state.hasFailedToSave = $repositorySettings.saveError != nil
-    // The next change tries this one again.
-    guard !state.hasFailedToSave else { return .none }
-    state.settings = merged
-    // The folder stays as it was typed while it means the same.
-    if merged.worktreeBaseDirectoryPath == normalizedSettings.worktreeBaseDirectoryPath {
-      state.settings.worktreeBaseDirectoryPath = typedPath
+    adopt(current)
+    edit(&settings)
+    if settings != current {
+      @Shared(.repositorySettings(rootURL, host: host)) var repositorySettings
+      $repositorySettings.withLock { [settings] in $0 = settings }
+      hasFailedToSave = $repositorySettings.saveError != nil
+      // The next change tries this one again.
+      guard !hasFailedToSave else { return nil }
+      savedSettings = settings
     }
-    state.savedSettings = merged
-    return .send(.delegate(.settingsChanged(rootURL, host: host)))
+    return savedSettings == before ? nil : change(since: before)
   }
 }
 
@@ -320,19 +339,26 @@ extension RepositorySettings {
     if scripts != saved.scripts {
       result.scripts =
         scripts.compactMap { script in
-          saved.scripts.contains(script) ? current.scripts.first { $0.isSameScript(as: script) } : script
+          saved.scripts.contains(script) ? current.scripts.first { $0.id == script.id } : script
         }
         + current.scripts.filter { script in
-          !(saved.scripts + scripts).contains { $0.isSameScript(as: script) }
+          !(saved.scripts + scripts).contains { $0.id == script.id }
         }
     }
     return result
   }
-}
 
-extension ScriptDefinition {
-  /// Kinds other than `custom` exist once, and a script from an old file gets a new ID with every read.
-  fileprivate func isSameScript(as other: ScriptDefinition) -> Bool {
-    id == other.id || (kind != .custom && kind == other.kind)
+  /// Text is written after a pause, everything else at once.
+  func differsOnlyInText(from saved: RepositorySettings) -> Bool {
+    guard scripts.count == saved.scripts.count else { return false }
+    var typed = saved
+    for hook in [\Self.setupScript, \.archiveScript, \.deleteScript, \.openFileScript] {
+      typed[keyPath: hook] = self[keyPath: hook]
+    }
+    for (index, script) in scripts.enumerated() {
+      typed.scripts[index].name = script.name
+      typed.scripts[index].command = script.command
+    }
+    return typed == self
   }
 }

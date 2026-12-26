@@ -16,18 +16,18 @@ public struct RepositoryScriptsSettingsView: View {
   public var body: some View {
     RepositoryPage(store: store, settings: settings) {
       KitSettingsSection("Runs automatically") {
-        ForEach(ScriptHook.all(isGitRepository: store.isGitRepository), id: \.self) { hook in
-          ScriptHookRow(
-            hook: hook, isGitRepository: store.isGitRepository, isRemote: store.host != nil,
-            hasFailedToSave: store.hasFailedToSave, command: command(of: hook), open: $open)
+        let hooks = ScriptHook.all(isGitRepository: store.isGitRepository, isRemote: store.host != nil)
+        ForEach(hooks, id: \.self) { hook in
+          ScriptHookRow(hook: hook, note: hook.note, command: command(of: hook), saving: store.saving, open: $open)
         }
       }
       ScriptsSection(
         scripts: $store.settings.scripts, open: $open, settings: settings,
         emptyText: "No scripts yet. The first Run script gets \(runKey ?? "no key").",
-        hasFailedToSave: store.hasFailedToSave, remove: { store.send(.removeScript($0)) }, add: { addMenu })
+        saving: store.saving, remove: { store.send(.removeScript($0)) }, add: { addMenu })
       global
     }
+    .onChange(of: open) { store.send(.saveTypedText) }
   }
 
   private func command(of hook: ScriptHook) -> Binding<String> {
@@ -79,34 +79,6 @@ public struct RepositoryScriptsSettingsView: View {
             settings.send(.setSelection(.scripts))
           }
         }
-      }
-    }
-  }
-}
-
-private struct ScriptHookRow: View {
-  let hook: ScriptHook
-  let isGitRepository: Bool
-  let isRemote: Bool
-  let hasFailedToSave: Bool
-  @Binding var command: String
-  @Binding var open: ScriptSlot?
-
-  var body: some View {
-    let slot = ScriptSlot.hook(hook)
-    let runs = hook.runs(isRemote: isRemote)
-    ScriptLine(
-      icon: hook.icon, name: hook.title, command: runs ? command : "",
-      placeholder: runs ? "Not set" : "Does not run on another machine", isOpen: open == slot
-    ) { open = open == slot ? nil : slot }
-    if open == slot {
-      ScriptEditor(
-        command: $command, name: hook.title, hasFailedToSave: hasFailedToSave,
-        variables: hook == .openingFile ? ScriptVariable.forFile : ScriptVariable.common
-      ) {
-        ScriptNote(hook.note(isGitRepository: isGitRepository, isRemote: isRemote))
-      } end: {
-        EmptyView()
       }
     }
   }

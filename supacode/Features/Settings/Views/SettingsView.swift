@@ -326,7 +326,9 @@ private struct SettingsHeaderView: View {
       .focused($isNameFocused)
       .onAppear { isNameFocused = true }
       .onSubmit {
-        repositoriesStore.send(.commitRename(name ?? "", for: .repository(RepositoryID(repository.id))))
+        let id = RepositoryID(repository.id)
+        let row = folderRow(repository)
+        repositoriesStore.send(.commitRename(name ?? "", for: row.map { .worktree($0, id) } ?? .repository(id)))
         name = nil
       }
       .onExitCommand { name = nil }
@@ -349,8 +351,18 @@ private struct SettingsHeaderView: View {
       } label: {
         Label("Rename…", kitIcon: .edit)
       }
-      SidebarColourMenu(current: repository.color, store: repositoriesStore) { SidebarColourTarget(repositoryID: id) }
+      SidebarColourMenu(current: repository.color, store: repositoriesStore) {
+        folderRow(repository).map {
+          SidebarColourTarget(worktrees: [.init(worktreeID: $0, repositoryID: id)])
+        } ?? SidebarColourTarget(repositoryID: id)
+      }
     }
+  }
+
+  /// The row that carries name and colour of a folder without Git, as in the sidebar.
+  private func folderRow(_ repository: SettingsRepositorySummary) -> Worktree.ID? {
+    guard !repository.isGitRepository else { return nil }
+    return repositoriesStore.state.repositories[id: RepositoryID(repository.id)]?.folderRowID
   }
 
   private static func place(of repository: SettingsRepositorySummary) -> String {

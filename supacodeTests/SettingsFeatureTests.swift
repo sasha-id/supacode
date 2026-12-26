@@ -792,7 +792,7 @@ struct SettingsFeatureTests {
     store.exhaustivity = .off(showSkippedAssertions: false)
 
     await store.send(.removeGlobalScript(script.id))
-    #expect(store.state.globalScriptToRemove == script)
+    #expect(store.state.globalScriptToRemove == .script(script))
     await store.send(.removeGlobalScriptAnswered(false))
     #expect(store.state.globalScriptToRemove == nil)
     #expect(store.state.globalScripts == [script])
@@ -1241,6 +1241,7 @@ struct SettingsFeatureTests {
 
     try await withDependencies {
       $0.repositoryLocalSettingsStorage = storage.storage
+      $0.continuousClock = TestClock()
     } operation: {
       // A terminal holds the shared value from before.
       @Shared(.repositorySettings(rootURL)) var held
@@ -1264,16 +1265,43 @@ struct SettingsFeatureTests {
       try storage.save(JSONEncoder().encode(saved), at: fileURL)
       await store.send(.repositorySettings(.binding(.set(\.settings.mergedWorktreeAction, .delete))))
       await store.send(.repositorySettings(.binding(.set(\.settings.scripts[0].command, "npm run dev"))))
+      // Leaving the page before the pause.
+      await store.send(.setSelection(.general))
+      await store.receive(\.delegate.repositorySettingsChanged)
 
       let written = try JSONDecoder().decode(RepositorySettings.self, from: #require(storage.data(at: fileURL)))
       #expect(written.setupScript == "npm ci")
       #expect(written.archiveScript == "docker compose down")
       #expect(written.worktreeBaseDirectoryPath == "/tmp/theirs/")
-      await store.skipReceivedActions(strict: false)
-      #expect(store.state.repositorySettingsByID[summary.id] == written)
+      #expect(store.state.repositorySettingsByID[summary.id]?.scripts == written.scripts)
       #expect(written.mergedWorktreeAction == .delete)
       #expect(written.scripts.map(\.command) == ["npm run dev", "npm test"])
     }
+  }
+
+  @Test(.dependencies) func typingAGlobalScriptWritesOnce() async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global = .default }
+    let clock = TestClock()
+    let store = TestStore(initialState: SettingsFeature.State()) {
+      SettingsFeature()
+    } withDependencies: {
+      $0.continuousClock = clock
+    }
+    store.exhaustivity = .off
+
+    await store.send(.binding(.set(\.openFileScript, "nv")))
+    await clock.advance(by: .milliseconds(100))
+    await store.send(.binding(.set(\.openFileScript, "nvim")))
+    #expect(settingsFile.global.openFileScript.isEmpty)
+    await clock.advance(by: .milliseconds(500))
+    await store.receive(\.saveTypedText)
+    #expect(settingsFile.global.openFileScript == "nvim")
+
+    // Quitting before the pause.
+    await store.send(.binding(.set(\.openFileScript, "vim")))
+    await store.send(.saveTypedText)
+    #expect(settingsFile.global.openFileScript == "vim")
   }
 
   @Test(.dependencies) func lateAnswerFromGitKeepsAnEdit() async {

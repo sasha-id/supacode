@@ -25,34 +25,25 @@ public struct GlobalScriptsSettingsView: View {
         .foregroundStyle(theme.text2)
       ScriptsSection(
         scripts: $store.globalScripts, open: $open, settings: store, emptyText: "No scripts yet.",
-        hasFailedToSave: false, remove: { store.send(.removeGlobalScript($0)) },
+        saving: saving, remove: { store.send(.removeGlobalScript($0)) },
         add: {
           KitButton("Add Script", icon: .plus, help: "Add a script to every repository") {
             store.send(.addGlobalScript)
           }
         })
       KitSettingsSection("Runs automatically") {
-        let hook = ScriptHook.openingFile
-        let slot = ScriptSlot.hook(hook)
-        ScriptLine(icon: hook.icon, name: hook.title, command: store.openFileScript, isOpen: open == slot) {
-          open = open == slot ? nil : slot
-        }
-        if open == slot {
-          ScriptEditor(
-            command: $store.openFileScript, name: hook.title, hasFailedToSave: false,
-            variables: ScriptVariable.forFile
-          ) {
-            ScriptNote("Opens the file you click where a repository has no script of its own.")
-          } end: {
-            EmptyView()
-          }
-        }
+        ScriptHookRow(
+          hook: .openingFile, note: "Opens the file you click where a repository has no script of its own.",
+          command: $store.openFileScript, saving: saving, open: $open)
       }
     }
+    .onChange(of: open) { store.send(.saveTypedText) }
     .sheet(
       item: Binding(get: { store.globalScriptToRemove }, set: { if $0 == nil { answer(false) } })
-    ) { RemoveScriptDialog($0.displayName, from: "the settings on this Mac", answer: answer) }
+    ) { RemoveScriptDialog(script: $0, place: "the settings on this Mac", answer: answer) }
   }
+
+  private var saving: ScriptSaving { store.hasUnsavedText ? .pending : .saved }
 
   private func answer(_ isApproved: Bool) { store.send(.removeGlobalScriptAnswered(isApproved)) }
 }
