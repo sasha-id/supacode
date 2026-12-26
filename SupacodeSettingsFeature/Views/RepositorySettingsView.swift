@@ -118,9 +118,12 @@ struct RepositoryPage<Content: View>: View {
     switch question {
     case .reset(let overrides, _):
       let count = overrides.count == 1 ? "1 setting" : "\(overrides.count) settings"
+      // The app speaks English whatever the Mac does.
+      let english = Locale(identifier: "en")
+      let labels = overrides.map(\.label).formatted(.list(type: .and).locale(english))
       KitDialog(
         "Reset \(name) to the global values?",
-        text: "Changes \(count): \(overrides.map(\.label).formatted(.list(type: .and))). Scripts stay.",
+        text: "Changes \(count): \(labels). Scripts stay.",
         actions: [
           .cancel { answer(false) },
           .confirm("Reset \(count.capitalized)") { answer(true) },
