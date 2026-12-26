@@ -403,24 +403,10 @@ private struct ScriptMenu: View {
 /// whose menus now read the app store that a preview has no way to boot.
 @MainActor
 private struct WorktreeToolbarPreview: View {
-  private let titleContent: WorktreeToolbarTitleContent
   private let openMenuState: WorktreeDetailView.OpenMenuState
   private let scriptMenuState: WorktreeDetailView.ScriptMenuState
 
   init() {
-    titleContent = .git(
-      .init(
-        displayTitle: "feature/toolbar-preview",
-        branchName: "feature/toolbar-preview",
-        repositoryName: "supacode",
-        repositoryColor: .blue,
-        worktreeSubtitle: "toolbar-preview",
-        worktreeTint: nil,
-        accent: .pinned,
-        rootURL: URL(fileURLWithPath: "/tmp/preview"),
-        hostInfo: nil
-      )
-    )
     openMenuState = WorktreeDetailView.OpenMenuState(
       remoteOpenHost: nil,
       remoteOpenPath: "/tmp/preview",
@@ -442,9 +428,6 @@ private struct WorktreeToolbarPreview: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     .toolbar {
-      ToolbarItem(placement: .navigation) {
-        WorktreeToolbarTitleView(content: titleContent)
-      }
       ToolbarSpacer(.flexible)
       ToolbarItem {
         OpenMenuView(

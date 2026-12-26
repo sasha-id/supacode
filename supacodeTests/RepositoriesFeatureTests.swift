@@ -867,6 +867,22 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     }
   }
 
+  @Test func revealInSidebarLeavesNotifications() async {
+    let worktree = makeWorktree(id: "/tmp/repo/wt", name: "wt")
+    var initialState = makeState(repositories: [makeRepository(id: "/tmp/repo", worktrees: [worktree])])
+    initialState.selection = .worktree(worktree.id)
+    initialState.sidebarPane = .notifications
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    }
+    store.exhaustivity = .off
+
+    await store.send(.revealSelectedWorktreeInSidebar)
+
+    #expect(store.state.sidebarPane == .worktrees)
+    #expect(store.state.pendingSidebarReveal?.worktreeID == worktree.id)
+  }
+
   @Test func revealInSidebarWithNoSelectionIsNoOp() async {
     let worktree = makeWorktree(id: "/tmp/repo/wt", name: "wt")
     let repository = makeRepository(id: "/tmp/repo", worktrees: [worktree])
@@ -2204,7 +2220,9 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
 
   @Test func selectNextWorktreeAllCollapsedIsNoOp() async {
     let wt1 = makeWorktree(id: "/tmp/repo1/wt1", name: "alpha", repoRoot: "/tmp/repo1")
-    let repo1 = makeRepository(id: "/tmp/repo1", worktrees: [wt1])
+    let other = makeWorktree(id: "/tmp/repo1/other", name: "beta", repoRoot: "/tmp/repo1")
+    // Two worktrees: a repository with one has no heading to collapse.
+    let repo1 = makeRepository(id: "/tmp/repo1", worktrees: [wt1, other])
     var state = makeState(repositories: [repo1])
     state.selection = .worktree(wt1.id)
     state.$sidebar.withLock { sidebar in
@@ -2220,7 +2238,9 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
 
   @Test func selectPreviousWorktreeAllCollapsedIsNoOp() async {
     let wt1 = makeWorktree(id: "/tmp/repo1/wt1", name: "alpha", repoRoot: "/tmp/repo1")
-    let repo1 = makeRepository(id: "/tmp/repo1", worktrees: [wt1])
+    let other = makeWorktree(id: "/tmp/repo1/other", name: "beta", repoRoot: "/tmp/repo1")
+    // Two worktrees: a repository with one has no heading to collapse.
+    let repo1 = makeRepository(id: "/tmp/repo1", worktrees: [wt1, other])
     var state = makeState(repositories: [repo1])
     state.selection = .worktree(wt1.id)
     state.$sidebar.withLock { sidebar in
@@ -2239,7 +2259,9 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     let wt2 = makeWorktree(id: "/tmp/repo2/wt2", name: "beta", repoRoot: "/tmp/repo2")
     let wt3 = makeWorktree(id: "/tmp/repo3/wt3", name: "gamma", repoRoot: "/tmp/repo3")
     let repo1 = makeRepository(id: "/tmp/repo1", worktrees: [wt1])
-    let repo2 = makeRepository(id: "/tmp/repo2", worktrees: [wt2])
+    let other = makeWorktree(id: "/tmp/repo2/other", name: "delta", repoRoot: "/tmp/repo2")
+    // Two worktrees: a repository with one has no heading to collapse.
+    let repo2 = makeRepository(id: "/tmp/repo2", worktrees: [wt2, other])
     let repo3 = makeRepository(id: "/tmp/repo3", worktrees: [wt3])
     var state = makeState(repositories: [repo1, repo2, repo3])
     state.selection = .worktree(wt3.id)
@@ -2568,149 +2590,6 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     #expect(main.accent == .main)
     #expect(pinned.accent == .pinned)
     #expect(regular.accent == .default)
-  }
-
-  @Test func makeToolbarTitleContentForFolderUsesFolderName() {
-    let folderID = "/tmp/Documents"
-    let folderRow = makeSidebarItem(
-      id: folderID,
-      name: "Documents",
-      repositoryID: "/tmp/Documents",
-      kind: .folder,
-      isMainWorktree: true
-    )
-    let worktree = makeWorktree(id: folderID, name: "Documents", repoRoot: "/tmp/Documents")
-    let repository = makeRepository(id: "/tmp/Documents", name: "Documents", worktrees: [worktree])
-    let state = makeState(repositories: [repository])
-
-    let content = WorktreeDetailView.makeToolbarTitleContent(
-      selectedWorktree: worktree,
-      selectedRow: SelectedWorktreeSlice(folderRow),
-      repositories: state,
-      hideSubtitleOnMatch: true
-    )
-
-    guard case .folder(let name, _, _) = content else {
-      Issue.record("Expected .folder content, got \(content)")
-      return
-    }
-    #expect(name == "Documents")
-  }
-
-  @Test func makeToolbarTitleContentSuppressesSubtitleForSoleDefaultWorktree() {
-    let mainID = "/tmp/repo/main"
-    let mainRow = makeSidebarItem(id: mainID, name: "main", isMainWorktree: true)
-    let worktree = makeWorktree(id: mainID, name: "main")
-    let repository = makeRepository(id: "/tmp/repo", worktrees: [worktree])
-    let state = makeState(repositories: [repository])
-
-    let content = WorktreeDetailView.makeToolbarTitleContent(
-      selectedWorktree: worktree,
-      selectedRow: SelectedWorktreeSlice(mainRow),
-      repositories: state,
-      hideSubtitleOnMatch: true
-    )
-
-    guard case .git(let payload) = content else {
-      Issue.record("Expected .git content, got \(content)")
-      return
-    }
-    #expect(payload.worktreeSubtitle == nil)
-    #expect(payload.accent == .main)
-  }
-
-  @Test func makeToolbarTitleContentKeepsSubtitleWhenSiblingWorktreeExists() {
-    let mainID = "/tmp/repo/main"
-    let featureID = "/tmp/repo/feature"
-    let mainRow = makeSidebarItem(id: mainID, name: "main", isMainWorktree: true)
-    let main = makeWorktree(id: mainID, name: "main")
-    let feature = makeWorktree(id: featureID, name: "feature")
-    let repository = makeRepository(id: "/tmp/repo", worktrees: [main, feature])
-    let state = makeState(repositories: [repository])
-
-    let content = WorktreeDetailView.makeToolbarTitleContent(
-      selectedWorktree: main,
-      selectedRow: SelectedWorktreeSlice(mainRow),
-      repositories: state,
-      hideSubtitleOnMatch: true
-    )
-
-    guard case .git(let payload) = content else {
-      Issue.record("Expected .git content, got \(content)")
-      return
-    }
-    // "Default" view-side fallback for main when a sibling exists.
-    #expect(payload.worktreeSubtitle == "Default")
-  }
-
-  @Test func makeToolbarTitleContentHidesMatchingSubtitleWhenFlagOn() {
-    let featureID = "/tmp/repo/foo"
-    let mainID = "/tmp/repo/main"
-    let main = makeWorktree(id: mainID, name: "main")
-    let feature = makeWorktree(id: featureID, name: "feature/foo")
-    let featureRow = makeSidebarItem(id: featureID, name: "feature/foo")
-    let repository = makeRepository(id: "/tmp/repo", worktrees: [main, feature])
-    let state = makeState(repositories: [repository])
-
-    let content = WorktreeDetailView.makeToolbarTitleContent(
-      selectedWorktree: feature,
-      selectedRow: SelectedWorktreeSlice(featureRow),
-      repositories: state,
-      hideSubtitleOnMatch: true
-    )
-
-    guard case .git(let payload) = content else {
-      Issue.record("Expected .git content, got \(content)")
-      return
-    }
-    #expect(payload.worktreeSubtitle == nil)
-  }
-
-  @Test func makeToolbarTitleContentKeepsMatchingSubtitleWhenFlagOff() {
-    let featureID = "/tmp/repo/foo"
-    let mainID = "/tmp/repo/main"
-    let main = makeWorktree(id: mainID, name: "main")
-    let feature = makeWorktree(id: featureID, name: "feature/foo")
-    let featureRow = makeSidebarItem(id: featureID, name: "feature/foo")
-    let repository = makeRepository(id: "/tmp/repo", worktrees: [main, feature])
-    let state = makeState(repositories: [repository])
-
-    let content = WorktreeDetailView.makeToolbarTitleContent(
-      selectedWorktree: feature,
-      selectedRow: SelectedWorktreeSlice(featureRow),
-      repositories: state,
-      hideSubtitleOnMatch: false
-    )
-
-    guard case .git(let payload) = content else {
-      Issue.record("Expected .git content, got \(content)")
-      return
-    }
-    #expect(payload.worktreeSubtitle == "foo")
-  }
-
-  @Test func makeToolbarTitleContentUsesSidebarCustomTitleOverride() {
-    let mainID = "/tmp/repo/main"
-    let worktree = makeWorktree(id: mainID, name: "main")
-    let repository = makeRepository(id: "/tmp/repo", name: "repo", worktrees: [worktree])
-    let mainRow = makeSidebarItem(id: mainID, name: "main", isMainWorktree: true)
-    var state = makeState(repositories: [repository])
-    state.$sidebar.withLock { sidebar in
-      sidebar.sections[repository.id] = .init(title: "My Pretty Name")
-    }
-
-    let content = WorktreeDetailView.makeToolbarTitleContent(
-      selectedWorktree: worktree,
-      selectedRow: SelectedWorktreeSlice(mainRow),
-      repositories: state,
-      hideSubtitleOnMatch: true
-    )
-
-    guard case .git(let payload) = content else {
-      Issue.record("Expected .git content, got \(content)")
-      return
-    }
-    #expect(payload.repositoryName == "My Pretty Name")
   }
 
   @Test func loadPersistedRepositoriesStartsFetchesConcurrentlyAndPreservesRootOrder() async {

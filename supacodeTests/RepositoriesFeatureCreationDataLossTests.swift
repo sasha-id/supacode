@@ -419,7 +419,8 @@ struct RepositoriesFeatureCreationDataLossTests {
       await store.send(reuseExisting(in: sandbox))
       await store.receive(\.createRandomWorktreeFailed, timeout: .seconds(60))
       await store.finish(timeout: .seconds(60))
-      await store.skipReceivedActions()
+      // The retry is refused before git runs, so nothing follows its failure.
+      await store.skipReceivedActions(strict: false)
     }
 
     #expect(store.state.alert?.title == TextState("Branch already checked out"))
