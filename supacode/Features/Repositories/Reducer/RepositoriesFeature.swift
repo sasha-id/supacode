@@ -215,7 +215,7 @@ struct RepositoriesFeature {
     /// drives forge vocabulary and capability gating in synchronous UI builds.
     var resolvedForgeByRepositoryID: [Repository.ID: ForgeID] = [:]
     /// Branch snapshot per worktree at query-start time; consumed when the result lands
-    /// so `pullRequestChanged.branchAtQueryTime` matches the branch the watermark armed.
+    /// so `pullRequestChanged.branchAtQueryTime` matches the branch that was queried.
     var inFlightPullRequestBranchSnapshotsByRepositoryID: [Repository.ID: [Worktree.ID: String]] = [:]
     var queuedPullRequestRefreshByRepositoryID: [Repository.ID: PendingPullRequestRefresh] = [:]
     /// Worktrees with an in-flight open-fetch; dedups repeated presses to one query.
@@ -581,7 +581,9 @@ struct RepositoriesFeature {
     case setAutoDeleteArchivedWorktreesAfterDays(AutoDeletePeriod?)
     case autoDeleteExpiredArchivedWorktrees
     case setMoveNotifiedWorktreeToTop(Bool)
-    case pullRequestAction(Worktree.ID, PullRequestAction)
+    /// Merge and close only run with `confirmed`, the pull request named in the
+    /// confirmation; without it they present that confirmation.
+    case pullRequestAction(Worktree.ID, PullRequestAction, confirmed: ForgePullRequest? = nil)
     /// Open the selected worktree's PR, re-fetching first when none is known.
     case openSelectedWorktreePullRequest
     case pullRequestOpenFetchLoaded(
@@ -644,6 +646,7 @@ struct RepositoriesFeature {
     case confirmDeleteRepository(Repository.ID)
     case confirmRemoveFailedRepository(Repository.ID)
     case viewTerminalTab(Worktree.ID, tabId: TabID)
+    case confirmPullRequestAction(Worktree.ID, PullRequestAction, ForgePullRequest)
   }
 
   enum PullRequestAction: Equatable {
@@ -2661,7 +2664,7 @@ struct RepositoriesFeature {
         var archiveWorktreeIDs: [Worktree.ID] = []
         var deleteWorktreeIDs: [Worktree.ID] = []
         var rowEffects: [Effect<Action>] = []
-        // Queried-but-missing worktrees must still clear their row watermark.
+        // Queried-but-missing worktrees must still clear their row's pull request.
         let dispatchIDs = Set(branchSnapshot.keys).union(pullRequestsByWorktreeID.keys)
         for worktreeID in dispatchIDs.sorted(by: { $0.rawValue < $1.rawValue }) {
           guard let worktree = repository.worktrees[id: worktreeID] else {
@@ -2671,7 +2674,6 @@ struct RepositoriesFeature {
           let previousPullRequest = state.sidebarItems[id: worktreeID]?.pullRequest
           let previousMerged = previousPullRequest?.state == .merged
           let nextMerged = pullRequest?.state == .merged
-          // Dispatch unconditionally so an identical-PR result still clears the row's watermark.
           rowEffects.append(
             state.updateWorktreePullRequestEffect(
               worktreeID: worktreeID,
@@ -2810,7 +2812,11 @@ struct RepositoriesFeature {
           : "No supported git forge found for this repository."
         return .send(.showToast(.info(message)))
 
-      case .pullRequestAction(let worktreeID, let action):
+      case .alert(.presented(.confirmPullRequestAction(let worktreeID, let action, let pullRequest))):
+        state.alert = nil
+        return .send(.pullRequestAction(worktreeID, action, confirmed: pullRequest))
+
+      case .pullRequestAction(let worktreeID, let action, let confirmed):
         guard let worktree = state.worktree(for: worktreeID),
           let repositoryID = state.repositoryID(containing: worktreeID),
           let repository = state.repositories[id: repositoryID],
@@ -2822,6 +2828,24 @@ struct RepositoriesFeature {
               message: "Supacode could not find a pull request for this worktree."
             )
           )
+        }
+        if action == .merge || action == .close {
+          guard let confirmed else {
+            state.alert = pullRequestConfirmationAlert(
+              action: action,
+              worktreeID: worktreeID,
+              pullRequest: pullRequest,
+              noun: state.forgeCapabilities(for: repositoryID).vocabulary.noun
+            )
+            return .none
+          }
+          guard confirmed.url == pullRequest.url, confirmed.state == pullRequest.state,
+            confirmed.baseRefName == pullRequest.baseRefName
+          else {
+            return .send(
+              .showToast(.info("\(confirmed.numberSigil)\(confirmed.number) has changed. Nothing was done."))
+            )
+          }
         }
         let repoRoot = worktree.repositoryRootURL
         let repoHost = worktree.host
@@ -2893,10 +2917,9 @@ struct RepositoriesFeature {
                 unavailableAction: "mark a pull request as ready"
               )
             else { return }
-            let project = await forge.resolveProject(repoRoot)
             await send(.showToast(.inProgress("Marking PR ready…")))
             do {
-              try await forge.markPullRequestReady(worktreeRoot, project, pullRequest.number)
+              try await forge.markPullRequestReady(worktreeRoot, pullRequest.project, pullRequest.number)
               await send(.showToast(.success("Pull request marked ready")))
               await send(.delayedPullRequestRefresh(worktreeID))
             } catch {
@@ -2935,10 +2958,9 @@ struct RepositoriesFeature {
                 "Merge strategy \(preferredStrategy.rawValue) unsupported on this forge; using the project default"
               )
             }
-            let project = await forge.resolveProject(repoRoot)
             await send(.showToast(.inProgress("Merging pull request…")))
             do {
-              try await forge.mergePullRequest(worktreeRoot, project, pullRequest.number, strategy)
+              try await forge.mergePullRequest(worktreeRoot, pullRequest.project, pullRequest.number, strategy)
               await send(.showToast(.success("Pull request merged")))
               await send(.worktreeInfoEvent(pullRequestRefresh))
               await send(.delayedPullRequestRefresh(worktreeID))
@@ -2965,10 +2987,9 @@ struct RepositoriesFeature {
                 unavailableAction: "close a pull request"
               )
             else { return }
-            let project = await forge.resolveProject(repoRoot)
             await send(.showToast(.inProgress("Closing pull request…")))
             do {
-              try await forge.closePullRequest(worktreeRoot, project, pullRequest.number)
+              try await forge.closePullRequest(worktreeRoot, pullRequest.project, pullRequest.number)
               await send(.showToast(.success("Pull request closed")))
               await send(.worktreeInfoEvent(pullRequestRefresh))
               await send(.delayedPullRequestRefresh(worktreeID))
@@ -3486,32 +3507,20 @@ struct RepositoriesFeature {
               return .none
             }
             state.inFlightPullRequestRefreshRepositoryIDs.insert(repositoryID)
-            // Snapshot the row's `branchName` (canonical for the watermark)
-            // before the network kicks off so late results for a renamed
-            // branch drop in the row reducer.
+            // Snapshot the row's `branchName` before the network kicks off so
+            // late results for a renamed branch drop in the row reducer.
             var branchSnapshot: [Worktree.ID: String] = [:]
-            var armEffects: [Effect<Action>] = []
             for worktree in worktrees {
               guard let row = state.sidebarItems[id: worktree.id] else { continue }
               branchSnapshot[worktree.id] = row.branchName
-              armEffects.append(
-                .send(
-                  .sidebarItems(
-                    .element(id: worktree.id, action: .pullRequestQueryStarted(branch: row.branchName))
-                  )
-                )
-              )
             }
             state.inFlightPullRequestBranchSnapshotsByRepositoryID[repositoryID] = branchSnapshot
-            return .merge(
-              .merge(armEffects),
-              refreshRepositoryPullRequests(
-                repositoryID: repositoryID,
-                repositoryRootURL: repositoryRootURL,
-                repositoryHost: state.repositories[id: repositoryID]?.host,
-                worktrees: worktrees,
-                branches: branches
-              )
+            return refreshRepositoryPullRequests(
+              repositoryID: repositoryID,
+              repositoryRootURL: repositoryRootURL,
+              repositoryHost: state.repositories[id: repositoryID]?.host,
+              worktrees: worktrees,
+              branches: branches
             )
           case .unknown:
             state.pendingPullRequestRefreshByRepositoryID.queuePullRequestRefresh(
@@ -5585,6 +5594,28 @@ struct RepositoriesFeature {
     return (removing, batches)
   }
 
+  private func pullRequestConfirmationAlert(
+    action: PullRequestAction,
+    worktreeID: Worktree.ID,
+    pullRequest: ForgePullRequest,
+    noun: String
+  ) -> AlertState<Alert> {
+    let verb = action == .merge ? "Merge" : "Close"
+    let target = action == .merge ? pullRequest.baseRefName.map { " into \($0)" } ?? "" : ""
+    let question = "\(verb) \(pullRequest.numberSigil)\(pullRequest.number) '\(pullRequest.title)'\(target)?"
+    return AlertState {
+      // Verbatim: a localized key would group the number ("#1,234").
+      TextState(verbatim: question)
+    } actions: {
+      ButtonState(role: .destructive, action: .confirmPullRequestAction(worktreeID, action, pullRequest)) {
+        TextState("\(verb) \(noun)")
+      }
+      ButtonState(role: .cancel) {
+        TextState("Cancel")
+      }
+    }
+  }
+
   private func blockingScriptFailureAlert(
     kind: BlockingScriptKind,
     exitCode: Int,
@@ -6502,15 +6533,16 @@ extension RepositoriesFeature.State {
     )
   }
 
-  /// Always dispatches `pullRequestChanged` so the row reducer can clear
-  /// `pullRequestBranchAtQueryTime` even when the PR value is unchanged.
-  /// The row's own equality guard short-circuits the PR-value mutation.
+  /// Row action dispatch for the pull request. Every refresh covers all rows, so
+  /// skip the dispatch when the row would not change.
   func updateWorktreePullRequestEffect(
     worktreeID: Worktree.ID,
     pullRequest: ForgePullRequest?,
     branchAtQueryTime: String? = nil,
   ) -> Effect<RepositoriesFeature.Action> {
-    guard let row = sidebarItems[id: worktreeID] else { return .none }
+    guard let row = sidebarItems[id: worktreeID],
+      row.pullRequest != SidebarItemFeature.preservingEnrichment(of: pullRequest, over: row.pullRequest)
+    else { return .none }
     let branch = branchAtQueryTime ?? row.branchName
     return .send(
       .sidebarItems(
