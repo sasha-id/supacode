@@ -42,12 +42,14 @@ extension ArchivedWorktreesClient {
     // Branches deleted together do not keep each other's commits.
     let branches = Dictionary(grouping: deletesBranch ? worktrees : [], by: \.repositoryRootURL)
       .mapValues { $0.map(\.name) }
+    let checks = worktrees.map { worktree in
+      (worktree: worktree, client: worktree.host.map { GitClientDependency.ssh(host: $0) } ?? .liveValue)
+    }
     return await withTaskGroup(of: (ArchivedWorktree.ID, String?)?.self) { group in
-      var waiting = worktrees[...]
+      var waiting = checks[...]
       func startNext() {
-        guard let worktree = waiting.popFirst() else { return }
+        guard let (worktree, client) = waiting.popFirst() else { return }
         let deletedBranches = branches[worktree.repositoryRootURL] ?? []
-        let client = worktree.host.map { GitClientDependency.ssh(host: $0) } ?? .liveValue
         group.addTask {
           let details = try? await client.deletionDetails(worktree, deletedBranches)
           return (worktree.id.rawValue, details.map(words))
@@ -59,7 +61,7 @@ extension ArchivedWorktreesClient {
         return nil
       }
       var losses: [ArchivedWorktree.ID: String] = [:]
-      var open = worktrees.count
+      var open = checks.count
       while open > 0, case .some(.some((let id, let words))) = await group.next() {
         losses[id] = words
         open -= 1
