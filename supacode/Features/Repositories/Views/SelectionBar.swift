@@ -6,7 +6,7 @@ import SwiftUI
 struct SelectionBarContent: Equatable {
   let count: Int
   let note: String?
-  /// Every row that can be pinned, or, when all of them are, unpinned.
+  /// Every row that is not pinned, or all of them when they are.
   let pinTargets: [Worktree.ID]
   let isUnpin: Bool
   let archiveTargets: [RepositoriesFeature.ArchiveWorktreeTarget]
@@ -15,6 +15,10 @@ struct SelectionBarContent: Equatable {
   let deleteTargets: [RepositoriesFeature.DeleteWorktreeTarget]
   /// The targets are folders, which leave only the list.
   let removesFolders: Bool
+
+  var deleteTitle: String {
+    removesFolders ? "Remove \(deleteTargets.count) from List…" : "Delete \(deleteTargets.count)…"
+  }
 
   init(
     _ slice: SidebarSelectionSlice,
@@ -25,17 +29,16 @@ struct SelectionBarContent: Equatable {
     let mains = rows.filter { $0.isMainWorktree && !$0.isFolder }
     let folders = rows.filter(\.isFolder)
     let folderIDs = Set(folders.map(\.id))
-    let pinnable = rows.filter { !$0.isMainWorktree || $0.isFolder }
     count = rows.count
-    isUnpin = !pinnable.isEmpty && pinnable.allSatisfy(\.isPinned)
-    pinTargets = pinnable.filter { $0.isPinned == isUnpin }.map(\.id)
+    isUnpin = rows.allSatisfy(\.isPinned)
+    pinTargets = rows.filter { $0.isPinned == isUnpin }.map(\.id)
     archiveTargets = slice.archiveTargets
     archiveAsks = slice.archiveTargets.contains { [.waiting, .working].contains(status($0.worktreeID)) }
     deleteTargets = slice.deleteTargets
     removesFolders = !deleteTargets.isEmpty && deleteTargets.allSatisfy { folderIDs.contains($0.worktreeID) }
 
     if mains.count == rows.count {
-      note = "Main worktrees cannot be archived or deleted."
+      note = "Main worktrees can only be pinned."
     } else if folders.count == rows.count {
       note = "Their files stay on disk."
     } else {
@@ -137,11 +140,8 @@ struct SelectionBar: View {
   private func actions(_ content: SelectionBarContent, showsKey: Bool) -> some View {
     let overrides = settingsFile.global.shortcutOverrides
     KitButton(content.isUnpin ? "Unpin" : "Pin", icon: .pin) {
-      for worktreeID in content.pinTargets {
-        store.send(content.isUnpin ? .unpinWorktree(worktreeID) : .pinWorktree(worktreeID))
-      }
+      store.send(.setWorktreesPinned(content.pinTargets, !content.isUnpin))
     }
-    .disabled(content.pinTargets.isEmpty)
     Spacer(minLength: 0)
     if !content.removesFolders, !content.archiveTargets.isEmpty || !content.deleteTargets.isEmpty {
       let key = AppShortcuts.archiveWorktree.effective(from: overrides)?.keyboardShortcut.kitHint
@@ -158,12 +158,46 @@ struct SelectionBar: View {
       let key = AppShortcuts.deleteWorktree.effective(from: overrides)?.keyboardShortcut.kitHint
       let verb = content.removesFolders ? "Remove" : "Delete"
       KitButton(
-        "\(verb) \(content.deleteTargets.count)\(content.removesFolders ? " from List" : "")…",
-        icon: content.removesFolders ? .minus : .trash,
+        content.deleteTitle, icon: content.removesFolders ? .minus : .trash,
         help: verb + (key.map { " (\($0))" } ?? "")
       ) {
         store.send(.requestDeleteSidebarItems(content.deleteTargets))
       }
+    }
+  }
+}
+
+/// The same for a right-click on one of the marked rows. The statuses are not read here, as there is a menu per row;
+/// so Archive always says that it may ask.
+struct SelectionMenuItems: View {
+  @Shared(.settingsFile) private var settingsFile
+  let store: StoreOf<RepositoriesFeature>
+
+  var body: some View {
+    let content = SelectionBarContent(
+      store.sidebarSelectionSlice, status: { _ in .idle }, repositoryName: { _ in "" })
+    let overrides = settingsFile.global.shortcutOverrides
+    Button {
+      store.send(.setWorktreesPinned(content.pinTargets, !content.isUnpin))
+    } label: {
+      Label("\(content.isUnpin ? "Unpin" : "Pin") \(content.pinTargets.count)", kitIcon: .pin)
+    }
+    if !content.archiveTargets.isEmpty || !content.deleteTargets.isEmpty { Divider() }
+    if !content.archiveTargets.isEmpty {
+      Button {
+        store.send(.requestArchiveWorktrees(content.archiveTargets))
+      } label: {
+        Label("Archive \(content.archiveTargets.count)…", kitIcon: .archive)
+      }
+      .appKeyboardShortcut(AppShortcuts.archiveWorktree.effective(from: overrides))
+    }
+    if !content.deleteTargets.isEmpty {
+      Button(role: .destructive) {
+        store.send(.requestDeleteSidebarItems(content.deleteTargets))
+      } label: {
+        Label(content.deleteTitle, kitIcon: content.removesFolders ? .minus : .trash)
+      }
+      .appKeyboardShortcut(AppShortcuts.deleteWorktree.effective(from: overrides))
     }
   }
 }

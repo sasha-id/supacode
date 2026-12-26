@@ -8,6 +8,7 @@ extension RepositoriesFeature {
   static func syncSidebar(_ state: inout State) {
     reconcileSidebarItems(&state)
     rebuildSidebarGrouping(&state)
+    state.dropVanishedMarks()
   }
 
   /// Rebuilds `state.sidebarItems` from the canonical roster, carrying forward

@@ -78,8 +78,8 @@ struct SelectionBarContentTests {
 
   @Test func onlyTheMainWorktree() {
     let content = content(["main"])
-    #expect(content.note == "Main worktrees cannot be archived or deleted.")
-    #expect(content.pinTargets.isEmpty)
+    #expect(content.note == "Main worktrees can only be pinned.")
+    #expect(content.pinTargets == ["/tmp/repo"])
     #expect(content.archiveTargets.isEmpty)
   }
 

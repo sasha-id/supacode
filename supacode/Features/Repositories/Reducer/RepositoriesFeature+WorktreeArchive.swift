@@ -241,9 +241,7 @@ extension RepositoriesFeature {
         // this a pure forward; mutating here re-arms the crash.
         return .run { send in await send(.archiveWorktreeCommit(worktreeID, repositoryID)) }
 
-      case .archiveWorktreeCommit(let worktreeID, let repositoryID, let archivedAt):
-        // Undo must not take away a worktree that is being deleted meanwhile.
-        if archivedAt != nil, state.sidebarItems[id: worktreeID]?.lifecycle != .idle { return .none }
+      case .archiveWorktreeCommit(let worktreeID, let repositoryID):
         guard state.removingRepositoryIDs[repositoryID] == nil else {
           // Repo removal began while the archive ran; the archived end state would
           // vanish with it, so fail the ack instead of recording a false success.
@@ -282,7 +280,7 @@ extension RepositoriesFeature {
           // `.unpinned` before this runs.
           state.$sidebar.withLock { sidebar in
             let from = sidebar.currentBucket(of: worktreeID, in: repositoryID) ?? .unpinned
-            sidebar.archive(worktree: worktreeID, in: repositoryID, from: from, at: archivedAt ?? now)
+            sidebar.archive(worktree: worktreeID, in: repositoryID, from: from, at: now)
           }
           if selectionWasRemoved {
             let nextWorktreeID = nextSelection ?? state.firstAvailableWorktreeID(in: repositoryID)
@@ -306,6 +304,9 @@ extension RepositoriesFeature {
           effects.append(.send(.delegate(.selectedWorktreeChanged(selectedWorktree))))
         }
         return .merge(effects)
+
+      case .rearchiveWorktrees(let targets):
+        return rearchive(targets, state: &state)
 
       case .archiveWorktreeApplied, .archiveWorktreeApplyFailed:
         // Outbound completion signals; `AppFeature` resolves the CLI ack. No local state change.
@@ -493,6 +494,35 @@ extension RepositoriesFeature {
         return .none
       }
     }
+  }
+
+  private func rearchive(_ targets: [ArchiveWorktreeTarget], state: inout State) -> Effect<Action> {
+    let targets = targets.filter { target in
+      // A row that is not idle is being archived or deleted by now.
+      state.sidebarItems[id: target.worktreeID]?.lifecycle == .idle
+        && state.removingRepositoryIDs[target.repositoryID] == nil
+        && state.repositories[id: target.repositoryID]?.worktrees[id: target.worktreeID] != nil
+        && !state.isWorktreeArchived(target.worktreeID)
+    }
+    guard !targets.isEmpty else { return .none }
+    let previousSelection = state.selectedWorktreeID
+    withAnimation {
+      state.$sidebar.withLock { sidebar in
+        for target in targets {
+          let from = sidebar.currentBucket(of: target.worktreeID, in: target.repositoryID) ?? .unpinned
+          sidebar.archive(
+            worktree: target.worktreeID, in: target.repositoryID, from: from, at: target.archivedAt ?? now)
+        }
+      }
+      if let open = targets.first(where: { $0.worktreeID == previousSelection }) {
+        state.setSingleWorktreeSelection(state.firstAvailableWorktreeID(in: open.repositoryID))
+      }
+      Self.syncSidebar(&state)
+    }
+    let changed = Effect<Action>.send(.delegate(.repositoriesChanged(state.repositories)))
+    guard state.selectedWorktreeID != previousSelection else { return changed }
+    let selected = state.worktree(for: state.selectedWorktreeID)
+    return .merge(changed, .send(.delegate(.selectedWorktreeChanged(selected))))
   }
 
   /// Takes out of the archive what is still in it, and returns that with the date it was archived.

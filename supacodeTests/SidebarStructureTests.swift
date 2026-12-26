@@ -88,7 +88,7 @@ struct SidebarStructureTests {
 
   // MARK: - Pinned hoisting + git main exclusion.
 
-  @Test func gitMainWorktreeNeverEntersPinnedHighlight() {
+  @Test func aPinnedMainWorktreeStandsUnderPinnedOnly() {
     let repoRoot = URL(fileURLWithPath: "/tmp/repo")
     let main = makeMainWorktree(repoRoot: repoRoot)
     let repository = Repository(
@@ -98,7 +98,6 @@ struct SidebarStructureTests {
       worktrees: IdentifiedArray(uniqueElements: [main])
     )
     var state = makeState(repositories: [repository])
-    // Even if some pre-state has the main in `.pinned`, the helper must skip it.
     state.$sidebar.withLock { sidebar in
       var section = sidebar.sections[repository.id] ?? .init()
       var pinnedBucket = section.buckets[.pinned] ?? .init()
@@ -113,8 +112,8 @@ struct SidebarStructureTests {
       if case .highlight(.pinned, let ids) = section { return ids }
       return nil
     }.flatMap { $0 }
-    #expect(pinnedIDs.isEmpty)
-    #expect(!structure.hoistedRowIDs.contains(main.id))
+    #expect(pinnedIDs == [main.id])
+    #expect(structure.hotkeySlots.map(\.id) == [main.id])
   }
 
   @Test func pinnedPendingWorktreeIsWorkingUntilItIsReady() {
@@ -1353,9 +1352,7 @@ struct SidebarStructureTests {
   private static let poisonedSelectionSlice = SidebarSelectionSlice(
     rows: [],
     archiveTargets: [],
-    deleteTargets: [],
-    hasMixedKindSelection: true,
-    isAllFoldersBulk: true
+    deleteTargets: [.init(worktreeID: "/poison", repositoryID: "/poison")]
   )
 
   private func repositorySectionIDs(in structure: SidebarStructure) -> [Repository.ID] {
@@ -1421,8 +1418,7 @@ struct SidebarStructureTests {
     state.applyCacheRecomputes(action.cacheInvalidations)
 
     #expect(state.sidebarSelectionSlice.rows.map(\.id) == [feature.id])
-    #expect(!state.sidebarSelectionSlice.hasMixedKindSelection)
-    #expect(!state.sidebarSelectionSlice.isAllFoldersBulk)
+    #expect(state.sidebarSelectionSlice.deleteTargets.map(\.worktreeID) == [feature.id])
   }
 
   @Test func perLeafTicksLeaveSelectionSliceUntouched() {
@@ -1522,7 +1518,7 @@ struct SidebarStructureTests {
     #expect(!action.cacheInvalidations.contains(.sidebarSelectionSlice))
   }
 
-  @Test func mixedKindSelectionIsFlaggedAndAllFolderSelectionIsBulk() {
+  @Test func foldersAreTargetsOnlyAmongThemselvesOrMains() {
     let repoRoot = URL(fileURLWithPath: "/tmp/repo")
     let main = makeMainWorktree(repoRoot: repoRoot)
     let repository = Repository(
@@ -1540,14 +1536,12 @@ struct SidebarStructureTests {
     state.sidebarSelectedWorktreeIDs = [main.id, folderAID]
     state.applyCacheRecomputes(.sidebarSelectionSlice)
     #expect(state.sidebarSelectionSlice.rows.count == 2)
-    #expect(state.sidebarSelectionSlice.hasMixedKindSelection)
-    #expect(!state.sidebarSelectionSlice.isAllFoldersBulk)
+    #expect(state.sidebarSelectionSlice.deleteTargets.map(\.worktreeID) == [folderAID])
 
     state.sidebarSelectedWorktreeIDs = [folderAID, folderBID]
     state.applyCacheRecomputes(.sidebarSelectionSlice)
     #expect(state.sidebarSelectionSlice.rows.count == 2)
-    #expect(!state.sidebarSelectionSlice.hasMixedKindSelection)
-    #expect(state.sidebarSelectionSlice.isAllFoldersBulk)
+    #expect(Set(state.sidebarSelectionSlice.deleteTargets.map(\.worktreeID)) == [folderAID, folderBID])
   }
 
   // MARK: - Open-action resolution.

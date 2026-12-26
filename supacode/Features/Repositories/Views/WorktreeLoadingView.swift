@@ -213,7 +213,7 @@ private struct WorktreeJobOutput: View {
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: KitMetrics.panelRadius)
     // Bounded: a program can write a line of any length.
-    let text = lines.suffix(8).map { String($0.prefix(300)) }
+    let text = lines.map { String($0.prefix(300)) }
     VStack(alignment: .leading, spacing: metrics.scaled(3)) {
       ForEach(Array(text.enumerated()), id: \.offset) { _, line in
         Text(verbatim: line).lineLimit(1).truncationMode(.middle)

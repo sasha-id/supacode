@@ -20,6 +20,15 @@ struct NothingSelectedPage: Equatable {
       case .worktree(let id): .worktree(id)
       }
     }
+
+    func open(in store: StoreOf<RepositoriesFeature>) {
+      switch self {
+      case .agent(let entry):
+        store.send(.agentStatus(.show(worktreeID: entry.worktreeID, surfaceID: entry.surfaceID)))
+      case .worktree(let id):
+        store.send(.selectWorktree(id, focusTerminal: true))
+      }
+    }
   }
 
   struct Section: Equatable, Identifiable {
@@ -32,6 +41,10 @@ struct NothingSelectedPage: Equatable {
   let title: String
   let text: String?
   let sections: [Section]
+
+  init(_ state: RepositoriesFeature.State) {
+    self.init(state.menuBarSectionsCache) { state.recentWorktrees }
+  }
 
   /// `recent` is asked only when no agent has anything for the person.
   init(_ list: AgentList, recent: () -> RecentWorktrees) {
@@ -97,7 +110,7 @@ struct NothingSelectedView: View {
   @FocusState private var isFocused: Bool
 
   var body: some View {
-    let page = NothingSelectedPage(repositoriesStore.menuBarSectionsCache) { repositoriesStore.state.recentWorktrees }
+    let page = NothingSelectedPage(repositoriesStore.state)
     let rows = page.rows
     let current = rows.first { $0.id == cursor }?.id ?? rows.first?.id
     ScrollViewReader { proxy in
@@ -119,9 +132,9 @@ struct NothingSelectedView: View {
               sectionHeading(section)
               ForEach(section.rows) { row in
                 NothingSelectedRow(
-                  row: row, isCurrent: row.id == current, showsKey: isFocused, store: repositoriesStore
+                  row: row, isCurrent: row.id == current, store: repositoriesStore
                 ) {
-                  open(row)
+                  row.open(in: repositoriesStore)
                 }
               }
             }
@@ -140,13 +153,15 @@ struct NothingSelectedView: View {
     .focusable()
     .focused($isFocused)
     .focusEffectDisabled()
+    // Return in the sidebar's list opens the first one, so that is the marked one then.
+    .onChange(of: isFocused) { if !isFocused { cursor = nil } }
     .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: [.down, .repeat]) { press in
       guard let index = rows.firstIndex(where: { $0.id == current }) else { return .ignored }
       switch press.key {
       case .upArrow: cursor = rows[max(index - 1, 0)].id
       case .downArrow: cursor = rows[min(index + 1, rows.count - 1)].id
       // Not while it is held: it may have been pressed for what was here before.
-      default: if press.phase == .down { open(rows[index]) }
+      default: if press.phase == .down { rows[index].open(in: repositoriesStore) }
       }
       return .handled
     }
@@ -177,15 +192,6 @@ struct NothingSelectedView: View {
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(.isHeader)
   }
-
-  private func open(_ row: NothingSelectedPage.Row) {
-    switch row {
-    case .agent(let entry):
-      repositoriesStore.send(.agentStatus(.show(worktreeID: entry.worktreeID, surfaceID: entry.surfaceID)))
-    case .worktree(let id):
-      repositoriesStore.send(.selectWorktree(id, focusTerminal: true))
-    }
-  }
 }
 
 private struct NothingSelectedActions: View {
@@ -209,7 +215,6 @@ private struct NothingSelectedRow: View {
   @Environment(\.kitMetrics) private var metrics
   let row: NothingSelectedPage.Row
   let isCurrent: Bool
-  let showsKey: Bool
   let store: StoreOf<RepositoriesFeature>
   let open: () -> Void
 
@@ -245,7 +250,7 @@ private struct NothingSelectedRow: View {
       age: SidebarRowText.age(since: status.since, now: now), height: metrics.scaled(question == nil ? 31 : 45),
       isSelected: isCurrent
     ) {
-      KitKeyHint("↩").opacity(isCurrent && showsKey ? 1 : 0).accessibilityHidden(true)
+      KitKeyHint("↩").opacity(isCurrent ? 1 : 0).accessibilityHidden(true)
     }
     .help(question ?? "")
   }

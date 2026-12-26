@@ -304,29 +304,68 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     await store.receive(\.delegate.selectedWorktreeChanged)
   }
 
-  @Test func sidebarSelectionChangedOpensFirstOfSeveralAndLeavesTheKeyboardInTheList() async {
-    let wt1 = makeWorktree(id: "/tmp/repo/wt1", name: "wt1", repoRoot: "/tmp/repo")
-    let wt2 = makeWorktree(id: "/tmp/repo/wt2", name: "wt2", repoRoot: "/tmp/repo")
-    let wt3 = makeWorktree(id: "/tmp/repo/wt3", name: "wt3", repoRoot: "/tmp/repo")
-    let repository = makeRepository(id: "/tmp/repo", worktrees: [wt1, wt2, wt3])
-    var initialState = makeState(repositories: [repository])
-    initialState.selection = .worktree(wt1.id)
+  @Test func markingSeveralLeavesTheOpenWorktreeOpen() async {
+    let names = ["wt1", "wt2", "wt3"]
+    let worktrees = names.map { makeWorktree(id: "/tmp/repo/\($0)", name: $0, repoRoot: "/tmp/repo") }
+    let ids = worktrees.map(\.id)
+    var initialState = makeState(repositories: [makeRepository(id: "/tmp/repo", worktrees: worktrees)])
+    initialState.selection = .worktree(ids[0])
+    initialState.sidebarSelectedWorktreeIDs = Set(ids)
+    initialState.worktreeMRU = [ids[0]]
     let store = TestStore(initialState: initialState) {
       RepositoriesFeature()
     }
 
-    await store.send(
-      .selectionChanged(
-        [.worktree(wt3.id), .worktree(wt2.id)],
-        focusTerminal: true
-      )
-    ) {
-      $0.selection = .worktree(wt2.id)
-      $0.sidebarSelectedWorktreeIDs = [wt2.id, wt3.id]
-      $0.worktreeHistoryBackStack = [wt1.id]
-      $0.worktreeMRU = [wt2.id]
+    // The open one is unmarked: nothing is opened, recorded or focused.
+    await store.send(.selectionChanged([.worktree(ids[1]), .worktree(ids[2])], focusTerminal: true)) {
+      $0.sidebarSelectedWorktreeIDs = [ids[1], ids[2]]
+    }
+    #expect(store.state.sidebarSelections == [.worktree(ids[1]), .worktree(ids[2])])
+
+    await store.send(.selectionChanged([.worktree(ids[2])])) {
+      $0.selection = .worktree(ids[2])
+      $0.sidebarSelectedWorktreeIDs = [ids[2]]
+      $0.worktreeHistoryBackStack = [ids[0]]
+      $0.worktreeMRU = [ids[2], ids[0]]
     }
     await store.receive(\.delegate.selectedWorktreeChanged)
+  }
+
+  @Test func theOpenWorktreeIsMarkedAgainWhenTheMarkedOnesAreGone() {
+    let worktrees = ["wt1", "wt2", "wt3"].map {
+      makeWorktree(id: "/tmp/repo/\($0)", name: $0, repoRoot: "/tmp/repo")
+    }
+    let repository = makeRepository(id: "/tmp/repo", worktrees: worktrees)
+    var state = makeState(repositories: [repository])
+    state.reconcileSidebarForTesting()
+    state.selection = .worktree(worktrees[0].id)
+    state.sidebarSelectedWorktreeIDs = [worktrees[1].id, worktrees[2].id]
+    state.$sidebar.withLock {
+      $0.archive(worktree: worktrees[1].id, in: repository.id, from: .unpinned, at: .distantPast)
+    }
+    RepositoriesFeature.syncSidebar(&state)
+    #expect(state.sidebarSelectedWorktreeIDs == [worktrees[0].id])
+  }
+
+  @Test func pinningSeveralKeepsTheirOrderAndReachesTheMainWorktree() async {
+    let main = makeWorktree(id: "/tmp/repo", name: "main", repoRoot: "/tmp/repo")
+    let others = ["a", "b"].map { makeWorktree(id: "/tmp/repo/\($0)", name: $0, repoRoot: "/tmp/repo") }
+    let repository = makeRepository(id: "/tmp/repo", worktrees: [main] + others)
+    var initialState = makeState(repositories: [repository])
+    initialState.reconcileSidebarForTesting()
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    }
+    store.exhaustivity = .off
+
+    let ids = [main.id] + others.map(\.id)
+    await store.send(.setWorktreesPinned(ids, true))
+    let pinned = store.state.sidebar.sections[repository.id]?.buckets[.pinned]?.items.keys
+    #expect(pinned.map { Array($0) } == ids)
+    #expect(ids.allSatisfy { store.state.sidebarItems[id: $0]?.isPinned == true })
+
+    await store.send(.setWorktreesPinned(ids, false))
+    #expect(ids.allSatisfy { store.state.sidebarItems[id: $0]?.isPinned == false })
   }
 
   @Test func sidebarSelectionChangedClearsSelectionWhenEmpty() async {

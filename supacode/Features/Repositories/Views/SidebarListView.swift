@@ -132,6 +132,10 @@ struct SidebarListView: View {
             }
             return .handled
           }
+          if keyPress.key == .return, store.selection == nil {
+            if keyPress.phase == .down { NothingSelectedPage(store.state).rows.first?.open(in: store) }
+            return .handled
+          }
           guard !keyPress.characters.isEmpty else { return .ignored }
           let navigationKeys: Set<KeyEquivalent> = [
             .upArrow, .downArrow, .leftArrow, .rightArrow,

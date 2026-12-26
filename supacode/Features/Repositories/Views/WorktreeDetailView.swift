@@ -216,7 +216,7 @@ struct WorktreeDetailView: View {
           }
         } else if let selectedWorktree, selectedWorktree.isMissing {
           MissingWorktreeDetailView(worktree: selectedWorktree) {
-            store.send(.refreshWorktreesRequested)
+            repositoriesStore.send(.reloadRepositories(animated: false, sweepsExpired: false))
           } requestDelete: {
             guard let repositoryID = repositories.sidebarItems[id: selectedWorktree.id]?.repositoryID
             else { return }

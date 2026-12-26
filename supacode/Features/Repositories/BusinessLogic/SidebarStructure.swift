@@ -642,7 +642,7 @@ extension RepositoriesFeature.Action {
       return []
 
     // Worktree-set changes inside an unchanged repo roster.
-    case .archiveWorktreeCommit, .unarchiveWorktree, .unarchiveWorktrees,
+    case .archiveWorktreeCommit, .rearchiveWorktrees, .unarchiveWorktree, .unarchiveWorktrees,
       .deleteWorktreeApply, .worktreeDeleted,
       .createWorktreeInRepository, .createRandomWorktreeInRepository,
       .autoDeleteExpiredArchivedWorktrees:
@@ -684,7 +684,7 @@ extension RepositoriesFeature.Action {
       .reopenFailedCreation, .dismissFailedCreation,
       .archiveScriptCompleted, .deleteScriptCompleted, .scriptCompleted,
       .worktreeCreationSettled,
-      .pinWorktree, .unpinWorktree:
+      .pinWorktree, .unpinWorktree, .setWorktreesPinned:
       return [.sidebarStructure, .selectedWorktreeSlice, .sidebarSelectionSlice, .agentOverview]
 
     // Pull-request data isn't projected into the selection slice.
@@ -850,9 +850,8 @@ extension RepositoriesFeature.State {
   }
 
   /// Pinned worktree IDs across every repository in the user's repo order.
-  /// Git main worktrees are excluded (they belong to the per-repo main slot,
-  /// not the user-curated pinned list). Folders seed into `.unpinned` by
-  /// default and only appear here after an explicit pin. Pinned still-creating
+  /// Folders seed into `.unpinned` by default and only appear here after an
+  /// explicit pin. Pinned still-creating
   /// pending rows are included; their pin intent lives on `PendingWorktree`,
   /// not the buckets.
   func orderedHighlightPinnedIDs() -> [SidebarItemID] {
@@ -860,11 +859,7 @@ extension RepositoriesFeature.State {
     var ids: [SidebarItemID] = []
     for repoID in orderedRepositoryIDs() {
       guard let repository = repositories[id: repoID] else { continue }
-      let isGit = repository.isGitRepository
       for worktreeID in sidebar.sections[repoID]?.buckets[.pinned]?.items.keys ?? [] {
-        if isGit, let worktree = repository.worktrees[id: worktreeID], isMainWorktree(worktree) {
-          continue
-        }
         if archivedSet.contains(worktreeID) { continue }
         ids.append(worktreeID)
       }

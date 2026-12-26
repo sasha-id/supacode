@@ -733,8 +733,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
 
     guard let message else { return }
     await store.send(.messageActionTapped(message.id))
-    await store.receive(\.archiveWorktreeCommit)
-    await store.receive(\.archiveWorktreeCommit)
+    await store.receive(\.rearchiveWorktrees)
     let archived = store.state.sidebar.sections[repository.id]?.buckets[.archived]?.items
     #expect(archived?[worktrees[0].id]?.archivedAt == dates[0])
     #expect(archived?[worktrees[1].id]?.archivedAt == dates[1])
@@ -774,6 +773,44 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
 
     await store.send(.autoDeleteExpiredArchivedWorktrees)
     await store.receive(\.deleteSidebarItemConfirmed)
+  }
+
+  @Test(arguments: [true, false])
+  func lookingForAMissingFolderNeverDeletesAnExpiredArchive(sweepsExpired: Bool) async {
+    let repoRoot = "/tmp/repo"
+    let main = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let expired = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [main, expired])
+    let now = Date(timeIntervalSince1970: 1_000_000)
+    var state = makeState(repositories: [repository])
+    state.repositoryRoots = [URL(fileURLWithPath: repoRoot)]
+    state.autoDeleteArchivedWorktreesAfterDays = .sevenDays
+    state.$sidebar.withLock { sidebar in
+      sidebar.insert(
+        worktree: expired.id, in: repository.id, bucket: .archived,
+        item: .init(archivedAt: now.addingTimeInterval(-8 * 86400)))
+    }
+    state.reconcileSidebarForTesting()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.date = .constant(now)
+      $0.gitClient.isGitRepository = { _ in true }
+      $0.gitClient.worktrees = { _ in [main, expired] }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.reloadRepositories(animated: false, sweepsExpired: sweepsExpired))
+    await store.receive(\.repositoriesLoaded)
+    if sweepsExpired {
+      await store.receive(\.autoDeleteExpiredArchivedWorktrees)
+      await store.skipInFlightEffects()
+    } else {
+      await store.finish()
+      await store.skipReceivedActions()
+      #expect(store.state.sidebar.isArchived(expired.id, in: repository.id))
+      #expect(store.state.sidebarItems[id: expired.id]?.lifecycle == .idle)
+    }
   }
 
   @Test func autoDeleteExpiredArchivedWorktreesSkipsNonExpired() async {

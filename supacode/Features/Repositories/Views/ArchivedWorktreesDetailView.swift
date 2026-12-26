@@ -3,35 +3,54 @@ import ComposableArchitecture
 import SupacodeSettingsShared
 import SwiftUI
 
-/// The archive: found, brought back or deleted, one or several at once.
+/// The archive: found, brought back or deleted, one or several at once. Sorts and groups here, so only new data, the
+/// search or a new day does it again, and not a selection or the clock.
 struct ArchivedWorktreesDetailView: View {
+  let store: StoreOf<RepositoriesFeature>
+  let openSettings: () -> Void
+  @State private var query = ""
+  @State private var grouping = ArchiveList.Grouping.date
+  @State private var today = Date.now
+
+  var body: some View {
+    let rows = store.state.archiveRows()
+    ArchivePage(
+      list: rows.isEmpty ? nil : ArchiveList(rows, query: query, grouping: grouping, now: today),
+      store: store, openSettings: openSettings, query: $query, grouping: $grouping, today: $today
+    )
+  }
+}
+
+private struct ArchivePage: View {
   private enum Field {
     case search, list
   }
 
   @Environment(\.kitTheme) private var theme
   @Environment(\.kitMetrics) private var metrics
+  /// `nil` when nothing is archived.
+  let list: ArchiveList?
   let store: StoreOf<RepositoriesFeature>
   let openSettings: () -> Void
-  @State private var query = ""
-  @State private var grouping = ArchiveList.Grouping.date
+  @Binding var query: String
+  @Binding var grouping: ArchiveList.Grouping
+  @Binding var today: Date
   @State private var closedRepositoryIDs: Set<Repository.ID> = []
   @State private var selection: Set<Worktree.ID> = []
   @FocusState private var focus: Field?
 
   var body: some View {
-    let rows = store.state.archiveRows()
-    let period = store.autoDeleteArchivedWorktreesAfterDays
     let confirmAlert = store.confirmWorktreeAlert
+    let period = store.autoDeleteArchivedWorktreesAfterDays
     Group {
-      if rows.isEmpty {
-        KitEmptyState("No archived worktrees", text: "Worktrees you archive are kept here.", icon: .archive)
-      } else {
+      if let list {
         // The ages and what is left.
         TimelineView(.everyMinute) { context in
-          let list = ArchiveList(rows, query: query, grouping: grouping, now: context.date)
           page(list, period: period, now: context.date)
+            .onChange(of: Calendar.current.startOfDay(for: context.date)) { today = context.date }
         }
+      } else {
+        KitEmptyState("No archived worktrees", text: "Worktrees you archive are kept here.", icon: .archive)
       }
     }
     .kitFont(.body)

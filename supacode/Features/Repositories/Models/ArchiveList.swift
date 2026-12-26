@@ -99,7 +99,7 @@ struct ArchiveList: Equatable {
 extension RepositoriesFeature.State {
   func archiveRows() -> [ArchiveList.Row] {
     archivedWorktreesByRepository().flatMap { repository, worktrees in
-      let heading = sidebarStructure.headingByID[repository.id]
+      // Not from `sidebarStructure`, which every status changes.
       let archived = sidebar.sections[repository.id]?.buckets[.archived]?.items
       return worktrees.map { worktree in
         let item = sidebarItems[id: worktree.id]
@@ -111,8 +111,8 @@ extension RepositoriesFeature.State {
           repositoryID: repository.id,
           name: worktree.name,
           customTitle: SidebarDisplayName.resolved(custom: item?.customTitle, fallback: nil),
-          repositoryName: heading?.name ?? repository.name,
-          color: heading?.color,
+          repositoryName: repositoryName(for: repository.id) ?? repository.name,
+          color: sidebar.customColor(for: repository),
           archivedAt: archived?[worktree.id]?.archivedAt,
           isMerged: pullRequest?.state == .merged,
           isBusy: item.map { $0.lifecycle != .idle } ?? false,

@@ -56,10 +56,7 @@ extension RepositoriesFeature {
     case .undoUnarchive(let targets):
       // From a task, for the reason `archiveWorktreeApply` gives.
       return .run { send in
-        for target in targets {
-          await send(
-            .archiveWorktreeCommit(target.worktreeID, target.repositoryID, archivedAt: target.archivedAt))
-        }
+        await send(.rearchiveWorktrees(targets))
       }
     }
   }
