@@ -485,7 +485,6 @@ struct AgentAlertTests {
     presence.records[.init(agent: .codex, surfaceID: surfaceID)] = .init(
       activity: activity, pids: [42], since: Date(timeIntervalSince1970: 1))
     repositories.sidebarItems[id: Self.worktreeID]?.surfaceIDs = [surfaceID]
-    repositories.sidebarItems[id: Self.worktreeID]?.host = host
     repositories.sidebarItems[id: Self.worktreeID]?.agentSnapshot = presence.rowSnapshot(across: [surfaceID])
     if let question {
       let message = WorktreeTerminalNotification(
@@ -493,6 +492,7 @@ struct AgentAlertTests {
       repositories.sidebarItems[id: Self.worktreeID]?.notifications = [message]
     }
     repositories.reconcileSidebarForTesting()
+    repositories.sidebarItems[id: Self.worktreeID]?.host = host
     var settings = GlobalSettings.default
     settings.systemNotificationsEnabled = true
     var state = AppFeature.State(repositories: repositories, settings: SettingsFeature.State(settings: settings))
