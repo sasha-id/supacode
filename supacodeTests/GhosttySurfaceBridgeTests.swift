@@ -433,6 +433,57 @@ struct GhosttySurfaceBridgeTests {
     #expect(lastState == GHOSTTY_PROGRESS_STATE_REMOVE)
   }
 
+  private func scrollbar(_ total: UInt64, _ offset: UInt64) -> GhosttySurfaceBridge.ScrollbarReport {
+    .init(total: total, offset: offset, length: 24)
+  }
+
+  /// Lets the pending interval run out, then checks that no other one was started.
+  private func expectNoFurtherFlush(_ clock: TestClock<Duration>) async throws {
+    for _ in 0..<50 where (try? await clock.checkSuspension()) == nil {
+      await clock.advance(by: .milliseconds(50))
+    }
+    try await clock.checkSuspension()
+  }
+
+  @Test func scrollbarReportsOfAPrintingProgramAreLimited() async throws {
+    let clock = TestClock()
+    let bridge = GhosttySurfaceBridge(clock: clock)
+
+    bridge.ingestScrollbarReport(scrollbar(100, 76))
+    #expect(bridge.appliedScrollbar == scrollbar(100, 76))
+
+    bridge.ingestScrollbarReport(scrollbar(101, 77))
+    bridge.ingestScrollbarReport(scrollbar(102, 78))
+    await settleThenAdvance(clock, by: .milliseconds(49))
+    #expect(bridge.appliedScrollbar == scrollbar(100, 76))
+
+    // One trailing update carries the newest values, and nothing more is due after it.
+    await settleThenAdvance(clock, by: .milliseconds(50)) { bridge.appliedScrollbar == scrollbar(102, 78) }
+    #expect(bridge.appliedScrollbar == scrollbar(102, 78))
+    try await expectNoFurtherFlush(clock)
+  }
+
+  @Test func unchangedScrollbarReportSchedulesNothing() async throws {
+    let clock = TestClock()
+    let bridge = GhosttySurfaceBridge(clock: clock)
+    bridge.ingestScrollbarReport(scrollbar(100, 76))
+    try await expectNoFurtherFlush(clock)
+
+    bridge.ingestScrollbarReport(scrollbar(100, 76))
+    try await clock.checkSuspension()
+  }
+
+  @Test func scrollingByHandIsAppliedAtOnce() {
+    let bridge = GhosttySurfaceBridge(clock: TestClock())
+    bridge.ingestScrollbarReport(scrollbar(100, 76))
+    bridge.ingestScrollbarReport(scrollbar(101, 77))
+
+    bridge.ingestScrollbarReport(scrollbar(101, 60))
+    #expect(bridge.appliedScrollbar == scrollbar(101, 60))
+    bridge.ingestScrollbarReport(scrollbar(101, 40))
+    #expect(bridge.appliedScrollbar == scrollbar(101, 40))
+  }
+
   private func commandFinishedAction(exitCode: Int16) -> ghostty_action_s {
     var action = ghostty_action_s(tag: GHOSTTY_ACTION_COMMAND_FINISHED, action: .init())
     action.action.command_finished = ghostty_action_command_finished_s(

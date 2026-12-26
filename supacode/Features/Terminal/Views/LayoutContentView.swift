@@ -852,6 +852,11 @@ private struct ContentHostView: NSViewRepresentable {
     mount(into: container)
   }
 
+  // It always fills its space; without this SwiftUI measures the terminal with Auto Layout.
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
+    proposal.replacingUnspecifiedDimensions()
+  }
+
   private func claim(_ coordinator: Coordinator) {
     coordinator.claimedContentID = contentID
     coordinator.claim = runtime.claimRenderHost(for: contentID)

@@ -4,6 +4,7 @@ import CoreText
 import GhosttyKit
 import IOSurface
 import QuartzCore
+import Sharing
 import SupacodeSettingsShared
 import UniformTypeIdentifiers
 
@@ -1437,16 +1438,25 @@ final class GhosttySurfaceView: NSView, Identifiable {
       return true
     }
 
-    if let bindingFlags = bindingFlags(for: event, surface: surface) {
+    let bindingFlags = bindingFlags(for: event, surface: surface)
+    let menu = shouldAttemptMenu(for: bindingFlags) ? NSApp.mainMenu : nil
+    // Plain typing resolves no binding and must not walk the menu.
+    let isChord = bindingFlags != nil || !event.modifierFlags.isDisjoint(with: [.command, .control])
+    let item = isChord ? menu.flatMap { Self.forwardableMenuItem(for: event, in: $0) } : nil
+    // `NSMenu.performKeyEquivalent` refreshes every menu before it fires the item, which costs
+    // more than the switch it starts. An item with a constant action needs no refresh.
+    if let item, Self.isConstantMenuItem(item, for: event, overrides: Self.shortcutOverrides),
+      Self.performMenuItem(item)
+    {
+      return true
+    }
+
+    if bindingFlags != nil {
       // Forward to the menu only when the chord resolves to an app-owned item, so Ghostty-only
       // shortcuts like `⌘⇧,` aren't eaten by AppKit's menu-matching quirks. A chord with no
       // forwardable item (e.g. `⌘⌥H` Hide Others vs a `goto_split` binding) falls through to
       // Ghostty so the terminal binding wins.
-      if shouldAttemptMenu(for: bindingFlags),
-        let menu = NSApp.mainMenu,
-        let item = Self.forwardableMenuItem(for: event, in: menu),
-        Self.dispatchForwardableChord(item, for: event, in: menu)
-      {
+      if let menu, let item, Self.dispatchForwardableChord(item, for: event, in: menu) {
         return true
       }
       keyDown(with: event)
@@ -1721,13 +1731,43 @@ final class GhosttySurfaceView: NSView, Identifiable {
     return systemManagedMenuActions.contains(action)
   }
 
+  /// The shortcuts of the menu items whose action never changes, by menu title. Every other item
+  /// may have captured state, so it stays on the native path, which refreshes the menu first.
+  static let constantMenuShortcuts: [String: AppShortcut] = {
+    let numbered = (AppShortcuts.tabSelection + AppShortcuts.worktreeSelection).map { ($0.displayName, $0) }
+    let relative = [
+      ("Select Previous Tab", AppShortcuts.selectPreviousTab), ("Select Next Tab", AppShortcuts.selectNextTab),
+      ("Select Previous", AppShortcuts.selectPreviousWorktree), ("Select Next", AppShortcuts.selectNextWorktree),
+    ]
+    return Dictionary(uniqueKeysWithValues: numbered + relative)
+  }()
+
+  private static var shortcutOverrides: [AppShortcutID: AppShortcutOverride] {
+    @Shared(.settingsFile) var settingsFile
+    return settingsFile.global.shortcutOverrides
+  }
+
+  /// Whether `item` can fire for `event` without refreshing the menu, instead of the native path.
+  /// An item can hold its old key equivalent for a while after the user changed or disabled the
+  /// chord, so the settings decide, not the item.
+  static func isConstantMenuItem(
+    _ item: NSMenuItem,
+    for event: NSEvent,
+    overrides: @autoclosure () -> [AppShortcutID: AppShortcutOverride]
+  ) -> Bool {
+    guard let shortcut = constantMenuShortcuts[item.title] else { return false }
+    return shortcut.effective(from: overrides())?.matches(event) == true
+  }
+
   /// True when `item`'s key equivalent and modifier mask match `event` exactly. An exact
   /// modifier match keeps a shortcut like `⌘,` (Settings) from eating `⌘⇧,` (Ghostty's
   /// `reload_config`). An uppercase `keyEquivalent` encodes shift implicitly (AppKit
   /// convention), so we fold that into the item's effective mask before comparing.
   static func menuItem(_ item: NSMenuItem, matches event: NSEvent) -> Bool {
     guard !item.keyEquivalent.isEmpty else { return false }
-    guard let characters = event.charactersIgnoringModifiers?.lowercased(), !characters.isEmpty else { return false }
+    guard var characters = event.charactersIgnoringModifiers?.lowercased(), !characters.isEmpty else { return false }
+    // Shift-Tab arrives as a back-tab, while the item holds a tab plus shift.
+    if characters == "\u{19}" { characters = "\t" }
     let itemKey = item.keyEquivalent
     guard itemKey.lowercased() == characters else { return false }
     let shortcutMask: NSEvent.ModifierFlags = [.shift, .control, .option, .command]
@@ -1778,9 +1818,10 @@ final class GhosttySurfaceView: NSView, Identifiable {
     return NSApp.sendAction(action, to: item.target, from: item)
   }
 
-  private func shouldAttemptMenu(for flags: ghostty_binding_flags_e) -> Bool {
+  private func shouldAttemptMenu(for flags: ghostty_binding_flags_e?) -> Bool {
     if bridge.state.keySequenceActive == true { return false }
     if bridge.state.keyTableDepth > 0 { return false }
+    guard let flags else { return true }
     let raw = flags.rawValue
     let isAll = (raw & GHOSTTY_BINDING_FLAGS_ALL.rawValue) != 0
     let isPerformable = (raw & GHOSTTY_BINDING_FLAGS_PERFORMABLE.rawValue) != 0

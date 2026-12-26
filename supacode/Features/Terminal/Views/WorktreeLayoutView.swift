@@ -10,7 +10,6 @@ struct WorktreeLayoutView: View {
   let manager: WorktreeTerminalManager
   let terminalsStore: StoreOf<TerminalsFeature>
   let runtime: ContentRuntime
-  let forceAutoFocus: Bool
   /// Whether this worktree is the one on screen. Deselected trees stay mounted
   /// so a switch never reparents a surface, so everything that reaches out of
   /// the tree — focus claims — has to gate on this.
@@ -62,10 +61,6 @@ struct WorktreeLayoutView: View {
       }
       syncResolvedWindowActivity()
     }
-    // Catch a focus intent that lands after the first appearance.
-    .onChange(of: forceAutoFocus) { _, focus in
-      if focus, isSelected { host?.focusSelectedTab() }
-    }
     .onChange(of: selectedContentID) {
       if isSelected, shouldAutoFocusTerminal {
         host?.focusSelectedTab()
@@ -88,9 +83,6 @@ struct WorktreeLayoutView: View {
   }
 
   private var shouldAutoFocusTerminal: Bool {
-    if forceAutoFocus {
-      return true
-    }
     guard let responder = NSApp.keyWindow?.firstResponder else { return true }
     return !(responder is NSTableView) && !(responder is NSOutlineView)
   }

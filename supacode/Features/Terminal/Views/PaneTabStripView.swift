@@ -128,7 +128,7 @@ struct PaneTabStrip: View {
         .onChange(of: pane.selectedTabID) { _, newTabID in
           recenterTask?.cancel()
           recenterTask = nil
-          if let tabID = newTabID {
+          if tabsOverflow, let tabID = newTabID {
             withAnimation(
               MotionPreference.reduceMotion
                 ? nil : .easeInOut(duration: TerminalTabBarMetrics.selectionAnimationDuration)
@@ -140,6 +140,7 @@ struct PaneTabStrip: View {
         .onChange(of: pane.tabs.count) { _, _ in
           // Re-center after the open/close animation settles, like the old bar.
           recenterTask?.cancel()
+          guard tabsOverflow else { return }
           recenterTask = Task { @MainActor in
             do {
               try await ContinuousClock().sleep(for: .seconds(TerminalTabBarMetrics.closeAnimationDuration))
@@ -232,6 +233,11 @@ struct PaneTabStrip: View {
 
   private var canScrollRight: Bool {
     contentWidth > containerWidth && scrollOffset < contentWidth - containerWidth - 1
+  }
+
+  /// Tabs shrink to their minimum before the strip has anything to scroll.
+  private var tabsOverflow: Bool {
+    effectiveTabWidth == TerminalTabBarMetrics.tabMinWidth
   }
 
   private var effectiveTabWidth: CGFloat? {

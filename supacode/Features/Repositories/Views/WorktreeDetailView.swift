@@ -314,12 +314,12 @@ struct WorktreeDetailView: View {
             manager: terminalManager,
             terminalsStore: terminalsStore,
             runtime: ContentRuntime.liveValue,
-            forceAutoFocus: shouldFocusTerminal,
             isLifecycleBusy: selectedSlice?.lifecycle.isBusy ?? false,
             ghosttyShortcuts: ghosttyShortcuts,
             commandKeyObserver: commandKeyObserver
           )
-        }
+        },
+        requestsFocus: shouldFocusTerminal
       )
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .ignoresSafeArea(.container, edges: .bottom)
