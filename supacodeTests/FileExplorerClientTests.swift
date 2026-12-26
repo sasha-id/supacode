@@ -231,6 +231,100 @@ struct FileExplorerClientTests {
     #expect(mixed.operation(into: "src", canMove: true, canCopy: true) == .copy)
   }
 
+  /// Stands in for the Trash.
+  private func trash(in dir: URL) -> (URL) throws -> URL? {
+    { url in
+      let target = dir.appending(path: "trashed-" + url.lastPathComponent)
+      try FileManager.default.moveItem(at: url, to: target)
+      return target
+    }
+  }
+
+  private func contents(_ path: String, in dir: URL) -> String? {
+    try? String(contentsOf: dir.appending(path: path), encoding: .utf8)
+  }
+
+  private func write(_ text: String, to path: String, in dir: URL) throws {
+    try makeDir((path as NSString).deletingLastPathComponent, in: dir)
+    try Data(text.utf8).write(to: dir.appending(path: path))
+  }
+
+  @Test(arguments: [FileTransferOperation.move, .copy])
+  func replaceTrashesWhatWasThere(_ operation: FileTransferOperation) throws {
+    let dir = try makeTempDir()
+    defer { try? fileManager.removeItem(at: dir) }
+    try write("new", to: "from/src/a.ts", in: dir)
+    try write("old", to: "to/src/a.ts", in: dir)
+    try write("only old", to: "to/src/b.ts", in: dir)
+    try FileExplorerClient.performTransfer(
+      source: dir.appending(path: "from/src"), directory: dir.appending(path: "to"), name: "src",
+      operation: operation, policy: .overwrite, trash: trash(in: dir))
+    #expect(contents("to/src/a.ts", in: dir) == "new")
+    #expect(contents("trashed-src/a.ts", in: dir) == "old" && contents("trashed-src/b.ts", in: dir) == "only old")
+    #expect(contents("from/src/a.ts", in: dir) == (operation == .copy ? "new" : nil))
+    #expect(try fileManager.contentsOfDirectory(atPath: dir.appending(path: "to").path) == ["src"])
+  }
+
+  @Test(arguments: [FileTransferOperation.move, .copy])
+  func foldersThatContainEachOtherAreRefused(_ operation: FileTransferOperation) throws {
+    let dir = try makeTempDir()
+    defer { try? fileManager.removeItem(at: dir) }
+    // Moving the inner "src" up would replace the folder it lies in.
+    try write("inner", to: "src/lib/src/a.ts", in: dir)
+    func transfer(_ source: String, into directory: String) throws {
+      try FileExplorerClient.performTransfer(
+        source: dir.appending(path: source), directory: dir.appending(path: directory), name: "src",
+        operation: operation, policy: .overwrite, trash: trash(in: dir))
+    }
+    #expect(throws: FileTransferError.self) { try transfer("src/lib/src", into: "") }
+    #expect(throws: FileTransferError.self) { try transfer("src", into: "src/lib") }
+    #expect(contents("src/lib/src/a.ts", in: dir) == "inner")
+    #expect(try fileManager.contentsOfDirectory(atPath: dir.path) == ["src"])
+  }
+
+  @Test func aNameTakenMeanwhileIsReported() throws {
+    let dir = try makeTempDir()
+    defer { try? fileManager.removeItem(at: dir) }
+    try write("new", to: "from/a.ts", in: dir)
+    try write("old", to: "to/a.ts", in: dir)
+    #expect(throws: FileTransferError.self) {
+      try FileExplorerClient.performTransfer(
+        source: dir.appending(path: "from/a.ts"), directory: dir.appending(path: "to"), name: "a.ts",
+        operation: .move, policy: .abort)
+    }
+    #expect(contents("to/a.ts", in: dir) == "old" && contents("from/a.ts", in: dir) == "new")
+  }
+
+  @Test func aCopyThatFailsHalfWayLeavesNothingBehind() throws {
+    let dir = try makeTempDir()
+    defer { try? fileManager.removeItem(at: dir) }
+    try write("new", to: "from/src/a.ts", in: dir)
+    try write("secret", to: "from/src/z.ts", in: dir)
+    try write("old", to: "to/src/a.ts", in: dir)
+    let unreadable = dir.appending(path: "from/src/z.ts").path(percentEncoded: false)
+    try fileManager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: unreadable)
+    #expect(throws: (any Error).self) {
+      try FileExplorerClient.performTransfer(
+        source: dir.appending(path: "from/src"), directory: dir.appending(path: "to"), name: "src",
+        operation: .copy, policy: .overwrite, trash: trash(in: dir))
+    }
+    #expect(contents("to/src/a.ts", in: dir) == "old" && contents("from/src/a.ts", in: dir) == "new")
+    #expect(try fileManager.contentsOfDirectory(atPath: dir.appending(path: "to").path) == ["src"])
+  }
+
+  @Test func replaceKeepsBothSidesWithoutATrash() throws {
+    let dir = try makeTempDir()
+    defer { try? fileManager.removeItem(at: dir) }
+    try write("new", to: "from/a.ts", in: dir)
+    try write("old", to: "to/a.ts", in: dir)
+    #expect(throws: CocoaError.self) {
+      try FileExplorerClient.performTransfer(
+        source: dir.appending(path: "from/a.ts"), directory: dir.appending(path: "to"), name: "a.ts",
+        operation: .move, policy: .overwrite, trash: { _ in throw CocoaError(.featureUnsupported) })
+    }
+    #expect(contents("to/a.ts", in: dir) == "old" && contents("from/a.ts", in: dir) == "new")
+  }
+
   @Test func missingDirectoryThrowsNotFound() throws {
     let dir = try makeTempDir()
     defer { try? fileManager.removeItem(at: dir) }

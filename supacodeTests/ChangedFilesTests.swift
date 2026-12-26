@@ -59,7 +59,7 @@ struct ChangedFilesTests {
     let store = await openedStore(["b.ts": Self.modified, "a.ts": Self.staged])
     #expect(store.state.flatPaths == ["a.ts", "b.ts"])
     #expect(store.state.listWantsFocus)
-    #expect(store.state.checkedAt == Date(timeIntervalSince1970: 1_000))
+    #expect(store.state.check == .done(Date(timeIntervalSince1970: 1_000)))
     await store.send(.listFocusChanged(true))
     #expect(!store.state.listWantsFocus && store.state.listHasFocus)
 
@@ -134,13 +134,45 @@ struct ChangedFilesTests {
 
   private func footer(_ store: TestStoreOf<FileExplorerFeature>, after minutes: Double) -> [String]? {
     let date = Date(timeIntervalSince1970: 1_000 + minutes * 60)
-    return store.state.footer.map { [$0.words(at: date), $0.age(at: date)] }
+    return store.state.footer.map { [$0.words, $0.age(at: date)] }
   }
 
   @Test func footerSaysHowOldTheAnswerIs() async {
     let store = await openedStore(["a.ts": Self.staged])
     #expect(footer(store, after: 0) == ["1 of 1 staged", "Checked just now"])
-    #expect(footer(store, after: 1) == ["Checking changes…", "From 1 minute ago"])
+    #expect(footer(store, after: 1) == ["1 of 1 staged", "From 1 minute ago"])
+    await store.send(.refreshRequested)
+    #expect(footer(store, after: 2) == ["Checking changes…", "From 2 minutes ago"])
+    await close(store)
+  }
+
+  /// An answer that stays out may no longer stand for "No changes".
+  @Test func lateCheckIsNotDone() async {
+    let clock = TestClock()
+    let isSlow = LockIsolated(false)
+    let store = TestStore(initialState: FileExplorerFeature.State()) {
+      FileExplorerFeature()
+    } withDependencies: {
+      $0.continuousClock = clock
+      $0.gitClient.fileStatus = { _ in
+        if isSlow.value { try? await clock.sleep(for: FileExplorerFeature.lateAfter * 2) }
+        return Task.isCancelled ? nil : GitStatusSnapshot.empty
+      }
+    }
+    store.exhaustivity = .off
+    let answered = Date(timeIntervalSince1970: 1_000)
+    await store.send(.contextChanged(.init(worktree: Self.worktree), isVisible: true))
+    await store.receive(\.gitStatusLoaded)
+    #expect(store.state.check == .done(answered))
+
+    isSlow.setValue(true)
+    await clock.advance(by: FileExplorerFeature.sweepInterval)
+    await clock.advance(by: FileExplorerFeature.lateAfter)
+    await store.receive(\.checkRanLate)
+    #expect(store.state.check == .checking(previous: answered))
+    await clock.advance(by: FileExplorerFeature.lateAfter)
+    await store.receive(\.gitStatusLoaded)
+    #expect(store.state.check == .done(answered))
     await close(store)
   }
 
@@ -169,7 +201,7 @@ struct ChangedFilesTests {
     store.dependencies[GitClientDependency.self].fileStatus = { _ in nil }
     await store.send(.contextChanged(.init(worktree: other), isVisible: true))
     await store.receive(\.gitStatusLoaded)
-    #expect(store.state.checkFailed && store.state.activeTree?.hasGitStatus == false)
+    #expect(store.state.check == .failed(lastGood: nil))
     #expect(footer(store, after: 0) == nil)
     await close(store)
   }

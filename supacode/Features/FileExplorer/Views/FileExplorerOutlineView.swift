@@ -4,6 +4,8 @@ import SwiftUI
 
 /// Callbacks the outline bridge fires back into SwiftUI / the reducer.
 struct FileExplorerOutlineActions {
+  /// Whether this worktree is still the one on show, at this place on disk.
+  var isShown: (Worktree.ID?, URL) -> Bool
   var toggleDirectory: (String) -> Void
   var select: (String?) -> Void
   var focusChanged: (Bool) -> Void
@@ -20,8 +22,8 @@ struct FileExplorerOutlineActions {
   var openFile: (URL, OpenWorktreeAction?) -> Void
   var showMore: (String) -> Void
   var quickLook: (URL) -> Void
-  /// Stage or unstage the path, resolved from its current git state.
-  var stageToggle: (String) -> Void
+  /// Stage (`true`) or unstage the path.
+  var stage: (String, Bool) -> Void
   var discard: (String) -> Void
   /// Move the file or folder to the system Trash, regardless of git state.
   var trash: (String) -> Void
@@ -40,6 +42,7 @@ struct FileExplorerOutlineActions {
 /// the source of truth for expansion, selection, and listings, applied here on
 /// every update.
 struct FileExplorerOutlineView: NSViewRepresentable {
+  let worktreeID: Worktree.ID?
   let tree: FileExplorerFeature.TreeState
   /// Shown instead of the tree.
   let flatPaths: [String]?
@@ -166,6 +169,7 @@ struct FileExplorerOutlineView: NSViewRepresentable {
     let scrollLine = KitScrollLineView()
     private var wantsFocus = false
     private var keyMonitor: Any?
+    private var worktreeID: Worktree.ID?
     private(set) var tree: FileExplorerFeature.TreeState?
     private var flatPaths: [String]?
     private var conflictCount = 0
@@ -210,6 +214,7 @@ struct FileExplorerOutlineView: NSViewRepresentable {
       let previous = self.tree
       let listChanged = flatPaths != view.flatPaths || conflictCount != view.conflictCount
       let ignoredShownChanged = showsIgnored != view.showsIgnored
+      worktreeID = view.worktreeID
       self.tree = tree
       flatPaths = view.flatPaths
       conflictCount = view.conflictCount
@@ -663,77 +668,87 @@ struct FileExplorerOutlineView: NSViewRepresentable {
 
     // MARK: Context menu actions.
 
+    /// What the command was offered for, or `nil` when another worktree is on show by now.
+    private func target(of sender: NSMenuItem) -> MenuTarget? {
+      guard let target = sender.representedObject as? MenuTarget, tree?.root == target.root,
+        actions?.isShown(target.worktreeID, target.root) == true
+      else { return nil }
+      return target
+    }
+
     @objc private func contextMenuShowChanges(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String else { return }
-      showChanges(path)
+      guard let target = target(of: sender) else { return }
+      showChanges(target.path)
     }
 
     @objc private func contextMenuOpen(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String, let url = url(for: path) else { return }
-      openInDefaultApp(url)
+      guard let target = target(of: sender) else { return }
+      openInDefaultApp(target.url)
     }
 
     @objc private func contextMenuOpenWith(_ sender: NSMenuItem) {
-      guard
-        let payload = sender.representedObject as? OpenWithPayload,
-        let url = url(for: payload.path)
-      else { return }
-      actions?.openFile(url, payload.action)
+      guard let target = target(of: sender), let action = target.choice as? OpenWorktreeAction else { return }
+      actions?.openFile(target.url, action)
     }
 
     @objc private func contextMenuQuickLook(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String, let url = url(for: path) else { return }
-      actions?.quickLook(url)
+      guard let target = target(of: sender) else { return }
+      actions?.quickLook(target.url)
     }
 
     @objc private func contextMenuStage(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String else { return }
-      actions?.stageToggle(path)
+      guard let target = target(of: sender), let stages = target.choice as? Bool else { return }
+      actions?.stage(target.path, stages)
     }
 
     @objc private func contextMenuDiscard(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String else { return }
-      actions?.discard(path)
+      guard let target = target(of: sender) else { return }
+      actions?.discard(target.path)
     }
 
     @objc private func contextMenuTrash(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String else { return }
-      actions?.trash(path)
+      guard let target = target(of: sender) else { return }
+      actions?.trash(target.path)
     }
 
     @objc private func contextMenuNewFolder(_ sender: NSMenuItem) {
-      guard let directory = sender.representedObject as? String else { return }
-      actions?.createItem(directory, true)
+      guard let target = target(of: sender) else { return }
+      actions?.createItem(target.path, true)
     }
 
     @objc private func contextMenuNewFile(_ sender: NSMenuItem) {
-      guard let directory = sender.representedObject as? String else { return }
-      actions?.createItem(directory, false)
+      guard let target = target(of: sender) else { return }
+      actions?.createItem(target.path, false)
     }
 
     @objc private func contextMenuRevealInFinder(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String, let url = url(for: path) else { return }
-      NSWorkspace.shared.activateFileViewerSelecting([url])
+      guard let target = target(of: sender) else { return }
+      NSWorkspace.shared.activateFileViewerSelecting([target.url])
     }
 
     @objc private func contextMenuRename(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String, let item = entryItems[path] else { return }
+      guard let target = target(of: sender), let item = entryItems[target.path] else { return }
       beginRename(item: item)
     }
 
     @objc private func contextMenuCopyFile(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String, let url = url(for: path) else { return }
-      copyFileToPasteboard(url)
+      guard let target = target(of: sender) else { return }
+      copyFileToPasteboard(target.url)
     }
 
     @objc private func contextMenuCopyPathname(_ sender: NSMenuItem) {
-      guard let path = sender.representedObject as? String, let url = url(for: path) else { return }
-      copyToPasteboard(url.path(percentEncoded: false))
+      guard let target = target(of: sender) else { return }
+      copyToPasteboard(target.url.path(percentEncoded: false))
+    }
+
+    @objc private func contextMenuCopyRelativePath(_ sender: NSMenuItem) {
+      guard let target = target(of: sender) else { return }
+      copyToPasteboard(target.path)
     }
 
     @objc private func contextMenuSendPath(_ sender: NSMenuItem) {
-      guard let payload = sender.representedObject as? SendPathPayload, let url = url(for: payload.path) else { return }
-      actions?.sendPath(url, payload.agent)
+      guard let target = target(of: sender), let agent = target.choice as? AgentStatus else { return }
+      actions?.sendPath(target.url, agent)
     }
 
     private func copyToPasteboard(_ value: String) {
@@ -749,7 +764,8 @@ struct FileExplorerOutlineView: NSViewRepresentable {
     }
 
     @objc private func contextMenuPaste(_ sender: NSMenuItem) {
-      _ = pasteFromClipboard(into: sender.representedObject as? String)
+      guard let target = target(of: sender) else { return }
+      pasteFromClipboard(into: target.path)
     }
 
     /// Copies any file URLs on the pasteboard into `directory` (from a right-click),
@@ -782,24 +798,22 @@ struct FileExplorerOutlineView: NSViewRepresentable {
       NSPasteboard.general.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
     }
 
-    private final class OpenWithPayload: NSObject {
+    /// AppKit keeps menus, so a command carries what it was offered for.
+    private final class MenuTarget: NSObject {
+      let worktreeID: Worktree.ID?
+      let root: URL
       let path: String
-      let action: OpenWorktreeAction
+      /// The editor, the agent, or whether to stage.
+      let choice: Any?
 
-      init(path: String, action: OpenWorktreeAction) {
+      init(worktreeID: Worktree.ID?, root: URL, path: String, choice: Any?) {
+        self.worktreeID = worktreeID
+        self.root = root
         self.path = path
-        self.action = action
+        self.choice = choice
       }
-    }
 
-    private final class SendPathPayload: NSObject {
-      let path: String
-      let agent: AgentStatus
-
-      init(path: String, agent: AgentStatus) {
-        self.path = path
-        self.agent = agent
-      }
+      var url: URL { path == FileExplorerFeature.TreeState.rootPath ? root : root.appending(path: path) }
     }
   }
 }
@@ -1033,6 +1047,7 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
       more.addItem(makeItem("Rename…", #selector(contextMenuRename(_:)), path))
     }
     more.addItem(makeItem("Copy File", #selector(contextMenuCopyFile(_:)), path, key: "c", modifiers: .command))
+    more.addItem(makeItem("Copy Relative Path", #selector(contextMenuCopyRelativePath(_:)), path))
     // A tombstone's file is already gone, so trashing it can only error.
     if !isTombstone(path), !isNestedRepository {
       addTrashItem(to: more, path: path)
@@ -1050,6 +1065,7 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
     more.addItem(makeItem("Quick Look", #selector(contextMenuQuickLook(_:)), path, key: " "))
     more.addItem(makeItem("Rename…", #selector(contextMenuRename(_:)), path))
     more.addItem(makeItem("Copy Folder", #selector(contextMenuCopyFile(_:)), path, key: "c", modifiers: .command))
+    more.addItem(makeItem("Copy Relative Path", #selector(contextMenuCopyRelativePath(_:)), path))
     addPasteItem(to: more, directory: path)
     addTrashItem(to: more, path: path)
   }
@@ -1072,8 +1088,7 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
     let submenu = NSMenu()
     let first = fileOpenActions.filter { $0 == resolvedOpenAction }
     for action in first + fileOpenActions.filter({ $0 != resolvedOpenAction }) {
-      let payload = OpenWithPayload(path: path, action: action)
-      let item = makeItem(action.labelTitle, #selector(contextMenuOpenWith(_:)), payload)
+      let item = makeItem(action.labelTitle, #selector(contextMenuOpenWith(_:)), path, choice: action)
       item.image = menuIcon?(action)
       submenu.addItem(item)
     }
@@ -1086,8 +1101,7 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
     let agent = url(for: path).flatMap { AgentPath.text(for: $0) } == nil ? nil : actions?.agentForPath()
     // Without an action the item is off.
     let send = makeItem(
-      "Send Path to Agent", agent == nil ? nil : #selector(contextMenuSendPath(_:)),
-      agent.map { SendPathPayload(path: path, agent: $0) })
+      "Send Path to Agent", agent == nil ? nil : #selector(contextMenuSendPath(_:)), path, choice: agent)
     send.toolTip =
       agent.map { "Types the path into \($0.agent.displayName)" }
       ?? "Needs an agent in this worktree and a path that is safe to type"
@@ -1148,11 +1162,12 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
   /// is deleted via Move to Trash.
   private func addGitMenuItems(to menu: NSMenu, path: String, status: GitFileStatus) {
     guard !status.isConflicted else {
-      menu.addItem(makeItem("Resolve the conflict to stage", nil, nil))
+      menu.addItem(makeItem("Resolve the conflict to stage", nil, path))
       return
     }
-    menu.addItem(
-      makeItem(status.hasUnstagedChange ? "Stage" : "Unstage", #selector(contextMenuStage(_:)), path))
+    // Stage while there is an unstaged change to add, otherwise unstage.
+    let stages = status.hasUnstagedChange
+    menu.addItem(makeItem(stages ? "Stage" : "Unstage", #selector(contextMenuStage(_:)), path, choice: stages))
     if status.discardKind == .restore {
       menu.addItem(
         makeItem(
@@ -1162,13 +1177,15 @@ extension FileExplorerOutlineView.Coordinator: NSMenuDelegate {
   }
 
   private func makeItem(
-    _ title: String, _ action: Selector?, _ represented: Any?, key: String = "",
+    _ title: String, _ action: Selector?, _ path: String, choice: Any? = nil, key: String = "",
     modifiers: NSEvent.ModifierFlags = []
   ) -> NSMenuItem {
     let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
     item.keyEquivalentModifierMask = modifiers
     item.target = self
-    item.representedObject = represented
+    if let root = tree?.root {
+      item.representedObject = MenuTarget(worktreeID: worktreeID, root: root, path: path, choice: choice)
+    }
     return item
   }
 }

@@ -106,7 +106,7 @@ private struct FilesHeader: View {
 
   /// `nil` until git has answered.
   private var changedCount: Int? {
-    store.activeTree.flatMap { $0.hasGitStatus ? $0.gitStatus.changedPaths.count : nil }
+    store.check.answeredAt == nil ? nil : store.activeTree?.gitStatus.changedPaths.count
   }
 }
 
@@ -121,7 +121,7 @@ private struct FilesFooter: View {
       // Every answer moves the start, so this only runs once answers stay out.
       TimelineView(.periodic(from: footer.checkedAt.addingTimeInterval(60), by: 60)) { _ in
         HStack(spacing: metrics.space2) {
-          Text(footer.words(at: .now))
+          Text(footer.words)
           Spacer(minLength: 0)
           Text(footer.age(at: .now))
         }
@@ -163,9 +163,10 @@ private struct FilesListContent: View {
           .padding([.horizontal, .bottom], metrics.scaled(6))
         }
         FileExplorerOutlineView(
+          worktreeID: store.activeWorktreeID,
           tree: tree,
           flatPaths: flatPaths,
-          conflictCount: store.search == nil ? tree.gitStatus.conflictCount : 0,
+          conflictCount: flatPaths != nil && store.search == nil ? tree.gitStatus.conflictCount : 0,
           showsIgnored: store.showsIgnored,
           isPaneVisible: store.isVisible,
           wantsFocus: store.listWantsFocus,
@@ -173,6 +174,7 @@ private struct FilesListContent: View {
           resolvedOpenAction: resolvedOpenAction,
           menuIcon: menuIcon(for:),
           actions: FileExplorerOutlineActions(
+            isShown: { store.activeWorktreeID == $0 && store.context?.root == $1 },
             toggleDirectory: { store.send(.directoryToggled($0)) },
             select: { store.send(.rowSelected($0)) },
             focusChanged: { store.send(.listFocusChanged($0)) },
@@ -187,7 +189,7 @@ private struct FilesListContent: View {
             openFile: onOpenFile,
             showMore: { store.send(.showMoreTapped(directory: $0)) },
             quickLook: { quickLookURL = $0 },
-            stageToggle: { store.send(.stageToggled(path: $0)) },
+            stage: { store.send(.stageRequested(path: $0, stages: $1)) },
             discard: { store.send(.discardRequested(path: $0)) },
             trash: { store.send(.trashRequested(path: $0)) },
             transferFiles: {
@@ -243,15 +245,16 @@ private struct FilesEmptyState: View {
 
   var body: some View {
     if let paths = store.flatPaths {
-      if !paths.isEmpty || store.search == nil && store.checkFailed {
-        // A failed check says nothing about changes.
+      if !paths.isEmpty {
         EmptyView()
       } else if store.search != nil {
         KitEmptyState("No files found")
-      } else if store.activeTree?.hasGitStatus != true {
-        KitEmptyState("Checking changes…", icon: .refresh)
       } else {
-        KitEmptyState("No changes", text: "Every file matches the last commit.", icon: .check)
+        switch store.check {
+        case .checking: KitEmptyState("Checking changes…", icon: .refresh)
+        case .done: KitEmptyState("No changes", text: "Every file matches the last commit.", icon: .check)
+        case .failed: EmptyView()
+        }
       }
     } else if let listing = store.rootListing, listing.entries.isEmpty, !listing.isTruncated,
       // Deleted files are rows too, and come from the status, not the listing.
