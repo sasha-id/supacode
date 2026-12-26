@@ -118,6 +118,8 @@ struct RepositoriesFeature {
       /// Explicit upstream from a CLI / deeplink caller; seeds the prompt so
       /// the flag survives the interactive path.
       let upstream: WorktreeUpstreamPreference
+      /// Typed in the worktree switcher; seeds the prompt.
+      let branchName: String?
 
       /// Nil when no field carries anything worth parking, so assigning the
       /// result clears the slot instead of storing an inert record.
@@ -125,13 +127,15 @@ struct RepositoriesFeature {
         pendingID: Worktree.ID?,
         background: Bool,
         pin: Bool = false,
-        upstream: WorktreeUpstreamPreference = .automatic
+        upstream: WorktreeUpstreamPreference = .automatic,
+        branchName: String? = nil
       ) {
-        guard pendingID != nil || background || pin || upstream != .automatic else { return nil }
+        guard pendingID != nil || background || pin || upstream != .automatic || branchName != nil else { return nil }
         self.pendingID = pendingID
         self.background = background
         self.pin = pin
         self.upstream = upstream
+        self.branchName = branchName
       }
     }
     /// Parked worktree-new requests keyed by repository. Consumed when the prompt
@@ -400,6 +404,7 @@ struct RepositoriesFeature {
     case createRandomWorktree
     case createRandomWorktreeInRepository(
       Repository.ID,
+      branchName: String? = nil,
       upstream: WorktreeUpstreamPreference = .automatic,
       pendingID: Worktree.ID? = nil,
       background: Bool = false,
