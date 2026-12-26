@@ -76,7 +76,7 @@ private struct SidebarSectionButtons: View {
       KitToolButton(
         .gear, label: "Settings", key: AppShortcuts.openSettings.effective(from: overrides)?.keyboardShortcut.kitHint
       ) {
-        store.send(.settings(.setSelection(.general)))
+        store.send(.settings(.openTapped))
         openWindow(id: WindowID.settings)
       }
     }
