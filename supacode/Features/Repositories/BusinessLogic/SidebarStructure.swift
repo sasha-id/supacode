@@ -916,15 +916,14 @@ extension RepositoriesFeature.State {
       sections: sections
     )
     let headingByID = previous?.headingByID ?? repositoryHeadings()
+    let missing = Dictionary(grouping: items.filter { $0.activity.status == .missing }, by: \.repositoryID)
 
     return SidebarStructure(
       sections: sections,
       hoistedRowIDs: hoisted,
       hotkeySlots: hotkeySlots,
       numberedRowIDs: Array(orderedHighlightPinnedIDs().prefix(AppShortcuts.worktreeSelection.count)),
-      missingRowIDs: Dictionary(grouping: items.filter { $0.activity.status == .missing }, by: \.repositoryID)
-        .filter { $0.value.count > 1 }
-        .mapValues { $0.map(\.id) },
+      missingRowIDs: missing.filter { $0.value.count > 1 }.mapValues { $0.map(\.id) },
       repositoryHighlightByID: repositoryHighlights(for: hoistedIDs),
       reorderableRepositoryIDs: repoSections.reorderableRepositoryIDs,
       headingByID: headingByID,

@@ -135,7 +135,7 @@ private struct SidebarSelectionMenu: View {
     SidebarMarkReadButton(rows: rows, store: store)
     SidebarPinButton(rows: actions.pins, store: store)
     if !actions.colours.isEmpty {
-      SidebarColourMenu(current: tints.count == 1 ? tints.first : nil) {
+      SidebarColourMenu(current: tints.count == 1 ? actions.colours[0].customTint : nil) {
         store.send(.setColor($0, worktrees: actions.colours.map(\.deleteTarget), repositoryID: nil))
       }
     }

@@ -1328,7 +1328,7 @@ struct SidebarStructureTests {
 
     for id in missing { state.sidebarItems[id: id]?.isMissing = true }
     state.recomputeSidebarStructureIfChanged()
-    #expect(state.sidebarStructure.missingRowIDs["/tmp/repo"].map(Set.init) == Set(missing))
+    #expect(Set(state.sidebarStructure.missingRowIDs["/tmp/repo"] ?? []) == Set(missing))
     #expect(state.sidebarItems[id: missing[0]]?.step == "Folder missing")
   }
 
