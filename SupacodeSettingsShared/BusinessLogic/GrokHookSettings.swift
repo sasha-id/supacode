@@ -58,8 +58,6 @@ private nonisolated struct GrokHooksPayload: Encodable {
 
   private static let busy = AgentHookSettingsCommand.compositeCommand(
     events: [.busy], forwardStdinAsNotification: false, agent: .grok, )
-  private static let idle = AgentHookSettingsCommand.compositeCommand(
-    events: [.idle], forwardStdinAsNotification: false, agent: .grok, )
   private static let awaitingInputAndNotify = AgentHookSettingsCommand.compositeCommand(
     events: [.awaitingInput], forwardStdinAsNotification: true, agent: .grok, )
   private static let awaitingInput = AgentHookSettingsCommand.compositeCommand(
@@ -86,8 +84,9 @@ private nonisolated struct GrokHooksPayload: Encodable {
         hooks: [.init(command: Self.awaitingInput, timeout: Self.timeout, env: Self.hookEnv)]
       ),
     ],
+    // Still inside the turn, so not `idle`: only Stop ends it.
     "PostToolUse": [
-      .init(matcher: "", hooks: [.init(command: Self.idle, timeout: Self.timeout, env: Self.hookEnv)])
+      .init(matcher: "", hooks: [.init(command: Self.busy, timeout: Self.timeout, env: Self.hookEnv)])
     ],
     "Notification": [
       .init(

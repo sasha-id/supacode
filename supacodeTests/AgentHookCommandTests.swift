@@ -81,6 +81,35 @@ struct AgentHookCommandTests {
     #expect(secondCommand.contains("event=awaiting_input"))
   }
 
+  /// The commands Claude runs for one notification type. A matcher of letters,
+  /// digits, `_` and `|` is an exact list of names; an empty one matches all.
+  private static func claudeNotificationCommands(type: String) throws -> [String] {
+    let groups = try #require(try ClaudeHookSettings.hooksByEvent()["Notification"])
+    return commandStrings(
+      in: groups.filter { group in
+        let matcher = group.objectValue?["matcher"]?.stringValue ?? ""
+        return matcher.isEmpty || matcher.split(separator: "|").contains(Substring(type))
+      }
+    )
+  }
+
+  @Test(arguments: [
+    "permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input",
+  ])
+  func claudePromptNotificationWaitsForTheUser(type: String) throws {
+    let commands = try Self.claudeNotificationCommands(type: type)
+    #expect(commands.count == 1)
+    #expect(commands.allSatisfy { $0.contains("event=awaiting_input") && $0.contains("kind=notify") })
+  }
+
+  @Test(arguments: ["idle_prompt", "auth_success", "agent_completed", "elicitation_complete"])
+  func claudeOtherNotificationLeavesTheStateAlone(type: String) throws {
+    // `idle_prompt` comes about a minute after a turn ended: finished stays finished.
+    let commands = try Self.claudeNotificationCommands(type: type)
+    #expect(commands.count == 1)
+    #expect(commands.allSatisfy { $0.contains("kind=notify") && !$0.contains("event=") })
+  }
+
   private static func commandStrings(in groups: [JSONValue]) -> [String] {
     groups.flatMap { group in
       group.objectValue?["hooks"]?.arrayValue?.compactMap {

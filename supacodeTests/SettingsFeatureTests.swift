@@ -18,7 +18,6 @@ struct SettingsFeatureTests {
       defaultEditorID: OpenWorktreeAction.automaticSettingsID,
       inAppNotificationsEnabled: false,
       systemNotificationsEnabled: true,
-      moveNotifiedWorktreeToTop: false,
       githubIntegrationEnabled: true,
       deleteBranchOnDeleteWorktree: false,
       mergedWorktreeAction: .archive,
@@ -42,7 +41,6 @@ struct SettingsFeatureTests {
       $0.appearanceMode = .dark
       $0.defaultEditorID = OpenWorktreeAction.automaticSettingsID
       $0.inAppNotificationsEnabled = false
-      $0.moveNotifiedWorktreeToTop = false
       $0.systemNotificationsEnabled = true
       $0.githubIntegrationEnabled = true
       $0.deleteBranchOnDeleteWorktree = false
@@ -63,7 +61,6 @@ struct SettingsFeatureTests {
       defaultEditorID: OpenWorktreeAction.automaticSettingsID,
       inAppNotificationsEnabled: false,
       systemNotificationsEnabled: false,
-      moveNotifiedWorktreeToTop: true,
       githubIntegrationEnabled: true,
       deleteBranchOnDeleteWorktree: true,
       mergedWorktreeAction: .ignore,
@@ -84,7 +81,6 @@ struct SettingsFeatureTests {
       defaultEditorID: initialSettings.defaultEditorID,
       inAppNotificationsEnabled: initialSettings.inAppNotificationsEnabled,
       systemNotificationsEnabled: initialSettings.systemNotificationsEnabled,
-      moveNotifiedWorktreeToTop: initialSettings.moveNotifiedWorktreeToTop,
       githubIntegrationEnabled: initialSettings.githubIntegrationEnabled,
       deleteBranchOnDeleteWorktree: initialSettings.deleteBranchOnDeleteWorktree,
       mergedWorktreeAction: initialSettings.mergedWorktreeAction,
@@ -617,7 +613,6 @@ struct SettingsFeatureTests {
       defaultEditorID: OpenWorktreeAction.automaticSettingsID,
       inAppNotificationsEnabled: false,
       systemNotificationsEnabled: true,
-      moveNotifiedWorktreeToTop: true,
       githubIntegrationEnabled: true,
       deleteBranchOnDeleteWorktree: true,
       mergedWorktreeAction: .archive,
@@ -628,7 +623,6 @@ struct SettingsFeatureTests {
       $0.appearanceMode = .light
       $0.defaultEditorID = OpenWorktreeAction.automaticSettingsID
       $0.inAppNotificationsEnabled = false
-      $0.moveNotifiedWorktreeToTop = true
       $0.systemNotificationsEnabled = true
       $0.githubIntegrationEnabled = true
       $0.deleteBranchOnDeleteWorktree = true

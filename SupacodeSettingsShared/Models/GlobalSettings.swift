@@ -106,7 +106,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
   public var notificationSound: NotificationSound
   public var systemNotificationsEnabled: Bool
   public var muteNotificationsForActiveSurface: Bool
-  public var moveNotifiedWorktreeToTop: Bool
   public var notificationRetentionLimit: NotificationRetentionLimit
   public var githubIntegrationEnabled: Bool
   /// Per-forge integration enablement keyed by forge id. GitHub stays on the
@@ -139,6 +138,8 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
   public var openFileScript: String
   public var richAgentNotificationsEnabled: Bool
   public var agentPresenceBadgesEnabled: Bool
+  /// Lifts worktrees whose agent waits or failed into groups at the top of the sidebar.
+  public var showAgentsThatNeedYouAtTop: Bool
   public var confirmQuitMode: ConfirmQuitMode
   /// When true, user-initiated closes ask for confirmation when a terminal
   /// surface has foreground work that Ghostty considers unsafe to interrupt.
@@ -190,7 +191,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     notificationSound: .hero,
     systemNotificationsEnabled: false,
     muteNotificationsForActiveSurface: true,
-    moveNotifiedWorktreeToTop: false,
     notificationRetentionLimit: .defaultValue,
     githubIntegrationEnabled: true,
     forgeEnabledByID: [:],
@@ -212,6 +212,7 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     openFileScript: "",
     richAgentNotificationsEnabled: true,
     agentPresenceBadgesEnabled: true,
+    showAgentsThatNeedYouAtTop: true,
     confirmQuitMode: .auto,
     confirmCloseSurface: true,
     confirmCloseTab: .busy,
@@ -230,7 +231,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     notificationSound: NotificationSound = .hero,
     systemNotificationsEnabled: Bool = false,
     muteNotificationsForActiveSurface: Bool = true,
-    moveNotifiedWorktreeToTop: Bool,
     notificationRetentionLimit: NotificationRetentionLimit = .defaultValue,
     githubIntegrationEnabled: Bool,
     forgeEnabledByID: [String: Bool] = [:],
@@ -252,6 +252,7 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     openFileScript: String = "",
     richAgentNotificationsEnabled: Bool = true,
     agentPresenceBadgesEnabled: Bool = true,
+    showAgentsThatNeedYouAtTop: Bool = true,
     confirmQuitMode: ConfirmQuitMode = .auto,
     confirmCloseSurface: Bool = true,
     confirmCloseTab: ConfirmCloseTabMode = .busy,
@@ -272,7 +273,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     self.notificationSound = notificationSound
     self.systemNotificationsEnabled = systemNotificationsEnabled
     self.muteNotificationsForActiveSurface = muteNotificationsForActiveSurface
-    self.moveNotifiedWorktreeToTop = moveNotifiedWorktreeToTop
     self.notificationRetentionLimit = notificationRetentionLimit
     self.githubIntegrationEnabled = githubIntegrationEnabled
     self.forgeEnabledByID = forgeEnabledByID
@@ -294,6 +294,7 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     self.openFileScript = openFileScript
     self.richAgentNotificationsEnabled = richAgentNotificationsEnabled
     self.agentPresenceBadgesEnabled = agentPresenceBadgesEnabled
+    self.showAgentsThatNeedYouAtTop = showAgentsThatNeedYouAtTop
     self.confirmQuitMode = confirmQuitMode
     self.confirmCloseSurface = confirmCloseSurface
     self.confirmCloseTab = confirmCloseTab
@@ -346,9 +347,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     muteNotificationsForActiveSurface =
       try container.decodeIfPresent(Bool.self, forKey: .muteNotificationsForActiveSurface)
       ?? Self.default.muteNotificationsForActiveSurface
-    moveNotifiedWorktreeToTop =
-      try container.decodeIfPresent(Bool.self, forKey: .moveNotifiedWorktreeToTop)
-      ?? Self.default.moveNotifiedWorktreeToTop
     // Reject unrecognized values from corrupted or hand-edited settings files.
     notificationRetentionLimit =
       (try container.decodeIfPresent(Int.self, forKey: .notificationRetentionLimit))
@@ -461,6 +459,9 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     agentPresenceBadgesEnabled =
       try container.decodeIfPresent(Bool.self, forKey: .agentPresenceBadgesEnabled)
       ?? Self.default.agentPresenceBadgesEnabled
+    showAgentsThatNeedYouAtTop =
+      try container.decodeIfPresent(Bool.self, forKey: .showAgentsThatNeedYouAtTop)
+      ?? Self.default.showAgentsThatNeedYouAtTop
     // Reject unrecognized values from corrupted or hand-edited settings files.
     // Legacy `confirmBeforeQuit: false` users explicitly opted out of the
     // dialog; `.auto` would silently re-enable it. Map `false` to `.never`

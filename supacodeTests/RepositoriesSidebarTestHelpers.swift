@@ -50,6 +50,9 @@ extension RepositoriesFeature.State {
     let selectedSlice = selectedWorktreeSlice
     let notificationGroups = toolbarNotificationGroupsCache
     let menuBarSections = menuBarSectionsCache
+    let counts = statusCounts
+    let countsByRepository = statusCountsByRepositoryID
+    let overview = agentOverview
 
     // Drop the input-signature gate so the recompute below actually runs;
     // otherwise an input missing from `SidebarStructureInputs` would leave a
@@ -63,6 +66,9 @@ extension RepositoriesFeature.State {
     #expect(selectedWorktreeSlice == selectedSlice, "\(message) selectedWorktreeSlice.")
     #expect(toolbarNotificationGroupsCache == notificationGroups, "\(message) toolbarNotificationGroupsCache.")
     #expect(menuBarSectionsCache == menuBarSections, "\(message) menuBarSectionsCache.")
+    #expect(statusCounts == counts, "\(message) statusCounts.")
+    #expect(statusCountsByRepositoryID == countsByRepository, "\(message) statusCountsByRepositoryID.")
+    #expect(agentOverview == overview, "\(message) agentOverview.")
 
     // Restore, so a shortfall surfaces as this assertion rather than as an
     // unrelated TestStore diff in every test that sends the offending action.
@@ -71,6 +77,9 @@ extension RepositoriesFeature.State {
     selectedWorktreeSlice = selectedSlice
     toolbarNotificationGroupsCache = notificationGroups
     menuBarSectionsCache = menuBarSections
+    statusCounts = counts
+    statusCountsByRepositoryID = countsByRepository
+    agentOverview = overview
   }
 
   /// Convenience init for tests that need a populated row/grouping store from a roster.

@@ -9,10 +9,7 @@ struct SidebarCommands: Commands {
   @FocusedValue(\.collapseAllSidebarGroupsAction) private var collapseAllSidebarGroupsAction
   @FocusedValue(\.toggleInspectorPaneAction) private var toggleInspectorPaneAction
   @Shared(.settingsFile) private var settingsFile
-  @Shared(.appStorage("worktreeRowHideSubtitleOnMatch")) private var hideSubtitleOnMatch = true
   @Shared(.sidebarNestWorktreesByBranch) private var nestWorktreesByBranch: Bool
-  @Shared(.sidebarGroupPinnedRows) private var groupPinnedRows: Bool
-  @Shared(.sidebarGroupActiveRows) private var groupActiveRows: Bool
   @Shared(.sidebarSectionSort) private var sectionSort: SidebarSectionSort
 
   var body: some Commands {
@@ -72,10 +69,6 @@ struct SidebarCommands: Commands {
         .disabled(toggleInspectorPaneAction?.isEnabled != true)
       }
       Section {
-        Menu("Group Relevant Sidebar Rows") {
-          Toggle("Group Pinned Rows", isOn: Binding($groupPinnedRows))
-          Toggle("Group Active Rows", isOn: Binding($groupActiveRows))
-        }
         Picker("Sort Sidebar Sections", selection: Binding($sectionSort)) {
           ForEach(SidebarSectionSort.allCases) { mode in
             Text(mode.menuTitle).tag(mode)
@@ -83,7 +76,6 @@ struct SidebarCommands: Commands {
         }
         .help("Order sidebar folders and repositories")
         Toggle("Nest Worktrees by Branch", isOn: Binding($nestWorktreesByBranch))
-        Toggle("Hide Worktree Name on Match", isOn: Binding($hideSubtitleOnMatch))
       }
     }
   }

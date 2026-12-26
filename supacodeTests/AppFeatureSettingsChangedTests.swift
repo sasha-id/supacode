@@ -16,7 +16,7 @@ struct AppFeatureSettingsChangedTests {
     // The availability gate follows the union of enabled forges.
     settings.setForgeIntegrationEnabled(false, forID: "gitlab")
     settings.mergedWorktreeAction = .archive
-    settings.moveNotifiedWorktreeToTop = true
+    settings.showAgentsThatNeedYouAtTop = false
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
     }
@@ -30,8 +30,8 @@ struct AppFeatureSettingsChangedTests {
     await store.receive(\.repositories.setMergedWorktreeAction) {
       $0.repositories.mergedWorktreeAction = .archive
     }
-    await store.receive(\.repositories.setMoveNotifiedWorktreeToTop) {
-      $0.repositories.moveNotifiedWorktreeToTop = true
+    await store.receive(\.repositories.setShowAgentsThatNeedYouAtTop) {
+      $0.repositories.showAgentsThatNeedYouAtTop = false
     }
     await store.receive(\.repositories.openActionSettingsChanged)
     await store.receive(\.repositories.setAutoDeleteArchivedWorktreesAfterDays)
@@ -269,7 +269,7 @@ struct AppFeatureSettingsChangedTests {
     #expect(commands.value.contains(.setAutomaticRefreshEnabled(false)))
   }
 
-  @Test(.dependencies) func focusingASurfaceClearsTheStatesParkedOnIt() async {
+  @Test(.dependencies) func lookingAtATabLeavesItsErrorAlone() async {
     let rootURL = URL(fileURLWithPath: "/tmp/repo")
     let worktree = Worktree(
       id: "/tmp/repo/wt-feature",
@@ -312,9 +312,9 @@ struct AppFeatureSettingsChangedTests {
     await store.skipReceivedActions()
     await store.finish()
 
-    // Only the surface the user is actually looking at clears; a broken session in
-    // another split of the same worktree keeps its warning.
-    #expect(!store.state.agentPresence.hasError(in: [focused]))
+    // Looking at a tab answers nothing: an error stays until it is marked as read
+    // or the agent continues.
+    #expect(store.state.agentPresence.hasError(in: [focused]))
     #expect(store.state.agentPresence.hasError(in: [background]))
   }
 

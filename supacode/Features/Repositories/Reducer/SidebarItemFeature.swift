@@ -81,9 +81,7 @@ struct SidebarItemFeature {
       case deletingScript
       case deleting
 
-      /// True for the wind-down states that should drop out of the Active
-      /// rail. `.pending` stays eligible: a row running its setup script is
-      /// exactly what Active is meant to surface.
+      /// True for the wind-down states.
       var isTerminating: Bool {
         switch self {
         case .archiving, .deletingScript, .deleting: return true
@@ -107,9 +105,25 @@ struct SidebarItemFeature {
     var agentSnapshot: AgentPresenceFeature.RowSnapshot = .init()
     var agents: [AgentPresenceFeature.AgentInstance] { agentSnapshot.agents }
     var hasAgentActivity: Bool { agentSnapshot.isWorking }
-    /// An agent on this row stopped on an error. Sticky until it restarts or the
-    /// user focuses the surface, and the top-priority Active-rail bucket.
-    var hasAgentError: Bool { agentSnapshot.hasError }
+    /// What the row shows as its mark, and since when. Derived, so a row can never
+    /// disagree with its own agents, programs or lifecycle.
+    var activity: ActivityState {
+      switch lifecycle {
+      case .pending: return ActivityState(.creating)
+      case .archiving: return ActivityState(.archiving)
+      case .deletingScript, .deleting: return ActivityState(.deleting)
+      case .idle: break
+      }
+      if isMissing { return ActivityState(.missing) }
+      // Read for every row on every tick; `statuses` is sorted, so the first leads.
+      let agents = agentSnapshot.statuses.first?.state ?? .idle
+      guard hasRunningProgram else { return agents }
+      return .mostUrgent([agents, ActivityState(.working, since: programSince)])
+    }
+    /// A script, or a program that reports progress.
+    fileprivate var hasRunningProgram: Bool { isProgressBusy || !runningScripts.isEmpty }
+    /// When the first of the programs running now began.
+    var programSince: Date?
 
     var surfaceIDs: [UUID] = []
     /// Sticky once `terminalProjectionChanged` arrives, so a subsequent
@@ -185,6 +199,7 @@ struct SidebarItemFeature {
         return .none
 
       case .terminalProjectionChanged(let projection):
+        let hadRunningProgram = state.hasRunningProgram
         if !state.hasTerminalProjection { state.hasTerminalProjection = true }
         if state.surfaceIDs != projection.surfaceIDs { state.surfaceIDs = projection.surfaceIDs }
         if state.isProgressBusy != projection.isProgressBusy {
@@ -202,6 +217,10 @@ struct SidebarItemFeature {
         }
         if state.runningScripts != projection.runningScripts {
           state.runningScripts = projection.runningScripts
+        }
+        if state.hasRunningProgram != hadRunningProgram {
+          @Dependency(\.date) var date
+          state.programSince = state.hasRunningProgram ? date.now : nil
         }
         return .none
 
@@ -240,9 +259,6 @@ extension SidebarItemFeature.State {
     SidebarDisplayName.resolved(custom: customTitle, fallback: sidebarDisplayName)
   }
   var accent: WorktreeAccent { WorktreeAccent.derive(isMainWorktree: isMainWorktree, isPinned: isPinned) }
-  /// True iff any tracked agent on this row is awaiting user input.
-  /// Drives the Active section's classification ("agent awaiting input").
-  var hasAgentAwaitingInput: Bool { agents.contains(where: \.awaitingInput) }
 }
 
 /// Shared cascade used by both `SidebarItemFeature.State` (row) and

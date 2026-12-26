@@ -58,12 +58,6 @@ public struct NotificationsSettingsView: View {
           Text("Notification badge")
           Text("Display an orange dot next to worktrees with unread notifications.")
         }
-        Toggle(
-          isOn: $store.moveNotifiedWorktreeToTop
-        ) {
-          Text("Prioritize unread in Active and Pinned sections")
-          Text("Worktrees with unread notifications will be shown first.")
-        }
       }
     }
     .formStyle(.grouped)

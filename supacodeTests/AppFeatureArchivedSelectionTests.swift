@@ -243,16 +243,16 @@ struct AppFeatureArchivedSelectionTests {
     }
     await store.finish()
     let row = store.state.repositories.sidebarItems[id: worktree.id]
-    #expect(row?.hasAgentAwaitingInput == true)
+    #expect(row?.activity.status == .waiting)
     // Drained, so it won't re-fire on subsequent `repositoriesChanged`.
     #expect(store.state.repositories.pendingAgentRehydrateSurfaces.isEmpty)
-    // User-visible invariant: the row is in the Active hoist now.
-    let activeRowIDs = store.state.repositories.sidebarStructure.sections.flatMap {
+    // User-visible invariant: the row is under "Needs you" now.
+    let waitingRowIDs = store.state.repositories.sidebarStructure.sections.flatMap {
       section -> [Worktree.ID] in
-      if case .highlight(let kind, let rowIDs) = section, kind == .active { return rowIDs }
+      if case .highlight(let kind, let rowIDs) = section, kind == .needsYou { return rowIDs }
       return []
     }
-    #expect(activeRowIDs.contains(worktree.id))
+    #expect(waitingRowIDs.contains(worktree.id))
     #expect(
       sentCommands.value == [
         .prune(keeping: [worktree.id], protectingRepositoryIDs: []),

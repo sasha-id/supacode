@@ -13,8 +13,6 @@ struct SidebarListView: View {
   /// Read here purely so SwiftUI re-runs the body (and fires the `.onChange`
   /// below) when the menu writes a new value. The structure compute itself
   /// reads the toggles via local `@Shared` inside the reducer.
-  @Shared(.sidebarGroupPinnedRows) private var groupPinnedRows: Bool
-  @Shared(.sidebarGroupActiveRows) private var groupActiveRows: Bool
   @Shared(.sidebarNestWorktreesByBranch) private var nestWorktreesByBranch: Bool
   @Shared(.sidebarSectionSort) private var sectionSort: SidebarSectionSort
 
@@ -74,12 +72,6 @@ struct SidebarListView: View {
       .scrollContentBackground(.hidden)
       .focused($isSidebarFocused)
       .frame(minWidth: 220)
-      .onChange(of: groupPinnedRows, initial: false) { _, _ in
-        store.send(.sidebarGroupingTogglesChanged)
-      }
-      .onChange(of: groupActiveRows, initial: false) { _, _ in
-        store.send(.sidebarGroupingTogglesChanged)
-      }
       .onChange(of: nestWorktreesByBranch, initial: false) { _, _ in
         store.send(.sidebarNestByBranchChanged)
       }
@@ -153,6 +145,7 @@ struct SidebarListView: View {
       switch section {
       case .repository(let repositoryID, _),
         .folder(let repositoryID, _),
+        .singleWorktree(let repositoryID, _),
         .failedRepository(let repositoryID, _, _, _, _),
         .environmentBlockedRepository(let repositoryID, _, _, _):
         if let repoIndex = repoIDs.firstIndex(of: repositoryID) {
@@ -172,6 +165,7 @@ struct SidebarListView: View {
       switch section {
       case .repository(let repositoryID, _),
         .folder(let repositoryID, _),
+        .singleWorktree(let repositoryID, _),
         .failedRepository(let repositoryID, _, _, _, _),
         .environmentBlockedRepository(let repositoryID, _, _, _):
         repoDestination = repoIDs.firstIndex(of: repositoryID) ?? repoIDs.count
@@ -240,7 +234,7 @@ private struct SidebarSectionDispatcher: View {
         customTitle: customTitle,
         store: store
       )
-    case .folder(let repositoryID, let rowID):
+    case .folder(let repositoryID, let rowID), .singleWorktree(let repositoryID, let rowID):
       if let repository = store.state.repositories[id: repositoryID] {
         // A folder repo is a single row and has no header of its own, so it
         // carries the inter-repo rule itself.
@@ -262,7 +256,6 @@ private struct SidebarSectionDispatcher: View {
         SidebarGitRepositorySection(
           repository: repository,
           groups: groups,
-          hoistSummary: structure.hoistSummaryByRepositoryID[repositoryID],
           showsTopSeparator: structure.sections.first?.id != section.id,
           shortcutHintByID: shortcutHintByID,
           store: store,
@@ -276,9 +269,6 @@ private struct SidebarSectionDispatcher: View {
 private struct SidebarGitRepositorySection: View {
   let repository: Repository
   let groups: [SidebarItemGroup]
-  /// Non-nil when one or more of this repo's rows were hoisted into the
-  /// highlight sections; rendered as a muted summary line under the rows.
-  let hoistSummary: SidebarHoistSummary?
   /// False only for the very first section in the list, where a rule would
   /// hang off the top edge with nothing above it.
   let showsTopSeparator: Bool
@@ -320,13 +310,6 @@ private struct SidebarGitRepositorySection: View {
           store: store,
           terminalManager: terminalManager
         )
-        if let hoistSummary {
-          SidebarHoistSummaryRow(
-            repositoryName: Repository.sidebarDisplayName(custom: section?.title, fallback: repository.name),
-            summary: hoistSummary,
-            store: store
-          )
-        }
       }
     } header: {
       EmptyView()
@@ -417,58 +400,6 @@ private struct SidebarRepositoryHeaderRow: View {
     .listRowInsets(.leading, SidebarNestLayout.rowLeadingInset)
     .listRowInsets(.trailing, SidebarNestLayout.rowTrailingInset)
     .listRowInsets(.vertical, SidebarNestLayout.headerVerticalInset)
-  }
-}
-
-/// Muted, unselectable line under a repo's rows summarizing how many were
-/// hoisted into the Pinned / Active sections, with a click that scrolls up to
-/// them. Carries no `.tag`, so it stays out of selection and arrow-key
-/// navigation; lives inside the `Section` body so it folds away when the repo
-/// section is collapsed.
-private struct SidebarHoistSummaryRow: View {
-  let repositoryName: String
-  let summary: SidebarHoistSummary
-  let store: StoreOf<RepositoriesFeature>
-
-  var body: some View {
-    Button {
-      store.send(.revealHoistedWorktreeInSidebar(summary.revealTarget))
-    } label: {
-      HStack(spacing: 8) {
-        if summary.pinnedCount > 0 {
-          SidebarHoistSummarySegment(kind: .pinned, count: summary.pinnedCount)
-        }
-        if summary.activeCount > 0 {
-          SidebarHoistSummarySegment(kind: .active, count: summary.activeCount)
-        }
-        Spacer(minLength: 0)
-      }
-      .appFont(.caption)
-      .foregroundStyle(.secondary)
-      .lineLimit(1)
-      .contentShape(.interaction, .rect)
-    }
-    .buttonStyle(.plain)
-    .listRowInsets(.leading, 0)
-    .listRowInsets(.trailing, 4)
-    .listRowInsets(.vertical, 4)
-    .moveDisabled(true)
-    .help("Show \(repositoryName)'s pinned and active worktrees")
-    .accessibilityLabel("\(summary.label) above. Scroll to them.")
-  }
-}
-
-/// One bucket of the hoist summary: its count followed by the same colored dot
-/// the matching highlight section header shows.
-private struct SidebarHoistSummarySegment: View {
-  let kind: SidebarStructure.HighlightKind
-  let count: Int
-
-  var body: some View {
-    HStack(spacing: 4) {
-      Text("+\(count) \(kind.summaryNoun)")
-      SidebarHighlightHeaderDot(color: kind.indicatorColor)
-    }
   }
 }
 

@@ -107,7 +107,7 @@ extension AppFeature.Action {
       switch event {
       case .notificationIndicatorChanged:
         return true
-      case .notificationReceived, .tabCreated, .tabClosed, .focusChanged,
+      case .notificationReceived, .tabCreated, .tabClosed, .focusChanged, .surfaceViewed,
         .taskStatusChanged, .blockingScriptCompleted, .commandPaletteToggleRequested,
         .setupScriptConsumed, .worktreeProjectionChanged, .surfaceCreated,
         .tabRemoved, .tabRenamed, .tabInputSent, .worktreeStateTornDown,

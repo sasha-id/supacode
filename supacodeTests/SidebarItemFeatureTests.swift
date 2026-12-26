@@ -82,22 +82,20 @@ struct SidebarItemFeatureTests {
     }
   }
 
-  @Test func agentErrorFlagTracksSnapshot() async {
+  @Test func agentActivityFollowsTheSnapshot() async {
     let store = TestStore(initialState: makeState(name: "feature")) {
       SidebarItemFeature()
     }
     let errored = AgentPresenceFeature.AgentInstance(agent: .claude, activity: .error)
-    await store.send(.agentSnapshotChanged(.init(agents: [errored], hasError: true))) {
-      $0.agentSnapshot = .init(agents: [errored], hasError: true)
+    await store.send(.agentSnapshotChanged(.init(agents: [errored]))) {
+      $0.agentSnapshot = .init(agents: [errored])
     }
-    #expect(store.state.hasAgentError)
 
     // A restart clears it and puts the row back to work.
     let busy = AgentPresenceFeature.AgentInstance(agent: .claude, activity: .busy)
     await store.send(.agentSnapshotChanged(.init(agents: [busy], isWorking: true))) {
       $0.agentSnapshot = .init(agents: [busy], isWorking: true)
     }
-    #expect(!store.state.hasAgentError)
     #expect(store.state.hasAgentActivity)
   }
 
@@ -106,6 +104,8 @@ struct SidebarItemFeatureTests {
   @Test func terminalProjectionEachFieldGuardedIndependently() async {
     let store = TestStore(initialState: makeState(name: "feature")) {
       SidebarItemFeature()
+    } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 60))
     }
     let surface1 = UUID()
     let surface2 = UUID()
@@ -135,6 +135,7 @@ struct SidebarItemFeatureTests {
       )
     ) {
       $0.isProgressBusy = true
+      $0.programSince = Date(timeIntervalSince1970: 60)
     }
     // hasUnseenNotifications flips alone (independent of `notifications`).
     await store.send(
