@@ -848,6 +848,7 @@ final class GhosttySurfaceView: NSView, Identifiable {
         composing: markedText.length > 0 || markedTextBefore
       )
     }
+    TerminalPerformance.keyHandled(eventTimestamp: event.timestamp)
   }
 
   override func keyUp(with event: NSEvent) {
