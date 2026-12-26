@@ -6,7 +6,7 @@ import SupacodeSettingsFeature
 import SupacodeSettingsShared
 import SwiftUI
 
-private struct FailedRepositoryDetailView: View {
+struct FailedRepositoryDetailView: View {
   let repositoryID: Repository.ID
   let failureMessage: String?
   let requestRemove: () -> Void
@@ -39,7 +39,7 @@ private struct FailedRepositoryDetailView: View {
   }
 }
 
-private struct MissingWorktreeDetailView: View {
+struct MissingWorktreeDetailView: View {
   let worktree: Worktree
   let requestDelete: () -> Void
 
@@ -62,7 +62,7 @@ private struct MissingWorktreeDetailView: View {
   }
 }
 
-private struct DetailPlaceholderView: View {
+struct DetailPlaceholderView: View {
   @State private var messageIndex = Int.random(in: 0..<Self.messages.count)
 
   private static let messages = [

@@ -6,30 +6,32 @@ import OrderedCollections
 import SupacodeSettingsShared
 import SwiftUI
 
-private enum CancelID {
-  static let load = "repositories.load"
-  static let persistRoots = "repositories.persistRoots"
-  static let toastAutoDismiss = "repositories.toastAutoDismiss"
-  static let githubIntegrationAvailability = "repositories.githubIntegrationAvailability"
-  static let githubIntegrationRecovery = "repositories.githubIntegrationRecovery"
-  static let pullRequestDetail = "repositories.pullRequestDetail"
+extension RepositoriesFeature {
+  enum CancelID {
+    static let load = "repositories.load"
+    static let persistRoots = "repositories.persistRoots"
+    static let toastAutoDismiss = "repositories.toastAutoDismiss"
+    static let githubIntegrationAvailability = "repositories.githubIntegrationAvailability"
+    static let githubIntegrationRecovery = "repositories.githubIntegrationRecovery"
+    static let pullRequestDetail = "repositories.pullRequestDetail"
 
-  static func pullRequestRefresh(_ repositoryID: Repository.ID) -> String {
-    "repositories.pullRequestRefresh.\(repositoryID.rawValue)"
-  }
-  static let worktreePromptLoad = "repositories.worktreePromptLoad"
-  static let worktreePromptValidation = "repositories.worktreePromptValidation"
-  static let resolveRemoteRepositories = "repositories.resolveRemoteRepositories"
-  static let resolveOpenActions = "repositories.resolveOpenActions"
-  static let deletionLosses = "repositories.deletionLosses"
-  static func delayedPRRefresh(_ worktreeID: Worktree.ID) -> String {
-    "repositories.delayedPRRefresh.\(worktreeID)"
-  }
-  static func worktreeLineChanges(_ worktreeID: Worktree.ID) -> String {
-    "repositories.worktreeLineChanges.\(worktreeID)"
-  }
-  static func pullRequestOpenFetch(_ worktreeID: Worktree.ID) -> String {
-    "repositories.pullRequestOpenFetch.\(worktreeID)"
+    static func pullRequestRefresh(_ repositoryID: Repository.ID) -> String {
+      "repositories.pullRequestRefresh.\(repositoryID.rawValue)"
+    }
+    static let worktreePromptLoad = "repositories.worktreePromptLoad"
+    static let worktreePromptValidation = "repositories.worktreePromptValidation"
+    static let resolveRemoteRepositories = "repositories.resolveRemoteRepositories"
+    static let resolveOpenActions = "repositories.resolveOpenActions"
+    static let deletionLosses = "repositories.deletionLosses"
+    static func delayedPRRefresh(_ worktreeID: Worktree.ID) -> String {
+      "repositories.delayedPRRefresh.\(worktreeID)"
+    }
+    static func worktreeLineChanges(_ worktreeID: Worktree.ID) -> String {
+      "repositories.worktreeLineChanges.\(worktreeID)"
+    }
+    static func pullRequestOpenFetch(_ worktreeID: Worktree.ID) -> String {
+      "repositories.pullRequestOpenFetch.\(worktreeID)"
+    }
   }
 }
 
@@ -663,19 +665,19 @@ struct RepositoriesFeature {
     case selectTerminalTab(Worktree.ID, tabId: TabID)
   }
 
-  @Dependency(GitClientDependency.self) private var gitClient
-  @Dependency(ForgeRegistry.self) private var forgeRegistry
-  @Dependency(GithubIntegrationClient.self) private var githubIntegration
-  @Dependency(RepositoryPersistenceClient.self) private var repositoryPersistence
+  @Dependency(GitClientDependency.self) var gitClient
+  @Dependency(ForgeRegistry.self) var forgeRegistry
+  @Dependency(GithubIntegrationClient.self) var githubIntegration
+  @Dependency(RepositoryPersistenceClient.self) var repositoryPersistence
   @Dependency(ShellClient.self) private var shellClient
-  @Dependency(\.continuousClock) private var clock
-  @Dependency(\.date.now) private var now
-  @Dependency(\.uuid) private var uuid
-  @Dependency(URLOpenerClient.self) private var urlOpener
+  @Dependency(\.continuousClock) var clock
+  @Dependency(\.date.now) var now
+  @Dependency(\.uuid) var uuid
+  @Dependency(URLOpenerClient.self) var urlOpener
 
   /// Host-aware git client: the SSH flavor for a remote worktree (so branch /
   /// diff lookups run on the host), the injected local client otherwise.
-  private func gitClient(for worktree: Worktree) -> GitClientDependency {
+  func gitClient(for worktree: Worktree) -> GitClientDependency {
     guard let host = worktree.host else {
       return gitClient
     }
@@ -685,7 +687,7 @@ struct RepositoriesFeature {
   /// Host-aware git client for a repository: the SSH flavor for a remote repo
   /// (so branch availability / inventory lookups run on the host), the injected
   /// local client otherwise.
-  private func gitClient(for repository: Repository) -> GitClientDependency {
+  func gitClient(for repository: Repository) -> GitClientDependency {
     guard let host = repository.host else {
       return gitClient
     }
@@ -1731,7 +1733,7 @@ struct RepositoriesFeature {
     let environmentError: GitEnvironmentError?
   }
 
-  private func loadRepositoriesData(_ roots: [URL]) async -> RepositoriesLoadResult {
+  func loadRepositoriesData(_ roots: [URL]) async -> RepositoriesLoadResult {
     let fetchResults = await withTaskGroup(of: WorktreesFetchResult.self) { group in
       for root in roots {
         let gitClient = self.gitClient
@@ -2086,7 +2088,7 @@ struct RepositoriesFeature {
     return (removing, batches)
   }
 
-  private func blockingScriptFailureAlert(
+  func blockingScriptFailureAlert(
     kind: BlockingScriptKind,
     exitCode: Int,
     worktreeID: Worktree.ID,
@@ -2116,7 +2118,6 @@ struct RepositoriesFeature {
       TextState("\(subtitle)\n\n\(blockingScriptExitMessage(exitCode))")
     }
   }
-
 }
 
 extension RepositoriesFeature.State {
@@ -3372,7 +3373,7 @@ extension SidebarState {
 
 extension String {
   /// Returns the remote name if this ref starts with `<remote>/`, matched against known remotes.
-  fileprivate nonisolated func matchingRemote(from remotes: [String]) -> String? {
+  nonisolated func matchingRemote(from remotes: [String]) -> String? {
     GitReferenceQueries.remotePrefixMatch(ref: self, remoteNames: remotes)?.remote
   }
 }

@@ -1196,7 +1196,7 @@ extension RepositoriesFeature {
   /// Drops a still-creating row now and flags the id so the creation's
   /// terminal action cleans up instead of adopting the result. Extracted from
   /// `body` to stay under the type-checker's complexity limit.
-  private func cancelPendingWorktree(
+  func cancelPendingWorktree(
     _ worktreeID: Worktree.ID,
     state: inout State
   ) -> Effect<Action> {

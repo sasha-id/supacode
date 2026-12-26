@@ -7,7 +7,7 @@ private nonisolated let deletionLossesTimeout: Duration = .seconds(2)
 
 extension RepositoriesFeature {
   /// Counts what deleting `targets` loses, racing a timeout so the dialog always opens.
-  private func loadDeletionLosses(of targets: [DeleteWorktreeTarget]) -> Effect<Action> {
+  func loadDeletionLosses(of targets: [DeleteWorktreeTarget]) -> Effect<Action> {
     let checks = Dictionary(grouping: targets, by: \.repositoryID).values.compactMap { targets in
       let worktrees = targets.compactMap(\.worktree)
       let branches = targets.filter(\.deletesBranch).compactMap(\.worktree?.name)

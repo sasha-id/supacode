@@ -33,7 +33,7 @@ extension WorktreeDetailView {
     }
   }
 
-  fileprivate struct WorktreeDetailToolbar: ToolbarContent {
+  struct WorktreeDetailToolbar: ToolbarContent {
     let store: StoreOf<AppFeature>
     let terminalManager: WorktreeTerminalManager
     let repositoriesStore: StoreOf<RepositoriesFeature>
@@ -332,7 +332,7 @@ extension WorktreeDetailView {
     )
   }
 
-  fileprivate static func toolbarKind(
+  static func toolbarKind(
     for selectedWorktree: Worktree,
     selectedRow: SelectedWorktreeSlice?
   ) -> WorktreeToolbarState.Kind {

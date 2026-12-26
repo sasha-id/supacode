@@ -124,7 +124,7 @@ extension WorktreeDetailView {
   /// Toolbar Open menu host. The toolbar closure is deferred past the detail
   /// body's observation scope, so the editor list and the selection have to be
   /// read here for the menu to invalidate — and only the menu — when they move.
-  fileprivate struct OpenMenuHost: View {
+  struct OpenMenuHost: View {
     let store: StoreOf<AppFeature>
     let remoteOpenHost: RemoteHost?
     let remoteOpenPath: String
@@ -154,7 +154,7 @@ extension WorktreeDetailView {
 
   /// Toolbar script menu host. Same reason as `OpenMenuHost`: the script lists
   /// are read here so a script edit invalidates this leaf and nothing else.
-  fileprivate struct ScriptMenuHost: View {
+  struct ScriptMenuHost: View {
     let store: StoreOf<AppFeature>
     let rootURL: URL
     let runningScriptIDs: Set<UUID>

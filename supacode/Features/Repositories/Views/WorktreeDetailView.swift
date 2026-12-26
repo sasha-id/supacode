@@ -9,7 +9,7 @@ import SwiftUI
 struct WorktreeDetailView: View {
   @Bindable var store: StoreOf<AppFeature>
   let terminalManager: WorktreeTerminalManager
-  @Shared(.settingsFile) private var settingsFile: SettingsFile
+  @Shared(.settingsFile) var settingsFile: SettingsFile
   // Captured here and re-injected past the terminal stack's hosting boundary,
   // which environment objects do not cross.
   @Environment(GhosttyShortcutManager.self) private var ghosttyShortcuts
@@ -137,7 +137,7 @@ struct WorktreeDetailView: View {
   }
 
   /// The selected worktree's pull request, shown in the inspector's git pane.
-  private static func inspectorPullRequest(
+  static func inspectorPullRequest(
     selectedWorktree: Worktree?,
     selectedRow: SelectedWorktreeSlice?
   ) -> ForgePullRequest? {
@@ -162,7 +162,7 @@ struct WorktreeDetailView: View {
   }
 
   /// Whether a pull-request refresh is in flight for the selected worktree's repo.
-  private static func isCheckingPullRequest(
+  static func isCheckingPullRequest(
     selectedWorktree: Worktree?,
     selectedRow: SelectedWorktreeSlice?,
     repositories: RepositoriesFeature.State
@@ -175,7 +175,7 @@ struct WorktreeDetailView: View {
   /// The editor the primary Open command would launch, or `nil` when it can't
   /// open the (possibly remote) selection, which disables the Open command and
   /// clears the menu-bar label.
-  private static func resolvedOpenSelection(
+  static func resolvedOpenSelection(
     hasActiveWorktree: Bool,
     selectedWorktree: Worktree?,
     state: AppFeature.State
@@ -553,8 +553,6 @@ struct WorktreeDetailView: View {
   }
 
 }
-
-
 
 extension View {
   fileprivate func statusToastOverlay(store: StoreOf<RepositoriesFeature>) -> some View {

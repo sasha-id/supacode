@@ -9,7 +9,7 @@ import SwiftUI
 extension WorktreeDetailView {
   /// Inspector host. Reads the installed editors and the resolved Open action in
   /// its own View body so installing an editor invalidates the inspector alone.
-  fileprivate struct WorktreeInspectorHost: View {
+  struct WorktreeInspectorHost: View {
     let store: StoreOf<AppFeature>
     let pane: WorktreeInspectorPane
     let isFolder: Bool
@@ -49,7 +49,7 @@ extension WorktreeDetailView {
     }
   }
 
-  private func selectToolbarNotification(
+  func selectToolbarNotification(
     _ worktreeID: Worktree.ID,
     _ notification: WorktreeTerminalNotification
   ) {
@@ -58,7 +58,7 @@ extension WorktreeDetailView {
 
   /// Focuses a surface directly, used by the inspector's pruned-unread row where
   /// no notification object survives to carry the surface ID.
-  private func selectToolbarSurface(_ worktreeID: Worktree.ID, _ surfaceID: UUID) {
+  func selectToolbarSurface(_ worktreeID: Worktree.ID, _ surfaceID: UUID) {
     store.send(.repositories(.selectWorktree(worktreeID)))
     if let host = terminalManager.hostIfExists(for: worktreeID),
       !host.focusSurface(id: surfaceID)
@@ -67,7 +67,7 @@ extension WorktreeDetailView {
     }
   }
 
-  private func sendPullRequestAction(
+  func sendPullRequestAction(
     _ action: RepositoriesFeature.PullRequestAction,
     worktree: Worktree?
   ) {

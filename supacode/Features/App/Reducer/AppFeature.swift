@@ -5,32 +5,31 @@ import OrderedCollections
 import SupacodeSettingsFeature
 import SupacodeSettingsShared
 
-private nonisolated let appLogger = SupaLogger("App")
-private nonisolated let deeplinkLogger = SupaLogger("Deeplink")
-private nonisolated let jumpLogger = SupaLogger("JumpToLatestUnread")
-private nonisolated let notificationsLogger = SupaLogger("Notifications")
+nonisolated let appLogger = SupaLogger("App")
 
-private enum CancelID {
-  static let periodicRefresh = "app.periodicRefresh"
-  static let installedOpenActions = "app.installedOpenActions"
-  /// Arrow-keying the sidebar re-reads the newly selected repo's settings, so a
-  /// held-down key must not queue a read per row it passed through.
-  static let worktreeSettings = "app.worktreeSettings"
-  static let terminalSelection = "app.terminalSelection"
-  /// Watchdog for a deferred completion ack, keyed by the open client fd and
-  /// its generation so a recycled fd gets a distinct cancellation id.
-  static func commandAck(_ responseFD: Int32, _ token: Int) -> String {
-    "app.commandAck.\(responseFD).\(token)"
+extension AppFeature {
+  enum CancelID {
+    static let periodicRefresh = "app.periodicRefresh"
+    static let installedOpenActions = "app.installedOpenActions"
+    /// Arrow-keying the sidebar re-reads the newly selected repo's settings, so a
+    /// held-down key must not queue a read per row it passed through.
+    static let worktreeSettings = "app.worktreeSettings"
+    static let terminalSelection = "app.terminalSelection"
+    /// Watchdog for a deferred completion ack, keyed by the open client fd and
+    /// its generation so a recycled fd gets a distinct cancellation id.
+    static func commandAck(_ responseFD: Int32, _ token: Int) -> String {
+      "app.commandAck.\(responseFD).\(token)"
+    }
+    /// Watchdog for a socket-backed confirmation dialog left open, so its fd
+    /// times out instead of lingering until the user acts.
+    static let deeplinkConfirmationTimeout = "app.deeplinkConfirmationTimeout"
   }
-  /// Watchdog for a socket-backed confirmation dialog left open, so its fd
-  /// times out instead of lingering until the user acts.
-  static let deeplinkConfirmationTimeout = "app.deeplinkConfirmationTimeout"
 }
 
 /// Default seconds the app holds a socket connection open waiting for a
 /// command to complete before draining it with a timeout error. Overridden
 /// per command by the `timeout` deeplink query item the CLI embeds.
-private nonisolated let defaultCommandTimeoutSeconds = 180
+nonisolated let defaultCommandTimeoutSeconds = 180
 
 /// A repository's scripts together with the repository they were read from. They travel
 /// as one value because the read lands after the selection may have moved, and scripts
@@ -338,17 +337,17 @@ struct AppFeature {
     case confirmTerminateAllTerminalSessions
   }
 
-  @Dependency(AppLifecycleClient.self) private var appLifecycleClient
+  @Dependency(AppLifecycleClient.self) var appLifecycleClient
   @Dependency(ContentRuntime.self) private var contentRuntime
-  @Dependency(DeeplinkClient.self) private var deeplinkClient
+  @Dependency(DeeplinkClient.self) var deeplinkClient
   @Dependency(RepositoryPersistenceClient.self) private var repositoryPersistence
   @Dependency(WorkspaceClient.self) private var workspaceClient
   @Dependency(\.openActionAvailability) private var openActionAvailability
-  @Dependency(NotificationSoundClient.self) private var notificationSoundClient
-  @Dependency(SystemNotificationClient.self) private var systemNotificationClient
-  @Dependency(TerminalClient.self) private var terminalClient
+  @Dependency(NotificationSoundClient.self) var notificationSoundClient
+  @Dependency(SystemNotificationClient.self) var systemNotificationClient
+  @Dependency(TerminalClient.self) var terminalClient
   @Dependency(WorktreeInfoWatcherClient.self) private var worktreeInfoWatcher
-  @Dependency(\.continuousClock) private var clock
+  @Dependency(\.continuousClock) var clock
 
   var body: some Reducer<State, Action> {
     let core = Reduce<State, Action> { state, action in
@@ -1380,6 +1379,12 @@ struct AppFeature {
       case .settings:
         return .none
 
+      case .requestQuit, .requestTerminateAllTerminalSessions, .jumpToLatestUnread, .menuBarWorktreeSelected,
+        .markAllNotificationsRead, .deeplinkReceived, .deeplink, .commandAckTimedOut,
+        .deeplinkConfirmationTimedOut, .deeplinkReferenceOpened, .deeplinkInputConfirmation:
+        // Handled by `quitReducer`, `notificationsReducer` and `deeplinkReducer` (combined below).
+        return .none
+
       case .commandPalette:
         return .none
 
@@ -1658,7 +1663,6 @@ struct AppFeature {
     dockBadgeReducer
   }
 
-
   // MARK: - Agent presence fan-out.
 
   /// Routes `agentPresence.delegate.surfacesChanged` into per-row deltas. Each
@@ -1898,5 +1902,4 @@ struct AppFeature {
       )
     }
   }
-
 }

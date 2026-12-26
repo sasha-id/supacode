@@ -4,6 +4,8 @@ import Foundation
 import SupacodeSettingsFeature
 import SupacodeSettingsShared
 
+private nonisolated let jumpLogger = SupaLogger("JumpToLatestUnread")
+
 extension AppFeature {
   /// Notifications, the ways to an agent, and marking them read.
   var notificationsReducer: some Reducer<State, Action> {

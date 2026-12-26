@@ -6,7 +6,7 @@ import SupacodeSettingsFeature
 import SupacodeSettingsShared
 import SwiftUI
 
-private struct MultiSelectedWorktreeSummary: Identifiable {
+struct MultiSelectedWorktreeSummary: Identifiable {
   let id: Worktree.ID
   let repositoryID: Repository.ID
   let kind: SidebarItemFeature.State.Kind
@@ -14,7 +14,7 @@ private struct MultiSelectedWorktreeSummary: Identifiable {
   let repositoryName: String?
 }
 
-private struct MultiSelectedWorktreesDetailView: View {
+struct MultiSelectedWorktreesDetailView: View {
   let rows: [MultiSelectedWorktreeSummary]
 
   private let visibleRowsLimit = 8

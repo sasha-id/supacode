@@ -857,7 +857,7 @@ extension RepositoriesFeature {
     .cancellable(id: CancelID.pullRequestDetail, cancelInFlight: true)
   }
 
-  private func refreshRepositoryPullRequests(
+  func refreshRepositoryPullRequests(
     repositoryID: Repository.ID,
     repositoryRootURL: URL,
     repositoryHost: RemoteHost?,

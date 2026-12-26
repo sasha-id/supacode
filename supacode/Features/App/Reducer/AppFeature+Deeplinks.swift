@@ -4,6 +4,9 @@ import Foundation
 import SupacodeSettingsFeature
 import SupacodeSettingsShared
 
+private nonisolated let deeplinkLogger = SupaLogger("Deeplink")
+private nonisolated let notificationsLogger = SupaLogger("Notifications")
+
 extension AppFeature {
   /// Links and command-line requests, their questions and their late answers.
   var deeplinkReducer: some Reducer<State, Action> {
@@ -974,7 +977,7 @@ extension AppFeature {
     }
   }
 
-  private func pruneScriptRecencyEffect(state: State) -> Effect<Action> {
+  func pruneScriptRecencyEffect(state: State) -> Effect<Action> {
     let ids = CommandPaletteFeature.recencyRetentionIDs(
       from: state.repositories.repositories,
       scripts: state.allScripts
@@ -999,14 +1002,14 @@ extension AppFeature {
   }
 
   /// Resolves a script by ID across the worktree's repo scripts and the user's globals.
-  private func resolveScript(scriptID: UUID, in worktree: Worktree) -> ScriptDefinition? {
+  func resolveScript(scriptID: UUID, in worktree: Worktree) -> ScriptDefinition? {
     mergedScripts(in: worktree).first(where: { $0.id == scriptID })
   }
 
   /// The repo open-file script, else the global one; repo wins. Reads the repo via
   /// `currentSettings()` (fresh from disk) so a double-click uses today's script. A blank
   /// value counts as unset; "" means "use the system default app".
-  private func resolveOpenFileScript(in worktree: Worktree) -> String {
+  func resolveOpenFileScript(in worktree: Worktree) -> String {
     let repositorySettings = RepositorySettingsKey(
       rootURL: worktree.repositoryRootURL,
       host: worktree.host
@@ -1346,7 +1349,7 @@ extension AppFeature {
   }
 
   /// Closes any pending `responseFD` stored in the confirmation dialog so the CLI does not hang.
-  private func drainPendingResponseFD(
+  func drainPendingResponseFD(
     state: inout State,
     error: String
   ) -> Effect<Action> {
@@ -1376,7 +1379,7 @@ extension AppFeature {
 
   /// Percent-encodes a resource id the same way the socket query handlers do,
   /// so a returned id round-trips as a `-w` / `-r` argument.
-  private static func percentEncodedID(_ rawValue: String) -> String {
+  static func percentEncodedID(_ rawValue: String) -> String {
     let allowed = CharacterSet.urlPathAllowed.subtracting(.init(charactersIn: "/"))
     return rawValue.addingPercentEncoding(withAllowedCharacters: allowed) ?? rawValue
   }
@@ -1440,7 +1443,7 @@ extension AppFeature {
   /// Drains every pending ack whose match satisfies `predicate`, sending each a
   /// response and cancelling its watchdog. `resourceID` is echoed to the CLI so
   /// a creation command can print the created resource.
-  private func resolveCommandAcks(
+  func resolveCommandAcks(
     ok succeeded: Bool,
     error: String? = nil,
     resourceID: String? = nil,
@@ -1467,7 +1470,7 @@ extension AppFeature {
   /// Binds a pending worktree-new ack (registered with its pending id before the
   /// real worktree id was known) to the created worktree id, so its first tab
   /// resolves it.
-  private func bindWorktreeNewAck(
+  func bindWorktreeNewAck(
     pendingID: Worktree.ID, to worktreeID: Worktree.ID, state: inout State
   ) {
     guard
@@ -1481,7 +1484,7 @@ extension AppFeature {
   }
 
   /// Drains all pending acks (used on quit) so no client fd leaks.
-  private func drainAllCommandAcks(state: inout State, error: String) -> Effect<Action> {
+  func drainAllCommandAcks(state: inout State, error: String) -> Effect<Action> {
     let acks = state.pendingCommandAcks
     guard !acks.isEmpty else { return .none }
     state.pendingCommandAcks.removeAll()
@@ -1657,7 +1660,7 @@ extension AppFeature {
   /// Builds a `supacode://worktree/<id>/surface/<tabID>/<surfaceID>` URL for a
   /// notification whose surface is known; falls back to the worktree-level
   /// URL when the tab containing the surface can no longer be resolved.
-  private func surfaceDeeplinkURL(worktreeID: Worktree.ID, surfaceID: UUID) -> URL? {
+  func surfaceDeeplinkURL(worktreeID: Worktree.ID, surfaceID: UUID) -> URL? {
     let percentEncodingSet = CharacterSet.urlPathAllowed.subtracting(.init(charactersIn: "/"))
     let encodedWorktreeID =
       worktreeID.rawValue.addingPercentEncoding(withAllowedCharacters: percentEncodingSet) ?? worktreeID.rawValue
