@@ -1,4 +1,4 @@
-// Every screen to approve. A drawing file is screens/<group>/<number>.js and calls Screens.define(number, {...}).
+// Every screen, by group. A drawing file is screens/<group>/<number>.js and calls Screens.define(number, {...}).
 window.Screens = (() => {
   const groups = [
     ['sidebar', 'A', 'Sidebar', { 1: 'Worktree row', 2: 'Needs you, Failed and Pinned', 3: 'Keyboard and shortcut hints', 4: 'Filter, sort, grouping', 5: 'Failed, blocked and remote repositories', 6: 'Repository heading, branch nesting', 7: 'Context menus', 8: 'Creating, archiving, deleting, missing', 9: 'Loading and empty', 10: 'Bottom cards' }],

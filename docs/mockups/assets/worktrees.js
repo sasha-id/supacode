@@ -1,4 +1,4 @@
-// A larger made-up set for the main window: 15 repositories, 60 worktrees, one repository with 24.
+// The made-up repositories and worktrees behind every screen: 15 repositories, 60 worktrees, one repository with 24.
 // Only waiting agents carry a text, their question; Supacode does not get it from every agent.
 window.BIG = (() => {
   const agents = { c: 'claude', x: 'codex', o: 'opencode', k: 'kimi', p: 'copilot' };

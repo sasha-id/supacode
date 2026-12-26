@@ -1,4 +1,4 @@
-/* The shared kit: variant 1 of the main window, chosen as the base for every screen.
+/* The shared kit behind every screen.
    Greys are mixed from the terminal's background and text; hues are system colours mixed with gray, with the ratios
    of GitStatusPalette.swift, and on a light ground also with black. Screens use these tokens and parts only. */
 .k {

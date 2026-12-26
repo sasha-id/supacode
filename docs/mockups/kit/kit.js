@@ -53,7 +53,7 @@ window.K = (() => {
   // What a closed repository holds: what needs the person first.
   const summary = (list) => ['waiting', 'failed', 'working', 'unread'].map((s) => [s, list.filter((w) => isIn(w, s)).length]).filter(([, n]) => n).map(([s, n]) => `${status(s)}<span class="num">${n}</span>`).join('');
 
-  // The whole list as chosen: needs you, failed, pinned, working, then repositories in the person's order.
+  // The whole list: needs you, failed, pinned, working, then repositories in the person's order.
   // needs: false leaves out Needs you and Failed; those worktrees then sit in their normal place with their state.
   const list = (o = {}) => {
     const needs = o.needs !== false;
