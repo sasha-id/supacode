@@ -78,12 +78,15 @@ struct TerminalFindBar: View {
         close()
       }
       .buttonStyle(.bordered)
+      .fixedSize()
       .help("Hide the find bar (esc)")
     }
     .controlSize(.small)
     .padding(.horizontal, 8)
     .padding(.vertical, 6)
-    .frame(maxWidth: 400)
+    // Small, as it covers the row Ghostty scrolls a match to; a narrow pane
+    // takes the rest from the field.
+    .frame(maxWidth: 300)
     .background {
       RoundedRectangle(cornerRadius: 8, style: .continuous)
         .fill(.bar)
@@ -107,6 +110,7 @@ struct TerminalFindBar: View {
         wantsFocus: search.wantsFocus,
         onEscape: { close() }
       )
+      .frame(minWidth: 30)
 
       FindMatchLabel(text: Self.matchCountText(selected: search.selected, total: search.total))
 
@@ -153,14 +157,16 @@ struct TerminalFindBar: View {
   }
 }
 
-/// The match count rendered inside the search field; a fixed monospaced slot so
-/// the field does not jump as digits change.
+/// The match count rendered inside the search field; the needle gives
+/// way to it when space is short.
 private struct FindMatchLabel: View {
   let text: String?
 
   var body: some View {
     Text(text ?? "")
       .font(.caption.monospacedDigit())
+      .lineLimit(1)
+      .layoutPriority(1)
       .foregroundStyle(.secondary)
       .accessibilityLabel(text.map { "\($0) matches" } ?? "")
   }

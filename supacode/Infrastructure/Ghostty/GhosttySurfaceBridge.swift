@@ -493,13 +493,13 @@ final class GhosttySurfaceBridge {
       return true
 
     case GHOSTTY_ACTION_END_SEARCH:
-      state.search?.cancelPendingSearch()
+      state.search?.cancelPending()
       state.search = nil
       return true
 
     case GHOSTTY_ACTION_SEARCH_TOTAL:
       let total = action.action.search_total.total
-      state.search?.total = total < 0 ? nil : Int(total)
+      state.search?.report(total: total < 0 ? nil : Int(total))
       return true
 
     case GHOSTTY_ACTION_SEARCH_SELECTED:

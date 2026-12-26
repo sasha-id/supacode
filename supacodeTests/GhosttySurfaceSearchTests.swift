@@ -65,18 +65,64 @@ struct GhosttySurfaceSearchTests {
   }
 
   /// Return and the menu's Find Next both land on what was typed, not on the
-  /// needle before it.
-  @Test func navigatingSendsAPendingNeedleFirst() async {
-    let clock = TestClock()
+  /// needle before it. Ghostty drops a step taken before it has a match, so the
+  /// last one waits for the first match and is taken once.
+  @Test func navigatingBeforeTheFirstMatchWaitsForIt() {
     let recorder = Recorder()
-    let search = makeSearch(clock: clock, recorder: recorder)
+    let search = makeSearch(clock: TestClock(), recorder: recorder)
 
     search.search(for: "ok")
     search.navigate(.next)
-    #expect(recorder.actions == ["search:ok", "navigate_search:next"])
+    search.navigate(.previous)
+    search.report(total: 0)
+    #expect(recorder.actions == ["search:ok"])
+
+    search.report(total: 1)
+    search.report(total: 2)
+    #expect(recorder.actions == ["search:ok", "navigate_search:previous"])
+    search.navigate(.next)
+    #expect(recorder.actions.last == "navigate_search:next")
+  }
+
+  @Test func aNewNeedleDoesNotNavigateOnThePreviousCount() async {
+    let recorder = Recorder()
+    let search = makeSearch(clock: TestClock(), recorder: recorder)
+    search.search(for: "needle")
     await settle()
-    await clock.advance(by: .seconds(1))
-    #expect(recorder.actions == ["search:ok", "navigate_search:next"])
+    search.report(total: 7)
+
+    // Ghostty ignores ASCII case and stays silent, so the count still holds.
+    search.search(for: "NEEDLE")
+    await settle()
+    #expect(search.total == 7)
+
+    search.search(for: "ok")
+    search.navigate(.next)
+    #expect(search.total == nil)
+    #expect(recorder.actions == ["search:needle", "search:NEEDLE", "search:ok"])
+    search.report(total: 1)
+    #expect(recorder.actions.last == "navigate_search:next")
+  }
+
+  @Test(arguments: ["needle changes", "search ends", "no match"])
+  func aWaitingStepIsDropped(when reason: String) async {
+    let clock = TestClock()
+    let recorder = Recorder()
+    let search = makeSearch(clock: clock, recorder: recorder)
+    search.search(for: "ok")
+    search.navigate(.next)
+    search.report(total: 0)
+
+    switch reason {
+    case "needle changes": search.search(for: "other")
+    case "search ends": search.cancelPending()
+    default:
+      await settle()
+      await clock.advance(by: .seconds(1))
+    }
+    await settle()
+    search.report(total: 1)
+    #expect(!recorder.actions.contains("navigate_search:next"))
   }
 
   /// Ghostty wraps itself. One step per match blocked the main thread for
@@ -84,7 +130,7 @@ struct GhosttySurfaceSearchTests {
   @Test func navigatingAtEitherEndIsOneStep() {
     let recorder = Recorder()
     let search = makeSearch(clock: TestClock(), recorder: recorder)
-    search.total = 10_000
+    search.report(total: 10_000)
 
     search.selected = 9_999
     search.navigate(.next)
@@ -152,19 +198,23 @@ struct GhosttySurfaceSearchTests {
 
   /// A needle still waiting when Escape ends the search would restart it with
   /// no bar on screen, leaving highlights nobody can remove.
-  @Test func endingTheSearchDropsAPendingNeedle() async {
+  @Test func endingTheSearchDropsAPendingNeedle() async throws {
     let clock = TestClock()
     let view = makeSurfaceView()
     defer { view.closeSurface() }
     let bridge = GhosttySurfaceBridge(clock: clock)
     bridge.surfaceView = view
     sendStart("", to: bridge)
-    bridge.state.search?.search(for: "ok")
+    // Held as the bar on screen would: a deallocated search sends nothing anyway.
+    let search = try #require(bridge.state.search)
+    search.search(for: "ok")
     await settle()
     send(GHOSTTY_ACTION_END_SEARCH, to: bridge)
     await clock.advance(by: .seconds(1))
     await settle()
-    #expect(view.recordedBindingActions.isEmpty)
+    withExtendedLifetime(search) {
+      #expect(view.recordedBindingActions.isEmpty)
+    }
   }
 
   // MARK: - Keyboard focus.
@@ -231,7 +281,7 @@ struct GhosttySurfaceSearchTests {
     let field = try #require(window.contentView.flatMap { self.field(in: $0) })
 
     window.makeFirstResponder(terminal)
-    search.total = 4
+    search.report(total: 4)
     // The needle reaching the field proves the bar was redrawn.
     search.search(for: "needle")
     await wait(in: window) { field.stringValue == "needle" }
@@ -256,7 +306,7 @@ struct GhosttySurfaceSearchTests {
     editor.setMarkedText(
       "に", selectedRange: NSRange(location: 1, length: 0),
       replacementRange: NSRange(location: NSNotFound, length: 0))
-    search.total = 4
+    search.report(total: 4)
     // Give the bar its redraw; there is no visible sign to wait for.
     var turns = 0
     await wait(in: window) {
