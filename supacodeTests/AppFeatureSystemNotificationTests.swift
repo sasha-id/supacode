@@ -625,7 +625,9 @@ struct AgentAlertTests {
   @Test(.dependencies) func theLastWordsOfATurnAreSilentAlsoWhenTheAgentGoesOn() async throws {
     let store = makeStore(.busy)
     await say(title: "Codex", "All tests pass.", in: store)
-    await settle(store)
+    // Not `settle`: no alert is even held back, so there is no action to skip.
+    await clock.advance(by: .seconds(2))
+    await store.finish()
 
     #expect(sent.value.isEmpty)
   }
