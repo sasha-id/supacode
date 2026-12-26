@@ -1,278 +1,290 @@
 import AppKit
 import ComposableArchitecture
+import Sharing
+import SupacodeSettingsFeature
 import SupacodeSettingsShared
 import SwiftUI
 
-/// The sidebar's other content: what agents and terminals reported. Reads the
-/// notification cache in its own body, so notifications invalidate only this list.
+/// The sidebar's other content, opened with the bell: every agent that needs you, failed or finished, one entry each.
+/// Reads its cache in its own body, so agents invalidate only this list.
 struct NotificationsSidebarView: View {
   let store: StoreOf<RepositoriesFeature>
   let terminalManager: WorktreeTerminalManager
+  @Shared(.settingsFile) private var settingsFile
+  /// Opened with the keyboard: then the keyboard works in the list, and goes back to the terminal after it.
+  @State private var isOpenedByKey = false
 
   var body: some View {
-    let groups = store.toolbarNotificationGroupsCache
-    NotificationsInspectorContent(
-      groups: groups,
-      onSelectNotification: { show($1.surfaceID, in: $0) },
-      onSelectSurface: { show($1, in: $0) },
-      onDismissAll: {
-        for repositoryGroup in groups {
-          for worktreeGroup in repositoryGroup.worktrees {
-            terminalManager.hostIfExists(for: worktreeGroup.id)?
-              .dismissAllNotifications()
-          }
-        }
-      }
-    )
-  }
-
-  private func show(_ surfaceID: UUID, in worktreeID: Worktree.ID) {
-    store.send(.agentStatus(.show(worktreeID: worktreeID, surfaceID: surfaceID)))
-  }
-}
-
-private struct NotificationsInspectorContent: View {
-  let groups: [ToolbarNotificationRepositoryGroup]
-  let onSelectNotification: (Worktree.ID, WorktreeTerminalNotification) -> Void
-  let onSelectSurface: (Worktree.ID, UUID) -> Void
-  let onDismissAll: () -> Void
-
-  var body: some View {
-    let count = groups.reduce(0) { $0 + $1.notificationCount }
-    let unseenCount = groups.flatMap(\.worktrees).reduce(0) { $0 + $1.unseenNotificationCount }
-    // `List` virtualizes rows (NSTableView), so a large backlog builds only the
-    // on-screen rows on open, never the whole log or its markdown bodies.
-    List {
-      ForEach(groups) { repository in
-        ForEach(repository.worktrees) { worktree in
-          Section {
-            ForEach(worktree.notifications) { notification in
-              NotificationRow(
-                notification: notification,
-                worktreeID: worktree.id,
-                onSelect: onSelectNotification
-              )
-            }
-            // A surface whose unread notifications were all pruned by the cap
-            // still needs a way back, so synthesize one row per orphaned surface.
-            ForEach(worktree.prunedUnseenSurfaces) { surface in
-              PrunedNotificationRow(
-                surface: surface,
-                worktreeID: worktree.id,
-                onSelect: onSelectSurface
-              )
-            }
-          } header: {
-            NotificationWorktreeHeader(repository: repository, worktree: worktree)
-          }
-        }
-      }
-    }
-    .listStyle(.inset)
-    // Let the window's terminal background (set in WindowChromeApplier) show through.
-    .scrollContentBackground(.hidden)
-    .scrollEdgeEffectStyle(.soft, for: .all)
-    // The header bar sits only over the list, so it scrolls under it for the
-    // native top blur; the empty state reserves no bar.
-    .safeAreaBar(edge: .top) {
-      if !groups.isEmpty {
-        HStack {
-          Text("Notifications")
-            .appFont(.headline)
-          Spacer()
-          Button("Dismiss All", action: onDismissAll)
-            .buttonStyle(.borderless)
-            .disabled(count == 0 && unseenCount == 0)
-            .help("Dismiss all notifications.")
-        }
-        .padding(.horizontal)
-        .padding(.vertical)
-      }
-    }
-    // Empty state as a background so it fills the whole pane (past the safe area)
-    // instead of being offset by the reserved bar.
-    .background {
-      if groups.isEmpty {
-        ContentUnavailableView(
-          "No Notifications",
-          systemImage: "bell.slash",
-          description: Text("Agent and terminal notifications appear here.")
+    let list = store.menuBarSectionsCache
+    VStack(alignment: .leading, spacing: 0) {
+      NotificationsTitleRow(
+        hasEarlier: !list.earlier.isEmpty,
+        clearEarlier: { clearEarlier(list.earlier) },
+        openSettings: { terminalManager.appStore?.send(.settings(.setSelection(.notifications))) }
+      )
+      if settingsFile.global.inAppNotificationsEnabled {
+        AgentListView(
+          store: store,
+          list: list,
+          nextAgentKey: AppShortcuts.jumpToLatestUnread
+            .effective(from: settingsFile.global.shortcutOverrides)?.keyboardShortcut.kitHint,
+          tabNumber: tabNumber,
+          takesKeyboard: isOpenedByKey
         )
-      }
-    }
-  }
-}
-
-/// Section header mirroring the sidebar's row identity: colored repo name,
-/// folder glyph for folder repos, and the worktree's sidebar title.
-private struct NotificationWorktreeHeader: View {
-  let repository: ToolbarNotificationRepositoryGroup
-  let worktree: ToolbarNotificationWorktreeGroup
-
-  var body: some View {
-    HStack(spacing: 5) {
-      if repository.isFolder {
-        Image(systemName: "folder")
-          .resizable()
-          .aspectRatio(contentMode: .fit)
-          .frame(width: 14, height: 14)
-          .foregroundStyle(.secondary)
-          .accessibilityHidden(true)
       } else {
-        Image(worktree.pullRequestIcon.assetName)
-          .renderingMode(.template)
-          .resizable()
-          .aspectRatio(contentMode: .fit)
-          .frame(width: 14, height: 14)
-          .foregroundStyle(worktree.pullRequestIcon.color)
-          .help(worktree.pullRequestIcon.statusDescription)
-          .accessibilityLabel(worktree.pullRequestIcon.statusDescription)
-      }
-      // Repo keeps layout priority so the colored tag doesn't truncate first,
-      // mirroring the sidebar highlight subtitle.
-      Text(repository.name)
-        .foregroundStyle(repositoryStyle)
-        .layoutPriority(1)
-      // A folder's synthetic worktree repeats the repo name; skip the trail.
-      if !repository.isFolder {
-        Text(verbatim: "·")
-          .foregroundStyle(.tertiary)
-        Text(worktree.name)
-          .foregroundStyle(.secondary)
-      }
-    }
-    .appFont(.subheadline, weight: .medium)
-    .lineLimit(1)
-    .textCase(nil)
-  }
-
-  private var repositoryStyle: AnyShapeStyle {
-    repository.color.map { AnyShapeStyle($0.color) } ?? AnyShapeStyle(.secondary)
-  }
-}
-
-private struct NotificationRow: View {
-  let notification: WorktreeTerminalNotification
-  let worktreeID: Worktree.ID
-  let onSelect: (Worktree.ID, WorktreeTerminalNotification) -> Void
-
-  var body: some View {
-    // Notification titles are the agent slug ("claude", "codex", …) when the
-    // notification came from an agent; show its mark and display name instead.
-    let agent = SkillAgent(rawValue: notification.title.lowercased())
-    let title = agent?.displayName ?? (notification.title.isEmpty ? "Terminal" : notification.title)
-    Button {
-      onSelect(worktreeID, notification)
-    } label: {
-      HStack(alignment: .top, spacing: 10) {
-        NotificationSourceIcon(agent: agent)
-          .padding(.top, 1)
-        VStack(alignment: .leading, spacing: 2) {
-          HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(title)
-              .appFont(.subheadline, weight: .semibold)
-              .foregroundStyle(notification.isRead ? Color.secondary : Color.primary)
-              .lineLimit(1)
-            Spacer(minLength: 6)
-            // Self-updating relative time; no shared clock needed, so a row's
-            // markdown body is never re-parsed just to advance the timestamp.
-            Text(notification.createdAt, style: .relative)
-              .appFont(.caption)
-              .foregroundStyle(.tertiary)
-              .lineLimit(1)
-              .fixedSize()
-            // Unread indicator, matching the sidebar; reserves space when read so rows align.
-            Circle()
-              .fill(notification.isRead ? AnyShapeStyle(.clear) : AnyShapeStyle(.orange))
-              .frame(width: 6, height: 6)
-              .accessibilityHidden(true)
-          }
-          if !notification.body.isEmpty {
-            Text(Self.markdown(notification.body))
-              .appFont(.callout)
-              .foregroundStyle(notification.isRead ? Color.secondary : Color.primary)
-              .fixedSize(horizontal: false, vertical: true)
-              .frame(maxWidth: .infinity, alignment: .leading)
+        KitEmptyState(
+          "The list is off",
+          text: "Supacode does not keep notifications, and the bell shows no number.",
+          icon: .bell
+        ) {
+          KitButton("Turn On", help: "Keep a list of notifications") {
+            let settings = terminalManager.appStore?.scope(state: \.settings, action: \.settings)
+            settings?.inAppNotificationsEnabled = true
           }
         }
       }
-      .padding(.vertical, 4)
-      .contentShape(.rect)
-      .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .buttonStyle(.plain)
+    .onAppear { isOpenedByKey = NSApp.currentEvent?.type == .keyDown }
+    .onDisappear {
+      guard isOpenedByKey, let worktreeID = store.selectedWorktreeID else { return }
+      store.send(.sidebarItems(.element(id: worktreeID, action: .focusTerminalRequested)))
+    }
   }
 
-  private static func markdown(_ string: String) -> AttributedString {
-    (try? AttributedString(
-      markdown: string,
-      options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-    )) ?? AttributedString(string)
-  }
-}
-
-/// Synthesized row for a surface whose unread notifications the cap already
-/// pruned from the log. Keeps the unread reachable: tapping focuses the surface.
-private struct PrunedNotificationRow: View {
-  let surface: WorktreeUnseenSurface
-  let worktreeID: Worktree.ID
-  let onSelect: (Worktree.ID, UUID) -> Void
-
-  var body: some View {
-    Button {
-      onSelect(worktreeID, surface.id)
-    } label: {
-      HStack(alignment: .top, spacing: 10) {
-        NotificationSourceIcon(agent: nil)
-          .padding(.top, 1)
-        VStack(alignment: .leading, spacing: 2) {
-          HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(title)
-              .appFont(.subheadline, weight: .semibold)
-              .foregroundStyle(.primary)
-              .lineLimit(1)
-            Spacer(minLength: 6)
-            Circle()
-              .fill(.orange)
-              .frame(width: 6, height: 6)
-              .accessibilityHidden(true)
-          }
-          Text("Cleared per your Notification settings.")
-            .appFont(.callout)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
+  private func clearEarlier(_ entries: [AgentList.Entry]) {
+    for (worktreeID, entries) in Dictionary(grouping: entries, by: \.worktreeID) {
+      guard let host = terminalManager.hostIfExists(for: worktreeID) else { continue }
+      let surfaces = Set(entries.map(\.surfaceID))
+      for notification in host.notifications where surfaces.contains(notification.surfaceID) {
+        host.dismissNotification(notification.id)
       }
-      .padding(.vertical, 4)
-      .contentShape(.rect)
-      .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .buttonStyle(.plain)
   }
 
-  private var title: String {
-    surface.count == 1 ? "1 unread notification" : "\(surface.count) unread notifications"
+  /// The number the tab shows in its pane.
+  private func tabNumber(_ entry: AgentList.Entry) -> Int? {
+    guard entry.hasSiblings,
+      let (pane, tab) = terminalManager.appStore?.withState({
+        $0.terminals.layouts[id: entry.worktreeID]?.layout
+          .tab(containingContent: ContentID(rawValue: entry.surfaceID))
+      }),
+      let index = pane.tabs.index(id: tab.id)
+    else { return nil }
+    return index + 1
   }
 }
 
-/// Leading source glyph: the agent's mark when the notification came from an
-/// agent, otherwise a neutral bell in the same circular chrome so rows align.
-private struct NotificationSourceIcon: View {
-  let agent: SkillAgent?
-  @Environment(\.pixelLength) private var pixelLength
+private struct NotificationsTitleRow: View {
+  @Environment(\.kitMetrics) private var metrics
+  let hasEarlier: Bool
+  let clearEarlier: () -> Void
+  let openSettings: () -> Void
 
   var body: some View {
-    if let agent {
-      AgentBadgeView(agent: agent, size: 22)
+    HStack(spacing: metrics.space1) {
+      Text("Notifications")
+        .kitFont(.large, weight: .semibold)
+        .accessibilityAddTraits(.isHeader)
+      Spacer(minLength: 0)
+      Menu {
+        Button("Clear Earlier", action: clearEarlier).disabled(!hasEarlier)
+        Button("Notification Settings", action: openSettings)
+      } label: {
+        KitIcon(.more)
+      }
+      .menuStyle(.button)
+      .menuIndicator(.hidden)
+      .buttonStyle(KitChipButtonStyle())
+      .fixedSize()
+      .help("Clear Earlier, Notification Settings")
+      .accessibilityLabel("More")
+    }
+    .padding(.leading, metrics.space4)
+    .padding(.trailing, metrics.space2)
+  }
+}
+
+private struct AgentListView: View {
+  @Environment(\.kitMetrics) private var metrics
+  let store: StoreOf<RepositoriesFeature>
+  let list: AgentList
+  let nextAgentKey: String?
+  let tabNumber: (AgentList.Entry) -> Int?
+  let takesKeyboard: Bool
+  @State private var isEarlierExpanded = true
+  /// The entry the arrow keys are on.
+  @State private var cursor: AgentList.Entry.ID?
+  @FocusState private var isFocused: Bool
+
+  var body: some View {
+    let selectedWorktreeID = store.selectedWorktreeID
+    ScrollViewReader { proxy in
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
+          if list.isCalm {
+            KitEmptyState(
+              "Nothing needs you",
+              text: list.workingCount > 0 ? "\(list.workingCount) still working." : nil,
+              icon: .bell
+            )
+          }
+          if !list.needsYou.isEmpty {
+            Section {
+              agentRows(list.needsYou, selected: selectedWorktreeID)
+            } header: {
+              KitHeading("Needs you", count: list.needsYou.count) {
+                if let nextAgentKey { KitKeyHint(nextAgentKey) }
+              }
+            }
+          }
+          if !list.failed.isEmpty {
+            Section {
+              agentRows(list.failed, selected: selectedWorktreeID)
+            } header: {
+              KitHeading("Failed", count: list.failed.count)
+            }
+          }
+          if !list.finished.isEmpty {
+            Section {
+              agentRows(list.finished, selected: selectedWorktreeID)
+            } header: {
+              KitHeading("Finished", count: list.finished.count) {
+                Button("Mark All as Read") { store.send(.agentStatus(.markAllFinishedRead)) }
+                  .buttonStyle(.plain)
+                  .help("Mark all finished agents as read")
+              }
+            }
+          }
+          if !list.earlier.isEmpty {
+            KitDivider()
+            Section {
+              if isEarlierExpanded { earlierRows }
+            } header: {
+              KitHeading("Earlier", count: list.earlier.count, isExpanded: $isEarlierExpanded)
+            }
+          }
+        }
+        .padding(.horizontal, metrics.space2)
+        .padding(.bottom, metrics.space2)
+      }
+      .kitScrollLine()
+      .focusable()
+      .focused($isFocused)
+      .focusEffectDisabled()
+      // The Delete key types U+007F, while `.delete` is U+0008.
+      .onKeyPress(keys: [.upArrow, .downArrow, .return, .delete, "\u{7F}", .escape], action: handle)
+      .onChange(of: cursor) { if let cursor { proxy.scrollTo(cursor) } }
+      .onChange(of: takesKeyboard, initial: true) { if takesKeyboard { isFocused = true } }
+    }
+  }
+
+  private func agentRows(_ entries: [AgentList.Entry], selected: Worktree.ID?) -> some View {
+    ForEach(entries) { entry in
+      AgentListRow(
+        entry: entry,
+        tabNumber: tabNumber(entry),
+        // As many as fit without pushing the other agents out of view.
+        noteLines: 2,
+        isSelected: entry.worktreeID == selected,
+        isFocused: isFocused && cursor == entry.id,
+        markRead: { markRead(entry) },
+        show: { show(entry) }
+      )
+    }
+  }
+
+  private var earlierRows: some View {
+    ForEach(list.earlier) { entry in
+      AgentListRow(entry: entry, isFocused: isFocused && cursor == entry.id) { show(entry) }
+    }
+  }
+
+  private func show(_ entry: AgentList.Entry) {
+    store.send(.agentStatus(.show(worktreeID: entry.worktreeID, surfaceID: entry.surfaceID)))
+  }
+
+  private func markRead(_ entry: AgentList.Entry) {
+    store.send(.agentStatus(.markTabRead(surfaceID: entry.surfaceID)))
+  }
+
+  private func handle(_ press: KeyPress) -> KeyPress.Result {
+    if press.key == .escape {
+      store.send(.toggleNotificationsPane)
+      return .handled
+    }
+    let entries = list.needsYou + list.failed + list.finished + (isEarlierExpanded ? list.earlier : [])
+    guard !entries.isEmpty else { return .ignored }
+    let index = entries.firstIndex { $0.id == cursor }
+    switch press.key {
+    case .upArrow:
+      cursor = entries[max((index ?? 0) - 1, 0)].id
+    case .downArrow:
+      cursor = entries[min(index.map { $0 + 1 } ?? 0, entries.count - 1)].id
+    case .return:
+      guard let index else { return .ignored }
+      show(entries[index])
+    default:
+      guard let index, entries[index].agent != nil else { return .ignored }
+      markRead(entries[index])
+      // Marking ends every agent of that tab.
+      let surfaceID = entries[index].surfaceID
+      cursor =
+        (entries[index...].first { $0.surfaceID != surfaceID } ?? entries[..<index].last { $0.surfaceID != surfaceID })?
+        .id
+    }
+    return .handled
+  }
+}
+
+/// One entry of the bell's list or of the menu bar.
+struct AgentListRow: View {
+  @Environment(\.kitMetrics) private var metrics
+  @State private var isHovered = false
+  let entry: AgentList.Entry
+  var tabNumber: Int?
+  var noteLines = 1
+  var isSelected = false
+  var isFocused = false
+  /// Offers a button for it under the pointer.
+  var markRead: (() -> Void)?
+  let show: () -> Void
+
+  var body: some View {
+    Button(action: show) {
+      TimelineView(.everyMinute) { _ in row }
+    }
+    .buttonStyle(.plain)
+    .help(entry.question ?? "Show this tab")
+    .overlay(alignment: .topTrailing) {
+      if isHovered, let markRead {
+        KitToolButton(.check, label: "Mark as Read", key: "Delete", action: markRead)
+          .padding(.trailing, metrics.space2)
+      }
+    }
+    .onHover { isHovered = $0 }
+    .accessibilityActions {
+      if let markRead { Button("Mark as Read", action: markRead) }
+    }
+  }
+
+  @ViewBuilder private var row: some View {
+    let age = entry.state.since.map { AgentList.ageText(since: $0, now: .now) }
+    if entry.agent == nil {
+      KitRow(
+        entry.title, mark: .status(entry.state.status), repository: entry.repository, age: age, isDimmed: true,
+        isFocused: isFocused)
     } else {
-      Image(systemName: "bell.fill")
-        .appFont(.caption2)
-        .foregroundStyle(.secondary)
-        .frame(width: 22, height: 22)
-        .background(.bar, in: .circle)
-        .overlay(Circle().strokeBorder(.separator, lineWidth: pixelLength))
-        .accessibilityHidden(true)
+      KitRow(
+        entry.title,
+        mark: .status(entry.state.status),
+        subtitle: entry.place(tab: tabNumber),
+        note: entry.question,
+        noteLines: noteLines,
+        // The button takes the age's place.
+        age: isHovered && markRead != nil ? "" : age,
+        isSelected: isSelected,
+        isFocused: isFocused
+      )
     }
   }
 }
