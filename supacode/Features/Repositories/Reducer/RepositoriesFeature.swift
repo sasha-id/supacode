@@ -266,6 +266,8 @@ struct RepositoriesFeature {
     /// notification and agent tick. Recomputed via
     /// `recomputeMenuBarSectionsIfChanged()`.
     var menuBarSectionsCache = MenuBarSections()
+    /// The bell's Earlier entries; empty while its list is closed.
+    var earlierEntries: [AgentList.Entry] = []
     /// Cached worktree counts for the filter chips, and per repository for the
     /// headings. Apart from `sidebarStructure` so a status change redraws the
     /// numbers, not the list.
@@ -621,6 +623,8 @@ struct RepositoriesFeature {
     case markWorktreesRead(Set<Worktree.ID>)
     /// Ends them in one tab.
     case markTabRead(surfaceID: UUID)
+    /// Ends them for one agent: two can share a tab.
+    case markAgentRead(AgentPresenceFeature.PresenceKey)
     /// Ends finished everywhere; what waits or failed stays.
     case markAllFinishedRead
     /// Opens the agent's own tab.
