@@ -50,7 +50,8 @@ public nonisolated enum KitNameShortener {
     return lengths
   }
 
-  /// The name as it fits in `width`: whole, else with a one-letter prefix, else also cut after a word.
+  /// The name as it fits in `width`: whole, else with a one-letter prefix, else also cut after a word,
+  /// else only the end of the tail.
   public static func shorten(
     _ name: String, tail tailLength: Int, width: CGFloat, measure: (String) -> CGFloat
   ) -> Short {
@@ -75,7 +76,12 @@ public nonisolated enum KitNameShortener {
     let dash = head.prefix(fitting + 1).lastIndex(of: "-") ?? 0
     // A cut at a word is worth up to half of what would fit.
     let cut = dash > fitting / 2 ? dash : fitting
-    return Short(prefix: shortPrefix, rest: String(head.prefix(cut)) + "…" + tail)
+    let cutHead = Short(prefix: shortPrefix, rest: String(head.prefix(cut)) + "…" + tail)
+    guard measure(cutHead.prefix + cutHead.rest) > width else { return cutHead }
+    // Not even one letter fits before the tail: keep the tail's end, which tells the names apart.
+    var end = tail[...]
+    while end.count > 1, measure(shortPrefix + "…" + end) > width { end.removeFirst() }
+    return Short(prefix: shortPrefix, rest: "…" + end)
   }
 
   static func split(_ name: String) -> (prefix: String, rest: String) {

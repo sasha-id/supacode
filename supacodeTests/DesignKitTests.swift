@@ -38,6 +38,13 @@ struct DesignKitTests {
     #expect(theme != KitTheme(background: Self.color(0x23_2332), foreground: Self.color(0xCD_D1E3)))
   }
 
+  @Test func aTerminalThemeWithTooLittleContrastGivesWayToTheSystemPair() {
+    let dark = KitTheme(background: Self.color(0x23_2331), foreground: Self.color(0x4A_4A55))
+    #expect(dark == .system(.dark))
+    let light = KitTheme(background: Self.color(0xFB_FBFE), foreground: Self.color(0xC8_C8D0))
+    #expect(light == .system(.light))
+  }
+
   // MARK: - Names. Every character is 6 points wide.
 
   @Test func neighboursKeepWhatTellsThemApart() {
@@ -63,7 +70,10 @@ struct DesignKitTests {
     (1, 16, 160, "b/stop…language-changes"),
     (1, 7, 200, "b/stop-map-tiles…changes"),
     (2, 16, 300, "bugfix/marker-labels-overlap-on-small-screens"),
-    (3, 17, 120, "b/m…after-zooming-out"),
+    (3, 17, 126, "b/m…after-zooming-out"),
+    (3, 17, 120, "b/…after-zooming-out"),
+    (3, 17, 60, "b/…ing-out"),
+    (5, 4, 18, "…in"),
     (4, 9, 120, "b/keyboar…pan-speed"),
     (4, 9, 160, "bugfix/keyboard-pan-speed"),
   ])
@@ -106,6 +116,17 @@ struct DesignKitTests {
     #expect(geometry.markTop(at: 0.1) == 19.6)
     #expect(geometry.markTop(at: 0.5) == nil)
     #expect(geometry.markTop(at: 0.9) == 176.4)
+  }
+
+  @Test func theWheelOverTheLineReachesTheViewUnderIt() {
+    let scrollView = NSScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 200))
+    let document = NSView(frame: CGRect(x: 0, y: 0, width: 100, height: 1000))
+    let surface = NSView(frame: document.bounds)
+    document.addSubview(surface)
+    scrollView.documentView = document
+    let line = KitScrollLineView()
+    line.attach(to: scrollView)
+    #expect(line.wheelTarget(at: CGPoint(x: 95, y: 50)) === surface)
   }
 
   // MARK: - Dialog keys

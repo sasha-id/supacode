@@ -64,17 +64,26 @@ public nonisolated final class KitTheme: Equatable, Sendable {
 
   let idle: Color
 
-  /// The one entry point for the app: the terminal's background and text colour.
+  /// The one entry point for the app: the terminal's background and text colour. A pair too close to read gives way to
+  /// the system's.
   public init(background: NSColor, foreground: NSColor) {
-    let ground = Color(nsColor: background.usingColorSpace(.sRGB) ?? .black)
-    let ink = Color(nsColor: foreground.usingColorSpace(.sRGB) ?? .white)
     var environment = EnvironmentValues()
-    let groundResolved = ground.resolve(in: environment)
-    let inkResolved = ink.resolve(in: environment)
+    var ground = Color(nsColor: background.usingColorSpace(.sRGB) ?? .black)
+    var ink = Color(nsColor: foreground.usingColorSpace(.sRGB) ?? .white)
+    var groundResolved = ground.resolve(in: environment)
+    var inkResolved = ink.resolve(in: environment)
     let luminance =
       0.299 * groundResolved.red + 0.587 * groundResolved.green + 0.114 * groundResolved.blue
     let isDark = luminance <= 0.5
     environment.colorScheme = isDark ? .dark : .light
+    if Self.contrast(groundResolved, inkResolved) < 3 {
+      ground = Color(nsColor: .textBackgroundColor)
+      ink = Color(nsColor: .textColor)
+      groundResolved = ground.resolve(in: environment)
+      inkResolved = ink.resolve(in: environment)
+      ground = Color(groundResolved)
+      ink = Color(inkResolved)
+    }
 
     func mix(
       _ base: Color, _ other: Color, _ share: Double, in space: Gradient.ColorSpace = .perceptual
@@ -131,6 +140,14 @@ public nonisolated final class KitTheme: Equatable, Sendable {
 
   public static func == (lhs: KitTheme, rhs: KitTheme) -> Bool {
     lhs.background == rhs.background && lhs.foreground == rhs.foreground
+  }
+
+  /// The contrast ratio of WCAG, from 1 to 21.
+  private static func contrast(_ first: Color.Resolved, _ second: Color.Resolved) -> Float {
+    func light(_ color: Color.Resolved) -> Float {
+      0.2126 * color.linearRed + 0.7152 * color.linearGreen + 0.0722 * color.linearBlue + 0.05
+    }
+    return max(light(first), light(second)) / min(light(first), light(second))
   }
 
   /// Used while no terminal theme is known.

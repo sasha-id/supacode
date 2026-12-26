@@ -249,7 +249,15 @@ public final class KitScrollLineView: NSView {
 
   public override var mouseDownCanMoveWindow: Bool { false }
 
-  public override func scrollWheel(with event: NSEvent) { scrollView?.scrollWheel(with: event) }
+  public override func scrollWheel(with event: NSEvent) {
+    wheelTarget(at: event.locationInWindow)?.scrollWheel(with: event)
+  }
+
+  /// The view that would get the wheel without the line; the terminal's has a handler of its own.
+  func wheelTarget(at point: NSPoint) -> NSView? {
+    guard let scrollView else { return nil }
+    return scrollView.hitTest(scrollView.superview?.convert(point, from: nil) ?? point) ?? scrollView
+  }
 
   public override func mouseEntered(with event: NSEvent) { isHovered = true }
 
