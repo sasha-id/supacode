@@ -104,12 +104,6 @@ struct RepositoriesFeature {
     /// repository, or when the repository itself is removed; a transiently
     /// failed root keeps its entries.
     var resolvedPendingWorktrees: [Worktree.ID: ResolvedPendingWorktree] = [:]
-    /// In-flight customization payloads, keyed by `(repositoryID, branchName)`
-    /// so the New Worktree prompt's `submit` delegate can hand title / color
-    /// off without bloating four action signatures in the creation chain.
-    /// Drained when the `PendingWorktree` materialises in `createWorktreeInRepository`,
-    /// or on a prompt cancel / dismiss.
-    var pendingCreationCustomizations: [Repository.ID: [String: PendingWorktree.Customization]] = [:]
     /// A worktree-new request parked while a creation prompt is open. `pendingID`
     /// is nil for URL-scheme callers, which have no ack to resolve.
     struct ParkedWorktreeRequest: Equatable {
@@ -433,9 +427,7 @@ struct RepositoriesFeature {
     case promptedWorktreeCreationDataLoaded(
       repositoryID: Repository.ID,
       automaticBaseRef: String,
-      defaultBranch: String?,
-      remoteNames: [String],
-      selectedBaseRef: String?
+      remoteNames: [String]
     )
     case promptedWorktreeBranchesLoaded(
       repositoryID: Repository.ID,
@@ -2833,21 +2825,6 @@ extension RepositoriesFeature.State {
     guard pendingWorktrees.contains(where: { $0.id == id }) else { return }
     pendingWorktrees.removeAll { $0.id == id }
     RepositoriesFeature.syncSidebar(&self)
-  }
-
-  /// Single source of truth for draining the in-flight customization parked by the New Worktree
-  /// prompt's `submit` delegate. `branchName == nil` drains every entry for the repo (used by the
-  /// removing-repo guard and prompt cancel); a non-nil `branchName` drains just that (repo, branch)
-  /// pair so concurrent creations don't lose unrelated customizations.
-  mutating func dropPendingCustomization(repositoryID: Repository.ID, branchName: String? = nil) {
-    if let branchName {
-      pendingCreationCustomizations[repositoryID]?.removeValue(forKey: branchName)
-    } else {
-      pendingCreationCustomizations.removeValue(forKey: repositoryID)
-    }
-    if pendingCreationCustomizations[repositoryID]?.isEmpty == true {
-      pendingCreationCustomizations.removeValue(forKey: repositoryID)
-    }
   }
 
   @discardableResult

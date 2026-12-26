@@ -547,6 +547,16 @@ struct WorktreeCreationPromptParentTests {
     #expect(failed.failure?.title.contains("boom") == true)
     #expect(store.state.selection == .worktree(failed.id))
     #expect(failed.progress.titleText == "feature/print-view was not created")
+    let row = try #require(store.state.sidebarItems[id: failed.id])
+    #expect(row.activity == ActivityState(.failed, since: failed.failure?.since))
+    #expect(store.state.selectedWorktreeSlice?.isFailedCreation == true)
+    // Nothing offers to work on a worktree that is not there.
+    #expect(store.state.sidebarSelectionSlice.rows.map(\.isFailedCreation) == [true])
+    #expect(store.state.sidebarSelectionSlice.archiveTargets.isEmpty)
+    #expect(store.state.sidebarSelectionSlice.deleteTargets.isEmpty)
+    #expect(CommandPaletteFeature.renameBranchItem(from: store.state) == nil)
+    let title = WorktreeToolbarTitle(row: SelectedWorktreeSlice(row), worktree: nil, repositories: store.state)
+    #expect(title.isFailedCreation && !title.canOpen && !title.canRenameBranch && !title.canCustomize)
     let message = try #require(store.state.messages.first)
     #expect(message.title == "Worktree not created")
     #expect(message.subject == "feature/print-view")
@@ -580,6 +590,7 @@ struct WorktreeCreationPromptParentTests {
     await store.receive(\.createWorktreeInRepository)
     #expect(store.state.pendingWorktrees.map(\.id) == [failed.id])
     #expect(store.state.pendingWorktrees.first?.failure == nil)
+    #expect(store.state.sidebarItems[id: failed.id]?.activity.status == .creating)
     await store.receive(\.createRandomWorktreeFailed)
     await store.finish()
   }
@@ -597,6 +608,32 @@ struct WorktreeCreationPromptParentTests {
     #expect(store.state.messages.isEmpty)
     // Nothing runs that would settle a cancel, so the name is free again.
     #expect(store.state.cancelledPendingWorktrees.isEmpty)
+  }
+
+  @Test(.dependencies) func aFailedRowGoesWhenItsWorktreeIsFoundAfterAll() async throws {
+    let store = makeFailingStore(makeStateWithPrompt(branchName: "feature/x"))
+    await store.send(.worktreeCreationPrompt(.presented(.createButtonTapped)))
+    await store.receive(\.createRandomWorktreeFailed)
+    await store.finish()
+    let id = try #require(store.state.pendingWorktrees.first).id
+    #expect(store.state.sidebarItems[id: id]?.isFailedCreation == true)
+
+    let repository = store.state.repositories[id: repoID]!
+    let made = Worktree(
+      id: WorktreeID("\(repoID)/feature-x"),
+      name: "feature/x",
+      detail: "detail",
+      workingDirectory: URL(fileURLWithPath: "\(repoID)/feature-x"),
+      repositoryRootURL: repository.rootURL
+    )
+    await store.send(
+      .repositoriesLoaded(
+        [repository.withWorktrees(repository.worktrees + [made])], failures: [], roots: [repository.rootURL],
+        animated: false))
+    #expect(store.state.pendingWorktrees.isEmpty)
+    #expect(store.state.sidebarItems[id: id] == nil)
+    #expect(store.state.sidebarItems[id: made.id] != nil)
+    await store.finish()
   }
 
   @Test(.dependencies) func cliCreationHasNoDraft() async {

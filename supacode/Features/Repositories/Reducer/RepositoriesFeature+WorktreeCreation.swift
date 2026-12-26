@@ -139,7 +139,7 @@ extension RepositoriesFeature {
           branchName == nil ? .none : .send(.worktreeCreationPrompt(.presented(.checkBranch)))
         return .merge(supersededAckEffects + [loadPromptData(for: repository), checkEffect])
 
-      case .promptedWorktreeCreationDataLoaded(let repositoryID, let automaticBaseRef, _, let remoteNames, _):
+      case .promptedWorktreeCreationDataLoaded(let repositoryID, let automaticBaseRef, let remoteNames):
         guard state.worktreeCreationPrompt?.repositoryID == repositoryID else { return .none }
         state.worktreeCreationPrompt?.automaticBaseRef = automaticBaseRef
         state.worktreeCreationPrompt?.remoteNames = remoteNames
@@ -1169,9 +1169,7 @@ extension RepositoriesFeature {
         .promptedWorktreeCreationDataLoaded(
           repositoryID: repositoryID,
           automaticBaseRef: automaticBaseRef,
-          defaultBranch: nil,
-          remoteNames: remoteNames,
-          selectedBaseRef: nil
+          remoteNames: remoteNames
         )
       )
       let inventory = (try? await gitClient.branchInventory(rootURL, remoteNames)) ?? GitBranchInventory()
