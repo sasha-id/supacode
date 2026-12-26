@@ -351,21 +351,35 @@ final class GhosttySurfaceView: NSView, Identifiable {
     ghostty_surface_free(surface)
   }
 
+  /// Tail of the queue of deferred frees, app-wide because all of them share
+  /// the main thread.
+  private(set) static var lastDeferredFree: Task<Void, Never>?
+
   /// Detaches now, frees later. `ghostty_surface_free` joins the search,
   /// renderer, and IO threads and tears down the Metal renderer, so running it
   /// inline stalls the interaction that closed the surface. The view is held
   /// until the free lands: libghostty keeps unretained pointers to it and to
   /// the bridge for the duration of its own teardown.
-  func closeSurfaceDeferringFree() {
+  ///
+  /// Each free waits about one 60 Hz frame after the one before it. A bare task
+  /// is not enough: when a close arrives through an effect, the main queue
+  /// drains it ahead of the layout pass that removes the pane.
+  func closeSurfaceDeferringFree(
+    clock: any Clock<Duration> = ContinuousClock(),
+    free: @escaping @MainActor (ghostty_surface_t) -> Void = { ghostty_surface_free($0) }
+  ) {
     // Blank the view before detaching: until the free lands, the dying child's
     // renderer thread still paints into the mounted IOSurface — visibly, the
     // "[Process exited]" overlay — for as long as the collapse commit keeps
     // this view on screen. Never un-hidden: a wake mounts a fresh view.
     isHidden = true
     guard let surface = detachSurface() else { return }
-    Task { @MainActor [self] in
+    let previous = Self.lastDeferredFree
+    Self.lastDeferredFree = Task { @MainActor [self] in
+      await previous?.value
+      try? await clock.sleep(for: .milliseconds(16))
       withExtendedLifetime(self) {
-        ghostty_surface_free(surface)
+        free(surface)
       }
     }
   }
