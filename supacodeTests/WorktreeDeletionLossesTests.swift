@@ -15,8 +15,8 @@ struct WorktreeDeletionConfirmationTests {
   private let clock = TestClock()
 
   @Test(.dependencies) func namesTheWorktreeAndItsLosses() async {
-    let store = makeStore(["login-fix"]) { _, _, _ in
-      WorktreeDeletionLosses(changedFiles: 3, unpushedCommits: 2, deletedBranches: 1)
+    let store = makeStore(["login-fix"]) { _, _ in
+      WorktreeDeletionLosses(changedFiles: 3, unpushedCommits: 2)
     }
     await store.send(.requestDeleteSidebarItems([target("login-fix")]))
     await store.receive(\.deletionLossesLoaded) {
@@ -30,41 +30,42 @@ struct WorktreeDeletionConfirmationTests {
   @Test(.dependencies) func leavesOutWhatIsZeroAndSaysTheBranchStays() async {
     @Shared(.settingsFile) var settingsFile
     $settingsFile.withLock { $0.global.deleteBranchOnDeleteWorktree = false }
-    let store = makeStore(["login-fix"]) { _, _, deleteBranches in
-      #expect(!deleteBranches)
+    let store = makeStore(["login-fix"]) { _, branches in
+      #expect(branches.isEmpty)
       return WorktreeDeletionLosses(changedFiles: 1)
     }
     await store.send(.requestDeleteSidebarItems([target("login-fix")]))
     await store.receive(\.deletionLossesLoaded) {
       $0.alert = deletionAlert(
         ["login-fix"], title: "Delete login-fix?",
-        message: "1 changed file will be lost. This deletes the worktree directory but keeps the local branch.")
+        message: "1 changed file will be lost. This deletes the worktree directory but keeps the local branch.",
+        deletesBranch: false)
     }
   }
 
-  @Test(.dependencies) func namesTheFirstWorktreesOfALargeBatch() async {
+  @Test(.dependencies) func namesEveryWorktreeOfALargeBatch() async {
     let names = ["a", "b", "c", "d", "e"]
-    let store = makeStore(names) { worktrees, _, _ in
+    let store = makeStore(names) { worktrees, _ in
       #expect(worktrees.map(\.name) == names)
-      return WorktreeDeletionLosses(changedFiles: 4, unpushedCommits: 1, deletedBranches: 5)
+      return WorktreeDeletionLosses(changedFiles: 4, unpushedCommits: 1)
     }
     await store.send(.requestDeleteSidebarItems(names.map(target)))
     await store.receive(\.deletionLossesLoaded) {
       $0.alert = deletionAlert(
         names, title: "Delete 5 worktrees?",
-        message: "a, b, c and 2 more. 4 changed files and 1 unpushed commit will be lost. "
+        message: "a, b, c, d, e. 4 changed files and 1 unpushed commit will be lost. "
           + "This deletes 5 worktree directories and 5 local branches.")
     }
   }
 
   @Test(.dependencies) func failedCheckStillAsksAndSaysSo() async {
-    let store = makeStore(["login-fix"]) { _, _, _ in throw CheckFailed() }
+    let store = makeStore(["login-fix"]) { _, _ in throw CheckFailed() }
     await store.send(.requestDeleteSidebarItems([target("login-fix")]))
     await store.receive(\.deletionLossesLoaded) { $0.alert = uncheckedAlert }
   }
 
   @Test(.dependencies) func slowCheckStillAsksAfterTwoSeconds() async {
-    let store = makeStore(["login-fix"]) { [clock] _, _, _ in
+    let store = makeStore(["login-fix"]) { [clock] _, _ in
       try await clock.sleep(for: .seconds(60))
       return WorktreeDeletionLosses()
     }
@@ -78,9 +79,9 @@ struct WorktreeDeletionConfirmationTests {
   }
 
   @Test(.dependencies) func pressingDeleteTwiceAsksOnce() async {
-    let store = makeStore(["login-fix"]) { [clock] _, _, _ in
+    let store = makeStore(["login-fix"]) { [clock] _, _ in
       try await clock.sleep(for: .seconds(1))
-      return WorktreeDeletionLosses(deletedBranches: 1)
+      return WorktreeDeletionLosses()
     }
     await store.send(.requestDeleteSidebarItems([target("login-fix")]))
     await clock.advance(by: .milliseconds(500))
@@ -97,7 +98,7 @@ struct WorktreeDeletionConfirmationTests {
   }
 
   @Test(.dependencies) func keepsAnAlertThatOpenedDuringTheCheck() async {
-    let store = makeStore(["login-fix"]) { [clock] _, _, _ in
+    let store = makeStore(["login-fix"]) { [clock] _, _ in
       try await clock.sleep(for: .seconds(1))
       return WorktreeDeletionLosses()
     }
@@ -113,18 +114,82 @@ struct WorktreeDeletionConfirmationTests {
   }
 
   @Test(.dependencies) func asksNothingWhenTheWorktreeIsGoneAfterTheCheck() async {
-    let store = makeStore(["other"]) { _, _, _ in WorktreeDeletionLosses() }
+    let store = makeStore(["other"]) { _, _ in WorktreeDeletionLosses() }
     await store.send(.deletionLossesLoaded([target("login-fix")], WorktreeDeletionLosses()))
+    await store.receive(\.requestDeleteSidebarItems)
     await store.finish()
   }
 
+  @Test(.dependencies) func asksAgainWhenTheSettingChangedUnderTheDialog() async {
+    let store = makeStore(["login-fix"]) { _, branches in
+      WorktreeDeletionLosses(unpushedCommits: branches.count)
+    }
+    await store.send(.requestDeleteSidebarItems([target("login-fix", deletesBranch: false)]))
+    await store.receive(\.deletionLossesLoaded) {
+      $0.alert = deletionAlert(
+        ["login-fix"], title: "Delete login-fix?",
+        message: "1 unpushed commit will be lost. This deletes the worktree directory and its local branch.")
+    }
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.deleteBranchOnDeleteWorktree = false }
+    await store.send(
+      .alert(.presented(.confirmDeleteSidebarItems([target("login-fix")], disposition: .gitWorktreeDelete)))
+    ) { $0.alert = nil }
+    // Nothing is deleted before he has seen the new question.
+    await store.receive(\.requestDeleteSidebarItems)
+    await store.receive(\.deletionLossesLoaded) {
+      $0.alert = deletionAlert(
+        ["login-fix"], title: "Delete login-fix?",
+        message: "This deletes the worktree directory but keeps the local branch.", deletesBranch: false)
+    }
+  }
+
+  @Test(.dependencies) func asksAgainWhenTheBranchChangedUnderTheDialog() async {
+    var stale = target("login-fix")
+    stale.worktree = worktree("login-fix").renamed("old-branch")
+    let open = AlertState<RepositoriesFeature.Alert> { TextState("Delete old-branch?") }
+    let store = makeStore(["login-fix"], alert: open) { _, _ in WorktreeDeletionLosses() }
+    await store.send(.alert(.presented(.confirmDeleteSidebarItems([stale], disposition: .gitWorktreeDelete)))) {
+      $0.alert = nil
+    }
+    await store.receive(\.requestDeleteSidebarItems)
+    await store.receive(\.deletionLossesLoaded) {
+      $0.alert = deletionAlert(
+        ["login-fix"], title: "Delete login-fix?",
+        message: "This deletes the worktree directory and its local branch.")
+    }
+  }
+
+  @Test(.dependencies) func addsTheRepositoryNameOnlyToEqualNames() {
+    let feature = RepositoriesFeature()
+    var state = RepositoriesFeature.State()
+    var targets: [RepositoriesFeature.DeleteWorktreeTarget] = []
+    for (repository, name) in [("app", "fix"), ("site", "fix"), ("app", "docs")] {
+      let id = RepositoryID("/tmp/\(repository)")
+      state.repositories.updateOrAppend(
+        Repository(id: id, rootURL: URL(filePath: id.rawValue), name: repository, worktrees: []))
+      targets.append(
+        RepositoriesFeature.DeleteWorktreeTarget(
+          worktreeID: WorktreeID("\(id.rawValue)/\(name)"), repositoryID: id,
+          worktree: worktree(name), deletesBranch: true))
+    }
+    let alert = feature.confirmationAlertForWorktreeDeletion(
+      targets, losses: WorktreeDeletionLosses(), state: state)
+    #expect(
+      alert.message
+        == TextState(
+          "fix (app), fix (site), docs. This deletes 3 worktree directories and 3 local branches. "
+            + "Ignored files such as .env are deleted too."))
+  }
+
   @Test(.dependencies) func checksAgainWhenPartOfTheBatchIsGone() async {
-    let store = makeStore(["b"]) { worktrees, _, _ in
-      WorktreeDeletionLosses(changedFiles: worktrees.count, deletedBranches: 1)
+    let store = makeStore(["b"]) { worktrees, _ in
+      WorktreeDeletionLosses(changedFiles: worktrees.count)
     }
     await store.send(
       .deletionLossesLoaded([target("a"), target("b")], WorktreeDeletionLosses(changedFiles: 9)))
     await store.receive(\.requestDeleteSidebarItems)
+    // Only what is left is checked, so the stale total of 9 is gone.
     await store.receive(\.deletionLossesLoaded) {
       $0.alert = deletionAlert(
         ["b"], title: "Delete b?",
@@ -180,31 +245,45 @@ struct WorktreeDeletionConfirmationTests {
   }
 
   private func deletionAlert(
-    _ names: [String], title: String, message: String
+    _ names: [String], title: String, message: String, deletesBranch: Bool = true
   ) -> AlertState<RepositoriesFeature.Alert> {
     AlertState {
       TextState(title)
     } actions: {
       ButtonState(
         role: .destructive,
-        action: .confirmDeleteSidebarItems(names.map(target), disposition: .gitWorktreeDelete)
+        action: .confirmDeleteSidebarItems(
+          names.map { target($0, deletesBranch: deletesBranch) }, disposition: .gitWorktreeDelete)
       ) {
         TextState(names.count == 1 ? "Delete worktree" : "Delete \(names.count) worktrees")
       }
       ButtonState(role: .cancel) { TextState("Cancel") }
     } message: {
-      TextState(message)
+      TextState(message + " Ignored files such as .env are deleted too.")
     }
   }
 
   private func target(_ name: String) -> RepositoriesFeature.DeleteWorktreeTarget {
+    target(name, deletesBranch: true)
+  }
+
+  private func target(_ name: String, deletesBranch: Bool) -> RepositoriesFeature.DeleteWorktreeTarget {
     RepositoriesFeature.DeleteWorktreeTarget(
-      worktreeID: WorktreeID("/tmp/losses-repo/\(name)"), repositoryID: "/tmp/losses-repo")
+      worktreeID: worktree(name).id, repositoryID: "/tmp/losses-repo",
+      worktree: worktree(name), deletesBranch: deletesBranch)
+  }
+
+  private func worktree(_ name: String) -> Worktree {
+    Worktree(
+      id: WorktreeID("/tmp/losses-repo/\(name)"), name: name, detail: "",
+      workingDirectory: URL(filePath: "/tmp/losses-repo/\(name)"),
+      repositoryRootURL: URL(filePath: "/tmp/losses-repo"))
   }
 
   private func makeStore(
     _ names: [String],
-    deletionLosses: @escaping @Sendable ([Worktree], URL, Bool) async throws -> WorktreeDeletionLosses
+    alert: AlertState<RepositoriesFeature.Alert>? = nil,
+    deletionLosses: @escaping @Sendable ([Worktree], [String]) async throws -> WorktreeDeletionLosses
   ) -> TestStoreOf<RepositoriesFeature> {
     let root = URL(filePath: "/tmp/losses-repo")
     var state = RepositoriesFeature.State()
@@ -212,12 +291,9 @@ struct WorktreeDeletionConfirmationTests {
       Repository(
         id: "/tmp/losses-repo", rootURL: root, name: "repo",
         worktrees: IdentifiedArray(
-          uniqueElements: names.map {
-            Worktree(
-              id: target($0).worktreeID, name: $0, detail: "",
-              workingDirectory: root.appending(path: $0), repositoryRootURL: root)
-          }))
+          uniqueElements: names.map(worktree)))
     ]
+    state.alert = alert
     state.applyCacheRecomputes(.all)
     return TestStore(initialState: state) {
       RepositoriesFeature()
@@ -244,7 +320,7 @@ struct GitClientDeletionLossesTests {
 
       #expect(
         try await repo.losses([login], deleteBranches: true)
-          == WorktreeDeletionLosses(changedFiles: 3, unpushedCommits: 2, deletedBranches: 1))
+          == WorktreeDeletionLosses(changedFiles: 3, unpushedCommits: 2))
       // The branch stays, and its commits with it.
       #expect(
         try await repo.losses([login], deleteBranches: false) == WorktreeDeletionLosses(changedFiles: 3))
@@ -260,7 +336,7 @@ struct GitClientDeletionLossesTests {
       #expect(try await repo.losses([first], deleteBranches: true).unpushedCommits == 0)
       #expect(
         try await repo.losses([first, second], deleteBranches: true)
-          == WorktreeDeletionLosses(unpushedCommits: 1, deletedBranches: 2))
+          == WorktreeDeletionLosses(unpushedCommits: 1))
     }
   }
 
@@ -274,17 +350,40 @@ struct GitClientDeletionLossesTests {
     }
   }
 
-  @Test func countsTheBranchNamedLikeADetachedWorktree() async throws {
-    // Deletion matches the branch by name, so it goes with the worktree.
+  @Test func keepsTheBranchADetachedWorktreeIsNamedAfter() async throws {
     try await withRepository { repo in
       let topic = try await repo.addWorktree("topic", ["-b", "topic"])
       try await repo.commit("on the branch", in: topic)
-      try await repo.git(["checkout", "--detach", "main"], in: topic)
+      try await repo.git(["checkout", "--detach"], in: topic)
       let detached = repo.worktree("topic", isAttached: false)
 
+      #expect(try await repo.losses([detached], deleteBranches: true) == WorktreeDeletionLosses())
+    }
+  }
+
+  @Test func leavesOutCommitsATagHolds() async throws {
+    try await withRepository { repo in
+      let release = try await repo.addWorktree("release", ["-b", "release"])
+      try await repo.commit("tagged", in: release)
+      try await repo.git(["tag", "v1"], in: release)
+      try await repo.commit("after the tag", in: release)
+
       #expect(
-        try await repo.losses([detached], deleteBranches: true)
-          == WorktreeDeletionLosses(unpushedCommits: 1, deletedBranches: 1))
+        try await repo.losses([release], deleteBranches: true) == WorktreeDeletionLosses(unpushedCommits: 1))
+    }
+  }
+
+  @Test func countsAChangedSubmoduleGitIsToldToIgnore() async throws {
+    try await withRepository { repo in
+      let vendor = try await repo.addWorktree("vendor", ["-b", "vendor"])
+      let origin = repo.base.appending(path: "origin.git").path(percentEncoded: false)
+      try await repo.git(
+        ["-c", "protocol.file.allow=always", "submodule", "add", "-b", "main", origin, "lib"], in: vendor)
+      try await repo.commit("add lib", in: vendor)
+      try await repo.git(["config", "submodule.lib.ignore", "all"], in: vendor)
+      try repo.write("lib/README.md", in: vendor)
+
+      #expect(try await repo.losses([vendor], deleteBranches: false) == WorktreeDeletionLosses(changedFiles: 1))
     }
   }
 
@@ -296,7 +395,7 @@ struct GitClientDeletionLossesTests {
 
       #expect(
         try await repo.losses([repo.worktree("gone", isMissing: true)], deleteBranches: true)
-          == WorktreeDeletionLosses(unpushedCommits: 1, deletedBranches: 1))
+          == WorktreeDeletionLosses(unpushedCommits: 1))
     }
   }
 
@@ -358,7 +457,7 @@ private struct LossesRepository {
 
   func losses(_ worktrees: [Worktree], deleteBranches: Bool) async throws -> WorktreeDeletionLosses {
     try await GitClient().deletionLosses(
-      of: worktrees, in: base.appending(path: "main"), deleteBranches: deleteBranches)
+      of: worktrees, branches: deleteBranches ? worktrees.filter(\.isAttached).map(\.name) : [])
   }
 
   func git(_ arguments: [String], in worktree: Worktree) async throws {

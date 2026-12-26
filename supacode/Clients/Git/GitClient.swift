@@ -84,13 +84,6 @@ nonisolated struct SupacodeWorktreeLockMetadata: Codable, Sendable, Equatable {
 nonisolated struct WorktreeDeletionLosses: Equatable, Sendable {
   var changedFiles = 0
   var unpushedCommits = 0
-  var deletedBranches = 0
-
-  static func += (lhs: inout Self, rhs: Self) {
-    lhs.changedFiles += rhs.changedFiles
-    lhs.unpushedCommits += rhs.unpushedCommits
-    lhs.deletedBranches += rhs.deletedBranches
-  }
 }
 
 struct GitClient {
@@ -1197,47 +1190,41 @@ struct GitClient {
     return GitStatusSnapshot.parse(porcelainV2: output)
   }
 
-  /// Counts what deleting `worktrees` of one repository loses. Every HEAD counts,
-  /// so commits on a detached one do too, and branches deleted together don't
-  /// keep each other's commits. Throws rather than undercounting.
+  /// Counts what deleting `worktrees` of one repository and `branches` with them
+  /// loses. Branches deleted together don't keep each other's commits. Throws
+  /// rather than undercounting.
   nonisolated func deletionLosses(
-    of worktrees: [Worktree], in repoRoot: URL, deleteBranches: Bool
+    of worktrees: [Worktree], branches: [String]
   ) async throws -> WorktreeDeletionLosses {
-    let branchNames = try await (deleteBranches ? localBranchNames(for: repoRoot) : [])
-    // Matches by name like `removeWorktree`, which also deletes the branch named
-    // after a detached worktree's directory.
-    let branches = Set(worktrees.map(\.name)).filter { branchNames.contains($0.lowercased()) }.sorted()
-    var losses = WorktreeDeletionLosses(deletedBranches: branches.count)
+    guard let rootPath = worktrees.first?.repositoryRootURL.path(percentEncoded: false) else { return .init() }
+    var losses = WorktreeDeletionLosses()
     var tips = branches.map { "refs/heads/\($0)" }
-    try await withThrowingTaskGroup(of: (changedFiles: Int, head: String).self) { group in
+    try await withThrowingTaskGroup(of: String.self) { group in
       // An attached orphan has only its branch left; a detached one fails below.
       for worktree in worktrees where !(worktree.isMissing && worktree.isAttached) {
         group.addTask {
-          let path = worktree.workingDirectory.path(percentEncoded: false)
-          let head = try await runGit(
+          try await runGit(
             operation: .deletionLosses,
-            arguments: ["--no-optional-locks", "-C", path, "rev-parse", "--verify", "HEAD"]
-          )
-          guard let status = await fileStatus(at: worktree.workingDirectory) else {
-            throw GitClientError.commandFailed(command: "git status", message: "")
-          }
-          return (
-            status.statuses.values.count(where: \.hasVisibleChange),
-            head.trimmingCharacters(in: .whitespacesAndNewlines)
+            arguments: [
+              "--no-optional-locks", "-C", worktree.workingDirectory.path(percentEncoded: false),
+              "status", "--porcelain=v2", "--branch", "-z",
+              "--untracked-files=all", "--ignore-submodules=none", "--no-renames",
+            ]
           )
         }
       }
-      for try await result in group {
-        losses.changedFiles += result.changedFiles
-        tips.append(result.head)
+      for try await status in group {
+        losses.changedFiles += GitStatusSnapshot.parse(porcelainV2: status).statuses.count
+        // The first record is "# branch.oid <HEAD commit>".
+        tips.append(String(status.prefix { $0 != "\0" }.dropFirst("# branch.oid ".count)))
       }
     }
     let output = try await runGit(
       operation: .deletionLosses,
-      arguments: ["--no-optional-locks", "-C", repoRoot.path(percentEncoded: false), "rev-list", "--count"]
-        + tips + ["--not"] + branches.map { "--exclude=\($0)" } + ["--branches", "--remotes"]
+      arguments: ["--no-optional-locks", "-C", rootPath, "rev-list", "--count"]
+        + tips + ["--not"] + branches.map { "--exclude=\($0)" } + ["--branches", "--remotes", "--tags"]
     )
-    guard let count = Int(output.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+    guard let count = Int(output) else {
       throw GitClientError.commandFailed(command: "git rev-list --count", message: output)
     }
     losses.unpushedCommits = count

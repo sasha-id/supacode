@@ -624,6 +624,9 @@ struct RepositoriesFeature {
   struct DeleteWorktreeTarget: Hashable {
     let worktreeID: Worktree.ID
     let repositoryID: Repository.ID
+    /// What the dialog described, set by `checkedForDeletion`.
+    var worktree: Worktree?
+    var deletesBranch = false
   }
 
   struct ArchiveWorktreeTarget: Hashable {
@@ -706,20 +709,19 @@ struct RepositoriesFeature {
   }
 
   /// Counts what deleting `targets` loses, racing a timeout so the dialog always opens.
-  private func loadDeletionLosses(of targets: [DeleteWorktreeTarget], state: State) -> Effect<Action> {
-    @Shared(.settingsFile) var settingsFile
-    let deleteBranches = settingsFile.global.deleteBranchOnDeleteWorktree
+  private func loadDeletionLosses(of targets: [DeleteWorktreeTarget]) -> Effect<Action> {
     let checks = Dictionary(grouping: targets, by: \.repositoryID).values.compactMap { targets in
-      let deletable = targets.compactMap(state.deletable)
-      return deletable.first.map {
-        (client: gitClient(for: $0.repository), root: $0.repository.rootURL, worktrees: deletable.map(\.worktree))
-      }
+      let worktrees = targets.compactMap(\.worktree)
+      let branches = targets.filter(\.deletesBranch).compactMap(\.worktree?.name)
+      return worktrees.first.map { (client: gitClient(for: $0), worktrees: worktrees, branches: branches) }
     }
     return .merge(
       .run { send in
         var losses = WorktreeDeletionLosses()
         for check in checks {
-          losses += try await check.client.deletionLosses(check.worktrees, check.root, deleteBranches)
+          let found = try await check.client.deletionLosses(check.worktrees, check.branches)
+          losses.changedFiles += found.changedFiles
+          losses.unpushedCommits += found.unpushedCommits
         }
         await send(.deletionLossesLoaded(targets, losses))
       } catch: { _, send in
@@ -1115,7 +1117,9 @@ struct RepositoriesFeature {
         var rejectedMainWorktreeCount = 0
         for target in targets {
           guard seenWorktreeIDs.insert(target.worktreeID).inserted,
-            let (repository, worktree) = state.deletable(target)
+            let repository = state.repositories[id: target.repositoryID],
+            let checked = state.checkedForDeletion(target),
+            let worktree = checked.worktree
           else { continue }
           if repository.isGitRepository {
             if state.isMainWorktree(worktree) {
@@ -1123,10 +1127,11 @@ struct RepositoriesFeature {
               continue
             }
             validKinds.insert(.gitWorktree)
+            validTargets.append(checked)
           } else {
             validKinds.insert(.folder)
+            validTargets.append(target)
           }
-          validTargets.append(target)
         }
         guard !validTargets.isEmpty, validKinds.count == 1 else {
           // Single-target main-worktree rejection: surface the same
@@ -1199,15 +1204,13 @@ struct RepositoriesFeature {
         }
         // The open alert may already be this one: don't ask a second time.
         guard state.alert == nil else { return .none }
-        return loadDeletionLosses(of: validTargets, state: state)
+        return loadDeletionLosses(of: validTargets)
 
       case .deletionLossesLoaded(let targets, let losses):
-        let remaining = targets.filter { state.deletable($0) != nil }
-        guard remaining == targets else {
-          // The totals no longer fit, so check what is left.
+        guard targets.compactMap(state.checkedForDeletion) == targets else {
           return .concatenate(
             .cancel(id: CancelID.deletionLosses),
-            remaining.isEmpty ? .none : .send(.requestDeleteSidebarItems(remaining))
+            .send(.requestDeleteSidebarItems(targets))
           )
         }
         // Never swap out an alert that opened during the check.
@@ -1226,6 +1229,10 @@ struct RepositoriesFeature {
         // and a caller bypassing those guards is a bug, so flag it via
         // `reportIssue` instead of dropping silently.
         state.alert = nil
+        // The branch or the setting changed under the open dialog: ask about what is there now.
+        if disposition == .gitWorktreeDelete, targets.compactMap(state.checkedForDeletion) != targets {
+          return .send(.requestDeleteSidebarItems(targets))
+        }
         var validTargets: [DeleteWorktreeTarget] = []
         var folderBatchIDs: Set<Repository.ID> = []
         for target in targets {

@@ -311,20 +311,15 @@ extension RepositoriesFeature {
     losses: WorktreeDeletionLosses?,
     state: State
   ) -> AlertState<Alert> {
-    @Shared(.settingsFile) var settingsFile
-    let deletesBranches = settingsFile.global.deleteBranchOnDeleteWorktree
-    let worktrees = targets.compactMap { state.deletable($0)?.worktree }
+    let worktrees = targets.compactMap(\.worktree)
     let count = worktrees.count
     // A HEAD detached while the app runs renames the row to "HEAD".
-    let names = worktrees.map { $0.name == "HEAD" ? $0.workingDirectory.lastPathComponent : $0.name }
-    let attachedCount = worktrees.count(where: \.isAttached)
-    let branchCount = deletesBranches ? losses?.deletedBranches ?? attachedCount : 0
-
-    var sentences: [String] = []
-    if count > 1 {
-      let more = count > 3 ? " and \(count - 3) more" : ""
-      sentences.append(names.prefix(3).joined(separator: ", ") + more + ".")
+    let titles = worktrees.map { $0.name == "HEAD" ? $0.workingDirectory.lastPathComponent : $0.name }
+    let names = zip(titles, targets).map { title, target in
+      titles.count(where: { $0 == title }) == 1
+        ? title : "\(title) (\(state.repositoryName(for: target.repositoryID) ?? ""))"
     }
+    var sentences = count == 1 ? [] : [names.joined(separator: ", ") + "."]
     if let losses {
       let lost = [(losses.changedFiles, "changed file"), (losses.unpushedCommits, "unpushed commit")]
         .filter { $0.0 > 0 }
@@ -333,20 +328,19 @@ extension RepositoriesFeature {
     } else {
       sentences.append("Changes could not be checked and may be lost.")
     }
+    let allMissing = worktrees.allSatisfy(\.isMissing)
     let entries =
-      worktrees.allSatisfy(\.isMissing)
+      allMissing
       ? (count == 1 ? "the orphan worktree entry" : "\(count) orphan worktree entries")
       : (count == 1 ? "the worktree directory" : "\(count) worktree directories")
-    let branches = count == 1 ? "its local branch" : "\(branchCount) local branch\(branchCount == 1 ? "" : "es")"
-    let branchCopy =
-      if branchCount > 0 {
-        " and \(branches)"
-      } else if !deletesBranches, attachedCount > 0 {
-        count == 1 ? " but keeps the local branch" : " but keeps their local branches"
-      } else {
-        ""
+    let branches =
+      switch (targets.count(where: \.deletesBranch), count) {
+      case (0, _): worktrees.contains(where: \.isAttached) ? " but keeps the local branch\(count == 1 ? "" : "es")" : ""
+      case (_, 1): " and its local branch"
+      case (let branchCount, _): " and \(branchCount) local branch\(branchCount == 1 ? "" : "es")"
       }
-    sentences.append("This deletes \(entries)\(branchCopy).")
+    sentences.append("This deletes \(entries)\(branches).")
+    if !allMissing { sentences.append("Ignored files such as .env are deleted too.") }
 
     return AlertState {
       TextState(count == 1 ? "Delete \(names[0])?" : "Delete \(count) worktrees?")
@@ -416,15 +410,19 @@ extension RepositoriesFeature {
 }
 
 extension RepositoriesFeature.State {
-  /// The repository and worktree behind `target`, or `nil` once either is gone or busy.
-  func deletable(
+  /// `target` with what deleting it covers now, or `nil` once it is gone or busy.
+  func checkedForDeletion(
     _ target: RepositoriesFeature.DeleteWorktreeTarget
-  ) -> (repository: Repository, worktree: Worktree)? {
+  ) -> RepositoriesFeature.DeleteWorktreeTarget? {
     guard removingRepositoryIDs[target.repositoryID] == nil,
-      let repository = repositories[id: target.repositoryID],
-      let worktree = repository.worktrees[id: target.worktreeID],
+      let worktree = repositories[id: target.repositoryID]?.worktrees[id: target.worktreeID],
       (sidebarItems[id: worktree.id]?.lifecycle ?? .idle) == .idle
     else { return nil }
-    return (repository, worktree)
+    @Shared(.settingsFile) var settingsFile
+    var checked = target
+    checked.worktree = worktree
+    checked.deletesBranch =
+      settingsFile.global.deleteBranchOnDeleteWorktree && worktree.isAttached && worktree.name != "HEAD"
+    return checked
   }
 }
