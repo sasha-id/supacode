@@ -1921,9 +1921,9 @@ final class WorktreeTerminalManager {
       await withTaskGroup(of: Void.self) { kills in
         for entry in plan {
           kills.addTask {
-            await client.killSurfaceSessions(
+            let isKilled = await client.killSurfaceSessions(
               sessionID: entry.sessionID, remoteHost: entry.host, killLocal: entry.killLocal)
-            guard entry.killLocal, !Task.isCancelled else { return }
+            guard isKilled else { return }
             attemptedLocalKills.withValue { _ = $0.insert(entry.sessionID) }
           }
         }
