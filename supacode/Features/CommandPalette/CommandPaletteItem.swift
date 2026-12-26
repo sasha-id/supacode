@@ -1,169 +1,159 @@
 import Foundation
-import Sharing
 import SupacodeSettingsShared
 
+/// One command of the palette.
 struct CommandPaletteItem: Identifiable, Equatable {
-  static let defaultPriorityTier = 100
-
-  let id: String
-  let title: String
-  let subtitle: String?
-  let kind: Kind
-  let priorityTier: Int
-  /// Tints the subtitle to match the target's sidebar color. Used by the
-  /// customize-appearance actions so the palette echoes the sidebar tint.
-  let subtitleTint: RepositoryColor?
-
-  init(
-    id: String,
-    title: String,
-    subtitle: String?,
-    kind: Kind,
-    priorityTier: Int = defaultPriorityTier,
-    subtitleTint: RepositoryColor? = nil
-  ) {
-    self.id = id
-    self.title = title
-    self.subtitle = subtitle
-    self.kind = kind
-    self.priorityTier = priorityTier
-    self.subtitleTint = subtitleTint
-  }
-
   enum Kind: Equatable {
     case openRepository
     case addRemoteRepository
     case openSettings
     case newWorktree
-    case removeWorktree(Worktree.ID, Repository.ID)
+    case goToWorktree
+    case showNotifications
+    case nextAgent
+    case viewArchivedWorktrees
+    case refreshWorktrees
+    case openWorktree(OpenWorktreeAction)
+    case revealInFinder
+    case toggleFiles
+    case openPullRequest
+    case pullRequest(Worktree.ID, RepositoriesFeature.PullRequestAction)
     case archiveWorktree(Worktree.ID, Repository.ID)
     case renameBranch(Worktree.ID, Repository.ID)
     case customizeRepositoryAppearance(Repository.ID)
     case customizeWorktreeAppearance(Worktree.ID, Repository.ID)
-    case viewArchivedWorktrees
-    case refreshWorktrees
-    case ghosttyCommand(String)
     case toggleWindowMode
     case layoutCommand(LayoutPaletteCommand)
-    case openPullRequest(Worktree.ID)
-    case markPullRequestReady(Worktree.ID)
-    case mergePullRequest(Worktree.ID)
-    case closePullRequest(Worktree.ID)
-    case copyFailingJobURL(Worktree.ID)
-    case copyCiFailureLogs(Worktree.ID)
-    case rerunFailedJobs(Worktree.ID)
-    case openFailingCheckDetails(Worktree.ID)
     case runScript(ScriptDefinition)
-    case stopScript(UUID, name: String)
+    case stopScript(UUID)
+    case ghosttyCommand(String)
     #if DEBUG
       case debugTestMessage(SidebarMessage)
     #endif
   }
 
-  var isGlobal: Bool {
+  /// How far the palette goes by itself.
+  nonisolated enum Care: Int, Comparable {
+    case harmless
+    /// Listed among the recent ones, but not chosen at opening.
+    case remembered
+    /// Not listed among the recent ones either.
+    case careful
+    /// Ends or puts away something, so the person has to choose it.
+    case ending
+    /// Only listed when typed.
+    case dangerous
+
+    static func < (left: Self, right: Self) -> Bool { left.rawValue < right.rawValue }
+  }
+
+  let id: String
+  let title: String
+  /// A second line.
+  var subtitle: String?
+  /// At the right, before the shortcut.
+  var note: String?
+  let kind: Kind
+  /// Whether it is listed before anything is typed; the others are found by typing.
+  var isInOpeningList = false
+  /// The script that ⌘R runs.
+  var isPrimaryScript = false
+
+  var care: Care {
     switch kind {
-    case .openRepository, .addRemoteRepository, .openSettings, .newWorktree,
-      .viewArchivedWorktrees, .refreshWorktrees:
-      true
-    case .ghosttyCommand, .toggleWindowMode, .layoutCommand, .mergePullRequest, .closePullRequest:
-      false
-    case .openPullRequest,
-      .markPullRequestReady,
-      .copyFailingJobURL,
-      .copyCiFailureLogs,
-      .rerunFailedJobs,
-      .openFailingCheckDetails:
-      true
-    case .removeWorktree, .archiveWorktree:
-      false
-    case .renameBranch, .customizeRepositoryAppearance, .customizeWorktreeAppearance:
-      true
-    case .runScript, .stopScript:
+    case .pullRequest(_, .merge), .pullRequest(_, .close):
+      .dangerous
+    case .archiveWorktree, .layoutCommand(.closeTab), .stopScript:
+      .ending
+    case .ghosttyCommand(let action):
+      action == "quit" || action.hasPrefix("close_") ? .ending : .careful
+    case .pullRequest(_, .markReadyForReview), .pullRequest(_, .rerunFailedJobs):
+      .careful
+    case .runScript:
+      .remembered
+    default:
+      .harmless
+    }
+  }
+
+  /// The others are for the worktree that is selected.
+  var isAboutApp: Bool {
+    switch kind {
+    case .openRepository, .addRemoteRepository, .openSettings, .newWorktree, .goToWorktree, .showNotifications,
+      .nextAgent, .viewArchivedWorktrees, .refreshWorktrees:
       true
     #if DEBUG
-      case .debugTestMessage:
-        true
+      case .debugTestMessage: true
+    #endif
+    default:
+      false
+    }
+  }
+
+  var icon: KitIcon.Name {
+    switch kind {
+    case .openRepository, .revealInFinder: .folder
+    case .addRemoteRepository: .remote
+    case .openSettings: .gear
+    case .newWorktree: .plus
+    case .goToWorktree: .branch
+    case .renameBranch: .edit
+    case .showNotifications: .bell
+    case .nextAgent: .agent
+    case .viewArchivedWorktrees, .archiveWorktree: .archive
+    case .refreshWorktrees: .refresh
+    case .openWorktree: .external
+    case .toggleFiles: .files
+    case .openPullRequest: .pull
+    case .pullRequest(_, let action): action.paletteIcon
+    case .customizeRepositoryAppearance, .customizeWorktreeAppearance: .edit
+    case .toggleWindowMode: .detach
+    case .layoutCommand(let command): command.icon
+    case .runScript(let script): script.kind == .run ? .run : .hammer
+    case .stopScript: .stop
+    case .ghosttyCommand: .terminal
+    #if DEBUG
+      case .debugTestMessage: .info
     #endif
     }
   }
 
-  var isRootAction: Bool {
-    switch kind {
-    case .openRepository, .addRemoteRepository, .openSettings, .newWorktree,
-      .viewArchivedWorktrees, .refreshWorktrees:
-      true
-    case .ghosttyCommand, .toggleWindowMode, .layoutCommand:
-      false
-    case .openPullRequest,
-      .markPullRequestReady,
-      .mergePullRequest,
-      .closePullRequest,
-      .copyFailingJobURL,
-      .copyCiFailureLogs,
-      .rerunFailedJobs,
-      .openFailingCheckDetails,
-      .removeWorktree,
-      .archiveWorktree,
-      .renameBranch,
-      .customizeRepositoryAppearance,
-      .customizeWorktreeAppearance:
-      false
-    case .runScript, .stopScript:
-      false
-    #if DEBUG
-      case .debugTestMessage:
-        false
-    #endif
-    }
-  }
-
-  var appShortcut: AppShortcut? {
+  var shortcut: AppShortcut? {
     switch kind {
     case .openRepository: AppShortcuts.openRepository
+    case .addRemoteRepository: AppShortcuts.addRemoteRepository
     case .openSettings: AppShortcuts.openSettings
     case .newWorktree: AppShortcuts.newWorktree
+    case .goToWorktree: AppShortcuts.worktreeSwitcher
+    case .showNotifications: AppShortcuts.toggleNotificationsInspector
+    case .nextAgent: AppShortcuts.jumpToLatestUnread
     case .viewArchivedWorktrees: AppShortcuts.archivedWorktrees
     case .refreshWorktrees: AppShortcuts.refreshWorktrees
-    case .ghosttyCommand: nil
+    case .openWorktree: AppShortcuts.openWorktree
+    case .revealInFinder: AppShortcuts.revealInFinder
+    case .toggleFiles: AppShortcuts.toggleFilesInspector
+    case .openPullRequest: AppShortcuts.openPullRequest
+    case .archiveWorktree: AppShortcuts.archiveWorktree
     case .toggleWindowMode: AppShortcuts.toggleWindowMode
     case .layoutCommand(let command): command.appShortcut
-    case .openPullRequest: AppShortcuts.openPullRequest
-    case .addRemoteRepository,
-      .markPullRequestReady,
-      .mergePullRequest,
-      .closePullRequest,
-      .copyFailingJobURL,
-      .copyCiFailureLogs,
-      .rerunFailedJobs,
-      .openFailingCheckDetails,
-      .removeWorktree,
-      .archiveWorktree,
-      .renameBranch,
-      .customizeRepositoryAppearance,
-      .customizeWorktreeAppearance,
-      .stopScript:
-      nil
-    case .runScript(let definition):
-      definition.kind == .run ? AppShortcuts.runScript : nil
-    #if DEBUG
-      case .debugTestMessage:
-        nil
-    #endif
+    case .runScript: isPrimaryScript ? AppShortcuts.runScript : nil
+    case .stopScript: isPrimaryScript ? AppShortcuts.stopRunScript : nil
+    default: nil
     }
   }
+}
 
-  var appShortcutLabel: String? {
-    effectiveAppShortcut?.display
-  }
-
-  var appShortcutSymbols: [String]? {
-    effectiveAppShortcut?.displaySymbols
-  }
-
-  private var effectiveAppShortcut: AppShortcut? {
-    guard let shortcut = appShortcut else { return nil }
-    @Shared(.settingsFile) var settingsFile
-    return shortcut.effective(from: settingsFile.global.shortcutOverrides)
+extension RepositoriesFeature.PullRequestAction {
+  fileprivate var paletteIcon: KitIcon.Name {
+    switch self {
+    case .openOnGithub, .openFailingCheckDetails: .external
+    case .markReadyForReview: .check
+    case .merge: .merge
+    case .close: .close
+    case .copyFailingJobURL: .link
+    case .copyCiFailureLogs: .copy
+    case .rerunFailedJobs: .refresh
+    }
   }
 }
 
@@ -200,21 +190,24 @@ enum LayoutPaletteCommand: String, CaseIterable, Equatable, Sendable {
     }
   }
 
-  /// SF Symbol for the palette row.
-  var systemImage: String {
+  var icon: KitIcon.Name {
     switch self {
-    case .newTerminalTab: "macwindow"
-    case .closeTab: "xmark"
-    case .splitRight: TerminalSplitMenuDirection.right.systemImage
-    case .splitLeft: TerminalSplitMenuDirection.left.systemImage
-    case .splitDown: TerminalSplitMenuDirection.down.systemImage
-    case .splitUp: TerminalSplitMenuDirection.up.systemImage
-    case .focusSplitRight: "arrow.right"
-    case .focusSplitLeft: "arrow.left"
-    case .focusSplitDown: "arrow.down"
-    case .focusSplitUp: "arrow.up"
-    case .toggleSplitZoom: "arrow.up.left.and.arrow.down.right"
-    case .equalizeSplits: "rectangle.split.2x1"
+    case .newTerminalTab: .terminal
+    case .closeTab: .close
+    case .splitRight, .splitLeft, .equalizeSplits: .splitRight
+    case .splitDown, .splitUp: .splitDown
+    case .focusSplitRight: .forward
+    case .focusSplitLeft: .back
+    case .focusSplitDown: .down
+    case .focusSplitUp: .up
+    case .toggleSplitZoom: .zoom
+    }
+  }
+
+  var startsShell: Bool {
+    switch self {
+    case .newTerminalTab, .splitRight, .splitLeft, .splitDown, .splitUp: true
+    default: false
     }
   }
 

@@ -13,12 +13,6 @@ struct SidebarView: View {
   var body: some View {
     let state = store.state
     let confirmAlert = state.confirmWorktreeAlert
-    // Reducer-cached: deriving these from `sidebarItems` here would
-    // observation-track every row and fan per-leaf ticks out to the whole List.
-    let archiveTargets = state.sidebarSelectionSlice.archiveTargets
-    let deleteTargets = state.sidebarSelectionSlice.deleteTargets
-    // In the field ⌘⌫ deletes text.
-    let isRenaming = state.renaming != nil
 
     return SidebarPaneContent(store: store, terminalManager: terminalManager)
       .safeAreaInset(edge: .top, spacing: 0) {
@@ -26,7 +20,7 @@ struct SidebarView: View {
       }
       .safeAreaInset(edge: .bottom, spacing: 0) {
         VStack(spacing: 0) {
-          SidebarDetailStrip(store: store)
+          SidebarFoot(store: store)
           SidebarMessagesView(store: store)
         }
       }
@@ -55,24 +49,6 @@ struct SidebarView: View {
           store.send(.alert(.presented(alert)))
         }
       }
-      .focusedAction(
-        \.archiveWorktreeAction,
-        enabled: !archiveTargets.isEmpty && !isRenaming,
-        token: archiveTargets
-      ) {
-        if archiveTargets.count == 1, let target = archiveTargets.first {
-          store.send(.requestArchiveWorktree(target.worktreeID, target.repositoryID))
-        } else {
-          store.send(.requestArchiveWorktrees(archiveTargets))
-        }
-      }
-      .focusedAction(
-        \.deleteWorktreeAction,
-        enabled: !deleteTargets.isEmpty && !isRenaming,
-        token: deleteTargets
-      ) {
-        store.send(.requestDeleteSidebarItems(deleteTargets))
-      }
   }
 }
 
@@ -84,7 +60,32 @@ private struct SidebarPaneContent: View {
   var body: some View {
     switch store.sidebarPane {
     case .worktrees:
+      // Reducer-cached: deriving these from `sidebarItems` here would
+      // observation-track every row and fan per-leaf ticks out to the whole List.
+      let archiveTargets = store.sidebarSelectionSlice.archiveTargets
+      let deleteTargets = store.sidebarSelectionSlice.deleteTargets
+      // In the field ⌘⌫ deletes text.
+      let isRenaming = store.renaming != nil
+      // Only while the list shows what they act on.
       SidebarListView(store: store, terminalManager: terminalManager)
+        .focusedAction(
+          \.archiveWorktreeAction,
+          enabled: !archiveTargets.isEmpty && !isRenaming,
+          token: archiveTargets
+        ) {
+          if archiveTargets.count == 1, let target = archiveTargets.first {
+            store.send(.requestArchiveWorktree(target.worktreeID, target.repositoryID))
+          } else {
+            store.send(.requestArchiveWorktrees(archiveTargets))
+          }
+        }
+        .focusedAction(
+          \.deleteWorktreeAction,
+          enabled: !deleteTargets.isEmpty && !isRenaming,
+          token: deleteTargets
+        ) {
+          store.send(.requestDeleteSidebarItems(deleteTargets))
+        }
     case .notifications:
       NotificationsSidebarView(store: store, terminalManager: terminalManager)
     }

@@ -42,11 +42,10 @@ nonisolated struct ZmxSessionProbeTests {
   }
 
   private static func message(tag: UInt8, payload: [UInt8]) -> [UInt8] {
-    var bytes = [UInt8](repeating: 0, count: ZmxSessionProbe.headerSize)
-    bytes[0] = tag
+    var bytes: [UInt8] = [tag, 1, 0, 0]
     let length = UInt32(payload.count)
     for index in 0..<4 {
-      bytes[1 + index] = UInt8((length >> (8 * UInt32(index))) & 0xFF)
+      bytes.append(UInt8((length >> (8 * UInt32(index))) & 0xFF))
     }
     return bytes + payload
   }
@@ -64,7 +63,7 @@ nonisolated struct ZmxSessionProbeTests {
 
   /// Reads and discards the probe's 8-byte Info request.
   private static func drainRequest(_ client: Int32) {
-    var request = [UInt8](repeating: 0, count: ZmxSessionProbe.headerSize)
+    var request = [UInt8](repeating: 0, count: ZmxIPCFrameDecoder.headerSize)
     var received = 0
     while received < request.count {
       let count = request.withUnsafeMutableBytes { buffer in
@@ -103,7 +102,7 @@ nonisolated struct ZmxSessionProbeTests {
     let path = Self.temporarySocketPath()
     let server = Self.listen(at: path) { client in
       Self.drainRequest(client)
-      let reply = Self.message(tag: ZmxSessionProbe.infoTag, payload: Self.infoPayload(otherClients: 2))
+      let reply = Self.message(tag: ZmxIPCTag.info, payload: Self.infoPayload(otherClients: 2))
       _ = reply.withUnsafeBytes { write(client, $0.baseAddress, $0.count) }
     }
     defer {
@@ -118,9 +117,9 @@ nonisolated struct ZmxSessionProbeTests {
     let path = Self.temporarySocketPath()
     let server = Self.listen(at: path) { client in
       Self.drainRequest(client)
-      // A daemon pushes Output broadcasts to every accepted connection.
+      // `zmx print` pushes Output to every accepted connection.
       let noise = Self.message(tag: 1, payload: Array("prompt$ ".utf8))
-      let reply = Self.message(tag: ZmxSessionProbe.infoTag, payload: Self.infoPayload(otherClients: 0))
+      let reply = Self.message(tag: ZmxIPCTag.info, payload: Self.infoPayload(otherClients: 0))
       let combined = noise + reply
       _ = combined.withUnsafeBytes { write(client, $0.baseAddress, $0.count) }
     }
@@ -130,6 +129,15 @@ nonisolated struct ZmxSessionProbeTests {
     }
 
     #expect(ZmxSessionProbe.probe(socketPath: path) == .alive(otherClients: 0))
+  }
+
+  @Test func daemonFromBeforeTheVersionedHeaderReportsUnknown() {
+    let payload = Self.infoPayload(otherClients: 0, rootPID: 42)
+    // zmx 0.x: tag, length at bytes 1-4, padding.
+    let reply: [UInt8] = [6, 0x28, 0x02, 0, 0, 0, 0, 0] + payload
+
+    #expect(Self.withDaemon(replying: reply) { ZmxSessionProbe.probe(socketPath: $0) } == .unknown)
+    #expect(Self.withDaemon(replying: reply) { ZmxSessionProbe.sessionRootPID(socketPath: $0) } == nil)
   }
 
   @Test func silentDaemonReportsUnknown() {

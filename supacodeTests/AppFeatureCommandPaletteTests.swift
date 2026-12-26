@@ -19,7 +19,7 @@ struct AppFeatureCommandPaletteTests {
       AppFeature()
     }
 
-    await store.send(.commandPalette(.delegate(.openSettings)))
+    await store.send(.commandPalette(.delegate(.run(.openSettings))))
     await store.receive(\.settings.setSelection) {
       $0.settings.selection = .general
     }
@@ -40,7 +40,7 @@ struct AppFeatureCommandPaletteTests {
       TextState("Open a repository to create a worktree.")
     }
 
-    await store.send(.commandPalette(.delegate(.newWorktree)))
+    await store.send(.commandPalette(.delegate(.run(.newWorktree))))
     await store.receive(\.repositories.createRandomWorktree) {
       $0.repositories.alert = expectedAlert
     }
@@ -51,7 +51,7 @@ struct AppFeatureCommandPaletteTests {
       AppFeature()
     }
 
-    await store.send(.commandPalette(.delegate(.openRepository)))
+    await store.send(.commandPalette(.delegate(.run(.openRepository))))
     await store.receive(\.repositories.setOpenPanelPresented) {
       $0.repositories.isOpenPanelPresented = true
     }
@@ -68,7 +68,7 @@ struct AppFeatureCommandPaletteTests {
     }
     store.exhaustivity = .off
 
-    await store.send(.commandPalette(.delegate(.refreshWorktrees)))
+    await store.send(.commandPalette(.delegate(.run(.refreshWorktrees))))
     await store.receive(\.refreshWorktreesRequested)
     await store.receive(\.repositories.refreshWorktrees)
     await store.receive(\.repositories.reloadRepositories)
@@ -194,7 +194,7 @@ struct AppFeatureCommandPaletteTests {
     }
     store.exhaustivity = .off
 
-    await store.send(.commandPalette(.delegate(.viewArchivedWorktrees)))
+    await store.send(.commandPalette(.delegate(.run(.viewArchivedWorktrees))))
     await store.receive(\.repositories.selectArchivedWorktrees) {
       $0.repositories.selection = .archivedWorktrees
       $0.repositories.sidebarSelectedWorktreeIDs = []
@@ -227,7 +227,7 @@ struct AppFeatureCommandPaletteTests {
       $0.terminalClient.selectedSurfaceID = { _ in surfaceID }
     }
 
-    await store.send(.commandPalette(.delegate(.ghosttyCommand("goto_split:right"))))
+    await store.send(.commandPalette(.delegate(.run(.ghosttyCommand("goto_split:right")))))
     await store.finish()
 
     #expect(
@@ -262,7 +262,7 @@ struct AppFeatureCommandPaletteTests {
       $0.terminalClient.selectedSurfaceID = { _ in nil }
     }
 
-    await store.send(.commandPalette(.delegate(.ghosttyCommand("goto_split:right"))))
+    await store.send(.commandPalette(.delegate(.run(.ghosttyCommand("goto_split:right")))))
     await store.finish()
 
     #expect(sent.value == [.performBindingAction(worktree, action: "goto_split:right")])
@@ -296,7 +296,7 @@ struct AppFeatureCommandPaletteTests {
       $0.terminalClient.selectedSurfaceID = { _ in currentSurface.value }
     }
 
-    let task = await store.send(.commandPalette(.delegate(.ghosttyCommand("toggle_split_zoom"))))
+    let task = await store.send(.commandPalette(.delegate(.run(.ghosttyCommand("toggle_split_zoom")))))
     // Simulates the palette-dismiss focus drift: by the time the async dispatch
     // resolves, `selectedSurfaceID` would already point at the leftmost surface.
     currentSurface.setValue(secondSurface)
@@ -335,7 +335,7 @@ struct AppFeatureCommandPaletteTests {
       $0.terminalClient.selectedTabID = { _ in capturedTabID }
     }
 
-    await store.send(.commandPalette(.delegate(.ghosttyCommand("prompt_surface_title"))))
+    await store.send(.commandPalette(.delegate(.run(.ghosttyCommand("prompt_surface_title")))))
     await store.finish()
 
     #expect(sent.value == [.beginTabRename(worktree, tabID: capturedTabID)])
@@ -367,7 +367,7 @@ struct AppFeatureCommandPaletteTests {
       $0.terminalClient.selectedTabID = { _ in capturedTabID }
     }
 
-    await store.send(.commandPalette(.delegate(.ghosttyCommand("prompt_tab_title"))))
+    await store.send(.commandPalette(.delegate(.run(.ghosttyCommand("prompt_tab_title")))))
     await store.finish()
 
     #expect(sent.value == [.beginTabRename(worktree, tabID: capturedTabID)])
@@ -401,7 +401,7 @@ struct AppFeatureCommandPaletteTests {
       $0.terminalClient.selectedTabID = { _ in currentTabID.value }
     }
 
-    let task = await store.send(.commandPalette(.delegate(.ghosttyCommand("prompt_surface_title"))))
+    let task = await store.send(.commandPalette(.delegate(.run(.ghosttyCommand("prompt_surface_title")))))
     // Mutate the source AFTER dispatch but before the async effect resolves.
     // Synchronous capture means the originally-focused tab ID is locked into the command.
     currentTabID.setValue(secondTabID)
@@ -435,7 +435,7 @@ struct AppFeatureCommandPaletteTests {
       $0.terminalClient.selectedTabID = { _ in nil }
     }
 
-    await store.send(.commandPalette(.delegate(.ghosttyCommand("prompt_surface_title"))))
+    await store.send(.commandPalette(.delegate(.run(.ghosttyCommand("prompt_surface_title")))))
     await store.finish()
 
     #expect(sent.value == [.beginTabRename(worktree, tabID: nil)])
@@ -470,7 +470,7 @@ struct AppFeatureCommandPaletteTests {
       }
     }
 
-    await store.send(.commandPalette(.delegate(.ghosttyCommand("prompt_tab_title"))))
+    await store.send(.commandPalette(.delegate(.run(.ghosttyCommand("prompt_tab_title")))))
     await store.finish()
 
     #expect(sent.value == [.beginTabRename(worktree, tabID: tabID)])
@@ -501,48 +501,81 @@ struct AppFeatureCommandPaletteTests {
       $0.terminalClient.selectedSurfaceID = { _ in nil }
     }
 
-    await store.send(.commandPalette(.delegate(.ghosttyCommand("new_split:right"))))
+    await store.send(.commandPalette(.delegate(.run(.ghosttyCommand("new_split:right")))))
     await store.finish()
 
     #expect(sent.value == [.performBindingAction(worktree, action: "new_split:right")])
   }
 
-  @Test(.dependencies) func closePullRequestDispatchesAction() async {
+  // MARK: - Merging and closing
+
+  /// Typed, and still only a question: nothing reaches the forge.
+  @Test(.dependencies, arguments: ["merge", "close pull"])
+  func typedMergeAndCloseOpenTheirQuestion(query: String) async throws {
+    let worktree = makeWorktree(id: "/tmp/repo-merge/wt-1", name: "wt-1", repoRoot: "/tmp/repo-merge")
+    let repository = makeRepository(id: "/tmp/repo-merge", worktrees: [worktree])
+    var repositoriesState = RepositoriesFeature.State(reconciledRepositories: [repository])
+    repositoriesState.setWorktreeInfoForTesting(id: worktree.id, pullRequest: makePullRequest())
+    repositoriesState.selection = .worktree(worktree.id)
+    repositoriesState.applyPostReduceCacheRecomputes()
+    let store = TestStore(initialState: AppFeature.State(repositories: repositoriesState)) {
+      AppFeature()
+    } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
+    }
+    store.exhaustivity = .off
+
+    await store.send(.commandPalette(.togglePresentInMode(.commands)))
+    await store.send(.commandPalette(.binding(.set(\.query, query))))
+    #expect(store.state.commandPalette.selectedIndex == nil)
+    #expect(store.state.repositories.pullRequestQuestion == nil)
+
+    await store.send(.commandPalette(.moveSelection(.downSelection)))
+    await store.send(.commandPalette(.activateSelectedCommand))
+    await store.receive(\.repositories.pullRequestAction)
+    let question = try #require(store.state.repositories.pullRequestQuestion)
+    #expect(question.kind == (query == "merge" ? .merge : .close))
+    #expect(question.pullRequest.number == 315)
+    await store.skipInFlightEffects(strict: false)
+  }
+
+  @Test(.dependencies) func aCommandForAnotherWorktreeIsNotRun() async {
+    let seen = makeWorktree(id: "/tmp/repo-seen/wt-1", name: "wt-1", repoRoot: "/tmp/repo-seen")
+    let current = makeWorktree(id: "/tmp/repo-seen/wt-2", name: "wt-2", repoRoot: "/tmp/repo-seen")
+    let repository = makeRepository(id: "/tmp/repo-seen", worktrees: [seen, current])
+    var repositoriesState = RepositoriesFeature.State(reconciledRepositories: [repository])
+    repositoriesState.selection = .worktree(current.id)
+    let store = TestStore(initialState: AppFeature.State(repositories: repositoriesState)) {
+      AppFeature()
+    }
+    store.exhaustivity = .off
+
+    await store.send(.commandPalette(.delegate(.run(.layoutCommand(.closeTab), seenIn: seen.id))))
+    await store.receive(\.repositories.showMessage)
+    await store.receive(\.commandPalette.delegate.dismissedWithoutSelection)
+    await store.finish()
+  }
+
+  @Test(.dependencies) func goToWorktreeOpensTheSwitcher() async {
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
     }
     store.exhaustivity = .off
 
-    await store.send(.commandPalette(.delegate(.closePullRequest("/tmp/repo/wt-close"))))
-    await store.receive(\.repositories.pullRequestAction)
+    await store.send(.commandPalette(.delegate(.run(.goToWorktree))))
+    await store.receive(\.commandPalette.togglePresentInMode)
+    #expect(store.state.commandPalette.isPresented)
+    #expect(store.state.commandPalette.mode == .worktreeSwitcher)
   }
 
-  @Test(.dependencies) func removeWorktreeDispatchesRequest() async {
-    let worktree = makeWorktree(
-      id: "/tmp/repo-run/wt-1",
-      name: "wt-1",
-      repoRoot: "/tmp/repo-run"
-    )
-    let repository = makeRepository(id: "/tmp/repo-run", worktrees: [worktree])
-    var repositoriesState = RepositoriesFeature.State()
-    repositoriesState.repositories = [repository]
-    let store = TestStore(
-      initialState: AppFeature.State(
-        repositories: repositoriesState,
-        settings: SettingsFeature.State()
-      )
-    ) {
+  @Test(.dependencies) func showNotificationsAsksTheWindow() async {
+    let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
-    } withDependencies: {
-      $0.continuousClock = TestClock()
     }
 
-    store.exhaustivity = .off
-
-    await store.send(.commandPalette(.delegate(.removeWorktree(worktree.id, repository.id))))
-    await store.receive(\.repositories.requestDeleteSidebarItems)
-    #expect(store.state.repositories.deletionQuestion?.title == "Delete wt-1?")
-    await store.receive(\.repositories.deletionQuestion.lossesChecked)
+    await store.send(.commandPalette(.delegate(.run(.showNotifications)))) {
+      $0.commandPalette.notificationsRequests = 1
+    }
   }
 
   @Test(.dependencies) func archiveWorktreeDispatchesRequest() async {
@@ -579,7 +612,7 @@ struct AppFeatureCommandPaletteTests {
       )
     }
 
-    await store.send(.commandPalette(.delegate(.archiveWorktree(worktree.id, repository.id))))
+    await store.send(.commandPalette(.delegate(.run(.archiveWorktree(worktree.id, repository.id)))))
     await store.receive(\.repositories.requestArchiveWorktree) {
       $0.repositories.alert = expectedAlert
     }
@@ -613,7 +646,7 @@ struct AppFeatureCommandPaletteTests {
       AppFeature()
     }
 
-    await store.send(.commandPalette(.delegate(.renameBranch(worktree.id, repository.id))))
+    await store.send(.commandPalette(.delegate(.run(.renameBranch(worktree.id, repository.id)))))
     await store.receive(\.repositories.requestRenameBranch) {
       $0.repositories.renameBranchPrompt = RenameBranchFeature.State(
         worktreeID: worktree.id,
@@ -646,7 +679,7 @@ struct AppFeatureCommandPaletteTests {
     }
 
     store.exhaustivity = .off
-    await store.send(.commandPalette(.delegate(.customizeRepositoryAppearance(repository.id))))
+    await store.send(.commandPalette(.delegate(.run(.customizeRepositoryAppearance(repository.id)))))
     await store.receive(\.repositories.beginRename)
     #expect(store.state.repositories.renaming?.target == .repository(repository.id))
   }
@@ -680,7 +713,7 @@ struct AppFeatureCommandPaletteTests {
     }
 
     store.exhaustivity = .off
-    await store.send(.commandPalette(.delegate(.customizeWorktreeAppearance(worktree.id, repository.id))))
+    await store.send(.commandPalette(.delegate(.run(.customizeWorktreeAppearance(worktree.id, repository.id)))))
     await store.receive(\.repositories.beginRename)
     #expect(store.state.repositories.renaming?.rowID == worktree.id)
   }
@@ -844,5 +877,28 @@ private func makeRepository(id: String, worktrees: [Worktree]) -> Repository {
     rootURL: URL(fileURLWithPath: id),
     name: "repo",
     worktrees: IdentifiedArray(uniqueElements: worktrees)
+  )
+}
+
+private func makePullRequest() -> ForgePullRequest {
+  ForgePullRequest(
+    number: 315,
+    title: "Upgrade the build tools",
+    state: .open,
+    additions: 0,
+    deletions: 0,
+    isDraft: false,
+    reviewDecision: nil,
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    updatedAt: nil,
+    mergedAt: nil,
+    url: "https://github.com/example/atlas-web/pull/315",
+    headRefName: "wt-1",
+    baseRefName: "main",
+    commitsCount: 1,
+    authorLogin: "sam",
+    statusCheckRollup: nil,
+    mergeQueueEntry: nil
   )
 }

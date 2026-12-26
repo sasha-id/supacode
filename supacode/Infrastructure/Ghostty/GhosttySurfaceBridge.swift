@@ -75,6 +75,7 @@ final class GhosttySurfaceBridge {
   // metadata). Forwarded raw; the per-surface capability token carried in the
   // metadata is verified one layer up where the surface's nonce lives.
   var onContextSignal: ((UInt8, String, String) -> Void)?
+  var onProgramStatus: ((ProgramStatusReport) -> Void)?
 
   var onRemoteImagePasteStatus: ((RemoteImagePaste.Status) -> Void)?
 
@@ -124,6 +125,7 @@ final class GhosttySurfaceBridge {
     if let handled = handleSplitAction(action) { return handled }
     if handleTitleAndPath(action) { return false }
     if handleContextSignal(action) { return false }
+    if handleProgramStatus(action) { return false }
     if handleCommandStatus(action) {
       // Core prints "Process exited. Press any key to close the terminal."
       // into the grid whenever the embedder reports no native child-exited
@@ -332,6 +334,12 @@ final class GhosttySurfaceBridge {
       return true
     }
     onContextSignal?(signal.action, id, metadata)
+    return true
+  }
+
+  private func handleProgramStatus(_ action: ghostty_action_s) -> Bool {
+    guard action.tag == GHOSTTY_ACTION_PROGRAM_STATUS else { return false }
+    if let report = ProgramStatusReport(action.action.program_status) { onProgramStatus?(report) }
     return true
   }
 

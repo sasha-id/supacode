@@ -5,15 +5,14 @@ import SwiftUI
 /// The worktree switcher (⌘P): a field and below it every worktree with its state.
 struct WorktreeSwitcherView: View {
   static let width: CGFloat = 700
-  private static let listHeight: CGFloat = 486
+  static let listHeight: CGFloat = 486
   private static let rowHeight: CGFloat = 26
   private static let newWorktreeID = "new-worktree"
 
-  @Bindable var store: StoreOf<CommandPaletteFeature>
+  let store: StoreOf<CommandPaletteFeature>
   let activities: [Worktree.ID: ActivityState]
   @Environment(\.kitMetrics) private var metrics
   @Environment(\.kitTheme) private var theme
-  @FocusState private var isQueryFocused: Bool
   @Shared(.settingsFile) private var settingsFile
 
   /// The tallest it gets, for the window around it.
@@ -23,12 +22,7 @@ struct WorktreeSwitcherView: View {
 
   var body: some View {
     VStack(spacing: metrics.scaled(6)) {
-      KitTextField("Go to worktree", text: $store.query, icon: .search, size: .large) {
-        KitKeyHint("Esc")
-      }
-      .focused($isQueryFocused)
-      .onExitCommand { store.send(.setPresented(false)) }
-      .onSubmit {
+      CommandPaletteField(store: store, placeholder: "Go to worktree") {
         guard let selectedIndex = store.selectedIndex else { return }
         store.send(.activateSwitcherRow(selectedIndex))
       }
@@ -38,7 +32,6 @@ struct WorktreeSwitcherView: View {
     .padding(metrics.space1)
     .frame(width: metrics.scaled(Self.width) - 2 * metrics.space1)
     .kitSurface(.menu)
-    .task { isQueryFocused = true }
   }
 
   private var list: some View {
@@ -172,21 +165,7 @@ private struct WorktreeSwitcherRow: View {
     }
   }
 
-  /// The first place of every typed word in semibold.
-  private func highlighted(_ text: String) -> Text {
-    let hits =
-      words
-      .compactMap { text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) }
-      .sorted { $0.lowerBound < $1.lowerBound }
-    var result = Text(verbatim: "")
-    var start = text.startIndex
-    for hit in hits where hit.lowerBound >= start {
-      let plain = Text(verbatim: String(text[start..<hit.lowerBound]))
-      result = Text("\(result)\(plain)\(Text(verbatim: String(text[hit])).fontWeight(.semibold))")
-      start = hit.upperBound
-    }
-    return hits.isEmpty ? Text(verbatim: text) : Text("\(result)\(Text(verbatim: String(text[start...])))")
-  }
+  private func highlighted(_ text: String) -> Text { Text(text, semibold: words) }
 }
 
 private struct NewWorktreeRow: View {

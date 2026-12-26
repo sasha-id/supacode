@@ -129,6 +129,22 @@ nonisolated enum AgentSignal {
     return .success(ResolvedNotification(title: title, body: body, wireBodyByteCount: notify.wireBodyByteCount))
   }
 
+  /// What to tell the user about a report, or nil when it needs nothing from them:
+  /// a finished turn never notifies.
+  static func notificationBody(for report: ProgramStatusReport) -> String? {
+    let fallback: String
+    switch (report.state, report.kind) {
+    case (.blocked, .permission): fallback = "Needs your permission"
+    case (.blocked, .question): fallback = "Has a question"
+    case (.blocked, .auth): fallback = "Needs you to sign in"
+    case (.blocked, nil): fallback = "Waiting for you"
+    case (.error, _): fallback = "Stopped with an error"
+    case (.idle, _), (.working, _), (.done, _), (.clear, _): return nil
+    }
+    let message = sanitizeNotificationText(report.message ?? "", max: 1000)
+    return message.isEmpty ? fallback : message
+  }
+
   /// Bound length and neutralize control characters in attacker-influenceable
   /// notification text. Newline / tab / carriage return collapse to a space;
   /// other C0 controls and DEL are dropped (defends against escape-sequence

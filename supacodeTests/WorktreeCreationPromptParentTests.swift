@@ -8,7 +8,7 @@ import Testing
 @testable import supacode
 
 @MainActor
-@Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 0))))
+@Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 1_000))))
 struct WorktreeCreationPromptParentTests {
   private let repoID: Repository.ID = "/tmp/create-wt-repo"
 
@@ -558,7 +558,7 @@ struct WorktreeCreationPromptParentTests {
     #expect(store.state.sidebarSelectionSlice.rows.map(\.isFailedCreation) == [true])
     #expect(store.state.sidebarSelectionSlice.archiveTargets.isEmpty)
     #expect(store.state.sidebarSelectionSlice.deleteTargets.isEmpty)
-    #expect(CommandPaletteFeature.renameBranchItem(from: store.state) == nil)
+    #expect(CommandPalette(AppFeature.State(repositories: store.state)).worktreeID == nil)
     let title = WorktreeToolbarTitle(row: SelectedWorktreeSlice(row), worktree: nil, repositories: store.state)
     #expect(title.isFailedCreation && !title.canOpen && !title.canRenameBranch && !title.canCustomize)
     let message = try #require(store.state.messages.first)

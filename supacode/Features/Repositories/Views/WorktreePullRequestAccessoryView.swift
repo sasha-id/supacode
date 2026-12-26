@@ -26,19 +26,3 @@ struct WorktreePullRequestDisplay {
     )
   }
 }
-
-struct WorktreePullRequestAccessoryView: View {
-  let display: WorktreePullRequestDisplay
-
-  var body: some View {
-    if let pullRequestBadgeStyle = display.pullRequestBadgeStyle,
-      let pullRequest = display.pullRequest
-    {
-      PullRequestChecksPopoverButton(
-        pullRequest: pullRequest
-      ) {
-        PullRequestBadgeView(text: pullRequestBadgeStyle.text, color: pullRequestBadgeStyle.color)
-      }
-    }
-  }
-}

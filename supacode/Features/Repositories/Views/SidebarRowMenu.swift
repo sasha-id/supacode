@@ -19,10 +19,10 @@ struct SidebarRowMenu: View {
     let rows = store.sidebarSelectionSlice.contextRows(rightClicked: row)
     if isRepositoryRemoving {
       SidebarCopyMenu(path: row.workingDirectoryPath)
-    } else if row.isFailedCreation {
-      FailedCreationActions(worktreeID: row.id, store: store)
     } else if rows.count > 1 {
       SidebarSelectionMenu(rows: rows, store: store)
+    } else if row.isFailedCreation {
+      FailedCreationActions(worktreeID: row.id, store: store)
     } else if row.lifecycle == .idle {
       SidebarSingleRowMenu(row: row, canMarkRead: canMarkRead, pullRequest: pullRequest, store: store)
     } else if row.id.isPending {
@@ -167,8 +167,8 @@ private struct SidebarPinButton: View {
       let changed = areAllPinned ? rows : rows.filter { !$0.isPinned }
       let verb = areAllPinned ? "Unpin" : "Pin"
       Button {
-        withAnimation(.easeOut(duration: 0.2)) {
-          for row in changed { store.send(areAllPinned ? .unpinWorktree(row.id) : .pinWorktree(row.id)) }
+        _ = withAnimation(.easeOut(duration: 0.2)) {
+          store.send(.setWorktreesPinned(changed.map(\.id), !areAllPinned))
         }
       } label: {
         Label(rows.count == 1 ? verb : "\(verb) \(changed.count) \(noun)", kitIcon: .pin)

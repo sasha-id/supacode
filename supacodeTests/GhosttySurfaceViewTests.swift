@@ -433,6 +433,41 @@ struct GhosttySurfaceViewTests {
     window.contentView = nil
   }
 
+  /// A zoomed pane that hibernated: its program must start on the saved grid, and
+  /// the zoom must still count as one, or the next hibernation saves "default size".
+  @Test func aRestoredZoomedSurfaceStartsOnItsSavedGridAndStaysZoomed() async throws {
+    let runtime = GhosttyRuntime(
+      configResolutionPlan: .init(loadUserDefaultFiles: false, loadSupacodeUserConfig: false))
+    let original = GhosttySurfaceView(
+      id: UUID(), runtime: runtime, workingDirectory: nil,
+      command: "/bin/cat", disableShellIntegration: true,
+      initialGeometry: .fallback, context: GHOSTTY_SURFACE_CONTEXT_WINDOW)
+    defer { original.closeSurface() }
+    let unzoomed = try #require(original.captureFrozenGrid())
+    original.performBindingAction("increase_font_size:3")
+    let saved = try #require(original.captureFrozenGrid())
+    #expect(saved.columns < unzoomed.columns)
+
+    let restored = GhosttySurfaceView(
+      id: UUID(), runtime: runtime, workingDirectory: nil,
+      command: #"printf '\033]2;grid:%s\007' "$(stty size)"; read -r _"#, disableShellIntegration: true,
+      fontSize: try #require(saved.fontSize),
+      initialGeometry: try #require(ContentGeometry.restored(saved)), context: GHOSTTY_SURFACE_CONTEXT_WINDOW)
+    defer { restored.closeSurface() }
+    #expect(restored.captureFrozenGrid() == saved)
+    let (titles, continuation) = AsyncStream<String>.makeStream()
+    restored.bridge.onTitleChange = { continuation.yield($0) }
+    var firstGrid: String?
+    for await title in titles where title.hasPrefix("grid:") {
+      firstGrid = title
+      break
+    }
+    #expect(firstGrid == "grid:\(saved.rows) \(saved.columns)")
+
+    restored.performBindingAction("reset_font_size")
+    #expect(restored.captureFrozenGrid() == unzoomed)
+  }
+
   /// The core anchors a click on the last cursor position the app pushed, so a press
   /// that arrives while hover updates are stale must carry its own position or the
   /// double-click selects the word under wherever the pointer was last seen.
@@ -1031,7 +1066,7 @@ struct GhosttySurfaceViewTests {
     let down = Self.keyEvent(
       chars: "\u{F701}", ignoringModifiers: "\u{F701}",
       modifiers: [.command, .control, .function, .numericPad], keyCode: kVK_DownArrow)
-    let nextWorktree = Self.menu(title: "Select Next", keyEquivalent: "\u{F701}", mask: [.command, .control])
+    let nextWorktree = Self.menu(title: "Next Worktree", keyEquivalent: "\u{F701}", mask: [.command, .control])
     #expect(Self.constantMenuItem(for: down, in: nextWorktree, overrides: [:]) != nil)
   }
 

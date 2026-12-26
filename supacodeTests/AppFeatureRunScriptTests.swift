@@ -585,7 +585,7 @@ struct AppFeatureRunScriptTests {
     store.exhaustivity = .off
 
     // Palette delegate route — same collision-resolution invariant as direct dispatch.
-    await store.send(.commandPalette(.delegate(.runScript(collidingGlobal))))
+    await store.send(.commandPalette(.delegate(.run(.runScript(collidingGlobal)))))
     await store.finish()
 
     let runCommands = sent.value.compactMap { command -> ScriptDefinition? in

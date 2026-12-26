@@ -145,14 +145,9 @@ If you cannot install Xcode 26.3, this fork's `main` has hatches for building wi
 - `SUPACODE_ZIG_HAS_TBD_FIX=1` skips the Xcode 26.3 pin. Use it only when your Zig 0.15.2
   carries the [`libSystem.tbd` backport](https://github.com/ziglang/zig/issues/31658) that can
   link newer SDKs (Homebrew's `0.15.2_1` bottle does; the mise build does not).
-- `SUPACODE_GHOSTTY_SKIP_APP=1` skips building ghostty's own app bundle, which fails to link on
-  this toolchain; Supacode only consumes the xcframework.
-- `scripts/local/libtool` is prepended to `PATH` automatically during the ghostty build. It
-  replaces Xcode 26.6's `libtool`, which silently drops Zig-emitted objects it considers
-  misaligned from merged static archives, with an `ar`-based merge.
 
 ```bash
-SUPACODE_ZIG_HAS_TBD_FIX=1 SUPACODE_GHOSTTY_SKIP_APP=1 make build-app
+SUPACODE_ZIG_HAS_TBD_FIX=1 make build-app
 ```
 
 See [AGENTS.md](AGENTS.md) for the full rationale and the rest of the architecture.

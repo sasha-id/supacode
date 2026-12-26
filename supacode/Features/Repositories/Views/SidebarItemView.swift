@@ -254,11 +254,10 @@ private struct SidebarListRowPlacement: ViewModifier {
   let isRaised: Bool
 
   func body(content: Content) -> some View {
+    // The list itself keeps 8 points on both sides.
+    let side = metrics.space2 - 8
     content
-      .listRowInsets(
-        EdgeInsets(
-          top: isRaised ? metrics.scaled(3) : 0, leading: metrics.space2, bottom: 0, trailing: metrics.space2)
-      )
+      .listRowInsets(EdgeInsets(top: isRaised ? metrics.scaled(3) : 0, leading: side, bottom: 0, trailing: side))
       .listRowBackground(Color.clear)
   }
 }

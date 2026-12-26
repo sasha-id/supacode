@@ -492,8 +492,8 @@ struct SidebarSelectionSlice: Equatable, Sendable {
 
   init(selected rows: [SidebarContextRow]) {
     let actions = SidebarRowActions(rows: rows)
-    // Main worktrees alone are asked for too: the question then says why they stay.
-    let deletes = actions.deletes.isEmpty ? rows.filter { $0.lifecycle == .idle } : actions.deletes
+    // A main worktree alone is asked for too: the question then says why it stays.
+    let deletes = rows.count == 1 ? rows.filter { $0.lifecycle == .idle } : actions.deletes
     self.init(
       rows: rows, archiveTargets: actions.archives.map(\.archiveTarget), deleteTargets: deletes.map(\.deleteTarget))
   }

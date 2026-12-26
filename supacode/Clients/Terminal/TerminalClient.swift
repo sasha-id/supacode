@@ -181,6 +181,9 @@ struct TerminalClient {
     /// Forwarded from the terminal manager for hook events received over the socket.
     /// `AppFeature` translates this into `agentPresence(.hookEventReceived)`.
     case agentHookEventReceived(AgentHookEvent)
+    /// An agent reported its own state over OSC 7501.
+    /// `AppFeature` translates this into `agentPresence(.programStatusReceived)`.
+    case programStatusReceived(surfaceID: UUID, report: ProgramStatusReport)
     /// Flips when the "any live surface anywhere" aggregate changes. Lets
     /// menu / focused-action gates read one Bool instead of iterating
     /// `sidebarItems` from a view body.

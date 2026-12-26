@@ -11,7 +11,7 @@ import Testing
 @testable import supacode
 
 @MainActor
-@Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 0))))
+@Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 1_000))))
 struct AppFeatureDeeplinkTests {
   // MARK: - Routing after load.
 

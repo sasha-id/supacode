@@ -122,6 +122,20 @@ struct DeletionQuestionTests {
     await store.skipInFlightEffects(strict: false)
   }
 
+  @Test(.dependencies) func aRowNamesItsAgentBeforeItsFiles() async throws {
+    let store = makeStore(["a"]) { worktree, _ in
+      DeletionDetails(
+        changedFiles: .init(["x", "y"]), ignored: .init([".env", "build"]), checkedOutBranch: worktree.name)
+    }
+    await ask(store, ["a"])
+    let asked = try #require(store.state.deletionQuestion?.items.first)
+    let item = DeletionQuestionFeature.Item(
+      target: asked.target, worktree: asked.worktree, title: asked.title, status: .waiting,
+      agents: [AgentStatus(agent: .claude, surfaceID: UUID(), state: ActivityState(.waiting))],
+      surfaces: [], openPullRequest: nil, isArchived: false, check: asked.check)
+    #expect(item.summary == "Claude Code needs you, 2 changed files, .env and 1 more")
+  }
+
   @Test(.dependencies) func severalSortByWhatTheyLose() async {
     let store = makeStore(["a", "b", "c", "d"]) { worktree, branches in
       #expect(branches == ["a", "b", "c", "d"])

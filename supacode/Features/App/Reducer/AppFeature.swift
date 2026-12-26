@@ -314,6 +314,8 @@ struct AppFeature {
     case navigateSearchNext
     case navigateSearchPrevious
     case systemNotificationsPermissionFailed(errorMessage: String?)
+    case agentAlertDue(AgentPresenceFeature.PresenceKey, ActivityStatus)
+    case agentMessageDue(Worktree.ID, surfaceID: UUID, body: String)
     case deeplinkReceived(URL, source: ActionSource = .urlScheme, responseFD: Int32? = nil)
     case deeplink(
       Deeplink, source: ActionSource = .urlScheme, responseFD: Int32? = nil,
@@ -641,13 +643,16 @@ struct AppFeature {
         if case .worktree = target, state.repositories.repositories[id: repositoryID]?.isGitRepository != false {
           return .none
         }
+        let color = state.repositories.repositories[id: repositoryID].flatMap {
+          state.repositories.sidebar.customColor(for: $0)
+        }
         return .send(
           .settings(
             .repositoriesChanged(
               Self.settingsRepositorySummaries(
                 repositories: state.repositories.repositories,
                 sidebar: state.repositories.sidebar,
-                titleOverride: (repositoryID, title)
+                overriding: [repositoryID], title: { _ in title }, color: color
               )
             )
           )
@@ -657,7 +662,7 @@ struct AppFeature {
       // path: their title lives on the synthetic folder-worktree item. Same
       // re-send as above, gated to folders so git worktree renames (never
       // shown in settings) stay cheap.
-      case .repositories(.setWorktreeAppearance(_, let repositoryID, let title, _)):
+      case .repositories(.setWorktreeAppearance(_, let repositoryID, let title, let color)):
         guard state.repositories.repositories[id: repositoryID]?.isGitRepository == false
         else { return .none }
         return .send(
@@ -666,7 +671,26 @@ struct AppFeature {
               Self.settingsRepositorySummaries(
                 repositories: state.repositories.repositories,
                 sidebar: state.repositories.sidebar,
-                titleOverride: (repositoryID, title)
+                overriding: [repositoryID], title: { _ in title }, color: color
+              )
+            )
+          )
+        )
+
+      // Settings show the colours of repositories and folders too.
+      case .repositories(.setColor(let color, let worktrees, let repositoryID)):
+        let repositories = state.repositories.repositories
+        let folderIDs = worktrees.map(\.repositoryID).filter { repositories[id: $0]?.isGitRepository == false }
+        let changedIDs = Set(folderIDs + [repositoryID].compactMap(\.self))
+        guard !changedIDs.isEmpty else { return .none }
+        let sidebar = state.repositories.sidebar
+        return .send(
+          .settings(
+            .repositoriesChanged(
+              Self.settingsRepositorySummaries(
+                repositories: repositories,
+                sidebar: sidebar,
+                overriding: changedIDs, title: { sidebar.customTitle(for: $0) }, color: color
               )
             )
           )
@@ -1384,7 +1408,7 @@ struct AppFeature {
         return .none
 
       case .requestQuit, .requestTerminateAllTerminalSessions, .jumpToLatestUnread, .menuBarWorktreeSelected,
-        .markAllNotificationsRead, .deeplinkReceived, .deeplink, .commandAckTimedOut,
+        .markAllNotificationsRead, .agentAlertDue, .agentMessageDue, .deeplinkReceived, .deeplink, .commandAckTimedOut,
         .deeplinkConfirmationTimedOut, .deeplinkReferenceOpened, .deeplinkInputConfirmation:
         // Handled by `quitReducer`, `notificationsReducer` and `deeplinkReducer` (combined below).
         return .none
@@ -1617,6 +1641,17 @@ struct AppFeature {
           )
         )
 
+      case .terminalEvent(.programStatusReceived(let surfaceID, let report)):
+        return .send(
+          .agentPresence(
+            .programStatusReceived(
+              surfaceID: surfaceID,
+              report: report,
+              isViewed: report.state == .done && terminalClient.isSurfaceViewed(surfaceID)
+            )
+          )
+        )
+
       case .terminalEvent(.focusChanged(_, let surfaceID)), .terminalEvent(.surfaceViewed(let surfaceID)):
         return .send(.agentPresence(.viewed(surfaceID: surfaceID)))
 
@@ -1704,25 +1739,26 @@ struct AppFeature {
     )
   }
 
-  /// Settings sidebar names resolve like the main sidebar's: a "Customize
-  /// Appearance" title overrides the repository's directory name, otherwise
+  /// Settings sidebar names resolve like the main sidebar's: a title given
+  /// there overrides the repository's directory name, otherwise
   /// identically-named directories are indistinguishable in settings.
   private static func settingsRepositorySummaries(
     repositories: IdentifiedArrayOf<Repository>,
     sidebar: SidebarState,
-    titleOverride: (repositoryID: Repository.ID, title: String?)? = nil
+    overriding savedRepositoryIDs: Set<Repository.ID> = [],
+    title: (Repository) -> String? = { _ in nil },
+    color: RepositoryColor? = nil
   ) -> [SettingsRepositorySummary] {
     repositories.map { repository in
-      let customTitle =
-        repository.id == titleOverride?.repositoryID
-        ? titleOverride?.title
-        : sidebar.customTitle(for: repository)
+      let isSaved = savedRepositoryIDs.contains(repository.id)
+      let customTitle = isSaved ? title(repository) : sidebar.customTitle(for: repository)
       return SettingsRepositorySummary(
         id: repository.id.rawValue,
         name: Repository.sidebarDisplayName(custom: customTitle, fallback: repository.name),
         isGitRepository: repository.isGitRepository,
         host: repository.host,
-        rootURL: repository.rootURL
+        rootURL: repository.rootURL,
+        color: isSaved ? color : sidebar.customColor(for: repository)
       )
     }
   }
