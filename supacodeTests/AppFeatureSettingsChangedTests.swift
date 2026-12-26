@@ -119,8 +119,8 @@ struct AppFeatureSettingsChangedTests {
     await store.send(.agentPresence(.delegate(.surfacesChanged([surfaceID]))))
     await clock.advance(by: .seconds(1))
     await store.finish()
-    #expect(content.terminalChrome.agents == [.init(agent: .claude, activity: .busy)])
-    #expect(content.terminalChrome.isWorking)
+    #expect(content.terminalChrome.agent?.agent == .claude)
+    #expect(content.terminalChrome.status == .working)
   }
 
   @Test(.dependencies) func agentPresenceDeltaClearsTheChromeWhenTheLastAgentLeaves() async {
@@ -129,8 +129,8 @@ struct AppFeatureSettingsChangedTests {
     let content = ChromeTabContent(id: ContentID(rawValue: surfaceID))
     #expect(runtime.provision(content, at: .fallback))
     // Stale badge from an earlier snapshot; the empty delta must clear it.
-    content.terminalChrome.agents = [.init(agent: .claude, activity: .busy)]
-    content.terminalChrome.isWorking = true
+    content.terminalChrome.agent = AgentStatus(
+      agent: .claude, surfaceID: surfaceID, state: ActivityState(.working))
     let clock = TestClock()
     let store = TestStore(
       initialState: AppFeature.State(
@@ -149,8 +149,8 @@ struct AppFeatureSettingsChangedTests {
     await store.send(.agentPresence(.delegate(.surfacesChanged([surfaceID]))))
     await clock.advance(by: .seconds(1))
     await store.finish()
-    #expect(content.terminalChrome.agents.isEmpty)
-    #expect(!content.terminalChrome.isWorking)
+    #expect(content.terminalChrome.agent == nil)
+    #expect(content.terminalChrome.status == .idle)
   }
 
   @Test(.dependencies) func togglingHibernationFlagFansOutToTerminalClient() async {

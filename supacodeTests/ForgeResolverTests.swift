@@ -142,15 +142,15 @@ struct ForgePullRequestProjectTests {
     ]
     let calls = LockIsolated(0)
     await withDependencies {
-      $0[GithubCLIClient.self].mergePullRequest = { _, _, _, _ in calls.withValue { $0 += 1 } }
+      $0[GithubCLIClient.self].mergePullRequest = { _, _, _, _, _ in calls.withValue { $0 += 1 } }
       $0[GithubCLIClient.self].closePullRequest = { _, _, _ in calls.withValue { $0 += 1 } }
       $0[GithubCLIClient.self].markPullRequestReady = { _, _, _ in calls.withValue { $0 += 1 } }
-      $0[GitLabCLIClient.self].mergeMergeRequest = { _, _, _, _, _ in calls.withValue { $0 += 1 } }
+      $0[GitLabCLIClient.self].mergeMergeRequest = { _, _, _, _, _, _ in calls.withValue { $0 += 1 } }
       $0[GitLabCLIClient.self].closeMergeRequest = { _, _, _, _ in calls.withValue { $0 += 1 } }
       $0[GitLabCLIClient.self].markMergeRequestReady = { _, _, _, _ in calls.withValue { $0 += 1 } }
     } operation: {
       for (forge, project) in cases {
-        await #expect(throws: (any Error).self) { try await forge.mergePullRequest(root, project, 42, .merge) }
+        await #expect(throws: (any Error).self) { try await forge.mergePullRequest(root, project, 42, .merge, "a1") }
         await #expect(throws: (any Error).self) { try await forge.closePullRequest(root, project, 42) }
         await #expect(throws: (any Error).self) { try await forge.markPullRequestReady(root, project, 42) }
       }

@@ -4,63 +4,16 @@ import Foundation
 import SupacodeSettingsFeature
 import SupacodeSettingsShared
 
-private nonisolated let jumpLogger = SupaLogger("JumpToLatestUnread")
-
 extension AppFeature {
   /// Notifications, the ways to an agent, and marking them read.
   var notificationsReducer: some Reducer<State, Action> {
     Reduce { state, action in
       switch action {
       case .jumpToLatestUnread:
-        guard let location = terminalClient.latestUnreadNotification() else {
-          jumpLogger.debug("jumpToLatestUnread invoked with no unread notifications.")
-          return .none
-        }
-        guard let worktree = state.repositories.worktree(for: location.worktreeID) else {
-          jumpLogger.warning(
-            "jumpToLatestUnread: worktree \(location.worktreeID) vanished between notification lookup and dispatch."
-          )
-          return .none
-        }
-        // `.merge` is safe here: `focusSurface` carries the `Worktree`
-        // explicitly, so it does not depend on `selectWorktree` landing
-        // first. `.concatenate` would serialize unnecessarily.
-        return .merge(
-          .send(.repositories(.selectWorktree(location.worktreeID, focusTerminal: true))),
-          .run { _ in
-            await terminalClient.send(
-              .focusSurface(worktree, tabID: location.tabID, surfaceID: location.surfaceID)
-            )
-            await terminalClient.markNotificationRead(location.worktreeID, location.notificationID)
-          }
-        )
-
-      case .menuBarWorktreeSelected(let rawWorktreeID):
-        // The menu snapshots its rows when it opens, so a pending id can have
-        // materialized under its real id before the click lands.
-        let worktreeID = state.repositories.resolvedWorktreeID(for: rawWorktreeID)
-        // The worktree can also be archived or deleted outright. Surface the
-        // app anyway: in menu bar mode a dead click is indistinguishable from
-        // a hang. Pinned still-creating rows select like sidebar rows.
-        guard
-          state.repositories.worktree(for: worktreeID) != nil
-            || state.repositories.pendingWorktree(for: worktreeID) != nil
-        else {
-          jumpLogger.warning(
-            "menuBarWorktreeSelected: worktree \(worktreeID) vanished between menu render and click."
-          )
-          return .run { @MainActor _ in _ = appLifecycleClient.surfaceMainWindow() }
-        }
-        return .merge(
-          .send(.repositories(.selectWorktree(worktreeID, focusTerminal: true))),
-          .run { @MainActor _ in _ = appLifecycleClient.surfaceMainWindow() }
-        )
+        return .send(.repositories(.agentStatus(.showNext)))
 
       case .repositories(.agentStatus(let action)):
         return agentStatusEffect(action, state: &state)
-
-      case .markAllNotificationsRead:
-        return .run { _ in await terminalClient.markAllNotificationsRead() }
 
       case .terminalEvent(
         .notificationReceived(let worktreeID, let surfaceID, let title, let body, let isViewed)):
@@ -94,14 +47,15 @@ extension AppFeature {
     }
   }
 
-  /// Keeps the Dock number on the agents that wait or failed.
+  /// Keeps the one number, shown in the Dock and the menu bar, on the agents
+  /// that wait or failed. There is none while the list is switched off.
   var dockBadgeReducer: some Reducer<State, Action> {
     Reduce { state, _ in
-      let count = state.repositories.agentOverview.attentionCount
+      let count = state.settings.inAppNotificationsEnabled ? state.repositories.agentOverview.attentionCount : 0
       guard state.dockAttentionCount != count else { return .none }
       state.dockAttentionCount = count
-      return .run { @MainActor _ in
-        NSApplication.shared.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
+      return .run { @MainActor [label = state.dockBadgeLabel] _ in
+        NSApplication.shared.dockTile.badgeLabel = label
       }
     }
   }
@@ -117,6 +71,9 @@ extension AppFeature {
 
     case .markTabRead(let surfaceID):
       return .send(.agentPresence(.markRead(surfaces: [surfaceID])))
+
+    case .markAgentRead(let key):
+      return .send(.agentPresence(.markAgentRead(key)))
 
     case .markAllFinishedRead:
       return .send(.agentPresence(.markAllFinishedRead))
@@ -151,4 +108,8 @@ extension AppFeature {
       }
     )
   }
+}
+
+extension AppFeature.State {
+  var dockBadgeLabel: String? { dockAttentionCount > 0 ? "\(dockAttentionCount)" : nil }
 }

@@ -32,10 +32,11 @@ extension ForgeClient {
         @Dependency(GitLabCLIClient.self) var gitlabCLI
         return try await gitlabCLI.fetchMergeRequestDetail(project.host, project.path, number)
       },
-      mergePullRequest: { worktreeRoot, project, number, strategy in
+      mergePullRequest: { worktreeRoot, project, number, strategy, headCommitID in
         @Dependency(GitLabCLIClient.self) var gitlabCLI
         let project = try requireGitLabProject(project)
-        try await gitlabCLI.mergeMergeRequest(worktreeRoot, project.host, project.path, number, strategy)
+        try await gitlabCLI.mergeMergeRequest(
+          worktreeRoot, project.host, project.path, number, strategy, headCommitID)
       },
       closePullRequest: { worktreeRoot, project, number in
         @Dependency(GitLabCLIClient.self) var gitlabCLI

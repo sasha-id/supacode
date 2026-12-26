@@ -10,7 +10,6 @@ import SwiftUI
 struct LayoutContentView: View {
   let store: StoreOf<LayoutFeature>
   let runtime: ContentRuntime
-  var dividerColor: Color = Color(nsColor: .separatorColor)
   /// The `unfocused-split-fill` dim painted over visible unfocused panes.
   var unfocusedOverlay = UnfocusedSplitOverlay()
   /// Worktree-scoped lookups the pane tree needs.
@@ -30,7 +29,6 @@ struct LayoutContentView: View {
       store: store,
       renderContext: PaneRenderContext(
         runtime: runtime,
-        dividerColor: dividerColor,
         unfocusedOverlay: unfocusedOverlay,
         services: services,
         isLifecycleBusy: isLifecycleBusy,
@@ -63,7 +61,6 @@ struct UnfocusedSplitOverlay: Equatable {
 /// changed on every pass.
 struct PaneRenderContext: Equatable {
   let runtime: ContentRuntime
-  var dividerColor: Color = Color(nsColor: .separatorColor)
   var unfocusedOverlay = UnfocusedSplitOverlay()
   var services: PaneRenderServices?
   var isLifecycleBusy = false
@@ -303,7 +300,6 @@ private struct PaneSplitView: View {
     SplitView(
       split.direction,
       ratio: split.ratio,
-      dividerColor: renderContext.dividerColor,
       left: {
         PaneNodeView(
           node: split.left, panes: panes, windowedPaneIDs: windowedPaneIDs,
@@ -352,6 +348,7 @@ struct PaneStripView: View {
   var dragModel: PaneTabDragModel?
 
   @Shared(.settingsFile) private var settingsFile
+  @Environment(\.kitTheme) private var theme
 
   private var isFocused: Bool { store.layout.focusedPaneID == pane.id }
 
@@ -429,6 +426,16 @@ struct PaneStripView: View {
           }
         }
       }
+    }
+    .overlay { paneEdge.allowsHitTesting(false) }
+  }
+
+  /// Rounds the pane by painting its corners: clipping would draw the terminal offscreen on every frame.
+  @ViewBuilder private var paneEdge: some View {
+    if context == .embedded {
+      let shape = RoundedRectangle(cornerRadius: KitMetrics.panelRadius)
+      Rectangle().subtracting(shape).fill(theme.frame)
+      shape.strokeBorder(isFocused ? theme.line2 : theme.line)
     }
   }
 }

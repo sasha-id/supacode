@@ -31,6 +31,7 @@ extension RepositoriesFeature {
         }
         state.githubIntegrationAvailability = isAvailable ? .available : .unavailable
         guard isAvailable else {
+          PullRequestLookup.record(.noTool, for: state.sidebarItems.ids)
           for (repositoryID, queued) in state.queuedPullRequestRefreshByRepositoryID {
             state.pendingPullRequestRefreshByRepositoryID.queuePullRequestRefresh(
               repositoryID: repositoryID,
@@ -143,6 +144,7 @@ extension RepositoriesFeature {
       case .repositoryPullRequestRefreshCompleted(let repositoryID):
         state.inFlightPullRequestRefreshRepositoryIDs.remove(repositoryID)
         state.inFlightPullRequestBranchSnapshotsByRepositoryID.removeValue(forKey: repositoryID)
+        PullRequestLookup.keep(Set(state.sidebarItems.ids))
         guard state.githubIntegrationAvailability == .available,
           let pending = state.queuedPullRequestRefreshByRepositoryID.removeValue(
             forKey: repositoryID
@@ -196,6 +198,9 @@ extension RepositoriesFeature {
           rootURL: repository.rootURL,
           host: repository.host
         ).currentSettings()
+        if repositorySettings.forgeID == ForgeResolver.noneSettingsID {
+          PullRequestLookup.record(.turnedOff, for: pullRequestsByWorktreeID.keys)
+        }
         let resolvedMergedAction = repositorySettings.mergedWorktreeAction ?? state.mergedWorktreeAction
         // Live proposals with no recorded forge are a sweep that raced a
         // teardown; reject them (all-nil clears always pass).
@@ -356,15 +361,26 @@ extension RepositoriesFeature {
           : "No supported git forge found for this repository."
         return .send(.showMessage(.failure(message)))
 
-      case .alert(.presented(.confirmPullRequestAction(let worktreeID, let action, let pullRequest))):
-        state.alert = nil
-        return .send(.pullRequestAction(worktreeID, action, confirmed: pullRequest))
+      case .pullRequestQuestion(.presented(.confirmTapped)):
+        guard let question = state.pullRequestQuestion else { return .none }
+        state.pullRequestQuestion = nil
+        let asked = question.pullRequest
+        guard let repository = state.repositories[id: question.repositoryID],
+          let worktree = repository.worktrees[id: question.worktreeID],
+          let row = state.sidebarItems[id: worktree.id],
+          row.repositoryID == question.repositoryID, row.branchName == question.branch,
+          let current = row.pullRequest, question.stillHolds(for: current)
+        else {
+          return .send(.showMessage(.failure("\(asked.numberSigil)\(asked.number) has changed. Nothing was done.")))
+        }
+        return mergeOrCloseEffect(question, worktree: worktree, worktreeIDs: repository.worktrees.map(\.id))
 
-      case .pullRequestAction(let worktreeID, let action, let confirmed):
+      case .pullRequestAction(let worktreeID, let action):
         guard let worktree = state.worktree(for: worktreeID),
           let repositoryID = state.repositoryID(containing: worktreeID),
           let repository = state.repositories[id: repositoryID],
-          let pullRequest = state.sidebarItems[id: worktreeID]?.pullRequest
+          let row = state.sidebarItems[id: worktreeID],
+          let pullRequest = row.pullRequest
         else {
           return .send(
             .presentAlert(
@@ -373,38 +389,15 @@ extension RepositoriesFeature {
             )
           )
         }
-        if action == .merge || action == .close {
-          guard let confirmed else {
-            state.alert = pullRequestConfirmationAlert(
-              action: action,
-              worktreeID: worktreeID,
-              pullRequest: pullRequest,
-              noun: state.forgeCapabilities(for: repositoryID).vocabulary.noun
-            )
-            return .none
-          }
-          guard confirmed.url == pullRequest.url, confirmed.state == pullRequest.state,
-            confirmed.baseRefName == pullRequest.baseRefName
-          else {
-            return .send(
-              .showMessage(.failure("\(confirmed.numberSigil)\(confirmed.number) has changed. Nothing was done."))
-            )
-          }
-        }
         let repoRoot = worktree.repositoryRootURL
         let repoHost = worktree.host
         let worktreeRoot = worktree.workingDirectory
-        // Consequence of an explicit PR action (merge / close / open), so it
-        // must refresh even when background refresh is off.
-        let pullRequestRefresh = WorktreeInfoWatcherClient.Event.repositoryPullRequestRefresh(
-          repositoryRootURL: repoRoot,
-          worktreeIDs: repository.worktrees.map(\.id),
-          trigger: .manual
-        )
         let branchName = pullRequest.headRefName ?? worktree.name
-        let failingCheckDetailsURL = (pullRequest.statusCheckRollup?.checks ?? []).first {
-          $0.checkState == .failure && $0.detailsUrl != nil
-        }?.detailsUrl
+        let failingLinks = (pullRequest.statusCheckRollup?.checks ?? []).filter { $0.checkState == .failure }
+          .compactMap(\.detailsUrl)
+        let failingCheckDetailsURL = failingLinks.first
+        let project = try? pullRequest.project
+        let failedRunID = failingLinks.lazy.compactMap { ForgeDispatch.runID(ofCheckAt: $0, project: project) }.first
         switch action {
         case .openOnGithub:
           guard let url = URL(string: pullRequest.url) else {
@@ -477,76 +470,19 @@ extension RepositoriesFeature {
             }
           }
 
-        case .merge:
-          let forgeRegistry = forgeRegistry
-          return .run { send in
-            guard
-              let (forge, capabilities) = await ForgeDispatch.resolve(
-                registry: forgeRegistry,
-                repoRoot: repoRoot,
-                repoHost: repoHost,
-                send: send,
-                unavailableAction: "merge a pull request"
-              )
-            else { return }
-            @Shared(.repositorySettings(repoRoot, host: repoHost)) var repositorySettings
-            @Shared(.settingsFile) var settingsFile
-            let preferredStrategy =
-              repositorySettings.pullRequestMergeStrategy ?? settingsFile.global.pullRequestMergeStrategy
-            // A strategy the forge cannot express per-merge (GitLab's method is
-            // a project setting) falls back to the project default.
-            let strategy =
-              capabilities.mergeStrategies.contains(preferredStrategy) ? preferredStrategy : .merge
-            if strategy != preferredStrategy {
-              repositoriesLogger.info(
-                "Merge strategy \(preferredStrategy.rawValue) unsupported on this forge; using the project default"
-              )
-            }
-            await send(.showMessage(.progress("Merging pull request…")))
-            do {
-              try await forge.mergePullRequest(worktreeRoot, pullRequest.project, pullRequest.number, strategy)
-              await send(.showMessage(.success("Pull request merged")))
-              await send(.worktreeInfoEvent(pullRequestRefresh))
-              await send(.delayedPullRequestRefresh(worktreeID))
-            } catch {
-              await send(.dismissMessage(SidebarMessage.operationID))
-              await send(
-                .presentAlert(
-                  title: "Failed to merge pull request",
-                  message: error.localizedDescription
-                )
-              )
-            }
-          }
-
-        case .close:
-          let forgeRegistry = forgeRegistry
-          return .run { send in
-            guard
-              let (forge, _) = await ForgeDispatch.resolve(
-                registry: forgeRegistry,
-                repoRoot: repoRoot,
-                repoHost: repoHost,
-                send: send,
-                unavailableAction: "close a pull request"
-              )
-            else { return }
-            await send(.showMessage(.progress("Closing pull request…")))
-            do {
-              try await forge.closePullRequest(worktreeRoot, pullRequest.project, pullRequest.number)
-              await send(.showMessage(.success("Pull request closed")))
-              await send(.worktreeInfoEvent(pullRequestRefresh))
-              await send(.delayedPullRequestRefresh(worktreeID))
-            } catch {
-              await send(.dismissMessage(SidebarMessage.operationID))
-              await send(
-                .presentAlert(
-                  title: "Failed to close pull request",
-                  message: error.localizedDescription
-                )
-              )
-            }
-          }
+        case .merge, .close:
+          state.pullRequestQuestion = pullRequestQuestion(
+            action == .merge ? .merge : .close,
+            row: row,
+            pullRequest: pullRequest,
+            repository: repository,
+            state: state
+          )
+          // What it brings is compared when the person confirms.
+          return .send(
+            .worktreeInfoEvent(
+              .repositoryPullRequestRefresh(
+                repositoryRootURL: repoRoot, worktreeIDs: [worktreeID], trigger: .manual)))
 
         case .copyCiFailureLogs:
           let forgeRegistry = forgeRegistry
@@ -562,10 +498,10 @@ extension RepositoriesFeature {
             else { return }
             do {
               guard
-                let run = try await ForgeDispatch.resolveFailingRun(
+                let runID = try await ForgeDispatch.resolveFailingRun(
                   forge: forge,
                   worktreeRoot: worktreeRoot,
-                  branchName: branchName,
+                  target: (branchName, failedRunID),
                   copy: ForgeDispatch.FailingRunCopy(
                     inProgressToast: "Fetching CI logs…",
                     noFailingRunMessage: "Supacode could not find a failing workflow run to copy logs from."
@@ -573,10 +509,10 @@ extension RepositoriesFeature {
                   send: send
                 )
               else { return }
-              let failedLogs = try await forge.failedRunLogs(worktreeRoot, run.databaseId)
+              let failedLogs = try await forge.failedRunLogs(worktreeRoot, runID)
               let logs =
                 if failedLogs.isEmpty {
-                  try await forge.runLogs(worktreeRoot, run.databaseId)
+                  try await forge.runLogs(worktreeRoot, runID)
                 } else {
                   failedLogs
                 }
@@ -620,10 +556,10 @@ extension RepositoriesFeature {
             else { return }
             do {
               guard
-                let run = try await ForgeDispatch.resolveFailingRun(
+                let runID = try await ForgeDispatch.resolveFailingRun(
                   forge: forge,
                   worktreeRoot: worktreeRoot,
-                  branchName: branchName,
+                  target: (branchName, failedRunID),
                   copy: ForgeDispatch.FailingRunCopy(
                     inProgressToast: "Re-running failed jobs…",
                     noFailingRunMessage: "Supacode could not find a failing workflow run to re-run."
@@ -631,7 +567,7 @@ extension RepositoriesFeature {
                   send: send
                 )
               else { return }
-              try await forge.rerunFailedJobs(worktreeRoot, run.databaseId)
+              try await forge.rerunFailedJobs(worktreeRoot, runID)
               await send(.showMessage(.success("Failed jobs re-run started")))
               await send(.delayedPullRequestRefresh(worktreeID))
             } catch {
@@ -792,8 +728,6 @@ extension RepositoriesFeature {
         guard !updates.isEmpty else { return .none }
         state.openActionByRepositoryID.merge(updates) { _, resolved in resolved }
         return .none
-      case .pullRequestQuestion:
-        return .none
 
       default:
         return .none
@@ -874,12 +808,14 @@ extension RepositoriesFeature {
         let forge = forgeRegistry.client(forgeID)
       else {
         repositoriesLogger.debug("No forge resolved for \(repositoryID); skipping refresh")
+        PullRequestLookup.record(.noHost, for: worktrees.map(\.id))
         await send(.repositoryPullRequestRefreshCompleted(repositoryID))
         return
       }
       await send(.repositoryForgeResolved(repositoryID, forgeID))
       guard let project = await forge.resolveProject(repositoryRootURL) else {
         repositoriesLogger.debug("No project resolved for \(repositoryID); skipping refresh")
+        PullRequestLookup.record(.noHost, for: worktrees.map(\.id))
         await send(.repositoryPullRequestRefreshCompleted(repositoryID))
         return
       }
@@ -895,9 +831,14 @@ extension RepositoriesFeature {
             pullRequestsByWorktreeID: pullRequestsByWorktreeID
           )
         )
+        PullRequestLookup.record(.loaded, for: worktrees.map(\.id))
       } catch {
         // Rows stay unchanged by design; the log is the only forensic trail.
         repositoriesLogger.error("Pull request refresh failed for \(repositoryID): \(error)")
+        // A cancelled look says nothing about the code host.
+        if !Task.isCancelled {
+          PullRequestLookup.record(PullRequestLookup.Outcome(error), for: worktrees.map(\.id))
+        }
         await send(.repositoryPullRequestRefreshCompleted(repositoryID))
         return
       }
@@ -906,24 +847,77 @@ extension RepositoriesFeature {
     .cancellable(id: CancelID.pullRequestRefresh(repositoryID), cancelInFlight: true)
   }
 
-  private func pullRequestConfirmationAlert(
-    action: PullRequestAction,
-    worktreeID: Worktree.ID,
+  private func pullRequestQuestion(
+    _ kind: PullRequestQuestionFeature.State.Kind,
+    row: SidebarItemFeature.State,
     pullRequest: ForgePullRequest,
-    noun: String
-  ) -> AlertState<Alert> {
-    let verb = action == .merge ? "Merge" : "Close"
-    let target = action == .merge ? pullRequest.baseRefName.map { " into \($0)" } ?? "" : ""
-    let question = "\(verb) \(pullRequest.numberSigil)\(pullRequest.number) '\(pullRequest.title)'\(target)?"
-    return AlertState {
-      // Verbatim: a localized key would group the number ("#1,234").
-      TextState(verbatim: question)
-    } actions: {
-      ButtonState(role: .destructive, action: .confirmPullRequestAction(worktreeID, action, pullRequest)) {
-        TextState("\(verb) \(noun)")
-      }
-      ButtonState(role: .cancel) {
-        TextState("Cancel")
+    repository: Repository,
+    state: State
+  ) -> PullRequestQuestionFeature.State {
+    let capabilities = state.forgeCapabilities(for: repository.id)
+    var method = PullRequestMergeStrategy.merge
+    if kind == .merge {
+      @Shared(.settingsFile) var settingsFile
+      let settings = RepositorySettingsKey(rootURL: repository.rootURL, host: repository.host).currentSettings()
+      let preferred = settings.pullRequestMergeStrategy ?? settingsFile.global.pullRequestMergeStrategy
+      // A strategy the forge cannot express per merge (GitLab's method is a
+      // project setting) falls back to the project default.
+      if capabilities.mergeStrategies.contains(preferred) { method = preferred }
+    }
+    return PullRequestQuestionFeature.State(
+      kind: kind,
+      worktreeID: row.id,
+      repositoryID: repository.id,
+      branch: row.branchName,
+      pullRequest: pullRequest,
+      method: method,
+      capabilities: capabilities
+    )
+  }
+
+  /// The only way to merge or close: `question` is what the person confirmed.
+  private func mergeOrCloseEffect(
+    _ question: PullRequestQuestionFeature.State, worktree: Worktree, worktreeIDs: [Worktree.ID]
+  ) -> Effect<Action> {
+    let forgeRegistry = forgeRegistry
+    let pullRequest = question.pullRequest
+    let isMerge = question.kind == .merge
+    let repoRoot = worktree.repositoryRootURL
+    return .run { send in
+      guard
+        let (forge, _) = await ForgeDispatch.resolve(
+          registry: forgeRegistry,
+          repoRoot: repoRoot,
+          repoHost: worktree.host,
+          send: send,
+          unavailableAction: isMerge ? "merge a pull request" : "close a pull request"
+        )
+      else { return }
+      await send(.showMessage(.progress(isMerge ? "Merging pull request…" : "Closing pull request…")))
+      do {
+        let root = worktree.workingDirectory
+        if isMerge {
+          guard let headCommitID = pullRequest.headCommitID else { throw ForgeClientError.unknownHeadCommit }
+          try await forge.mergePullRequest(
+            root, pullRequest.project, pullRequest.number, question.method, headCommitID)
+        } else {
+          try await forge.closePullRequest(root, pullRequest.project, pullRequest.number)
+        }
+        await send(.showMessage(.success(isMerge ? "Pull request merged" : "Pull request closed")))
+        // Consequence of an explicit action, so it refreshes even when
+        // background refresh is off.
+        await send(
+          .worktreeInfoEvent(
+            .repositoryPullRequestRefresh(repositoryRootURL: repoRoot, worktreeIDs: worktreeIDs, trigger: .manual)))
+        await send(.delayedPullRequestRefresh(worktree.id))
+      } catch {
+        await send(.dismissMessage(SidebarMessage.operationID))
+        await send(
+          .presentAlert(
+            title: isMerge ? "Failed to merge pull request" : "Failed to close pull request",
+            message: error.localizedDescription
+          )
+        )
       }
     }
   }

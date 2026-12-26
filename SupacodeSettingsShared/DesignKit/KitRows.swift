@@ -96,16 +96,17 @@ public struct KitRow<End: View>: View {
   private let isDimmed: Bool
   private let isSelected: Bool
   private let isFocused: Bool
+  private let isTopAligned: Bool
   private let end: End
 
   /// `subtitle` is a dimmed second line, `note` a line in full colour below it (a question), `end` anything at the
   /// right edge. `height` defaults to the drawn row; pass `metrics.settingsSidebarRow` in settings.
-  /// `isFocused` draws the outline of keyboard selection.
+  /// `isFocused` draws the outline of keyboard selection. `isTopAligned` keeps mark and age beside the title.
   public init(
     _ title: KitRowTitle, mark: KitMark? = nil, subtitle: String? = nil, note: String? = nil,
     noteLines: Int = 1,
     repository: String? = nil, age: String? = nil, height: CGFloat? = nil, isNested: Bool = false,
-    isDimmed: Bool = false, isSelected: Bool = false, isFocused: Bool = false,
+    isDimmed: Bool = false, isSelected: Bool = false, isFocused: Bool = false, isTopAligned: Bool = false,
     @ViewBuilder end: () -> End = { EmptyView() }
   ) {
     self.title = title
@@ -120,11 +121,12 @@ public struct KitRow<End: View>: View {
     self.isDimmed = isDimmed
     self.isSelected = isSelected
     self.isFocused = isFocused
+    self.isTopAligned = isTopAligned
     self.end = end()
   }
 
   public var body: some View {
-    HStack(spacing: metrics.scaled(7)) {
+    HStack(alignment: isTopAligned ? .top : .center, spacing: metrics.scaled(7)) {
       if let mark { KitMarkView(mark) }
       VStack(alignment: .leading, spacing: 0) {
         titleView
@@ -151,6 +153,7 @@ public struct KitRow<End: View>: View {
     .foregroundStyle(isDimmed ? theme.text2 : theme.text)
     .padding(.leading, metrics.scaled(leading))
     .padding(.trailing, metrics.space2)
+    .padding(.vertical, isTopAligned ? metrics.scaled(5) : 0)
     .frame(minHeight: height ?? (subtitle == nil && note == nil ? metrics.row : metrics.tallRow))
     .modifier(KitRowGround(isSelected: isSelected, isFocused: isFocused))
     .accessibilityElement(children: .combine)
@@ -381,18 +384,20 @@ public struct KitTab<End: View>: View {
   private let status: ActivityStatus
   private let isSelected: Bool
   private let isPaneFocused: Bool
+  private let help: String?
   private let end: End
 
   /// Only the pane you type in fills its selected tab. `end` holds a close button or a hint.
   public init(
     _ title: String, number: Int, status: ActivityStatus, isSelected: Bool, isPaneFocused: Bool = true,
-    @ViewBuilder end: () -> End = { EmptyView() }
+    help: String? = nil, @ViewBuilder end: () -> End = { EmptyView() }
   ) {
     self.title = title
     self.number = number
     self.status = status
     self.isSelected = isSelected
     self.isPaneFocused = isPaneFocused
+    self.help = help
     self.end = end()
   }
 
@@ -412,7 +417,7 @@ public struct KitTab<End: View>: View {
     )
     .contentShape(.rect)
     .onHover { isHovered = $0 }
-    .help("\(title), tab \(number), \(status.title.lowercased())")
+    .help(help ?? "\(title), tab \(number), \(status.title.lowercased())")
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(isSelected ? .isSelected : [])
   }

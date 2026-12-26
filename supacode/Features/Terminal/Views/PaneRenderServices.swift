@@ -19,9 +19,8 @@ final class PaneRenderServices {
     self.manager = manager
   }
 
-  /// The observable unseen-notification counter for a content id.
-  func surfaceState(_ surfaceID: UUID) -> WorktreeSurfaceState? {
-    manager?.hostIfExists(for: worktreeID)?.surfaceStates[surfaceID]
+  func markTabRead(_ surfaceID: UUID) {
+    manager?.markTabRead(worktreeID: worktreeID, surfaceID: surfaceID)
   }
 
   /// Brings a windowed pane's window to the front.

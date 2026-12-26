@@ -21,11 +21,10 @@ final class WorktreeTerminalManager {
   @ObservationIgnored private var renderServicesByWorktree: [Worktree.ID: PaneRenderServices] = [:]
   private struct SplitChrome {
     let generation: Int
-    let divider: Color
     let overlay: UnfocusedSplitOverlay
   }
   /// Config-derived split chrome, resolved once per Ghostty config reload.
-  /// Each resolve is three FFI config lookups, and a freshly built `Color` per
+  /// Each resolve is two FFI config lookups, and a freshly built `Color` per
   /// view pass would make the pane render context compare unequal every time.
   @ObservationIgnored private var splitChromeCache: SplitChrome?
   /// The windowed-pane windows, reconciled after every layout change.
@@ -2015,6 +2014,11 @@ final class WorktreeTerminalManager {
   /// Indicator and projection updates propagate via each state's notification
   /// callbacks. Every state is swept, not just the unread ones, so a surface
   /// whose unseen mirror drifted out of sync with its notifications is repaired.
+  func markTabRead(worktreeID: Worktree.ID, surfaceID: UUID) {
+    hosts[worktreeID]?.markNotificationsRead(forSurfaceID: surfaceID)
+    emit(.tabMarkedRead(surfaceID: surfaceID))
+  }
+
   func markAllNotificationsRead() {
     let unread = hosts.values.count(where: \.hasUnseenNotification)
     terminalLogger.info("markAllNotificationsRead: clearing unread in \(unread) worktree(s).")
@@ -2124,13 +2128,6 @@ final class WorktreeTerminalManager {
     splitChrome().overlay
   }
 
-  // The user's `split-divider-color`, or the opaque asset fallback when unset.
-  // Opaque, not a system separator: the terminal body is cut out of the window
-  // tint, so a translucent divider would let the window blur show through the gap.
-  func splitDividerColor() -> Color {
-    splitChrome().divider
-  }
-
   private func splitChrome() -> SplitChrome {
     let generation = configGeneration
     if let splitChromeCache, splitChromeCache.generation == generation {
@@ -2138,7 +2135,6 @@ final class WorktreeTerminalManager {
     }
     let chrome = SplitChrome(
       generation: generation,
-      divider: runtime.splitDividerColor() ?? Color(.splitDivider),
       overlay: UnfocusedSplitOverlay(
         fill: runtime.unfocusedSplitFill(), opacity: runtime.unfocusedSplitOverlayOpacity())
     )
