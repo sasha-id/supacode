@@ -42,6 +42,8 @@ nonisolated struct AgentIntegration: @unchecked Sendable {
 
   struct Component {
     let kind: Kind
+    /// Where it writes, to show to the person.
+    let file: URL?
     /// Throws when the on-disk state can't be determined, so a failed read is
     /// never reported as a verdict.
     let state: () throws -> ComponentInstallState
@@ -50,11 +52,13 @@ nonisolated struct AgentIntegration: @unchecked Sendable {
 
     init(
       kind: Kind,
+      file: URL? = nil,
       state: @escaping () throws -> ComponentInstallState,
       install: @escaping () async throws -> Void,
       uninstall: @escaping () throws -> Void
     ) {
       self.kind = kind
+      self.file = file
       self.state = state
       self.install = install
       self.uninstall = uninstall
@@ -112,6 +116,10 @@ public nonisolated struct AgentFileUnreadableError: Error, LocalizedError, Equat
   public init(displayPath: String, reason: String) {
     self.displayPath = displayPath
     self.reason = reason
+  }
+
+  public var fileURL: URL {
+    URL(filePath: (displayPath as NSString).expandingTildeInPath, directoryHint: .notDirectory)
   }
 
   public var errorDescription: String? {
@@ -181,7 +189,7 @@ nonisolated enum AgentFileProbe {
   }
 
   /// Home-relative so the message names the file the way the user would.
-  private static func displayPath(_ url: URL) -> String {
+  static func displayPath(_ url: URL) -> String {
     (url.path(percentEncoded: false) as NSString).abbreviatingWithTildeInPath
   }
 }
@@ -197,8 +205,9 @@ nonisolated extension AgentIntegration {
   }
 
   /// Installs every component in order. On partial failure the components
-  /// that succeeded are rolled back so the user is never left in a state
-  /// where some hooks are present and others aren't.
+  /// that were not there before are rolled back, so that a first installation
+  /// leaves nothing behind and a failed update keeps what worked. Throws before
+  /// any write when a component can't determine its state.
   func install() async throws {
     if let requiredDirectory {
       // Throws rather than reporting absence, so a wedge never tells the user
@@ -207,11 +216,12 @@ nonisolated extension AgentIntegration {
         throw AgentIntegrationError.notInstalled(agent)
       }
     }
+    let wasMissing = try components.map { try $0.state() == .notInstalled }
     var rollback: [Component] = []
     do {
-      for component in components {
+      for (component, wasMissing) in zip(components, wasMissing) {
         try await component.install()
-        rollback.append(component)
+        if wasMissing { rollback.append(component) }
       }
     } catch {
       for component in rollback.reversed() {

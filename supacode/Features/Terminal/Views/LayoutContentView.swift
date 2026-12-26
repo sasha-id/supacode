@@ -102,6 +102,8 @@ struct LayoutPaneTreeView: View {
           node: node, panes: store.layout.panes, windowedPaneIDs: store.windowedPaneIDs,
           store: store, renderContext: inputs.renderContext
         )
+        // With every pane in its own window only their lines are left.
+        .frame(maxHeight: .infinity, alignment: .top)
       } else {
         EmptyLayoutView()
       }
@@ -255,7 +257,7 @@ private struct PaneNodeView: View {
   private func leafBody(paneID: PaneID) -> some View {
     if let pane = panes[id: paneID] {
       if windowedPaneIDs.contains(paneID) {
-        WindowedPanePlaceholderView(paneID: paneID, store: store, services: renderContext.services)
+        WindowedPaneLine(pane: pane, store: store, renderContext: renderContext)
       } else {
         PaneStripView(
           pane: pane, windowedPaneIDs: windowedPaneIDs, store: store,
@@ -286,6 +288,7 @@ private struct PaneSplitView: View {
   let windowedPaneIDs: Set<PaneID>
   let store: StoreOf<LayoutFeature>
   let renderContext: PaneRenderContext
+  @Environment(\.kitTheme) private var theme
 
   /// The full-span preview direction when an in-flight span drop is anchored on
   /// one of this split's own panes; this split frames both, so it paints the
@@ -298,22 +301,27 @@ private struct PaneSplitView: View {
   }
 
   var body: some View {
-    SplitView(
-      split.direction,
-      ratio: split.ratio,
-      left: {
-        PaneNodeView(
-          node: split.left, panes: panes, windowedPaneIDs: windowedPaneIDs,
-          store: store, renderContext: renderContext)
-      },
-      right: {
-        PaneNodeView(
-          node: split.right, panes: panes, windowedPaneIDs: windowedPaneIDs,
-          store: store, renderContext: renderContext)
-      },
-      onResize: { store.send(.resizePane(node: node, ratio: $0)) },
-      onEqualize: { store.send(.equalizePanes) }
-    )
+    Group {
+      if WindowedPaneLine.replaces(split.left, windowed: windowedPaneIDs)
+        || WindowedPaneLine.replaces(split.right, windowed: windowedPaneIDs)
+      {
+        // The other side takes the room; the split comes back with the pane.
+        VStack(spacing: 0) {
+          child(split.left)
+          theme.frame.frame(height: 6)
+          child(split.right)
+        }
+      } else {
+        SplitView(
+          split.direction,
+          ratio: split.ratio,
+          left: { child(split.left) },
+          right: { child(split.right) },
+          onResize: { store.send(.resizePane(node: node, ratio: $0)) },
+          onEqualize: { store.send(.equalizePanes) }
+        )
+      }
+    }
     .overlay {
       if let spanPreviewDirection {
         PaneSpanDropPreview(direction: spanPreviewDirection).transition(.opacity)
@@ -323,6 +331,11 @@ private struct PaneSplitView: View {
       MotionPreference.reduceMotion ? nil : .easeInOut(duration: 0.15),
       value: spanPreviewDirection
     )
+  }
+
+  private func child(_ node: SplitTree<PaneID>.Node) -> some View {
+    PaneNodeView(
+      node: node, panes: panes, windowedPaneIDs: windowedPaneIDs, store: store, renderContext: renderContext)
   }
 }
 
@@ -347,6 +360,8 @@ struct PaneStripView: View {
   var context: Context = .embedded
   /// Shared tab-drag source; a pane window sets it but has no drop zones.
   var dragModel: PaneTabDragModel?
+  /// Whose terminals a pane window shows, at the end of its strip.
+  var windowHeader: PaneWindowHeaderModel?
 
   @Shared(.settingsFile) private var settingsFile
   @Environment(\.kitTheme) private var theme
@@ -378,17 +393,24 @@ struct PaneStripView: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      PaneTabStrip(
-        pane: pane,
-        isFocusedPane: isFocused,
-        isZoomed: isZoomed,
-        isWindowed: context == .windowed,
-        isLifecycleBusy: isLifecycleBusy,
-        store: store,
-        runtime: runtime,
-        services: services,
-        dragModel: dragModel
-      )
+      HStack(spacing: 0) {
+        // The window's own buttons stand there.
+        if windowHeader != nil { Color.clear.frame(width: 72, height: 1) }
+        PaneTabStrip(
+          pane: pane,
+          isFocusedPane: isFocused,
+          isZoomed: isZoomed,
+          isWindowed: context == .windowed,
+          isLifecycleBusy: isLifecycleBusy,
+          store: store,
+          runtime: runtime,
+          services: services,
+          dragModel: dragModel
+        )
+        if let windowHeader {
+          PaneWindowHeaderView(model: windowHeader) { store.send(.exitWindowMode(paneID: pane.id)) }
+        }
+      }
       Group {
         if let tab = pane.selectedTab {
           PaneRendererView(
@@ -562,28 +584,43 @@ private final class HoverFocusSensorView: NSView {
   }
 }
 
-/// Placeholder leaf for a pane rendering in its own window.
-private struct WindowedPanePlaceholderView: View {
-  let paneID: PaneID
+/// What stays in the layout of a pane that has its own window.
+private struct WindowedPaneLine: View {
+  let pane: Pane
   let store: StoreOf<LayoutFeature>
-  let services: PaneRenderServices?
+  let renderContext: PaneRenderContext
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+
+  /// Whether only such lines are left of `node`.
+  static func replaces(_ node: SplitTree<PaneID>.Node, windowed: Set<PaneID>) -> Bool {
+    !windowed.isEmpty && node.leaves().allSatisfy(windowed.contains)
+  }
 
   var body: some View {
-    ContentUnavailableView {
-      Label("In Separate Window", systemImage: "macwindow.on.rectangle")
-    } description: {
-      Text("This pane is open in its own window.")
-    } actions: {
-      Button("Show Window") {
-        services?.showWindowedPane(paneID)
+    let runtime = renderContext.runtime
+    let status = pane.tabs.map { runtime.status(of: $0) }.min { $0.urgency < $1.urgency } ?? .idle
+    HStack(spacing: metrics.scaled(7)) {
+      KitStatusMark(status)
+      Text(pane.selectedTab.map { TabTitle.resolved(for: $0, runtime: runtime) } ?? "Terminal")
+        .lineLimit(1)
+      Text("in its own window").foregroundStyle(theme.text2).lineLimit(1).layoutPriority(1)
+      Spacer(minLength: 0)
+      KitButton("Show", help: "Bring its window to the front") {
+        renderContext.services?.showWindowedPane(pane.id)
       }
-      .help("Bring the pane's window to the front")
-      Button("Exit Window Mode") {
-        store.send(.exitWindowMode(paneID: paneID))
+      .fixedSize()
+      KitButton("Move Back", kind: .plain, help: "Move it back to this place") {
+        store.send(.exitWindowMode(paneID: pane.id))
       }
-      .help("Return the pane to this layout")
+      .fixedSize()
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .kitFont(.body)
+    .foregroundStyle(theme.text)
+    .padding(.leading, metrics.space3)
+    .padding(.trailing, metrics.scaled(5))
+    .frame(height: metrics.tabStrip)
+    .kitPanel()
   }
 }
 

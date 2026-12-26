@@ -1,329 +1,268 @@
+import AppKit
 import ComposableArchitecture
+import Foundation
 import SupacodeSettingsFeature
 import SupacodeSettingsShared
 import SwiftUI
 
 struct AgentsSettingsView: View {
-  static let searchEntries: [SettingsSearchEntry] = []
+  static let searchEntries: [SettingsSearchEntry] = [
+    entry(
+      "agentIntegrations", "Agent integrations",
+      ["install", "uninstall", "hooks", "skills"] + SkillAgent.allCasesByDisplayName.map(\.displayName)),
+    entry(
+      "showAgentsThatNeedYouAtTop", "Show agents that need you at the top of the sidebar", ["failed", "order", "sort"]),
+    entry("commandLineTool", "supacode command", ["cli", "command line", "install", "terminal"]),
+    entry("commandReference", "Commands and links", ["cli", "deeplink", "supacode://", "reference", "help"]),
+    entry(
+      "automatedActionPolicy", "Changes from the command line",
+      ["permission", "ask first", "confirm", "links", "without asking"]),
+  ]
 
+  private static func entry(_ id: String, _ title: String, _ words: [String]) -> SettingsSearchEntry {
+    SettingsSearchEntry(id: id, title: title, words: words, section: .developer)
+  }
+
+  @Environment(\.openWindow) private var openWindow
   @Bindable var store: StoreOf<SettingsFeature>
 
   var body: some View {
-    Form {
-      Section {
-        CLIInstallRow(store: store)
-        DeeplinkRow()
-      } footer: {
-        Text(
-          """
-          Installing the CLI symlinks `supacode` to `/usr/local/bin`. \
-          This is not required to run `supacode` in the app terminals.
-          """
-        )
-      }
-      CodingAgentsSections(store: store)
-      Section {
-        Toggle(isOn: $store.richAgentNotificationsEnabled) {
-          Text("Rich notifications")
-          Text("Stop and notification hooks deliver the agent's last message instead of a generic alert.")
-        }
-      } footer: {
-        Text("This requires an installed agent integration.")
-      }
-      Section("Advanced") {
-        Picker(selection: $store.automatedActionPolicy.sending(\.setAutomatedActionPolicy)) {
-          ForEach(AutomatedActionPolicy.allCases, id: \.self) { policy in
-            Text(policy.displayName).tag(policy)
-          }
-        } label: {
-          Text("Commands from the terminal")
-          Text(
-            "Whether supacode commands ask before they run something, close tabs or panes, "
-              + "or archive or delete worktrees. Links always ask.")
+    SettingsPage {
+      IntegrationsSection(store: store)
+      sidebar
+      KitSettingsSection("Command line") {
+        CommandLineToolRow(store: store)
+        SettingsRow(
+          "Commands and links", id: "commandReference", note: "All commands and supacode:// links, with examples."
+        ) {
+          KitButton("Open Reference") { openWindow(id: WindowID.reference) }
         }
       }
+      permissions
     }
-    .formStyle(.grouped)
-    .contentMargins(.trailing, 6, for: .scrollIndicators)
-    .padding(.top, -20)
-    .padding(.leading, -8)
-    .padding(.trailing, -6)
-    .navigationTitle("Developer")
     .sheet(isPresented: $store.agentInstallSheetPresented.sending(\.setAgentInstallSheetPresented)) {
-      AgentInstallSheetView(store: store)
+      InstallIntegrationsView(store: store)
+    }
+    .sheet(item: $store.agentUninstallQuestion.sending(\.agentUninstallQuestionChanged)) { agent in
+      KitDialog(
+        "Uninstall the \(agent.displayName) integration?",
+        text: "\(agent.displayName) keeps working, but loses Supacode’s skills. "
+          + "Supacode can no longer show when it works, finishes or needs you.",
+        width: 430,
+        actions: [
+          .cancel { store.send(.agentUninstallQuestionChanged(nil)) },
+          .destructive("Uninstall", hasKey: false) { store.send(.agentIntegrationUninstallTapped(agent)) },
+        ])
+    }
+  }
+
+  private var sidebar: some View {
+    KitSettingsSection("Sidebar") {
+      let label = "Show agents that need you at the top of the sidebar"
+      SettingsRow(
+        label, id: "showAgentsThatNeedYouAtTop",
+        note: "Also agents that failed. Off: these worktrees stay in their normal place and keep their status icon."
+      ) {
+        Toggle(label, isOn: $store.showAgentsThatNeedYouAtTop).toggleStyle(.kitSwitch)
+      }
+    }
+  }
+
+  private var permissions: some View {
+    KitSettingsSection("Permissions") {
+      let label = "Changes from the command line"
+      SettingsRow(
+        label, id: "automatedActionPolicy",
+        note: "Commands come from your own terminals. Links always ask, as they can come from any app or web page."
+      ) {
+        KitPicker(
+          label, selection: $store.automatedActionPolicy.sending(\.setAutomatedActionPolicy),
+          options: AutomatedActionPolicy.allCases, title: \.displayName)
+      }
     }
   }
 }
 
-// MARK: - Coding agents sections.
-
-/// Not-installed agents collapse into one prompt row; the rest render as rows.
-private struct CodingAgentsSections: View {
+/// The agents with an integration, and one row for all others.
+private struct IntegrationsSection: View {
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
   let store: StoreOf<SettingsFeature>
 
   var body: some View {
-    let mainRows = store.mainListAgentRows
-    let uninstalled = store.uninstalledAgents
-    Group {
-      if !mainRows.isEmpty {
-        Section {
-          ForEach(mainRows, id: \.self) { agent in
-            AgentIntegrationRow(
-              agent: agent,
-              state: store.agentIntegrationStates[agent] ?? .checking,
-              installAction: { store.send(.agentIntegrationInstallTapped(agent)) },
-              uninstallAction: { store.send(.agentIntegrationUninstallTapped(agent)) }
-            )
-          }
-        }
-      }
-      if !uninstalled.isEmpty {
-        Section {
-          AgentInstallPromptRow(agents: uninstalled) { store.send(.agentInstallSheetOpenTapped) }
+    let agents = store.mainListAgentRows
+    let missing = store.uninstalledAgents
+    KitSettingsSection("Integrations") {
+      ForEach(agents) { IntegrationRow(store: store, agent: $0) }
+      if !missing.isEmpty {
+        KitSettingsRow(
+          "\(missing.count)\(agents.isEmpty ? "" : " more") \(missing.count == 1 ? "agent" : "agents")",
+          note: missing.map(\.displayName).joined(separator: ", ")
+        ) {
+          KitButton("Install…") { store.send(.agentInstallSheetOpenTapped) }
+          Color.clear.frame(width: metrics.toolWidth, height: 1)
         }
       }
     }
-  }
-}
-
-/// Single collapsed row standing in for every not-yet-installed agent: their
-/// avatar lineup, a count, and a button that opens the install modal.
-private struct AgentInstallPromptRow: View {
-  let agents: [SkillAgent]
-  let installAction: () -> Void
-
-  var body: some View {
-    HStack(spacing: 10) {
-      VStack(alignment: .leading, spacing: 6) {
-        AgentAvatarGroupView(agents: agents, size: 22, maxVisible: .max)
-          .accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 2) {
-          Text("Agent integrations")
-          Text(subtitle)
-            .appFont(.subheadline)
-            .foregroundStyle(.secondary)
-        }
-      }
-      Spacer()
-      Button("Install\u{2026}", action: installAction)
+    .id("agentIntegrations")
+    HStack(spacing: metrics.space2) {
+      KitIcon(.remote)
+      Text("For agents on an SSH host, install the integration on that host. Until then they show no status.")
+        .fixedSize(horizontal: false, vertical: true)
     }
-  }
-
-  private var subtitle: String {
-    agents.count == 1 ? "1 available." : "\(agents.count) available."
+    .kitFont(.small)
+    .foregroundStyle(theme.text2)
+    .padding(.top, metrics.space1)
   }
 }
 
-// MARK: - Install modal.
-
-/// Modal listing every not-yet-installed agent (plus mid-install, transiently
-/// errored, or outdated ones so rows don't flicker out). Driven entirely by
-/// `SettingsFeature` state; the reducer auto-dismisses it once the last agent
-/// settles.
-private struct AgentInstallSheetView: View {
+/// One agent: its state in words, at most one button, and the rest in the menu.
+private struct IntegrationRow: View {
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
   let store: StoreOf<SettingsFeature>
-
-  var body: some View {
-    NavigationStack {
-      Form {
-        Section("Add Agent Integration") {
-          ForEach(store.agentInstallSheetAgents, id: \.self) { agent in
-            AgentIntegrationRow(
-              agent: agent,
-              state: store.agentIntegrationStates[agent] ?? .checking,
-              installAction: { store.send(.agentIntegrationInstallTapped(agent)) },
-              uninstallAction: { store.send(.agentIntegrationUninstallTapped(agent)) }
-            )
-          }
-        }
-      }
-      .formStyle(.grouped)
-      .toolbar {
-        ToolbarItem(placement: .confirmationAction) {
-          Button("Done") { store.send(.setAgentInstallSheetPresented(false)) }
-        }
-      }
-    }
-    .frame(minWidth: 460, minHeight: 380)
-  }
-}
-
-// MARK: - CLI install + Deeplink rows.
-
-private struct DeeplinkRow: View {
-  @Environment(\.openWindow) private var openWindow
-
-  var body: some View {
-    LabeledContent {
-    } label: {
-      Text("Deeplinks")
-      HStack(spacing: 6) {
-        ReferenceLink(title: "Deeplink Reference", help: "Open the deeplink reference window.") {
-          openWindow(id: WindowID.deeplinkReference)
-        }
-        if let url = CLISkillContent.deeplinksSkillFileURL {
-          Divider()
-          ReferenceLink(title: "Skill", help: "Open the bundled supacode-deeplinks skill file.") {
-            NSWorkspace.shared.open(url)
-          }
-        }
-      }
-    }
-  }
-}
-
-private struct CLIInstallRow: View {
-  @Environment(\.openWindow) private var openWindow
-  let store: StoreOf<SettingsFeature>
-
-  var body: some View {
-    LabeledContent {
-      switch store.cliInstallState {
-      case .checking:
-        ProgressView()
-      case .installed:
-        ControlGroup {
-          Label("Installed", systemImage: "checkmark")
-          Button("Uninstall", role: .destructive) { store.send(.cliUninstallTapped) }
-        }
-      case .notInstalled, .failed:
-        Button("Install") { store.send(.cliInstallTapped) }
-      case .installing:
-        Button("Installing\u{2026}") {}
-          .disabled(true)
-      case .uninstalling:
-        Button("Uninstalling\u{2026}") {}
-          .disabled(true)
-      }
-    } label: {
-      Text("Command Line Tool")
-      HStack(spacing: 6) {
-        ReferenceLink(title: "CLI Reference", help: "Open the CLI reference window.") {
-          openWindow(id: WindowID.cliReference)
-        }
-        if let url = CLISkillContent.cliSkillFileURL {
-          Divider()
-          ReferenceLink(title: "Skill", help: "Open the bundled supacode-cli skill file.") {
-            NSWorkspace.shared.open(url)
-          }
-        }
-      }
-      if let message = store.cliInstallState.errorMessage {
-        Text(message).foregroundStyle(.red)
-      }
-    }
-  }
-}
-
-// MARK: - Reference links.
-
-private struct ReferenceLink: View {
-  let title: String
-  let help: String
-  let action: () -> Void
-
-  var body: some View {
-    Button(action: action) {
-      Text("\(title) \u{2197}")
-        .foregroundStyle(.tint)
-        .contentShape(.rect)
-    }
-    .buttonStyle(.plain)
-    .help(help)
-  }
-}
-
-// MARK: - Agent integration row.
-
-private struct AgentIntegrationRow: View {
   let agent: SkillAgent
-  let state: AgentIntegrationRowState
-  let installAction: () -> Void
-  let uninstallAction: () -> Void
+  /// In the list of missing agents, which only installs.
+  var isInstalling = false
 
   var body: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 10) {
-      Image(agent.assetName)
-        .resizable()
-        .aspectRatio(contentMode: .fit)
-        .frame(width: 18, height: 18)
-        .foregroundStyle(.primary)
-        // Image has no native baseline; nudge so its visual center sits near the title baseline.
-        .alignmentGuide(.firstTextBaseline) { dimension in dimension[.bottom] - 5 }
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(agent.displayName)
-        Text(agent.integrationSubtitle)
-          .appFont(.subheadline)
-          .foregroundStyle(.secondary)
-        if let message = state.errorMessage {
-          // Must stay a plain `String`: the message embeds a filesystem path that
-          // `LocalizedStringKey` would parse as markdown and mangle.
-          Text(message)
-            .appFont(.subheadline)
-            .foregroundStyle(state.isUndetermined ? Color.orange : Color.red)
-        }
+    let state = store.agentIntegrationStates[agent] ?? .checking
+    KitSettingsRow(agent.displayName, note: note, error: state.errorMessage) {
+      if isInstalling, state == .ready(.installed) {
+        KitIcon(.check).foregroundStyle(theme.text2)
+        Text("Installed").kitFont(.body).foregroundStyle(theme.text2)
+      } else if !state.isNotInstalled {
+        Text(state.words).kitFont(.body).foregroundStyle(color(of: state))
       }
-      Spacer()
-      trailingControl
+      button(for: state)
+      if !isInstalling {
+        if state.isSettled { menu(for: state) } else { Color.clear.frame(width: metrics.toolWidth, height: 1) }
+      }
     }
   }
 
-  @ViewBuilder
-  private var trailingControl: some View {
+  /// Without this step Codex never runs the hooks.
+  private var note: String? {
+    isInstalling && agent == .codex ? "After installing, trust the hooks in Codex." : nil
+  }
+
+  private func color(of state: AgentIntegrationRowState) -> Color {
     switch state {
-    case .checking:
-      ProgressView()
-    case .ready(.installed), .undetermined(.installed, _):
-      ControlGroup {
-        Label("Installed", systemImage: "checkmark")
-        Button("Uninstall", role: .destructive, action: uninstallAction)
-      }
-    case .ready(.outdated), .undetermined(.outdated, _):
-      ControlGroup {
-        Button("Update", action: installAction)
-        Button("Uninstall", role: .destructive, action: uninstallAction)
-      }
-    case .ready(.notInstalled), .failed, .failedTransient, .undetermined(.notInstalled, _),
-      .undetermined(nil, _):
-      // Nothing was read for this agent, but offering Install still beats a row
-      // with no action: the attempt surfaces the real error where the warning
-      // line only describes it.
-      Button("Install", action: installAction)
-    case .installing:
-      Button("Installing\u{2026}") {}
-        .disabled(true)
-    case .uninstalling:
-      Button("Uninstalling\u{2026}") {}
-        .disabled(true)
+    case .ready(.outdated): theme.yellowText
+    case .failed, .failedTransient, .undetermined: theme.redText
+    case .ready, .checking, .installing, .uninstalling: theme.text2
     }
+  }
+
+  @ViewBuilder private func button(for state: AgentIntegrationRowState) -> some View {
+    switch state {
+    case .ready(.outdated): KitButton("Update", action: install)
+    case .ready(.notInstalled): KitButton("Install", action: install)
+    case .failed(_, uninstalling: true): KitButton("Try Again", action: askToUninstall)
+    case .failed, .failedTransient: KitButton("Try Again", action: install)
+    case .undetermined:
+      if let file = file(for: state) { KitButton("Show File") { show(file) } }
+    case .ready(.installed), .checking, .installing, .uninstalling: EmptyView()
+    }
+  }
+
+  @ViewBuilder private func menu(for state: AgentIntegrationRowState) -> some View {
+    KitToolMenu(.more, label: "More for \(agent.displayName)") {
+      if let file = file(for: state) {
+        let path = file.path(percentEncoded: false)
+        Section((path as NSString).abbreviatingWithTildeInPath) {
+          Button {
+            show(file)
+          } label: {
+            Label(state.isUndetermined ? "Show File" : "Show Hook File in Finder", kitIcon: .folder)
+          }
+          Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(path, forType: .string)
+          } label: {
+            Label("Copy Path", kitIcon: .copy)
+          }
+        }
+      }
+      if state.isUndetermined {
+        Button {
+          store.send(.refreshAgentIntegrationStates)
+        } label: {
+          Label("Check Again", kitIcon: .refresh)
+        }
+      } else {
+        Button(action: install) { Label("Install Again", kitIcon: .refresh) }
+        Divider()
+        Button(role: .destructive, action: askToUninstall) { Label("Uninstall…", kitIcon: .trash) }
+      }
+    }
+  }
+
+  private func file(for state: AgentIntegrationRowState) -> URL? { state.unreadableFile ?? agent.hookFileURL }
+
+  private func install() { store.send(.agentIntegrationInstallTapped(agent)) }
+
+  private func askToUninstall() { store.send(.agentUninstallQuestionChanged(agent)) }
+
+  private func show(_ file: URL) { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+}
+
+/// Installs the agents that were missing when it opened.
+private struct InstallIntegrationsView: View {
+  let store: StoreOf<SettingsFeature>
+
+  var body: some View {
+    let agents = store.agentInstallSheetAgents
+    let isInstalling = store.isInstallingAgents
+    KitDialog(
+      "Install integrations",
+      text: "Supacode adds a small hook to each agent, so it can show when the agent works, finishes or needs you.",
+      width: 430,
+      actions: [
+        .other("Install All", isDisabled: store.installableAgents.isEmpty) {
+          store.send(.agentInstallAllTapped)
+        },
+        .confirm("Done", isDisabled: isInstalling) { store.send(.setAgentInstallSheetPresented(false)) },
+      ]
+    ) {
+      ShortList {
+        VStack(spacing: 0) {
+          ForEach(agents) { IntegrationRow(store: store, agent: $0, isInstalling: true) }
+        }
+      }
+    }
+    .interactiveDismissDisabled(isInstalling)
   }
 }
 
-// MARK: - Per-agent integration subtitle.
+private struct CommandLineToolRow: View {
+  @Environment(\.kitTheme) private var theme
+  let store: StoreOf<SettingsFeature>
 
-extension SkillAgent {
-  fileprivate var integrationSubtitle: LocalizedStringKey {
-    switch self {
-    case .antigravity:
-      """
-      Hooks in `~/.gemini/config/hooks.json` & `~/.gemini/antigravity-cli/settings.json` \
-      and skill in `~/.gemini/antigravity-cli/skills/`.
-      """
-    case .claude: "Hooks in `~/.claude/settings.json` and skill in `~/.claude/skills/`."
-    case .codex:
-      """
-      Hooks in `~/.codex/hooks.json` and skill in `~/.codex/skills/`. After installing, trust the hooks in Codex; \
-      the badge appears once you send the first message.
-      """
-    case .copilot: "Hooks in `~/.copilot/hooks/supacode.json` and skill in `~/.copilot/skills/`."
-    case .grok: "Hooks in `~/.grok/hooks/supacode.json` and skill in `~/.grok/skills/`."
-    case .hermes: "Plugin in `~/.hermes/plugins/` and skill in `~/.hermes/skills/`."
-    case .kimi: "Hooks in `~/.kimi-code/config.toml` and skill in `~/.kimi-code/skills/`. Hooks system is in Beta."
-    case .kiro: "Hooks in `~/.kiro/agents/` and skill in `~/.kiro/skills/`."
-    case .omp: "Extension in `~/.omp/agent/extensions/` and skill in `~/.omp/agent/skills/`."
-    case .opencode: "Plugin in `~/.config/opencode/plugins/` and skill in `~/.config/opencode/skills/`."
-    case .pi: "Extension in `~/.pi/agent/extensions/` and skill in `~/.pi/agent/skills/`."
+  var body: some View {
+    SettingsRow(
+      "supacode command", id: "commandLineTool", note: "Lets scripts and agents open worktrees and tabs.",
+      error: store.cliInstallState.errorMessage
+    ) {
+      switch store.cliInstallState {
+      case .checking: words("Checking…")
+      case .installing: words("Installing…")
+      case .uninstalling: words("Uninstalling…")
+      case .notInstalled, .failed: KitButton("Install") { store.send(.cliInstallTapped) }
+      case .installed:
+        words("Installed")
+        KitToolMenu(.more, label: "More for the supacode command") {
+          Button(role: .destructive) {
+            store.send(.cliUninstallTapped)
+          } label: {
+            Label("Uninstall", kitIcon: .trash)
+          }
+        }
+      }
     }
+  }
+
+  private func words(_ text: String) -> some View {
+    Text(text).kitFont(.body).foregroundStyle(theme.text2)
   }
 }

@@ -1,5 +1,6 @@
 import AppKit
 import ComposableArchitecture
+import SupacodeSettingsShared
 import SwiftUI
 
 /// One worktree's terminal area on the layout engine: the pane tree, its
@@ -92,22 +93,19 @@ struct WorktreeLayoutView: View {
   }
 }
 
-/// Binds one worktree's close-confirmation alert. Mounted alongside the
+/// Asks one worktree's question before closing tabs. Mounted alongside the
 /// terminal stack rather than inside it: the stack hosts each worktree's tree
-/// in its own `NSHostingView`, and only the selected worktree's alert may
+/// in its own `NSHostingView`, and only the selected worktree's question may
 /// present over the window.
 struct WorktreeLayoutAlertPresenter: View {
-  @Bindable var store: StoreOf<LayoutFeature>
-
-  /// Alerts raised from a windowed pane present in that pane's window; this
-  /// presenter owns the rest.
-  private var presentsAlert: Bool {
-    store.alertPaneID.map { !store.windowedPaneIDs.contains($0) } ?? true
-  }
+  let store: StoreOf<LayoutFeature>
+  let host: RemoteHost?
 
   var body: some View {
-    if presentsAlert {
-      Color.clear.alert($store.scope(state: \.alert, action: \.alert))
+    // One raised from a windowed pane is asked in that pane's window.
+    let isHere = store.closeQuestion.map { !store.windowedPaneIDs.contains($0.paneID) } ?? true
+    Color.clear.closeTabsQuestion(store: store, isHere: isHere, runtime: .liveValue, host: host) {
+      NSApplication.shared.surfaceMainWindow()
     }
   }
 }

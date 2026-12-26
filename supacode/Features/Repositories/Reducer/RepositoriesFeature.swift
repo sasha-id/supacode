@@ -760,9 +760,9 @@ struct RepositoriesFeature {
       host: host, remotePath: remotePath, repositoryID: repositoryID)
   }
 
-  /// Persist a validated remote connection (add or replace), dropping the
-  /// now-orphaned per-repo customization when a host/path edit re-keys the id,
-  /// then dismiss the form and reload.
+  /// Persist a validated remote connection (add or replace), moving title,
+  /// colour, pins and order along when a host/path edit re-keys the id, then
+  /// dismiss the form and reload.
   static func saveRemoteConnection(host: RemoteHost, remotePath: String, state: inout State) -> Effect<Action> {
     let originalRepositoryID: Repository.ID?
     if case .edit(let editedID) = state.remoteConnectionForm?.mode {
@@ -772,6 +772,10 @@ struct RepositoriesFeature {
     }
     let newID = Self.remoteRepositoryID(host: host, remotePath: remotePath)
     @Shared(.remoteRepositoryRoots) var remoteRepositoryRoots
+    if let originalRepositoryID, originalRepositoryID != newID, remoteRepositoryRoots.contains(newID.rawValue) {
+      state.remoteConnectionForm?.problem = .alreadySaved
+      return .none
+    }
     $remoteRepositoryRoots.withLock { roots in
       // Replace the edited entry in place; for an add, dedupe on the derived id
       // (host authority + port + path) so a second identical connection isn't a
@@ -783,7 +787,13 @@ struct RepositoriesFeature {
       }
     }
     if let originalRepositoryID, originalRepositoryID != newID {
-      state.$sidebar.withLock { $0.sections[originalRepositoryID] = nil }
+      // At the same path on the new host may be another worktree, which the automatic delete must not take for expired.
+      @Dependency(\.date.now) var now
+      for archived in state.sidebar.archivedWorktrees where archived.repositoryID == originalRepositoryID {
+        state.restartArchivePeriod(of: archived.worktreeID, in: originalRepositoryID, at: now)
+      }
+      let sidebar = Self.sidebar(state.sidebar, movingRemote: originalRepositoryID, to: newID)
+      state.$sidebar.withLock { $0 = sidebar }
     }
     state.remoteConnectionForm = nil
     // Full reload so the remote repo materializes even with no local roots.
@@ -1452,6 +1462,9 @@ struct RepositoriesFeature {
 
       case .fileExplorer(.delegate(.openDiff(let worktree, let title, let input))):
         return .send(.delegate(.openDiff(worktree, title: title, input: input)))
+
+      case .fileExplorer(.delegate(.reloadWorktrees)):
+        return .send(.reloadRepositories(animated: false, sweepsExpired: false))
 
       case .fileExplorer:
         return .none

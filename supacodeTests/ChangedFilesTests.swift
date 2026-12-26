@@ -59,7 +59,7 @@ struct ChangedFilesTests {
     let store = await openedStore(["b.ts": Self.modified, "a.ts": Self.staged])
     #expect(store.state.flatPaths == ["a.ts", "b.ts"])
     #expect(store.state.listWantsFocus)
-    #expect(store.state.checkedAt == Date(timeIntervalSince1970: 1_000))
+    #expect(store.state.check == .done(Date(timeIntervalSince1970: 1_000)))
     await store.send(.listFocusChanged(true))
     #expect(!store.state.listWantsFocus && store.state.listHasFocus)
 
@@ -128,6 +128,125 @@ struct ChangedFilesTests {
     #expect(calls.value == 1)
     #expect(store.state.flatPaths == ["a.ts"])
     await close(store)
+  }
+
+  // MARK: - What a check found
+
+  private func footer(_ store: TestStoreOf<FileExplorerFeature>, after minutes: Double) -> [String]? {
+    let date = Date(timeIntervalSince1970: 1_000 + minutes * 60)
+    return store.state.footer.map { [$0.words, $0.age(at: date)] }
+  }
+
+  @Test func footerSaysHowOldTheAnswerIs() async {
+    let store = await openedStore(["a.ts": Self.staged])
+    #expect(footer(store, after: 0) == ["1 of 1 staged", "Checked just now"])
+    #expect(footer(store, after: 1) == ["1 of 1 staged", "From 1 minute ago"])
+    await store.send(.refreshRequested)
+    #expect(footer(store, after: 2) == ["Checking changes…", "From 2 minutes ago"])
+    await close(store)
+  }
+
+  /// An answer that stays out may no longer stand for "No changes".
+  @Test func lateCheckIsNotDone() async {
+    let clock = TestClock()
+    let isSlow = LockIsolated(false)
+    let store = TestStore(initialState: FileExplorerFeature.State()) {
+      FileExplorerFeature()
+    } withDependencies: {
+      $0.continuousClock = clock
+      $0.gitClient.fileStatus = { _ in
+        if isSlow.value { try? await clock.sleep(for: FileExplorerFeature.lateAfter * 2) }
+        return Task.isCancelled ? nil : GitStatusSnapshot.empty
+      }
+    }
+    store.exhaustivity = .off
+    let answered = Date(timeIntervalSince1970: 1_000)
+    await store.send(.contextChanged(.init(worktree: Self.worktree), isVisible: true))
+    await store.receive(\.gitStatusLoaded)
+    #expect(store.state.check == .done(answered))
+
+    isSlow.setValue(true)
+    await clock.advance(by: FileExplorerFeature.sweepInterval)
+    await clock.advance(by: FileExplorerFeature.lateAfter)
+    await store.receive(\.checkRanLate)
+    #expect(store.state.check == .checking(previous: answered))
+    await clock.advance(by: FileExplorerFeature.lateAfter)
+    await store.receive(\.gitStatusLoaded)
+    #expect(store.state.check == .done(answered))
+    await close(store)
+  }
+
+  @Test func failedCheckKeepsList() async {
+    let store = await openedStore(["a.ts": Self.staged])
+    let root = Self.worktree.workingDirectory
+    await store.send(.gitStatusLoaded(worktreeID: Self.worktree.id, root: root, nil))
+    #expect(store.state.checkFailed)
+    #expect(store.state.flatPaths == ["a.ts"])
+    #expect(footer(store, after: 0) == ["", "From a moment ago"])
+    #expect(footer(store, after: 6) == ["", "From 6 minutes ago"])
+
+    await store.send(.refreshRequested)
+    #expect(!store.state.checkFailed)
+    await store.receive(\.gitStatusLoaded)
+    #expect(!store.state.checkFailed)
+    await close(store)
+  }
+
+  @Test func firstCheckThatFailsClaimsNothing() async {
+    let store = await openedStore([:])
+    let other = Worktree(
+      id: WorktreeID("/tmp/other"), name: "other", detail: "main",
+      workingDirectory: URL(filePath: "/tmp/other", directoryHint: .isDirectory),
+      repositoryRootURL: URL(filePath: "/tmp/other", directoryHint: .isDirectory))
+    store.dependencies[GitClientDependency.self].fileStatus = { _ in nil }
+    await store.send(.contextChanged(.init(worktree: other), isVisible: true))
+    await store.receive(\.gitStatusLoaded)
+    #expect(store.state.check == .failed(lastGood: nil))
+    #expect(footer(store, after: 0) == nil)
+    await close(store)
+  }
+
+  @Test func conflictsAreCountedForTheirHeading() {
+    let snapshot = GitStatusSnapshot(statuses: [
+      "a.ts": Self.modified, "z.ts": GitFileStatus(isConflicted: true),
+    ])
+    #expect(snapshot.conflictCount == 1 && snapshot.changedPaths.first == "z.ts")
+  }
+
+  @Test func missingFolderCheckAgain() async {
+    let root = Self.worktree.workingDirectory
+    let missing = Worktree(
+      id: Self.worktree.id, name: "wt", detail: "main", workingDirectory: root, repositoryRootURL: root,
+      isMissing: true)
+    var state = FileExplorerFeature.State()
+    state.trees[missing.id] = FileExplorerFeature.TreeState(
+      root: root,
+      directories: [
+        "": FileExplorerFeature.DirectoryNode(
+          status: .failed(.notFound), requestedLimit: FileExplorerFeature.initialListingLimit)
+      ])
+    let store = TestStore(initialState: state) {
+      FileExplorerFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.gitClient.fileStatus = { _ in .empty }
+    }
+    store.exhaustivity = .off
+    await store.send(.contextChanged(.init(worktree: missing), isVisible: true))
+    await store.send(.folderCheckRequested)
+    await store.receive(\.delegate.reloadWorktrees)
+    #expect(store.state.rootFailure == .notFound)
+
+    // Back again: the pane reads it without another click.
+    await store.send(.contextChanged(.init(worktree: Self.worktree), isVisible: true))
+    await store.receive(\.listingLoaded)
+    #expect(store.state.rootFailure == nil && store.state.rootListing != nil)
+    await close(store)
+  }
+
+  @Test func aSentPathIsTypedLikeADroppedFile() {
+    #expect(AgentPath.text(for: URL(filePath: "/tmp/my wt/a.ts")) == #"/tmp/my\ wt/a.ts"#)
+    #expect(AgentPath.text(for: URL(filePath: "/tmp/a\nrm.ts")) == nil)
   }
 
   // MARK: - Search
