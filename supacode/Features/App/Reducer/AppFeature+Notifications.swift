@@ -156,16 +156,23 @@ extension AppFeature {
     switch action {
     case .markWorktreesRead(let worktreeIDs):
       let surfaces = worktreeIDs.flatMap { state.repositories.sidebarItems[id: $0]?.surfaceIDs ?? [] }
-      return .send(.agentPresence(.markRead(surfaces: Set(surfaces))))
+      return .merge(
+        .send(.agentPresence(.markRead(surfaces: Set(surfaces)))),
+        markMessagesReadEffect(Set(surfaces), state: state))
 
     case .markTabRead(let surfaceID):
       return .send(.agentPresence(.markRead(surfaces: [surfaceID])))
 
     case .markAgentRead(let key):
-      return .send(.agentPresence(.markAgentRead(key)))
+      return .merge(
+        .send(.agentPresence(.markAgentRead(key))),
+        markMessagesReadEffect([key.surfaceID], state: state))
 
     case .markAllFinishedRead:
-      return .send(.agentPresence(.markAllFinishedRead))
+      let surfaces = state.repositories.agentOverview.items(.finished).map(\.agent.surfaceID)
+      return .merge(
+        .send(.agentPresence(.markAllFinishedRead)),
+        markMessagesReadEffect(Set(surfaces), state: state))
 
     case .show(let worktreeID, let surfaceID):
       return showAgentEffect(worktreeID: worktreeID, surfaceID: surfaceID, state: state)
@@ -180,6 +187,20 @@ extension AppFeature {
       guard let target else { return .none }
       state.lastShownAgent = target
       return showAgentEffect(worktreeID: target.worktreeID, surfaceID: target.agent.surfaceID, state: state)
+    }
+  }
+
+  /// What an agent said is read with it; else its tab would come back as unread in Earlier.
+  private func markMessagesReadEffect(_ surfaces: Set<UUID>, state: State) -> Effect<Action> {
+    var unread: [(worktreeID: Worktree.ID, messageID: UUID)] = []
+    for row in state.repositories.sidebarItems {
+      for message in row.notifications where !message.isRead && surfaces.contains(message.surfaceID) {
+        unread.append((worktreeID: row.id, messageID: message.id))
+      }
+    }
+    guard !unread.isEmpty else { return .none }
+    return .run { @MainActor [unread] _ in
+      for message in unread { terminalClient.markNotificationRead(message.worktreeID, message.messageID) }
     }
   }
 

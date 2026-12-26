@@ -62,6 +62,17 @@ struct AppFeatureOpenWorktreeTests {
     await store.finish()
   }
 
+  @Test(.dependencies) func openOnceKeepsDefault() async {
+    let (store, context) = makeStore()
+    let usual = store.state.openActionSelection
+
+    // No action but the opening itself: the exhaustive store would report a changed editor.
+    await store.send(.openWorktree(.xcode))
+    #expect(context.openedActions.value == [.xcode])
+    #expect(store.state.openActionSelection == usual)
+    await store.finish()
+  }
+
   @Test(.dependencies) func openWorktreeWithNoSelectionIsIgnored() async {
     let (store, context) = makeStore { state, _ in state.selection = nil }
 

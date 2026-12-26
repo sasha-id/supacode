@@ -178,7 +178,7 @@ extension AppFeature {
         guard let definition = state.allScripts.first(where: { $0.id == scriptID }) else {
           return .none
         }
-        return .send(.stopScript(definition))
+        return .send(.stopScript(definition.id))
 
       #if DEBUG
         case .commandPalette(.delegate(.run(.debugTestMessage(let message), seenIn: _))):

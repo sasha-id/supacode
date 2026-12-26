@@ -131,15 +131,13 @@ extension RepositoriesFeature {
       case .scriptCompleted(let worktreeID, let kind, let exitCode, let tabId):
         // `runningScripts` reconciles from the terminal's row projection
         // (sole populator), so completion here only surfaces failures.
-        guard let exitCode, exitCode != 0 else { return .none }
-        state.alert = blockingScriptFailureAlert(
-          kind: kind,
-          exitCode: exitCode,
-          worktreeID: worktreeID,
-          tabId: tabId,
-          state: state
-        )
-        return .none
+        guard case .script(let script) = kind, let exitCode, exitCode != 0 else { return .none }
+        // One message per script: a second failure replaces the first.
+        let name = script.displayName.split(whereSeparator: \.isNewline).joined(separator: " ").prefix(60)
+        var message = SidebarMessage.failure("\(name) failed", id: script.id)
+        message.subject = state.worktree(for: worktreeID).map { "in \($0.name)" }
+        message.action = .showTab(worktreeID, tabId)
+        return .send(.showMessage(message))
 
       case .archiveWorktreeConfirmed(let worktreeID, let repositoryID, let background):
         state.alert = nil

@@ -14,6 +14,8 @@ protocol TabChrome: AnyObject {
   var status: ActivityStatus { get }
   /// The mark and since when.
   var activity: ActivityState { get }
+  /// How the tab's program ended, when the tab stays to show it.
+  var ending: TabEnding? { get }
   /// Progress of the tab's program; a hidden strip keeps the last one it showed.
   var presentedProgress: TerminalTabProgressDisplay? { get }
   /// Whether the terminal refuses input (a completed blocking script's parked
@@ -32,6 +34,7 @@ protocol TabChrome: AnyObject {
 
 extension TabChrome {
   var agent: AgentStatus? { nil }
+  var ending: TabEnding? { nil }
   var presentedProgress: TerminalTabProgressDisplay? { nil }
   // Content kinds that never report a title fall back to the layout's own.
   var reportedTitle: String? { nil }
@@ -86,6 +89,12 @@ final class TerminalTabChrome: TabChrome {
     didSet { updateStatus() }
   }
   private(set) var status = ActivityStatus.idle
+  var ending: TabEnding? {
+    didSet { updateStatus() }
+  }
+  @ObservationIgnored var isScriptRunning = false {
+    didSet { updateStatus() }
+  }
   @ObservationIgnored var progress: TerminalTabProgressDisplay? {
     didSet {
       updateStatus()
@@ -161,8 +170,11 @@ final class TerminalTabChrome: TabChrome {
   }
 
   // A running program counts as work, but nothing reports when it began.
+  // What an agent said last is out of date once its terminal ended.
   var activity: ActivityState {
+    if let ending { return ActivityState(ending.status) }
     let agentState = agent?.state ?? .idle
+    if isScriptRunning { return .mostUrgent([agentState, ActivityState(.working)]) }
     guard let progress else { return agentState }
     return .mostUrgent([agentState, ActivityState(progress.style == .error ? .failed : .working)])
   }

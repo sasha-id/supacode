@@ -1,459 +1,338 @@
-import AppKit
 import ComposableArchitecture
-import OrderedCollections
 import Sharing
-import SupacodeSettingsFeature
 import SupacodeSettingsShared
 import SwiftUI
 
-extension WorktreeDetailView {
-  struct ScriptMenuIdentity: Hashable {
-    let rootURL: URL
-    let repoFingerprints: [ScriptFingerprint]
-    let globalFingerprints: [ScriptFingerprint]
-    // The label and per-item run/stop entries render running state, so the
-    // cached NSMenu must rebuild when it changes (#573).
-    let runningScriptIDs: Set<UUID>
-  }
+/// What the right part of the toolbar needs to know of the selected worktree.
+struct ToolbarTools: Equatable {
+  let worktreeID: Worktree.ID
+  /// Or the folder's name.
+  let repositoryName: String
+  let isRemote: Bool
+  /// False while it is created or deleted, and when its folder is missing.
+  let isActive: Bool
+  /// False for a folder, and while the worktree is archived or deleted.
+  let showsChanges: Bool
+  let pullRequestNumber: Int?
+  let numberSigil: String
+  let runningScripts: IdentifiedArrayOf<SidebarItemFeature.State.RunningScript>
+  /// The pane that is open.
+  let pane: WorktreeInspectorPane?
+}
 
-  // NSMenu cache key for the Open menu, mirroring `ScriptMenuIdentity`. AppKit
-  // caches a toolbar Menu's item state, so without a fresh identity the per-item
-  // `.disabled` gates go stale on a worktree switch. Keyed on `host` (drives
-  // `canOpen` + the Finder gate) and `selection` (the primary item's state).
-  // `remoteOpenPath` is intentionally excluded: capability is path-independent,
-  // so keying on it would only force needless rebuilds.
-  struct OpenMenuIdentity: Hashable {
-    let host: RemoteHost?
-    let selection: OpenWorktreeAction
-    /// The menu's item list, so installing an editor rebuilds the cached NSMenu.
-    let installed: [OpenWorktreeAction]
-  }
+/// Changes, what needs you, Run and Files; in a narrow window all but the numbers in one menu.
+struct WorktreeToolbarTrailingView: View {
+  @Environment(\.kitMetrics) private var metrics
+  let store: StoreOf<AppFeature>
+  let repositoriesStore: StoreOf<RepositoriesFeature>
+  let tools: ToolbarTools
+  let room: ToolbarRoom
 
-  struct ScriptFingerprint: Hashable {
-    let id: UUID
-    let displayName: String
-    let resolvedSystemImage: String
-    let resolvedTintColor: RepositoryColor
-    let isCommandBlank: Bool
-
-    init(_ script: ScriptDefinition) {
-      id = script.id
-      displayName = script.displayName
-      resolvedSystemImage = script.resolvedSystemImage
-      resolvedTintColor = script.resolvedTintColor
-      isCommandBlank = script.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  var body: some View {
+    let button = ToolbarScripts(store: store, tools: tools).button
+    let fit = room.fit(tools, button: button, repositoriesStore: repositoriesStore, scale: metrics.scale)
+    HStack(spacing: metrics.scaled(10)) {
+      if fit.showsButtons, tools.showsChanges {
+        ToolbarChangesButton(
+          repositoriesStore: repositoriesStore, worktreeID: tools.worktreeID,
+          pullRequestNumber: tools.pullRequestNumber, numberSigil: tools.numberSigil,
+          showsLineCounts: fit.showsLineCounts, isOn: tools.pane == .git)
+      }
+      ToolbarAttentionButton(repositoriesStore: repositoriesStore)
+      if !fit.showsButtons, tools.isActive || tools.showsChanges {
+        ToolbarMoreMenu(store: store, repositoriesStore: repositoriesStore, tools: tools)
+      } else if fit.showsButtons, tools.isActive {
+        ToolbarRunButton(store: store, tools: tools, button: button)
+        ToolbarFilesButton(isOn: tools.pane == .files, isRemote: tools.isRemote) {
+          repositoriesStore.send(.toggleInspectorPane(.files))
+        }
+      }
     }
-  }
-
-  /// The Open menu's own inputs. Split off `WorktreeToolbarState` because the
-  /// editor list and the selection live on the app store, which `OpenMenuHost`
-  /// reads in a View body of its own.
-  struct OpenMenuState {
-    let remoteOpenHost: RemoteHost?
-    let remoteOpenPath: String
-    let selection: OpenWorktreeAction
-    let installed: [OpenWorktreeAction]
-
-    /// Whether `action` can open this worktree: local everywhere, remote only
-    /// via an editor whose Remote-SSH CLI can express the host.
-    func canOpen(_ action: OpenWorktreeAction) -> Bool {
-      guard let remoteOpenHost else { return true }
-      return action.remoteOpenInvocation(host: remoteOpenHost, remotePath: remoteOpenPath) != nil
-    }
-
-    /// A dedicated "Open With" tooltip reason `action` is disabled for this
-    /// host, or `nil` if none applies. Delegates to the shared capability model.
-    func remoteOpenDisabledReason(_ action: OpenWorktreeAction) -> String? {
-      guard let remoteOpenHost else { return nil }
-      return action.remoteOpenDisabledReason(host: remoteOpenHost, remotePath: remoteOpenPath)
-    }
-
-    // NSMenu cache key for the Open menu. See `OpenMenuIdentity`.
-    var menuIdentity: OpenMenuIdentity {
-      OpenMenuIdentity(host: remoteOpenHost, selection: selection, installed: installed)
-    }
-  }
-
-  /// The script menu's own inputs. Split off `WorktreeToolbarState` because the
-  /// script lists live on the app store, which `ScriptMenuHost` reads in a View
-  /// body of its own.
-  struct ScriptMenuState {
-    let rootURL: URL
-    let repoScripts: [ScriptDefinition]
-    /// False while the selected repository's settings are still being read, when
-    /// `repoScripts` is empty for want of an answer rather than for want of scripts.
-    let hasLoadedRepoScripts: Bool
-    let globalScripts: [ScriptDefinition]
-    let runningScriptIDs: Set<UUID>
-
-    var allScripts: [ScriptDefinition] {
-      .merged(repo: repoScripts, global: globalScripts)
-    }
-
-    // Drop globals shadowed by repo IDs (handled by `merged`) and globals with
-    // empty commands so half-configured entries don't surface in N repo toolbars.
-    var visibleGlobalScripts: [ScriptDefinition] {
-      Array(allScripts.dropFirst(repoScripts.count))
-        .filter { !$0.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    }
-
-    // NSMenu cache key — fingerprint covers only what the toolbar Menu actually renders
-    // (display name, icon, tint, has-command). Editing a command body is a no-op for the
-    // identity, which avoids per-keystroke menu rebuilds while still catching renames.
-    var menuIdentity: ScriptMenuIdentity {
-      ScriptMenuIdentity(
-        rootURL: rootURL,
-        repoFingerprints: repoScripts.map(ScriptFingerprint.init),
-        globalFingerprints: globalScripts.map(ScriptFingerprint.init),
-        runningScriptIDs: runningScriptIDs,
-      )
-    }
-
-    /// The first `.run`-kind script, if any. Nothing is primary until the repository's
-    /// scripts land: the globals alone would name a script the repository overrides.
-    var primaryScript: ScriptDefinition? {
-      hasLoadedRepoScripts ? allScripts.primaryScript : nil
-    }
-
-    /// Whether any `.run`-kind script is currently running.
-    var hasRunningRunScript: Bool {
-      allScripts.hasRunningRunScript(in: runningScriptIDs)
-    }
-  }
-
-  /// Toolbar Open menu host. The toolbar closure is deferred past the detail
-  /// body's observation scope, so the editor list and the selection have to be
-  /// read here for the menu to invalidate — and only the menu — when they move.
-  struct OpenMenuHost: View {
-    let store: StoreOf<AppFeature>
-    let remoteOpenHost: RemoteHost?
-    let remoteOpenPath: String
-    let onOpenWorktree: (OpenWorktreeAction) -> Void
-    let onOpenActionSelectionChanged: (OpenWorktreeAction) -> Void
-    let onRevealInFinder: () -> Void
-
-    var body: some View {
-      let state = OpenMenuState(
-        remoteOpenHost: remoteOpenHost,
-        remoteOpenPath: remoteOpenPath,
-        selection: store.openActionSelection,
-        installed: store.installedOpenActions
-      )
-      OpenMenuView(
-        state: state,
-        onOpenWorktree: onOpenWorktree,
-        onOpenActionSelectionChanged: onOpenActionSelectionChanged,
-        onRevealInFinder: onRevealInFinder
-      )
-      // Rebuild the NSMenu when the host/selection changes so per-item
-      // `.disabled` gates don't go stale across a worktree switch.
-      .id(state.menuIdentity)
-      .transaction { $0.animation = nil }
-    }
-  }
-
-  /// Toolbar script menu host. Same reason as `OpenMenuHost`: the script lists
-  /// are read here so a script edit invalidates this leaf and nothing else.
-  struct ScriptMenuHost: View {
-    let store: StoreOf<AppFeature>
-    let rootURL: URL
-    let runningScriptIDs: Set<UUID>
-    let onRunScript: () -> Void
-    let onRunNamedScript: (ScriptDefinition) -> Void
-    let onStopScript: (ScriptDefinition) -> Void
-    let onStopRunScripts: () -> Void
-    let onManageRepoScripts: () -> Void
-    let onManageGlobalScripts: () -> Void
-
-    var body: some View {
-      let state = ScriptMenuState(
-        rootURL: rootURL,
-        repoScripts: store.repoScripts,
-        hasLoadedRepoScripts: store.hasLoadedRepoScripts,
-        globalScripts: store.globalScripts,
-        runningScriptIDs: runningScriptIDs
-      )
-      ScriptMenu(
-        state: state,
-        onRunScript: onRunScript,
-        onRunNamedScript: onRunNamedScript,
-        onStopScript: onStopScript,
-        onStopRunScripts: onStopRunScripts,
-        onManageRepoScripts: onManageRepoScripts,
-        onManageGlobalScripts: onManageGlobalScripts
-      )
-      // Rebuild the NSMenu when any field changes (#280) so renames propagate without a worktree switch.
-      .id(state.menuIdentity)
-      .transaction { $0.animation = nil }
-    }
-  }
-
-  /// `overrides` is passed in (never read from a local `@Shared` here): the
-  /// shared reference is cached weakly, so constructing one per call would
-  /// re-read the settings file on every render.
-  static func resolveShortcutDisplay(
-    for shortcut: AppShortcut,
-    overrides: [AppShortcutID: AppShortcutOverride],
-    fallback: String = "none"
-  ) -> String {
-    let display = shortcut.effective(from: overrides)?.display ?? fallback
-    return display.isEmpty ? fallback : display
+    // Nothing needs you and the worktree goes away: AppKit complains about an item without a size.
+    .frame(minWidth: metrics.toolWidth, minHeight: metrics.control, alignment: .trailing)
   }
 }
 
-/// Menu with primary action for opening the worktree in the toolbar.
-/// Click opens the resolved editor; the submenu picks another, or Finder.
-private struct OpenMenuView: View {
-  let state: WorktreeDetailView.OpenMenuState
-  let onOpenWorktree: (OpenWorktreeAction) -> Void
-  let onOpenActionSelectionChanged: (OpenWorktreeAction) -> Void
-  let onRevealInFinder: () -> Void
-  @Shared(.settingsFile) private var settingsFile
-
-  var body: some View {
-    let installed = state.installed
-    let availableActions = installed.filter { $0 != .finder }
-    let resolved = OpenWorktreeAction.availableSelection(state.selection, installed: installed)
-    // The primary (single-click) action is the resolved selected editor
-    // (Finder falls back to the first available editor). It is NOT substituted
-    // when it can't open the worktree, which would diverge from ⌘O / the menu
-    // bar; instead it's disabled and the user picks a capable editor from the
-    // submenu.
-    let primarySelection: OpenWorktreeAction? = resolved == .finder ? availableActions.first : resolved
-    if let primarySelection {
-      let canOpenPrimary = state.canOpen(primarySelection)
-      Menu {
-        Group {
-          ForEach(availableActions) { action in
-            let isDefault = action == primarySelection
-            Button {
-              onOpenActionSelectionChanged(action)
-              onOpenWorktree(action)
-            } label: {
-              OpenWorktreeActionMenuLabelView(action: action)
-            }
-            .buttonStyle(.plain)
-            .help(openActionHelpText(for: action, isDefault: isDefault))
-            .disabled(!state.canOpen(action))
-          }
-          Divider()
-          Button {
-            onRevealInFinder()
-          } label: {
-            OpenWorktreeActionMenuLabelView(action: .finder)
-          }
-          .help("Reveal in Finder (\(revealInFinderShortcut))")
-          .disabled(state.remoteOpenHost != nil)
-        }
-      } label: {
-        // Icon-only toolbar label (icon + system chevron). Plain `Label`
-        // with no `.labelStyle` so the toolbar collapses the title yet
-        // leaves customization intact.
-        Label {
-          Text(primarySelection.labelTitle)
-        } icon: {
-          OpenWorktreeActionIcon(action: primarySelection)
-        }
-      } primaryAction: {
-        // Single-click never opens an editor that can't reach the worktree;
-        // the submenu stays available for picking a capable one.
-        guard canOpenPrimary else { return }
-        onOpenWorktree(primarySelection)
-      }
-      .help(openActionHelpText(for: primarySelection, isDefault: true))
-    }
-  }
-
-  private var revealInFinderShortcut: String {
-    WorktreeDetailView.resolveShortcutDisplay(
-      for: AppShortcuts.revealInFinder,
-      overrides: settingsFile.global.shortcutOverrides
-    )
-  }
-
-  private func openActionHelpText(for action: OpenWorktreeAction, isDefault: Bool) -> String {
-    if let reason = state.remoteOpenDisabledReason(action) { return reason }
-    guard isDefault else { return action.title }
-    let display = WorktreeDetailView.resolveShortcutDisplay(
-      for: AppShortcuts.openWorktree,
-      overrides: settingsFile.global.shortcutOverrides
-    )
-    return "\(action.title) (\(display))"
+extension ToolbarScripts {
+  /// Read in the body of the view that shows them, so a changed script redraws only that.
+  init(store: StoreOf<AppFeature>, tools: ToolbarTools) {
+    self.init(
+      running: tools.runningScripts, repository: store.hasLoadedRepoScripts ? store.repoScripts : nil,
+      global: store.globalScripts)
   }
 }
 
-/// Menu with primary action for running scripts in the toolbar.
-/// Click runs the default script, stops running scripts, or opens settings;
-/// long-press/arrow opens the full script list.
-private struct ScriptMenu: View {
-  let state: WorktreeDetailView.ScriptMenuState
-  let onRunScript: () -> Void
-  let onRunNamedScript: (ScriptDefinition) -> Void
-  let onStopScript: (ScriptDefinition) -> Void
-  let onStopRunScripts: () -> Void
-  let onManageRepoScripts: () -> Void
-  let onManageGlobalScripts: () -> Void
+extension ToolbarScripts.Button {
+  /// Does what the button said when it was drawn. False when it is the list that has to open.
+  @MainActor
+  fileprivate func act(on store: StoreOf<AppFeature>) -> Bool {
+    switch self {
+    // Without a script this opens the settings to add one.
+    case .setUp: store.send(.runScript)
+    case .run(let script): store.send(.runNamedScript(script))
+    case .stop(let script): store.send(.stopScript(script.id))
+    case .list: return false
+    }
+    return true
+  }
+}
+
+/// A play mark at rest, else the name of what runs; the arrow opens the list.
+private struct ToolbarRunButton: View {
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+  let store: StoreOf<AppFeature>
+  let tools: ToolbarTools
+  let button: ToolbarScripts.Button
+  @State private var showsList = false
   @Shared(.settingsFile) private var settingsFile
 
-  private var primaryScript: ScriptDefinition? {
-    state.primaryScript
-  }
-
   var body: some View {
-    let hasRunning = state.hasRunningRunScript
-    Menu {
-      scriptButtons(for: state.repoScripts)
-      let visibleGlobals = state.visibleGlobalScripts
-      if !visibleGlobals.isEmpty {
-        if !state.repoScripts.isEmpty {
-          Divider()
-        }
-        Section("Global") {
-          scriptButtons(for: visibleGlobals)
-        }
-      }
-      if !state.allScripts.isEmpty {
-        Divider()
-      }
-      Button("Manage Repo Scripts…") {
-        onManageRepoScripts()
-      }
-      .help("Open repository settings to manage repo scripts.")
-      Button("Manage Global Scripts…") {
-        onManageGlobalScripts()
-      }
-      .help("Open settings to manage global scripts.")
-    } label: {
-      scriptLabel(hasRunning: hasRunning)
-    } primaryAction: {
-      if hasRunning {
-        onStopRunScripts()
+    Group {
+      if button == .setUp {
+        KitButton(button.title, kind: .plain, icon: .run) { _ = button.act(on: store) }
       } else {
-        // The reducer decides: run the primary script, or open whichever settings pane
-        // the user has to visit to configure one. Branching here too would answer from
-        // an empty `repoScripts` while the repository's are still being read, and send
-        // a repository that defines its own scripts to the global pane.
-        onRunScript()
+        HStack(spacing: 0) {
+          Button {
+            showsList = !button.act(on: store)
+          } label: {
+            label
+          }
+          .buttonStyle(KitChipButtonStyle())
+          .help(button.title + (key.map { " (\($0))" } ?? ""))
+          .accessibilityLabel(button.title)
+          Button {
+            showsList = true
+          } label: {
+            KitIcon(.down, size: 11).padding(.horizontal, -metrics.scaled(4))
+          }
+          .buttonStyle(KitChipButtonStyle())
+          .help("Scripts")
+          .accessibilityLabel("Scripts")
+        }
+        .background(showsList ? theme.selected : .clear, in: .rect(cornerRadius: KitMetrics.controlRadius))
       }
     }
-    .help(primaryHelpText(hasRunning: hasRunning))
+    .fixedSize()
+    .modifier(ToolbarScriptPopover(isPresented: $showsList, store: store, tools: tools))
   }
 
-  @ViewBuilder
-  private func scriptButtons(for scripts: [ScriptDefinition]) -> some View {
-    ForEach(scripts) { script in
-      let isRunning = state.runningScriptIDs.contains(script.id)
-      let hasCommand = !script.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      Button {
-        if isRunning {
-          onStopScript(script)
-        } else {
-          onRunNamedScript(script)
-        }
-      } label: {
-        Label {
-          Text(isRunning ? "Stop \(script.displayName)" : script.displayName)
-        } icon: {
-          Image.tintedSymbol(
-            isRunning ? "stop" : script.resolvedSystemImage,
-            color: script.resolvedTintColor.nsColor,
-          )
-        }
-      }
-      .disabled(!isRunning && !hasCommand)
-      .help(scriptButtonHelp(script: script, isRunning: isRunning, hasCommand: hasCommand))
+  @ViewBuilder private var label: some View {
+    switch button {
+    case .setUp, .run, .list(running: 0):
+      KitIcon(.run)
+    case .stop(let script):
+      KitIcon(.stop)
+      Text(ToolbarScripts.short(script.title)).foregroundStyle(theme.text)
+    case .list(let running):
+      KitIcon(.terminal)
+      Text("\(running) running").foregroundStyle(theme.text)
     }
   }
 
-  private func scriptButtonHelp(script: ScriptDefinition, isRunning: Bool, hasCommand: Bool) -> String {
-    if isRunning { return "Stop \(script.displayName)." }
-    if !hasCommand { return "\"\(script.displayName)\" has no command. Configure it in Settings." }
-    return "Run \(script.displayName)."
-  }
-
-  @ViewBuilder
-  private func scriptLabel(hasRunning: Bool) -> some View {
-    let icon = hasRunning ? "stop" : (primaryScript?.resolvedSystemImage ?? "play")
-    let label = hasRunning ? "Stop" : (primaryScript?.displayName ?? "Run")
-    // Icon-only toolbar label (icon + system chevron). No `.labelStyle` so the
-    // toolbar collapses the title while keeping customization intact.
-    Label {
-      Text(label)
-    } icon: {
-      Image(systemName: icon)
-        .accessibilityHidden(true)
-    }
-  }
-
-  private func primaryHelpText(hasRunning: Bool) -> String {
+  private var key: String? {
     let overrides = settingsFile.global.shortcutOverrides
-    if hasRunning {
-      let display = AppShortcuts.stopRunScript.effective(from: overrides)?.display ?? "none"
-      return "Stop Script (\(display))"
+    return switch button {
+    case .run: AppShortcuts.runScript.effective(from: overrides)?.display
+    case .stop: AppShortcuts.stopRunScript.effective(from: overrides)?.display
+    case .setUp, .list: nil
     }
-    guard primaryScript != nil else {
-      return "Configure scripts in Settings."
-    }
-    let display = AppShortcuts.runScript.effective(from: overrides)?.display ?? "none"
-    return "Run Script (\(display))"
   }
 }
 
-/// Composes the toolbar's own pieces rather than `WorktreeToolbarContent`,
-/// whose menus now read the app store that a preview has no way to boot.
-@MainActor
-private struct WorktreeToolbarPreview: View {
-  private let openMenuState: WorktreeDetailView.OpenMenuState
-  private let scriptMenuState: WorktreeDetailView.ScriptMenuState
+/// Pull request, Run and Files of a narrow toolbar.
+private struct ToolbarMoreMenu: View {
+  let store: StoreOf<AppFeature>
+  let repositoriesStore: StoreOf<RepositoriesFeature>
+  let tools: ToolbarTools
+  @State private var showsList = false
+  @Shared(.settingsFile) private var settingsFile
 
-  init() {
-    openMenuState = WorktreeDetailView.OpenMenuState(
-      remoteOpenHost: nil,
-      remoteOpenPath: "/tmp/preview",
-      selection: .finder,
-      installed: OpenWorktreeAction.menuOrder
-    )
-    scriptMenuState = WorktreeDetailView.ScriptMenuState(
-      rootURL: URL(fileURLWithPath: "/tmp/preview"),
-      repoScripts: [ScriptDefinition(kind: .run, command: "npm run dev")],
-      hasLoadedRepoScripts: true,
-      globalScripts: [],
-      runningScriptIDs: []
-    )
+  /// What the entries say and which are on.
+  private struct Identity: Hashable {
+    let isActive: Bool
+    let showsChanges: Bool
+    let isRemote: Bool
+    let pullRequestNumber: Int?
+    let pane: WorktreeInspectorPane?
+    let run: String
+    /// The script the entry runs or stops: another repository's has the same title.
+    let scriptID: UUID?
   }
 
   var body: some View {
-    NavigationStack {
-      Text("Worktree Toolbar")
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-    .toolbar {
-      ToolbarSpacer(.flexible)
-      ToolbarItem {
-        OpenMenuView(
-          state: openMenuState,
-          onOpenWorktree: { _ in },
-          onOpenActionSelectionChanged: { _ in },
-          onRevealInFinder: {}
-        )
+    let scripts = ToolbarScripts(store: store, tools: tools)
+    let overrides = settingsFile.global.shortcutOverrides
+    let number = tools.pullRequestNumber.map { " \(tools.numberSigil)\($0)" } ?? ""
+    KitToolMenu(.more, label: "Run, Files and pull request") {
+      if tools.showsChanges {
+        Button {
+          repositoriesStore.send(.toggleInspectorPane(.git))
+        } label: {
+          Label("Pull Request\(number)", kitIcon: .pull)
+        }
+        .appKeyboardShortcut(AppShortcuts.togglePullRequestInspector.effective(from: overrides))
       }
-      ToolbarSpacer(.fixed)
-      ToolbarItem {
-        ScriptMenu(
-          state: scriptMenuState,
-          onRunScript: {},
-          onRunNamedScript: { _ in },
-          onStopScript: { _ in },
-          onStopRunScripts: {},
-          onManageRepoScripts: {},
-          onManageGlobalScripts: {}
-        )
+      if tools.isActive {
+        runItem(scripts.button)
+        Button {
+          repositoriesStore.send(.toggleInspectorPane(.files))
+        } label: {
+          Label("Files", kitIcon: .files)
+        }
+        .appKeyboardShortcut(AppShortcuts.toggleFilesInspector.effective(from: overrides))
+        .disabled(tools.isRemote && tools.pane != .files)
+        .help(tools.isRemote ? ToolbarFilesButton.remoteReason : "Files")
       }
     }
-    .frame(width: 900, height: 160)
+    // AppKit keeps the menu, and with it old names and items that are off, until the view is a new one.
+    .id(
+      Identity(
+        isActive: tools.isActive, showsChanges: tools.showsChanges, isRemote: tools.isRemote,
+        pullRequestNumber: tools.pullRequestNumber, pane: tools.pane, run: scripts.button.title,
+        scriptID: scripts.button.scriptID)
+    )
+    .transaction { $0.animation = nil }
+    .modifier(ToolbarScriptPopover(isPresented: $showsList, store: store, tools: tools))
+  }
+
+  private func runItem(_ button: ToolbarScripts.Button) -> some View {
+    let overrides = settingsFile.global.shortcutOverrides
+    let item: (shortcut: AppShortcut?, icon: KitIcon.Name) =
+      switch button {
+      case .setUp: (nil, .run)
+      case .run: (AppShortcuts.runScript.effective(from: overrides), .run)
+      case .stop: (AppShortcuts.stopRunScript.effective(from: overrides), .stop)
+      case .list: (nil, .terminal)
+      }
+    return Button {
+      showsList = !button.act(on: store)
+    } label: {
+      Label(button.title, kitIcon: item.icon)
+    }
+    .appKeyboardShortcut(item.shortcut)
   }
 }
 
-#Preview("Worktree Toolbar") {
-  WorktreeToolbarPreview()
+private struct ToolbarScriptPopover: ViewModifier {
+  @Binding var isPresented: Bool
+  let store: StoreOf<AppFeature>
+  let tools: ToolbarTools
+
+  func body(content: Content) -> some View {
+    content
+      .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+        ToolbarScriptList(store: store, tools: tools) { isPresented = false }
+      }
+      // The list of another worktree must not take its place under the pointer.
+      .onChange(of: tools.worktreeID) { isPresented = false }
+  }
+}
+
+/// What runs, then what can be run. Exists only while it is open.
+private struct ToolbarScriptList: View {
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+  let store: StoreOf<AppFeature>
+  let tools: ToolbarTools
+  let onClose: () -> Void
+  @State private var highlighted: ToolbarScripts.Entry?
+  @FocusState private var isFocused: Bool
+  @Shared(.settingsFile) private var settingsFile
+
+  var body: some View {
+    let scripts = ToolbarScripts(store: store, tools: tools)
+    ScrollView {
+      VStack(alignment: .leading, spacing: 0) {
+        if !scripts.running.isEmpty { running(scripts.running) }
+        section(tools.repositoryName, scripts: scripts.repository)
+        section("Every repository", scripts: scripts.everywhere)
+        KitMenuRow("Edit Scripts…", mark: .icon(.edit), isHighlighted: highlighted == .edit) { choose(.edit) }
+      }
+      .padding(metrics.space1)
+    }
+    .scrollBounceBehavior(.basedOnSize)
+    .frame(maxHeight: metrics.scaled(520))
+    .fixedSize(horizontal: false, vertical: true)
+    .frame(width: metrics.scaled(264))
+    .background(theme.raised)
+    .focusable()
+    .focusEffectDisabled()
+    .focused($isFocused)
+    .task { isFocused = true }
+    .onKeyPress(.downArrow) { move(in: scripts, by: 1) }
+    .onKeyPress(.upArrow) { move(in: scripts, by: -1) }
+    .onKeyPress(.escape) {
+      onClose()
+      return .handled
+    }
+    .onKeyPress(.return) {
+      // It may have ended or gone meanwhile.
+      guard let highlighted, scripts.entries.contains(highlighted) else { return .handled }
+      choose(highlighted)
+      return .handled
+    }
+  }
+
+  @ViewBuilder private func running(_ running: [ToolbarScripts.Running]) -> some View {
+    KitMenuHeading("Running")
+    ForEach(running) { script in
+      KitMenuRow(script.title, mark: .status(.working), isHighlighted: highlighted == .stop(script.id)) {
+        choose(.stop(script.id))
+      } end: {
+        if let startedAt = script.startedAt { ToolbarScriptAge(since: startedAt) }
+        KitIcon(.stop, size: 12)
+      }
+      .help("Stop \(script.title)")
+      .accessibilityLabel("Stop \(script.title)")
+    }
+    if running.count > 1 {
+      KitMenuRow(
+        "Stop All", mark: .icon(.stop),
+        key: AppShortcuts.stopRunScript.effective(from: settingsFile.global.shortcutOverrides)?.display,
+        isHighlighted: highlighted == .stopAll
+      ) { choose(.stopAll) }
+    }
+    KitMenuDivider()
+  }
+
+  @ViewBuilder private func section(_ title: String, scripts: [ScriptDefinition]) -> some View {
+    if !scripts.isEmpty {
+      KitMenuHeading(title)
+      ForEach(scripts) { script in
+        KitMenuRow(
+          script.hasCommand ? script.displayName : "\(script.displayName) (no command yet)", mark: .icon(.run),
+          isHighlighted: highlighted == .run(script.id)
+        ) { choose(.run(script.id)) }
+        .disabled(!script.hasCommand)
+      }
+      KitMenuDivider()
+    }
+  }
+
+  private func move(in scripts: ToolbarScripts, by step: Int) -> KeyPress.Result {
+    highlighted = scripts.entry(after: highlighted, by: step)
+    return .handled
+  }
+
+  private func choose(_ entry: ToolbarScripts.Entry) {
+    switch entry {
+    case .stop(let id): store.send(.stopScript(id))
+    case .stopAll: store.send(.stopRunScripts)
+    case .run(let id):
+      if let script = store.state.resolveScript(id: id) { store.send(.runNamedScript(script)) }
+    case .edit: store.send(.manageRepositoryScripts)
+    }
+    onClose()
+  }
+}
+
+private struct ToolbarScriptAge: View {
+  let since: Date
+
+  var body: some View {
+    TimelineView(.periodic(from: since, by: 1)) { context in
+      Text(ToolbarScripts.age(since: since, now: context.date)).kitFont(.mono)
+    }
+  }
 }

@@ -580,7 +580,7 @@ struct AppFeatureDefaultEditorTests {
     try? localStorage.save(encoder.encode(edited), at: localURL)
 
     store.exhaustivity = .off
-    await store.send(.openActionSelectionChanged(.zed))
+    await store.send(.openActionSelectionChanged(.zed, repositoryID: store.state.repositories.repositories[0].id))
     await store.finish()
 
     let written = localStorage.data(at: localURL)
@@ -588,6 +588,39 @@ struct AppFeatureDefaultEditorTests {
     #expect(saved?.openActionID == OpenWorktreeAction.zed.settingsID)
     #expect(saved?.scripts == edited.scripts)
     #expect(saved?.setupScript == "echo setup")
+  }
+
+  /// The menu names a repository, and AppKit can keep it open or cached over a switch.
+  @Test(.dependencies) func alwaysUseSetsRepositoryDefault() async {
+    let named = makeWorktree()
+    let selected = makeWorktree()
+    let localStorage = RepositoryLocalSettingsTestStorage()
+    let namedURL = SupacodePaths.repositorySettingsURL(for: named.repositoryRootURL)
+    let selectedURL = SupacodePaths.repositorySettingsURL(for: selected.repositoryRootURL)
+    let settings = try? JSONEncoder().encode(RepositorySettings.default)
+    try? localStorage.save(settings ?? Data(), at: namedURL)
+    try? localStorage.save(settings ?? Data(), at: selectedURL)
+    var repositories = makeRepositoriesState(worktree: selected)
+    let repository = makeRepositoriesState(worktree: named).repositories[0]
+    repositories.repositories.append(repository)
+    let store = TestStore(
+      initialState: AppFeature.State(repositories: repositories, settings: SettingsFeature.State())
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.settingsFileStorage = SettingsTestStorage().storage
+      $0.settingsFileURL = URL(fileURLWithPath: "/tmp/supacode-settings-\(UUID().uuidString).json")
+      $0.repositoryLocalSettingsStorage = localStorage.storage
+    }
+    store.exhaustivity = .off
+    await store.send(.openActionSelectionChanged(.zed, repositoryID: repository.id))
+    await store.finish()
+
+    func openActionID(at url: URL) -> String? {
+      try? JSONDecoder().decode(RepositorySettings.self, from: localStorage.data(at: url) ?? Data()).openActionID
+    }
+    #expect(openActionID(at: namedURL) == OpenWorktreeAction.zed.settingsID)
+    #expect(openActionID(at: selectedURL) == RepositorySettings.default.openActionID)
   }
 
   private func makeWorktree() -> Worktree {

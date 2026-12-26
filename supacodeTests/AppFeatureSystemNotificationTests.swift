@@ -654,4 +654,26 @@ struct AgentAlertTests {
 
     #expect(plays.value == 1)
   }
+
+  @Test(.dependencies) func whatIsMarkedAsReadIsNotUnreadInEarlier() async throws {
+    let marked = LockIsolated<[UUID]>([])
+    let waiting = makeStore(.awaitingInput, question: "Which rounding rule?")
+    let finished = makeStore(.busy, question: "All tests pass.")
+    for store in [waiting, finished] {
+      store.dependencies.terminalClient.markNotificationRead = { _, id in marked.withValue { $0.append(id) } }
+    }
+    let key = AgentPresenceFeature.PresenceKey(agent: .codex, surfaceID: surfaceID)
+    await waiting.send(.repositories(.agentStatus(.markAgentRead(key))))
+    await settle(waiting)
+    try await report("idle", in: finished)
+    await settle(finished)
+    await finished.send(.repositories(.agentStatus(.markAllFinishedRead)))
+    await settle(finished)
+
+    let messages = [waiting, finished].flatMap { store in
+      store.state.repositories.sidebarItems[id: Self.worktreeID]?.notifications.map(\.id) ?? []
+    }
+    #expect(messages.count == 2)
+    #expect(marked.value == messages)
+  }
 }

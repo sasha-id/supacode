@@ -620,8 +620,8 @@ nonisolated enum ZmxAttach {
   }
 
   /// The reconnect script, used by the loop after a dropped connection:
-  /// reattach the host session if it still exists, exit 0 (closing the pane
-  /// like a normal remote exit, with a notice) if it ended while
+  /// reattach the host session if it still exists, exit with
+  /// `sessionEndedExitCode` (the tab stays, with a notice) if it ended while
   /// disconnected, and never re-run the user command. Without host zmx (or
   /// with persistence off) it drops into the worktree default shell. If the
   /// session dies between the list check and the attach, the upsert recreates
@@ -638,7 +638,7 @@ nonisolated enum ZmxAttach {
       + "if zmx list --short 2>/dev/null | grep -q '\(launch.sessionID)$'; then "
       + "exec zmx attach \(launch.sessionID)\n"
       + "fi\n"
-      + sessionEndedNotice + "exit 0\n"
+      + sessionEndedNotice + "exit \(SSHReconnectLoop.sessionEndedExitCode)\n"
       + "fi\n"
       + reconnectShellNotice
       + loginShellRun(launch.reconnectFallbackCommand)
@@ -771,8 +771,7 @@ nonisolated enum ZmxAttach {
   static let reconnectShellNotice =
     #"printf '\033[1;33m── Reconnected without a persistent session; starting a fresh shell. ──\033[0m\r\n'; "#
 
-  /// Dim notice printed right before the pane closes because the host
-  /// session ended while disconnected; without it the tab just vanishes.
+  /// Dim notice printed when the host session ended while disconnected.
   static let sessionEndedNotice =
     #"printf '\033[2m── Remote session ended while disconnected. ──\033[0m\r\n'; "#
 }
@@ -784,11 +783,22 @@ nonisolated enum ZmxAttach {
 /// other exit passes through, closing the surface like a local shell exit.
 /// 255 also covers permanent ssh failures (auth, host key, DNS), which retry
 /// too; the banner names the exit code and ssh's own error text stays
-/// visible above it. Ctrl-C during the wait is the escape hatch (`trap`
-/// makes it deterministic; while ssh is live the tty is raw and Ctrl-C goes
+/// visible above it. Ctrl-C during the wait is the escape hatch: the loop
+/// gives up and tells the app (`trap` makes it deterministic; while ssh is live the tty is raw and Ctrl-C goes
 /// to the remote).
 nonisolated enum SSHReconnectLoop {
   static let maxDelaySeconds = 15
+
+  /// The reconnect script's answer when there is nothing left to reattach.
+  static let sessionEndedExitCode = 75
+  /// OSC 3008 context that tells the app the loop gave up.
+  static let connectionLostSignal = "supacode-connection-lost"
+
+  /// Gives up without ending: zmx resets the terminal when its program ends, and the output would go with it. The app
+  /// makes the terminal read-only; after a relaunch Return closes the tab.
+  private static let giveUp =
+    "supa_lost() { trap - INT; "
+    + #"printf '\033]3008;end=\#(connectionLostSignal);event=lost\033\\'; read -r supa_key; exit 130; }; "#
 
   /// `noncePerAttempt` seeds and advances `$supa_n`, which the ssh lines
   /// interpolate into their `-R` listen path. sshd leaves a remote-forward
@@ -803,11 +813,13 @@ nonisolated enum SSHReconnectLoop {
     return "trap 'exit 130' INT; "
       + seedNonce
       + connect + passExitUnless255 + "; "
-      + "supa_delay=1; while :; do " + advanceNonce
+      + giveUp + "trap supa_lost INT; supa_delay=1; while :; do " + advanceNonce
       + #"printf '\033[1;33m── Connection failed (ssh exit 255). Retrying in %ss. "#
       + #"Press Ctrl-C to stop. ──\033[0m\r\n' "$supa_delay"; "#
       + "sleep \"$supa_delay\"; supa_delay=$((supa_delay * 2)); "
       + "[ \"$supa_delay\" -gt \(maxDelaySeconds) ] && supa_delay=\(maxDelaySeconds); "
-      + reconnect + passExitUnless255 + "; done"
+      + reconnect
+      + "; supa_rc=$?; [ \"$supa_rc\" -eq \(sessionEndedExitCode) ] && supa_lost; "
+      + "[ \"$supa_rc\" -ne 255 ] && exit \"$supa_rc\"; done"
   }
 }

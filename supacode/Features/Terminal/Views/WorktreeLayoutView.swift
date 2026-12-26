@@ -27,7 +27,7 @@ struct WorktreeLayoutView: View {
     let _ = colorScheme
     let selectedContentID = selectedContentID
     Group {
-      // An empty layout renders the hint instead of an empty pane tree.
+      // An empty layout offers a start instead of an empty pane tree.
       if let layoutStore = terminalsStore.scope(
         state: \.layouts[id: worktree.id],
         action: \.layouts[id: worktree.id]
@@ -39,13 +39,11 @@ struct WorktreeLayoutView: View {
           services: manager.renderServices(for: worktree.id),
           isLifecycleBusy: isLifecycleBusy
         )
+      } else if let appStore = manager.appStore {
+        // Its buttons act on the selected worktree; every other tree is hidden.
+        EmptyTerminalPaneView(store: appStore)
       } else {
-        // No strip is mounted here, so the default "+" hint would point at a
-        // control that is not on screen.
-        EmptyTerminalPaneView(
-          message: "No terminals open",
-          hint: Text("Press \(Text("⌘T").bold()) to open a new terminal.")
-        )
+        Color.clear
       }
     }
     .background(
