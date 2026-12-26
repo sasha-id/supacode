@@ -46,92 +46,6 @@ print_fingerprint() {
   )
 }
 
-# Local escape hatch (uncommitted): Xcode 26.6's libtool silently drops every
-# archive member that is "not 8-byte aligned" (zig's main libghostty_zcu.o,
-# zlib's zutil.o, gettext's textdomain.o, ...) when merging the static
-# archives, so the xcframework's macOS slice ends up missing the ghostty C API
-# and zlib/gettext/macos-bridge symbols, and the app link fails. ar(1) has no
-# such alignment rule, so rebuild the slice from the libtool step's original
-# inputs (recorded in the zig cache manifests), re-lipo'd.
-repair_xcframework_macos_slice() {
-  local slice="${xcframework_path}/macos-arm64_x86_64/libghostty.a"
-  [ -f "${slice}" ] || return 0
-  # NOTE: `grep -c`, not `grep -q`. `grep -q` exits on the first match and
-  # closes the pipe, so `nm` dies with SIGPIPE while still streaming its ~65k
-  # lines; under `set -o pipefail` that makes a *successful* match report
-  # failure, and this repair then runs on every build — silently rebuilding
-  # the slice from whatever stale manifest the cache scan happens to find.
-  local have_c_api
-  have_c_api="$(nm "${slice}" 2>/dev/null | grep -c " T _ghostty_surface_text" || true)"
-  if [ "${have_c_api}" -gt 0 ]; then
-    return 0
-  fi
-  echo "note: xcframework macOS slice lacks the ghostty C API (libtool dropped unaligned members); rebuilding it with ar" >&2
-  local cache="${ghostty_local_cache_dir}"
-  local work
-  work="$(mktemp -d)"
-  local arch
-  for arch in arm64 x86_64; do
-    # Find the libtool run-step manifest (it lists a dozen archives) whose
-    # main ghostty archive targets macOS on this arch.
-    local manifest="" m main_lib
-    for m in "${cache}"/h/*.txt; do
-      [ "$(strings "${m}" | grep -c '\.a$')" -gt 5 ] || continue
-      main_lib="${cache}/$(strings "${m}" | grep '/libghostty\.a$' | awk '{print $NF}')"
-      [ -f "${main_lib}" ] || continue
-      [ "$(lipo -info "${main_lib}" 2>/dev/null | awk '{print $NF}')" = "${arch}" ] || continue
-      mkdir -p "${work}/probe"
-      (cd "${work}/probe" && ar -x "${main_lib}" base64.o && chmod u+rw base64.o)
-      if [ "$(vtool -show-build "${work}/probe/base64.o" 2>/dev/null | awk '/platform/{print $2; exit}')" = "MACOS" ]; then
-        manifest="${m}"
-      fi
-      rm -rf "${work}/probe"
-      [ -n "${manifest}" ] && break
-    done
-    if [ -z "${manifest}" ]; then
-      echo "error: no macOS ${arch} libtool manifest found in the zig cache" >&2
-      exit 1
-    fi
-    local i=0 rel objs=()
-    mkdir -p "${work}/${arch}"
-    while IFS= read -r rel; do
-      i=$((i + 1))
-      local d="${work}/${arch}/${i}"
-      mkdir -p "${d}"
-      (cd "${d}" && ar -x "${cache}/${rel}")
-      chmod -R u+rw "${d}"
-      rm -f "${d}/__.SYMDEF"
-      objs+=("${d}"/*)
-    done < <(strings "${manifest}" | grep '\.a$' | awk '{print $NF}')
-    ar rcs "${work}/${arch}.a" "${objs[@]}"
-    ranlib "${work}/${arch}.a"
-  done
-  lipo -create "${work}/arm64.a" "${work}/x86_64.a" -output "${slice}"
-  rm -rf "${work}"
-}
-
-# Fail loudly if the installed slice isn't the one this build just produced.
-# `repair_xcframework_macos_slice` rebuilds the slice from zig cache manifests,
-# and those can belong to an *earlier* build — which links and exports the full
-# C API, so nothing else notices, and the app silently ships stale renderer
-# code. Compare against zig's own output; sizes match iff the install is current.
-assert_installed_slice_current() {
-  local built="${ghostty_dir}/macos/GhosttyKit.xcframework/macos-arm64_x86_64/libghostty.a"
-  local slice="${xcframework_path}/macos-arm64_x86_64/libghostty.a"
-  [ -f "${built}" ] && [ -f "${slice}" ] || return 0
-  local built_size slice_size
-  built_size="$(stat -f '%z' "${built}")"
-  slice_size="$(stat -f '%z' "${slice}")"
-  if [ "${built_size}" != "${slice_size}" ]; then
-    echo "error: installed xcframework slice does not match this build's output" >&2
-    echo "       built:     ${built_size} bytes  ${built}" >&2
-    echo "       installed: ${slice_size} bytes  ${slice}" >&2
-    echo "       The slice was rebuilt from a stale zig cache manifest. Remove" >&2
-    echo "       .build/ghostty/.zig-cache and .build/ghostty/fingerprint, then retry." >&2
-    exit 1
-  fi
-}
-
 prepare_xcframework() {
   local modulemap
   find "${xcframework_path}" -path '*/Headers/module.modulemap' -print0 | while IFS= read -r -d '' modulemap; do
@@ -268,29 +182,13 @@ if [ -f "${ghostty_fingerprint_path}" ] &&
   exit 0
 fi
 
-# LOCAL BUILD HATCHES (not for upstream) — see scripts/local/libtool.
-#   SUPACODE_GHOSTTY_SKIP_APP=1  skip ghostty's own .app bundle; its xcodebuild link
-#                                fails on this toolchain and supacode only consumes
-#                                the xcframework.
-#   The libtool shim on PATH repairs Xcode 26.6's dropped-member archive merge.
-ghostty_emit_macos_app=true
-if [ -n "${SUPACODE_GHOSTTY_SKIP_APP:-}" ]; then
-  ghostty_emit_macos_app=false
-fi
-if [ -x "${srcroot}/scripts/local/libtool" ]; then
-  PATH="${srcroot}/scripts/local:${PATH}"
-  export PATH
-fi
-
 cd "${ghostty_dir}"
 # zmx and ghostty need different Zig versions, so ask for the one ghostty declares.
 # Resolve the binary instead of `mise exec`, which can run another Zig on PATH.
 zig_version="$(awk -F'"' '/\.minimum_zig_version[[:space:]]*=/ { print $2; exit }' build.zig.zon)"
 : "${zig_version:?missing minimum_zig_version in ${ghostty_dir}/build.zig.zon}"
 zig_bin="$(mise which --tool "zig@${zig_version}" zig)"
-"${zig_bin}" build -Doptimize=ReleaseFast -Demit-xcframework=true -Demit-macos-app="${ghostty_emit_macos_app}" -Dsentry=false --prefix "${ghostty_build_root}" --cache-dir "${ghostty_local_cache_dir}" --global-cache-dir "${ghostty_global_cache_dir}"
+"${zig_bin}" build -Doptimize=ReleaseFast -Demit-xcframework=true -Demit-macos-app=false -Dsentry=false --prefix "${ghostty_build_root}" --cache-dir "${ghostty_local_cache_dir}" --global-cache-dir "${ghostty_global_cache_dir}"
 rsync -a --delete "${ghostty_dir}/macos/GhosttyKit.xcframework/" "${xcframework_path}/"
-repair_xcframework_macos_slice
 prepare_xcframework
-assert_installed_slice_current
 printf '%s\n' "${fingerprint}" > "${ghostty_fingerprint_path}"
