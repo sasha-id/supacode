@@ -28,8 +28,7 @@ extension RepositoriesFeature.State: CustomDumpRepresentable {
       repositories: repositories.count,
       selection: selection,
       pending: pendingWorktrees.count,
-      deleting: sidebarItems.lazy.filter { $0.lifecycle == .deleting }.count,
-      hasAlert: alert != nil
+      deleting: sidebarItems.lazy.filter { $0.lifecycle == .deleting }.count
     )
   }
 }
@@ -47,8 +46,7 @@ extension AppFeature.State: CustomDumpRepresentable {
   var customDumpValue: Any {
     (
       openAction: openActionSelection,
-      notificationCount: notificationIndicatorCount,
-      hasAlert: alert != nil
+      notificationCount: notificationIndicatorCount
     )
   }
 }
