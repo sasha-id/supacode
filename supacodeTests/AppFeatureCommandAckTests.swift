@@ -505,8 +505,8 @@ struct AppFeatureCommandAckTests {
       settings: SettingsFeature.State()
     )
     initial.deeplinkInputConfirmation = DeeplinkInputConfirmationFeature.State(
-      worktreeID: worktree.id, worktreeName: "wt-1", repositoryName: "repo",
-      message: .confirmation("Delete?"), action: .delete,
+      worktreeID: worktree.id, question: .command("one"),
+      action: .tabNew(input: "one", id: nil),
       responseFD: writeFD, timeoutSeconds: 1, timeoutToken: 7)
     let store = TestStore(initialState: initial) { AppFeature() }
     store.exhaustivity = .off
@@ -531,8 +531,8 @@ struct AppFeatureCommandAckTests {
       settings: SettingsFeature.State()
     )
     initial.deeplinkInputConfirmation = DeeplinkInputConfirmationFeature.State(
-      worktreeID: worktree.id, worktreeName: "wt-1", repositoryName: "repo",
-      message: .confirmation("Delete?"), action: .delete,
+      worktreeID: worktree.id, question: .command("one"),
+      action: .tabNew(input: "one", id: nil),
       responseFD: writeFD, timeoutSeconds: 1, timeoutToken: 8)
     let store = TestStore(initialState: initial) { AppFeature() }
     store.exhaustivity = .off
@@ -930,8 +930,7 @@ struct AppFeatureCommandAckTests {
             .delegate(
               .confirm(
                 worktreeID: worktree.id,
-                action: .tabNew(input: "omp", id: tabID),
-                alwaysAllow: false
+                action: .tabNew(input: "omp", id: tabID)
               )
             )
           )
@@ -1187,8 +1186,7 @@ struct AppFeatureCommandAckTests {
             .delegate(
               .confirm(
                 worktreeID: worktree.id,
-                action: .tabDestroy(tabID: tabID),
-                alwaysAllow: false
+                action: .tabDestroy(tabID: tabID)
               )
             )
           )
@@ -1636,7 +1634,7 @@ struct AppFeatureCommandAckTests {
     await withKnownIssue("TCA @Presents dismiss tracking") {
       await store.send(
         .deeplinkInputConfirmation(
-          .presented(.delegate(.confirm(worktreeID: worktree.id, action: .archive, alwaysAllow: false)))))
+          .presented(.delegate(.confirm(worktreeID: worktree.id, action: .archive)))))
     }
     await store.receive(\.repositories.archiveWorktreeApplied)
     await store.finish()

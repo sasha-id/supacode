@@ -98,7 +98,15 @@ extension AppFeature {
         return .none
 
       case .deeplinkInputConfirmation(
-        .presented(.delegate(.confirm(let worktreeID, let confirmedAction, let alwaysAllow)))):
+        .presented(.delegate(.confirm(let worktreeID, let confirmedAction)))):
+        // What runs or stops can have changed under the open question.
+        if let shown = state.deeplinkInputConfirmation?.question,
+          let now = deeplinkQuestion(for: confirmedAction, worktreeID: worktreeID, state: state), now.goesBeyond(shown)
+        {
+          state.deeplinkInputConfirmation?.question = now
+          state.deeplinkInputConfirmation?.hasChanged = true
+          return .none
+        }
         let pendingFD = state.deeplinkInputConfirmation?.responseFD
         let timeoutSeconds =
           state.deeplinkInputConfirmation?.timeoutSeconds ?? defaultCommandTimeoutSeconds
@@ -129,13 +137,12 @@ extension AppFeature {
         } else {
           responseEffect = .none
         }
-        let policyEffect: Effect<Action> =
-          alwaysAllow
-          ? .send(.settings(.setAutomatedActionPolicy(.always)))
-          : .none
         return .concatenate(
           .cancel(id: CancelID.deeplinkConfirmationTimeout),
-          policyEffect, command.effect, responseEffect)
+          command.effect, responseEffect)
+
+      case .deeplinkInputConfirmation(.presented(.delegate(.openLinkSettings))):
+        return .send(.settings(.setSelection(.developer)))
 
       case .deeplinkInputConfirmation(.presented(.delegate(.cancel))):
         let pendingFD = state.deeplinkInputConfirmation?.responseFD
@@ -400,7 +407,10 @@ extension AppFeature {
       }
     }
 
-    let policyBypass = state.settings.automatedActionPolicy.allowsBypass(from: source)
+    // The run script starts without a question for a command, never for a link.
+    let policyBypass =
+      state.settings.automatedActionPolicy.allowsBypass(from: source) || (action == .run && source == .socket)
+    let waitingLinks = state.waitingLinks
     // Appearance and tab rename are metadata-only updates; don't steal focus for a title change.
     let selectEffect: Effect<Action> =
       action.selectsWorktree && !background
@@ -415,6 +425,8 @@ extension AppFeature {
       timeoutSeconds: timeoutSeconds,
       background: background,
     )
+    // A link that waits moves nothing behind the open question.
+    guard state.waitingLinks == waitingLinks else { return actionEffect }
     return .concatenate(selectEffect, actionEffect)
   }
 
@@ -484,12 +496,11 @@ extension AppFeature {
         )
         return .none
       }
-      // Bare `run` never prompted, so keep it unprompted; `run --script` still does.
       return runScriptDeeplinkEffect(
         worktreeID: worktreeID,
         scriptID: definition.id,
         state: &state,
-        bypassConfirmation: true,
+        bypassConfirmation: bypassConfirmation,
         responseFD: responseFD,
         timeoutSeconds: timeoutSeconds,
         background: background
@@ -645,7 +656,7 @@ extension AppFeature {
       if requiresInputConfirmation(state: state, bypassConfirmation: bypassConfirmation) {
         return presentDeeplinkConfirmation(
           worktreeID: worktreeID, responseFD: responseFD, timeoutSeconds: timeoutSeconds,
-          message: .command(input), action: action, state: &state, background: background)
+          action: action, state: &state, background: background)
       }
       let effect = sendTerminalCommand(worktreeID: worktreeID, state: &state) { worktree in
         .createTabWithInput(
@@ -696,7 +707,7 @@ extension AppFeature {
       if requiresInputConfirmation(state: state, bypassConfirmation: bypassConfirmation) {
         return presentDeeplinkConfirmation(
           worktreeID: worktreeID, responseFD: responseFD, timeoutSeconds: timeoutSeconds,
-          message: .command(input), action: action, state: &state, background: background)
+          action: action, state: &state, background: background)
       }
       // Its own id, so two sends to one tab settle separately.
       state.commandAckGeneration += 1
@@ -715,7 +726,6 @@ extension AppFeature {
           worktreeID: worktreeID,
           responseFD: responseFD,
           timeoutSeconds: timeoutSeconds,
-          message: .confirmation("Close tab \(tabID.uuidString.prefix(8))…?"),
           action: action,
           state: &state,
           background: background)
@@ -735,7 +745,7 @@ extension AppFeature {
       {
         return presentDeeplinkConfirmation(
           worktreeID: worktreeID, responseFD: responseFD, timeoutSeconds: timeoutSeconds,
-          message: .command(input), action: action, state: &state)
+          action: action, state: &state)
       }
       // Focus has no reliable completion signal (the event only fires when
       // focus actually moves), so this acks immediately.
@@ -768,7 +778,7 @@ extension AppFeature {
       {
         return presentDeeplinkConfirmation(
           worktreeID: worktreeID, responseFD: responseFD, timeoutSeconds: timeoutSeconds,
-          message: .command(input), action: action, state: &state, background: background)
+          action: action, state: &state, background: background)
       }
       let effect = sendTerminalCommand(worktreeID: worktreeID, state: &state) { worktree in
         .splitSurface(
@@ -787,7 +797,6 @@ extension AppFeature {
           worktreeID: worktreeID,
           responseFD: responseFD,
           timeoutSeconds: timeoutSeconds,
-          message: .confirmation("Close surface \(surfaceID.uuidString.prefix(8))…?"),
           action: action,
           state: &state,
           background: background)
@@ -851,7 +860,7 @@ extension AppFeature {
       {
         return presentDeeplinkConfirmation(
           worktreeID: worktreeID, responseFD: responseFD, timeoutSeconds: timeoutSeconds,
-          message: .command(input), action: action, state: &state, background: background)
+          action: action, state: &state, background: background)
       }
       let effect = sendTerminalCommand(worktreeID: worktreeID, state: &state) { worktree in
         .splitPane(
@@ -867,7 +876,6 @@ extension AppFeature {
           worktreeID: worktreeID,
           responseFD: responseFD,
           timeoutSeconds: timeoutSeconds,
-          message: .confirmation("Close pane \(token.uuidString.prefix(8))… and its tabs?"),
           action: action,
           state: &state,
           background: background)
@@ -933,7 +941,6 @@ extension AppFeature {
         worktreeID: worktreeID,
         responseFD: responseFD,
         timeoutSeconds: timeoutSeconds,
-        message: .command(definition.command),
         action: .runScript(scriptID: scriptID),
         state: &state,
         background: background
@@ -1122,9 +1129,8 @@ extension AppFeature {
         message: "\"\(worktree.name)\" can't be archived right now (another operation is in progress).")
       return .none
     }
-    // Merged worktrees and an allowing policy both skip the dialog but hold the
-    // ack until the archive completes, so the CLI exit code stays honest.
-    if bypassConfirmation || state.repositories.isWorktreeMerged(worktree) {
+    // Without a dialog the ack still waits for the archive, so the CLI exit code stays honest.
+    if bypassConfirmation {
       return awaitingCompletion(
         .send(.repositories(.archiveWorktreeConfirmed(worktreeID, repositoryID, background: background))),
         match: .worktreeArchived(worktreeID: worktreeID),
@@ -1134,7 +1140,6 @@ extension AppFeature {
       worktreeID: worktreeID,
       responseFD: responseFD,
       timeoutSeconds: timeoutSeconds,
-      message: .confirmation("Archive worktree \"\(worktree.name)\"?"),
       action: action,
       state: &state,
       background: background
@@ -1181,6 +1186,11 @@ extension AppFeature {
     let target = RepositoriesFeature.DeleteWorktreeTarget(
       worktreeID: worktreeID, repositoryID: repositoryID
     )
+    if isFolder || !bypassConfirmation,
+      waitsAsLink(worktreeID, action, background, responseFD: responseFD, state: &state)
+    {
+      return .none
+    }
     if isFolder {
       // A folder already removing / not idle, or one whose shared alert slot is
       // occupied (a second confirmation would displace the first, stranding its
@@ -1229,7 +1239,7 @@ extension AppFeature {
     guard bypassConfirmation else {
       // The one question every delete asks. While another dialog is open it would
       // not appear and the ack could only time out.
-      guard !state.repositories.isShowingDialog, state.deeplinkInputConfirmation == nil else {
+      guard !state.isAsking else {
         state.alert = AlertState {
           TextState("Delete unavailable")
         } actions: {
@@ -1519,37 +1529,40 @@ extension AppFeature {
     worktreeID: Worktree.ID,
     responseFD: Int32? = nil,
     timeoutSeconds: Int = defaultCommandTimeoutSeconds,
-    message: DeeplinkConfirmationMessage,
     action: Deeplink.WorktreeAction,
     state: inout State,
     background: Bool = false
   ) -> Effect<Action> {
-    let worktreeName = state.repositories.worktree(for: worktreeID)?.name ?? "Unknown"
-    let repoName = state.repositories.repositoryID(containing: worktreeID)
-      .flatMap { state.repositories.repositories[id: $0] }
-      .map { repository in
-        Repository.sidebarDisplayName(
-          custom: state.repositories.sidebar.customTitle(for: repository),
-          fallback: repository.name
-        )
-      }
+    if waitsAsLink(worktreeID, action, background, responseFD: responseFD, state: &state) { return .none }
+    guard let question = deeplinkQuestion(for: action, worktreeID: worktreeID, state: state) else {
+      state.alert = worktreeNotFoundAlert()
+      return .none
+    }
     // Close any previously pending FD so the CLI does not hang.
     let supersededEffect: Effect<Action> =
       state.deeplinkInputConfirmation?.responseFD.map {
         sendSocketResponse(clientFD: $0, ok: false, error: "Superseded by another command.")
       } ?? .none
+    // A command takes the place of a link, which then asks again after it.
+    if let shown = state.deeplinkInputConfirmation, shown.responseFD == nil {
+      state.waitingLinks.insert(
+        .worktree(id: shown.worktreeID, action: shown.action, background: shown.background), at: 0)
+    }
+    let place = state.repositories.repositoryID(containing: worktreeID)
+      .flatMap { state.repositories.repositoryName(for: $0) }
+    let host = state.repositories.worktree(for: worktreeID)?.host.map { " on \($0.displayAuthority)" } ?? ""
     state.confirmationGeneration += 1
     let token = state.confirmationGeneration
     state.deeplinkInputConfirmation = DeeplinkInputConfirmationFeature.State(
       worktreeID: worktreeID,
-      worktreeName: worktreeName,
-      repositoryName: repoName,
-      message: message,
+      place: place.map { $0 + host },
+      question: question,
       action: action,
       responseFD: responseFD,
       timeoutSeconds: timeoutSeconds,
       background: background,
-      timeoutToken: token
+      timeoutToken: token,
+      waitingLinks: state.waitingLinks.count
     )
     // A socket-backed dialog left open would strand its fd, so time it out on the
     // same budget. Always cancel the prior dialog's watchdog, even when this
@@ -1566,6 +1579,80 @@ extension AppFeature {
       watchdog = .none
     }
     return .merge(cancelPrior, supersededEffect, watchdog)
+  }
+
+  /// The words of the question for `action`, about what is there now.
+  private func deeplinkQuestion(
+    for action: Deeplink.WorktreeAction, worktreeID: Worktree.ID, state: State
+  ) -> DeeplinkQuestion? {
+    guard let worktree = state.repositories.worktree(for: worktreeID) else { return nil }
+    let row = state.repositories.sidebarItems[id: worktreeID]
+    let layout = state.terminals.layouts[id: worktreeID]?.layout
+    var subject = DeeplinkQuestion.Subject(worktree: worktree.name)
+    var tabs: [TabItem] = []
+    switch action {
+    case .runScript(let scriptID):
+      subject.script = resolveScript(scriptID: scriptID, in: worktree)
+    case .tabSend(let tabID, _), .tabDestroy(let tabID):
+      let id = TabID(rawValue: tabID)
+      tabs = [layout?.pane(containingTab: id)?.tabs[id: id]].compactMap(\.self)
+    case .surface(let tabID, let surfaceID, _), .surfaceDestroy(let tabID, let surfaceID):
+      // The terminal decides, as it does when the action runs; the tab is a hint.
+      let id = TabID(rawValue: tabID)
+      let tab =
+        layout?.tab(containingContent: ContentID(rawValue: surfaceID))?.tab
+        ?? layout?.pane(containingTab: id)?.tabs[id: id]
+      tabs = [tab].compactMap(\.self)
+    case .paneDestroy(let token):
+      tabs = layout?.pane(forToken: token)?.tabs.elements ?? []
+    default:
+      break
+    }
+    subject.tabs = tabs.map { $0.customTitle ?? $0.title }.filter { !$0.isEmpty }
+    let isArchive = action == .archive
+    subject.surfaces = isArchive ? Set(row?.surfaceIDs ?? []) : Set(tabs.map(\.content.id.rawValue))
+    subject.isScriptRunning = isArchive && row?.runningScripts.isEmpty == false
+    subject.agents = (row?.agentSnapshot.statuses ?? []).filter {
+      ($0.state.status.needsAttention || $0.state.status == .working)
+        && (isArchive || subject.surfaces.contains($0.surfaceID))
+    }
+    return DeeplinkQuestion.text(for: action, subject: subject)
+  }
+
+  private static let maxWaitingLinks = 10
+
+  /// Whether a link has to wait for the question on the screen. A command is answered at once instead.
+  private func waitsAsLink(
+    _ worktreeID: Worktree.ID, _ action: Deeplink.WorktreeAction, _ background: Bool, responseFD: Int32?,
+    state: inout State
+  ) -> Bool {
+    guard responseFD == nil, state.isAsking else { return false }
+    let link = Deeplink.worktree(id: worktreeID, action: action, background: background)
+    let shown = state.deeplinkInputConfirmation
+    let isShown = shown?.responseFD == nil && shown?.worktreeID == worktreeID && shown?.action == action
+    // The same link clicked twice asks once.
+    if !isShown, !state.waitingLinks.contains(link) {
+      if state.waitingLinks.count < Self.maxWaitingLinks {
+        state.waitingLinks.append(link)
+        state.deeplinkInputConfirmation?.waitingLinks = state.waitingLinks.count
+      } else {
+        deeplinkLogger.warning("Dropping a link: \(Self.maxWaitingLinks) are waiting already.")
+      }
+    }
+    return true
+  }
+
+  /// Shows the next waiting link once nothing else is on the screen, and not under a finger
+  /// that still clicks: the second half of a double-click must not answer it.
+  var waitingLinksReducer: some Reducer<State, Action> {
+    Reduce { state, _ in
+      guard !state.waitingLinks.isEmpty, !state.isAsking else { return .none }
+      let link = state.waitingLinks.removeFirst()
+      return .run { [clock] send in
+        try await clock.sleep(for: .milliseconds(500))
+        await send(.deeplink(link))
+      }
+    }
   }
 
   // MARK: Validation helpers.

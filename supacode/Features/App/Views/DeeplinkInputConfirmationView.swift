@@ -1,64 +1,53 @@
 import ComposableArchitecture
+import SupacodeSettingsShared
 import SwiftUI
 
 struct DeeplinkInputConfirmationView: View {
-  @Bindable var store: StoreOf<DeeplinkInputConfirmationFeature>
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+  let store: StoreOf<DeeplinkInputConfirmationFeature>
 
   var body: some View {
-    Form {
-      Section {
-        MessageView(message: store.message)
-          .frame(maxWidth: .infinity, alignment: .topLeading)
+    let question = store.question
+    KitDialog(question.title, actions: Self.actions(store)) {
+      HStack(alignment: .top, spacing: metrics.space2) {
+        KitMarkView(.icon(store.responseFD == nil ? .link : .terminal))
+        Text(store.text).kitFont(.large).foregroundStyle(theme.text2)
           .fixedSize(horizontal: false, vertical: true)
-      } header: {
-        Text("Run Deeplink Command")
-        Text(subtitle)
-      } footer: {
-        Toggle(isOn: $store.alwaysAllow) {
-          Text("Always allow deeplink commands without confirmation.")
-        }
-        .help(
-          "When enabled, deeplinks can run commands and perform destructive actions without asking for confirmation.")
       }
-      .headerProminence(.increased)
-    }
-    .formStyle(.grouped)
-    .scrollBounceBehavior(.basedOnSize)
-    .safeAreaInset(edge: .bottom, spacing: 0) {
-      HStack {
-        Spacer()
-        Button("Cancel") {
-          store.send(.cancelTapped)
+      if let command = question.command {
+        let shape = RoundedRectangle(cornerRadius: KitMetrics.controlRadius)
+        ShortList(maxHeight: 96) {
+          Text(command)
+            .kitFont(.mono)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, metrics.space2)
+            .padding(.leading, metrics.scaled(10))
+            .padding(.trailing, metrics.scaled(14))
         }
-        .keyboardShortcut(.cancelAction)
-        .help("Cancel (Esc)")
-        Button("Run Command") {
-          store.send(.runTapped)
-        }
-        .keyboardShortcut(.defaultAction)
-        .help("Run Command (↩)")
+        .background(theme.hover, in: shape)
+        .overlay { shape.strokeBorder(theme.line).allowsHitTesting(false) }
       }
-      .padding(.horizontal, 20)
-      .padding(.bottom, 20)
+      if let waiting = store.waitingText {
+        Text(waiting).foregroundStyle(theme.text2)
+      }
     }
-    .frame(minWidth: 420)
   }
 
-  private var subtitle: LocalizedStringKey {
-    guard let repoName = store.repositoryName else { return "Run command in `\(store.worktreeName)`." }
-    return "Run command in `\(store.worktreeName)` from `\(repoName)`."
-  }
-}
-
-private struct MessageView: View {
-  let message: DeeplinkConfirmationMessage
-
-  var body: some View {
-    switch message {
-    case .command(let text):
-      Text(text).monospaced()
-    case .confirmation(let text):
-      Text(text)
-    }
+  /// Nothing but Esc has a key, so that typing cannot allow anything.
+  static func actions(_ store: StoreOf<DeeplinkInputConfirmationFeature>) -> [KitDialogAction] {
+    let run = { _ = store.send(.runTapped) }
+    let question = store.question
+    let answer: KitDialogAction =
+      question.isDestructive
+      ? .destructive(question.button, hasKey: false, action: run)
+      : .confirm(question.button, key: .none, action: run)
+    return [
+      .other("Link Settings…", isPlain: true) { store.send(.linkSettingsTapped) },
+      .cancel { store.send(.cancelTapped) },
+      answer,
+    ]
   }
 }

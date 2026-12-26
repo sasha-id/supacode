@@ -76,9 +76,10 @@ struct DeletionQuestionView: View {
 }
 
 /// As high as its content, which scrolls once the buttons would leave the screen.
-private struct ShortList<Content: View>: View {
+struct ShortList<Content: View>: View {
   @Environment(\.kitMetrics) private var metrics
   @State private var height: CGFloat = 0
+  var maxHeight: CGFloat = 380
   @ViewBuilder let content: Content
 
   var body: some View {
@@ -90,6 +91,6 @@ private struct ShortList<Content: View>: View {
       }
     }
     .kitScrollLine()
-    .frame(height: min(height, metrics.scaled(380)))
+    .frame(height: min(height, metrics.scaled(maxHeight)))
   }
 }

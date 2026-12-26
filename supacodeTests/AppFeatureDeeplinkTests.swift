@@ -626,7 +626,7 @@ struct AppFeatureDeeplinkTests {
     }
     store.exhaustivity = .off
 
-    await store.send(.deeplink(.worktree(id: worktree.id, action: .run, background: true)))
+    await store.send(.deeplink(.worktree(id: worktree.id, action: .run, background: true), source: .socket))
     await store.finish()
     let launchedUnfocused = sent.value.contains {
       if case .runBlockingScript(_, _, let script, let focusing) = $0 {
@@ -735,15 +735,127 @@ struct AppFeatureDeeplinkTests {
     #expect(store.state.deeplinkInputConfirmation?.background == true)
   }
 
-  /// Bare `run` never prompted before this routing change, so it must not start.
-  @Test(.dependencies) func bareRunDoesNotPromptUnderTheDefaultPolicy() async {
+  /// The run script starts at once for a command. A link comes from anywhere, so it asks.
+  @Test(.dependencies) func bareRunAsksForALinkOnly() async {
     let worktree = makeWorktree()
-    seedRunScript(for: worktree, command: "npm start")
+    let definition = seedRunScript(for: worktree, command: "npm start")
     let store = makeStore(worktree: worktree)
+    store.dependencies.terminalClient.send = { _ in }
 
-    await store.send(.deeplink(.worktree(id: worktree.id, action: .run)))
+    await store.send(.deeplink(.worktree(id: worktree.id, action: .run), source: .socket))
     await store.finish()
     #expect(store.state.deeplinkInputConfirmation == nil)
+    await store.send(.deeplink(.worktree(id: worktree.id, action: .run)))
+    #expect(store.state.deeplinkInputConfirmation?.question.command == "npm start")
+    #expect(store.state.deeplinkInputConfirmation?.action == .runScript(scriptID: definition.id))
+  }
+
+  // MARK: - The question of a link.
+
+  @Test(.dependencies) func scriptChangedUnderTheQuestionAsksAgain() async {
+    let worktree = makeWorktree()
+    let definition = seedRunScript(for: worktree, command: "npm test")
+    let sent = LockIsolated<[TerminalClient.Command]>([])
+    let store = makeStore(worktree: worktree)
+    store.dependencies.terminalClient.send = { command in sent.withValue { $0.append(command) } }
+    await store.send(.deeplink(.worktree(id: worktree.id, action: .runScript(scriptID: definition.id))))
+    await store.skipReceivedActions(strict: false)
+
+    var changed = definition
+    changed.command = "rm -rf dist"
+    @Shared(.repositorySettings(worktree.repositoryRootURL)) var settings
+    $settings.withLock { $0.scripts = [changed] }
+    await store.send(.deeplinkInputConfirmation(.presented(.runTapped)))
+    await store.receive(\.deeplinkInputConfirmation.delegate.confirm)
+    #expect(store.state.deeplinkInputConfirmation?.hasChanged == true)
+    #expect(store.state.deeplinkInputConfirmation?.question.command == "rm -rf dist")
+    let ran = sent.value.contains { if case .runBlockingScript = $0 { true } else { false } }
+    #expect(!ran)
+  }
+
+  @Test(.dependencies) func agentStartedUnderTheQuestionAsksAgain() async {
+    let worktree = makeWorktree()
+    let store = makeStore(worktree: worktree, hasRow: true)
+    await store.send(.deeplink(.worktree(id: worktree.id, action: .archive)))
+    #expect(store.state.deeplinkInputConfirmation?.question.button == "Archive")
+    let agent = AgentStatus(agent: .codex, surfaceID: UUID(), state: ActivityState(.working))
+    await store.send(
+      .repositories(
+        .sidebarItems(
+          .element(id: worktree.id, action: .agentSnapshotChanged(.init(statuses: [agent], isWorking: true))))))
+    await store.send(.deeplinkInputConfirmation(.presented(.runTapped)))
+    await store.receive(\.deeplinkInputConfirmation.delegate.confirm)
+    #expect(store.state.deeplinkInputConfirmation?.question.button == "Stop and Archive")
+    #expect(store.state.repositories.archivedWorktreeIDs.isEmpty)
+  }
+
+  @Test(.dependencies) func secondLinkWaits() async {
+    let worktree = makeWorktree()
+    let clock = TestClock()
+    let store = makeStore(worktree: worktree)
+    store.dependencies.continuousClock = clock
+    let first = Deeplink.worktree(id: worktree.id, action: .tabNew(input: "one", id: nil), background: true)
+    let second = Deeplink.worktree(id: worktree.id, action: .tabNew(input: "two", id: nil), background: true)
+    await store.send(.deeplink(first))
+    await store.send(.deeplink(second))
+    await store.send(.deeplink(second))
+    await store.send(.deeplink(first))
+    #expect(store.state.deeplinkInputConfirmation?.question.command == "one")
+    #expect(
+      store.state.deeplinkInputConfirmation?.waitingText == "Another link is waiting. It is shown after this one.")
+
+    await store.send(.deeplinkInputConfirmation(.presented(.cancelTapped)))
+    await withKnownIssue("TCA @Presents dismiss tracking") {
+      await store.receive(\.deeplinkInputConfirmation.delegate.cancel)
+    }
+    #expect(store.state.deeplinkInputConfirmation == nil)
+    // A click that comes right after must not answer the next one.
+    await clock.advance(by: .milliseconds(499))
+    #expect(store.state.deeplinkInputConfirmation == nil)
+    await clock.advance(by: .milliseconds(1))
+    await store.receive(\.deeplink)
+    #expect(store.state.deeplinkInputConfirmation?.question.command == "two")
+    #expect(store.state.deeplinkInputConfirmation?.waitingText == nil)
+  }
+
+  @Test(.dependencies) func deleteLinkWaitsForTheOpenQuestion() async {
+    let worktree = makeWorktree()
+    let store = makeStore(worktree: worktree)
+    let first = Deeplink.worktree(id: worktree.id, action: .tabNew(input: "one", id: nil), background: true)
+    await store.send(.deeplink(first))
+    await store.send(.deeplink(.worktree(id: worktree.id, action: .delete)))
+    #expect(store.state.alert == nil)
+    #expect(store.state.repositories.deletionQuestion == nil)
+    #expect(store.state.waitingLinks == [.worktree(id: worktree.id, action: .delete)])
+  }
+
+  @Test(.dependencies) func commandTakesThePlaceOfALinkThatThenWaits() async {
+    let worktree = makeWorktree()
+    let store = makeStore(worktree: worktree, policy: .never)
+    store.dependencies.continuousClock = TestClock()
+    let link = Deeplink.worktree(id: worktree.id, action: .tabNew(input: "link", id: nil), background: true)
+    await store.send(.deeplink(link))
+    let (readFD, writeFD) = makePipe()
+    defer {
+      close(readFD)
+      close(writeFD)
+    }
+    await store.send(
+      .deeplink(
+        .worktree(id: worktree.id, action: .tabNew(input: "command", id: nil)), source: .socket, responseFD: writeFD,
+        timeoutSeconds: 0))
+    #expect(store.state.deeplinkInputConfirmation?.question.command == "command")
+    #expect(store.state.waitingLinks == [link])
+  }
+
+  @Test(.dependencies) func linkSettingsOpensTheAgentsPage() async {
+    let worktree = makeWorktree()
+    let store = makeStore(worktree: worktree)
+    await store.send(.deeplink(.worktree(id: worktree.id, action: .archive)))
+    await store.send(.deeplinkInputConfirmation(.presented(.linkSettingsTapped)))
+    await store.receive(\.settings.setSelection)
+    #expect(store.state.settings.selection == .developer)
+    #expect(store.state.deeplinkInputConfirmation != nil)
   }
 
   @Test(.dependencies) func backgroundTabCloseLeavesFocusAlone() async {
@@ -808,7 +920,7 @@ struct AppFeatureDeeplinkTests {
 
     // Default policy `.cliOnly` does not bypass a URL-scheme deeplink, so it prompts.
     await store.send(.deeplink(.worktree(id: worktree.id, action: .archive)))
-    #expect(store.state.deeplinkInputConfirmation?.message == .confirmation("Archive worktree \"wt-1\"?"))
+    #expect(store.state.deeplinkInputConfirmation?.question.title == "Archive wt-1?")
     #expect(store.state.deeplinkInputConfirmation?.action == .archive)
   }
 
@@ -856,7 +968,7 @@ struct AppFeatureDeeplinkTests {
     await store.receive(\.repositories.archiveWorktreeConfirmed)
   }
 
-  @Test(.dependencies) func archiveWorktreeMergedDeeplinkSkipsConfirmation() async {
+  @Test(.dependencies) func mergedPullRequestAlsoAsks() async {
     let worktree = makeWorktree()
     clearArchiveScript(for: worktree)
     var settings = SettingsFeature.State()
@@ -873,10 +985,9 @@ struct AppFeatureDeeplinkTests {
     }
     store.exhaustivity = .off
 
-    // Merged worktrees never prompt, even when the policy would otherwise require it.
+    // A merged pull request says nothing about what runs in the worktree.
     await store.send(.deeplink(.worktree(id: worktree.id, action: .archive)))
-    #expect(store.state.deeplinkInputConfirmation == nil)
-    await store.receive(\.repositories.archiveWorktreeConfirmed)
+    #expect(store.state.deeplinkInputConfirmation?.question.button == "Archive")
   }
 
   @Test(.dependencies) func archiveMainWorktreeDeeplinkRejected() async {
@@ -925,7 +1036,7 @@ struct AppFeatureDeeplinkTests {
     store.exhaustivity = .off
 
     await store.send(.deeplink(.worktree(id: worktree.id, action: .archive)))
-    #expect(store.state.deeplinkInputConfirmation?.repositoryName == "Backend")
+    #expect(store.state.deeplinkInputConfirmation?.place == "Backend")
   }
 
   @Test(.dependencies) func deleteWorktreeDeeplinkSkipsConfirmationWhenSettingEnabled() async {
@@ -945,39 +1056,6 @@ struct AppFeatureDeeplinkTests {
     await store.send(.deeplink(.worktree(id: worktree.id, action: .delete)))
     #expect(store.state.deeplinkInputConfirmation == nil)
     await store.receive(\.repositories.deleteSidebarItemConfirmed)
-  }
-
-  @Test(.dependencies) func deleteWorktreeDeeplinkConfirmationAcceptedSendsDeleteConfirmed() async {
-    let worktree = makeWorktree()
-    var initialState = AppFeature.State(
-      repositories: makeRepositoriesState(worktree: worktree),
-      settings: SettingsFeature.State(),
-    )
-    initialState.deeplinkInputConfirmation = DeeplinkInputConfirmationFeature.State(
-      worktreeID: worktree.id,
-      worktreeName: worktree.name,
-      repositoryName: "repo",
-      message: .confirmation("Delete worktree \"wt-1\"?"),
-      action: .delete,
-    )
-    let store = TestStore(initialState: initialState) {
-      AppFeature()
-    }
-    store.exhaustivity = .off
-
-    await withKnownIssue("TCA @Presents dismiss tracking") {
-      await store.send(
-        .deeplinkInputConfirmation(
-          .presented(
-            .delegate(
-              .confirm(worktreeID: worktree.id, action: .delete, alwaysAllow: false)))
-        )
-      ) {
-        $0.deeplinkInputConfirmation = nil
-      }
-    }
-    await store.receive(\.repositories.deleteSidebarItemConfirmed)
-    await store.finish()
   }
 
   @Test(.dependencies) func deleteMainWorktreeDeeplinkShowsDeleteNotAllowed() async {
@@ -1122,7 +1200,7 @@ struct AppFeatureDeeplinkTests {
     store.exhaustivity = .off
 
     await store.send(.deeplink(.worktree(id: worktree.id, action: .runScript(scriptID: definition.id))))
-    #expect(store.state.deeplinkInputConfirmation?.message == .command("npm test"))
+    #expect(store.state.deeplinkInputConfirmation?.question.command == "npm test")
     #expect(store.state.deeplinkInputConfirmation?.action == .runScript(scriptID: definition.id))
   }
 
@@ -1438,9 +1516,7 @@ struct AppFeatureDeeplinkTests {
     )
     initialState.deeplinkInputConfirmation = DeeplinkInputConfirmationFeature.State(
       worktreeID: worktree.id,
-      worktreeName: worktree.name,
-      repositoryName: "repo",
-      message: .command(definition.command),
+      question: .command(definition.command),
       action: .runScript(scriptID: definition.id)
     )
     let store = TestStore(initialState: initialState) {
@@ -1457,7 +1533,7 @@ struct AppFeatureDeeplinkTests {
         .deeplinkInputConfirmation(
           .presented(
             .delegate(
-              .confirm(worktreeID: worktree.id, action: .runScript(scriptID: definition.id), alwaysAllow: false)))
+              .confirm(worktreeID: worktree.id, action: .runScript(scriptID: definition.id))))
         )
       ) {
         $0.deeplinkInputConfirmation = nil
@@ -1661,7 +1737,7 @@ struct AppFeatureDeeplinkTests {
 
     await store.send(
       .deeplink(.worktree(id: worktree.id, action: .tabSend(tabID: UUID(), input: "run the tests"))))
-    #expect(store.state.deeplinkInputConfirmation?.message == .command("run the tests"))
+    #expect(store.state.deeplinkInputConfirmation?.question.command == "run the tests")
   }
 
   @Test(.dependencies) func surfaceWithInputShowsConfirmation() async {
@@ -1675,7 +1751,7 @@ struct AppFeatureDeeplinkTests {
         .worktree(
           id: worktree.id, action: .surface(tabID: tabUUID, surfaceID: surfaceUUID, input: "echo test"))))
     #expect(store.state.deeplinkInputConfirmation != nil)
-    #expect(store.state.deeplinkInputConfirmation?.message == .command("echo test"))
+    #expect(store.state.deeplinkInputConfirmation?.question.command == "echo test")
   }
 
   @Test(.dependencies) func surfaceSplitWithInputShowsConfirmation() async {
@@ -1691,7 +1767,7 @@ struct AppFeatureDeeplinkTests {
           action: .surfaceSplit(
             tabID: tabUUID, surfaceID: surfaceUUID, direction: .horizontal, input: "echo test", id: nil))))
     #expect(store.state.deeplinkInputConfirmation != nil)
-    #expect(store.state.deeplinkInputConfirmation?.message == .command("echo test"))
+    #expect(store.state.deeplinkInputConfirmation?.question.command == "echo test")
   }
 
   @Test(.dependencies) func surfaceSplitWithoutInputSkipsConfirmation() async {
@@ -1741,9 +1817,7 @@ struct AppFeatureDeeplinkTests {
     )
     initialState.deeplinkInputConfirmation = DeeplinkInputConfirmationFeature.State(
       worktreeID: worktree.id,
-      worktreeName: worktree.name,
-      repositoryName: "repo",
-      message: .command("echo test"),
+      question: .command("echo test"),
       action: .surfaceSplit(
         tabID: tabUUID, surfaceID: surfaceUUID, direction: .horizontal, input: "echo test", id: nil),
     )
@@ -1768,8 +1842,7 @@ struct AppFeatureDeeplinkTests {
                 worktreeID: worktree.id,
                 action: .surfaceSplit(
                   tabID: tabUUID, surfaceID: surfaceUUID, direction: .horizontal,
-                  input: "echo test", id: nil),
-                alwaysAllow: false)))
+                  input: "echo test", id: nil))))
         )
       ) {
         $0.deeplinkInputConfirmation = nil
@@ -1960,7 +2033,7 @@ struct AppFeatureDeeplinkTests {
 
     await store.send(.deeplink(.worktree(id: worktree.id, action: .tabNew(input: "echo hello", id: nil))))
     #expect(store.state.deeplinkInputConfirmation != nil)
-    #expect(store.state.deeplinkInputConfirmation?.message == .command("echo hello"))
+    #expect(store.state.deeplinkInputConfirmation?.question.command == "echo hello")
     #expect(store.state.deeplinkInputConfirmation?.worktreeID == worktree.id)
   }
 
@@ -1999,7 +2072,7 @@ struct AppFeatureDeeplinkTests {
       repositories: makeRepositoriesState(worktree: worktree),
       settings: SettingsFeature.State(),
     )
-    initialState.deeplinkInputConfirmation = makeConfirmationState(worktree: worktree, input: "echo hello")
+    initialState.deeplinkInputConfirmation = makeConfirmationState(worktreeID: worktree.id, input: "echo hello")
     let store = TestStore(initialState: initialState) {
       AppFeature()
     } withDependencies: {
@@ -2014,7 +2087,7 @@ struct AppFeatureDeeplinkTests {
         .deeplinkInputConfirmation(
           .presented(
             .delegate(
-              .confirm(worktreeID: worktree.id, action: .tabNew(input: "echo hello", id: nil), alwaysAllow: false)))
+              .confirm(worktreeID: worktree.id, action: .tabNew(input: "echo hello", id: nil))))
         )
       ) {
         $0.deeplinkInputConfirmation = nil
@@ -2028,38 +2101,6 @@ struct AppFeatureDeeplinkTests {
     await store.finish()
   }
 
-  @Test(.dependencies) func tabNewConfirmationWithAlwaysAllowPersistsSetting() async {
-    let worktree = makeWorktree()
-    var initialState = AppFeature.State(
-      repositories: makeRepositoriesState(worktree: worktree),
-      settings: SettingsFeature.State(),
-    )
-    initialState.deeplinkInputConfirmation = makeConfirmationState(worktree: worktree, input: "echo hello")
-    let store = TestStore(initialState: initialState) {
-      AppFeature()
-    } withDependencies: {
-      $0.terminalClient.send = { _ in }
-    }
-    store.exhaustivity = .off
-
-    await withKnownIssue("TCA @Presents dismiss tracking") {
-      await store.send(
-        .deeplinkInputConfirmation(
-          .presented(
-            .delegate(
-              .confirm(worktreeID: worktree.id, action: .tabNew(input: "echo hello", id: nil), alwaysAllow: true)))
-        )
-      ) {
-        $0.deeplinkInputConfirmation = nil
-      }
-    }
-    // The setting is persisted via SettingsFeature, not mutated directly.
-    await store.receive(\.settings.setAutomatedActionPolicy) {
-      $0.settings.automatedActionPolicy = .always
-    }
-    await store.finish()
-  }
-
   @Test(.dependencies) func tabNewConfirmationCancelledDoesNothing() async {
     let worktree = makeWorktree()
     let sent = LockIsolated<[TerminalClient.Command]>([])
@@ -2067,7 +2108,7 @@ struct AppFeatureDeeplinkTests {
       repositories: makeRepositoriesState(worktree: worktree),
       settings: SettingsFeature.State(),
     )
-    initialState.deeplinkInputConfirmation = makeConfirmationState(worktree: worktree, input: "echo hello")
+    initialState.deeplinkInputConfirmation = makeConfirmationState(worktreeID: worktree.id, input: "echo hello")
     let store = TestStore(initialState: initialState) {
       AppFeature()
     } withDependencies: {
@@ -2093,8 +2134,6 @@ struct AppFeatureDeeplinkTests {
     )
     initialState.deeplinkInputConfirmation = makeConfirmationState(
       worktreeID: "/nonexistent",
-      worktreeName: "unknown",
-      repositoryName: nil,
       input: "echo hello",
     )
     let store = TestStore(initialState: initialState) {
@@ -2112,7 +2151,7 @@ struct AppFeatureDeeplinkTests {
           .presented(
             .delegate(
               .confirm(
-                worktreeID: "/nonexistent", action: .tabNew(input: "echo hello", id: nil), alwaysAllow: false)))
+                worktreeID: "/nonexistent", action: .tabNew(input: "echo hello", id: nil))))
         )
       ) {
         $0.deeplinkInputConfirmation = nil
@@ -2194,9 +2233,7 @@ struct AppFeatureDeeplinkTests {
     )
     initialState.deeplinkInputConfirmation = DeeplinkInputConfirmationFeature.State(
       worktreeID: worktree.id,
-      worktreeName: worktree.name,
-      repositoryName: "repo",
-      message: .command("omp"),
+      question: .command("omp"),
       action: .tabNew(input: "omp", id: nil, title: "implement"),
     )
     let store = TestStore(initialState: initialState) {
@@ -2215,8 +2252,7 @@ struct AppFeatureDeeplinkTests {
             .delegate(
               .confirm(
                 worktreeID: worktree.id,
-                action: .tabNew(input: "omp", id: nil, title: "implement"),
-                alwaysAllow: false
+                action: .tabNew(input: "omp", id: nil, title: "implement")
               )
             )
           )
@@ -3338,9 +3374,7 @@ struct AppFeatureDeeplinkTests {
     )
     initialState.deeplinkInputConfirmation = DeeplinkInputConfirmationFeature.State(
       worktreeID: worktree.id,
-      worktreeName: worktree.name,
-      repositoryName: "repo",
-      message: .command("echo hello"),
+      question: .command("echo hello"),
       action: .tabNew(input: "echo hello", id: nil),
       responseFD: writeFD,
     )
@@ -3371,9 +3405,7 @@ struct AppFeatureDeeplinkTests {
     )
     initialState.deeplinkInputConfirmation = DeeplinkInputConfirmationFeature.State(
       worktreeID: worktree.id,
-      worktreeName: worktree.name,
-      repositoryName: "repo",
-      message: .command("echo hello"),
+      question: .command("echo hello"),
       action: .tabNew(input: "echo hello", id: nil),
       responseFD: writeFD,
     )
@@ -3389,7 +3421,7 @@ struct AppFeatureDeeplinkTests {
         .deeplinkInputConfirmation(
           .presented(
             .delegate(
-              .confirm(worktreeID: worktree.id, action: .tabNew(input: "echo hello", id: nil), alwaysAllow: false)))
+              .confirm(worktreeID: worktree.id, action: .tabNew(input: "echo hello", id: nil))))
         )
       ) {
         $0.deeplinkInputConfirmation = nil
@@ -3581,11 +3613,17 @@ struct AppFeatureDeeplinkTests {
     return (store, repositoryID)
   }
 
-  private func makeStore(worktree: Worktree) -> TestStoreOf<AppFeature> {
+  private func makeStore(
+    worktree: Worktree, policy: AutomatedActionPolicy = .cliOnly, hasRow: Bool = false
+  ) -> TestStoreOf<AppFeature> {
+    var repositories = makeRepositoriesState(worktree: worktree)
+    if hasRow { repositories.reconcileSidebarForTesting() }
+    var settings = SettingsFeature.State()
+    settings.automatedActionPolicy = policy
     let store = TestStore(
       initialState: AppFeature.State(
-        repositories: makeRepositoriesState(worktree: worktree),
-        settings: SettingsFeature.State()
+        repositories: repositories,
+        settings: settings
       )
     ) {
       AppFeature()
@@ -3599,30 +3637,10 @@ struct AppFeatureDeeplinkTests {
   }
 
   private func makeConfirmationState(
-    worktree: Worktree,
-    input: String
-  ) -> DeeplinkInputConfirmationFeature.State {
-    makeConfirmationState(
-      worktreeID: worktree.id,
-      worktreeName: worktree.name,
-      repositoryName: "repo",
-      input: input,
-    )
-  }
-
-  private func makeConfirmationState(
-    worktreeID: Worktree.ID,
-    worktreeName: String,
-    repositoryName: String?,
-    input: String
+    worktreeID: Worktree.ID, input: String
   ) -> DeeplinkInputConfirmationFeature.State {
     DeeplinkInputConfirmationFeature.State(
-      worktreeID: worktreeID,
-      worktreeName: worktreeName,
-      repositoryName: repositoryName,
-      message: .command(input),
-      action: .tabNew(input: input, id: nil),
-    )
+      worktreeID: worktreeID, question: .command(input), action: .tabNew(input: input, id: nil))
   }
 
   // MARK: - Quit.
@@ -3731,9 +3749,7 @@ struct AppFeatureDeeplinkTests {
     )
     initialState.deeplinkInputConfirmation = DeeplinkInputConfirmationFeature.State(
       worktreeID: worktree.id,
-      worktreeName: worktree.name,
-      repositoryName: "repo",
-      message: .command("echo hello"),
+      question: .command("echo hello"),
       action: .tabNew(input: "echo hello", id: nil),
       responseFD: writeFD,
     )
@@ -3764,9 +3780,7 @@ struct AppFeatureDeeplinkTests {
     )
     initialState.deeplinkInputConfirmation = DeeplinkInputConfirmationFeature.State(
       worktreeID: worktree.id,
-      worktreeName: worktree.name,
-      repositoryName: "repo",
-      message: .command("echo hello"),
+      question: .command("echo hello"),
       action: .tabNew(input: "echo hello", id: nil),
       responseFD: writeFD,
     )
