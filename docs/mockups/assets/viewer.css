@@ -1,0 +1,43 @@
+/* The pages around the mockups. */
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--window); color: var(--text); font: 14px/20px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
+a { color: var(--blue-text); }
+.bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; padding: 12px 24px; background: var(--window); border-bottom: 1px solid var(--separator); }
+.bar h1 { font-size: 18px; line-height: 24px; margin: 0; }
+.bar .grow { flex: 1; }
+.muted { color: var(--text-2); }
+.page { max-width: 1040px; padding: 8px 24px 64px; }
+.page > h2, #screens > h2 { font-size: 15px; margin: 32px 0 4px; }
+.page > p { max-width: 70ch; }
+
+.screens { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.screens td, .screens th { padding: 7px 8px 7px 0; text-align: left; border-bottom: 1px solid var(--separator); font-weight: 400; }
+.screens thead th { color: var(--text-2); font-size: 12px; }
+.screens th:first-child { width: 46%; }
+.verdict { font-weight: 600; }
+.verdict.leave { color: var(--green-text); } .verdict.restyle { color: var(--yellow-text); } .verdict.redesign { color: var(--purple-text); }
+
+.variants { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; padding: 20px 24px 48px; align-items: start; }
+.variants.scroll { grid-template-columns: repeat(4, max-content); width: max-content; }
+.variant > header { display: flex; align-items: center; gap: 8px; height: 32px; }
+.variant > header h2 { font-size: 15px; margin: 0; }
+.variant dl { margin: 12px 0 0; max-width: 60ch; }
+.variant dt { font-weight: 600; } .variant dd { margin: 0 0 8px; color: var(--text-2); }
+.backdrop { background: var(--desktop); padding: 12px; border-radius: 6px; }
+.stage { position: relative; overflow: visible; }
+.stage > .frame { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.placeholder { width: 100%; height: 100%; display: grid; place-content: center; text-align: center; border: 2px dashed var(--text-3); border-radius: 26px; color: var(--text-2); }
+.shot { margin-top: 12px; }
+.shot img { width: 100%; display: block; border-radius: 6px; }
+.shot .slot { border: 1px dashed var(--text-3); border-radius: 6px; padding: 12px; color: var(--text-2); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+
+dialog.full { width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: var(--desktop); color: var(--text); overflow: auto; }
+dialog.full[open] { display: flex; flex-direction: column; }
+dialog.full .bar { left: 0; }
+dialog.full .hold { margin: auto; padding: 24px; }
+
+.parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 24px; align-items: start; padding: 24px; background: var(--desktop); border-radius: 6px; }
+.wide { overflow: auto; background: var(--desktop); padding: 24px; border-radius: 6px; margin-bottom: 24px; }
+.icons { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 12px; }
+.icons div { display: grid; justify-items: center; gap: 4px; font-size: 11px; color: var(--text-2); }
+.icons .icon { width: 24px; height: 24px; color: var(--text); }
