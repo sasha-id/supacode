@@ -354,7 +354,8 @@ struct AppFeatureCommandAckTests {
 
     await store.send(.repositories(.cancelPendingWorktree(pendingID)))
     await store.send(
-      .repositories(.createRandomWorktreeSucceeded(created, repositoryID: "/tmp/repo", pendingID: pendingID)))
+      .repositories(
+        .createRandomWorktreeSucceeded(created, repositoryID: "/tmp/repo", pendingID: pendingID)))
     await store.finish()
 
     // The ack drained as cancelled instead of waiting on the watchdog.
@@ -382,8 +383,7 @@ struct AppFeatureCommandAckTests {
       .repositories(
         .createRandomWorktreeFailed(
           title: "Failed", message: "boom", pendingID: pendingID,
-          previousSelection: nil, repositoryID: "/tmp/repo", name: nil,
-          baseDirectory: URL(fileURLWithPath: "/tmp/repo"))))
+          previousSelection: nil, repositoryID: "/tmp/repo")))
     await store.finish()
 
     #expect(store.state.pendingCommandAcks.isEmpty)

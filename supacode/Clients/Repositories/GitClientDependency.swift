@@ -81,6 +81,7 @@ struct GitClientDependency: Sendable {
       _ depth: Int?
     ) -> AsyncThrowingStream<GitCloneEvent, Error>
   var removeWorktree: @Sendable (_ worktree: Worktree, _ deleteBranch: Bool) async throws -> URL
+  var branchHasOwnCommits: @Sendable (_ worktree: Worktree) async throws -> Bool
   var isBareRepository: @Sendable (_ repoRoot: URL) async throws -> Bool
   var branchName: @Sendable (URL) async -> String?
   var lineChanges: @Sendable (URL) async -> (added: Int, removed: Int)?
@@ -274,6 +275,7 @@ extension GitClientDependency: DependencyKey {
       removeWorktree: { worktree, deleteBranch in
         try await GitClient(shell: shell).removeWorktree(worktree, deleteBranch: deleteBranch)
       },
+      branchHasOwnCommits: { try await GitClient(shell: shell).branchHasOwnCommits($0) },
       isBareRepository: { repoRoot in
         try await GitClient(shell: shell).isBareRepository(for: repoRoot)
       },
@@ -312,6 +314,7 @@ extension GitClientDependency: DependencyKey {
     var value = liveValue
     value.isGitRepository = { _ in true }
     value.rootDirectoryExists = { _ in true }
+    value.branchHasOwnCommits = { _ in false }
     // Default to a healthy git environment so tests don't shell out to real
     // `git --version`; the license-gate tests override this explicitly.
     value.checkGitEnvironment = { nil }

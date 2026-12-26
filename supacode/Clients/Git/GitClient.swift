@@ -128,7 +128,7 @@ struct GitClient {
     let entries = try JSONDecoder().decode([GitWtWorktreeEntry].self, from: data)
       .filter { !$0.isBare }
     let worktreeEntries = entries.enumerated().map { index, entry in
-      let worktreeURL = URL(fileURLWithPath: entry.path).standardizedFileURL
+      let worktreeURL = Self.listedWorktreeURL(path: entry.path)
       // Orphan signal: working dir is gone (lock state checked separately when reconciling).
       let isMissing = !fileManager.fileExists(atPath: entry.path)
       let isAttached = !entry.branch.isEmpty
@@ -487,7 +487,8 @@ struct GitClient {
         "-C",
         path,
         "for-each-ref",
-        "--format=%(refname:short)",
+        // Not `:short`, which prints `heads/<name>` when a tag has the same name.
+        "--format=%(refname:lstrip=2)",
         "refs/heads",
       ]
     )
@@ -1156,7 +1157,7 @@ struct GitClient {
     do {
       let diff = try await runGit(
         operation: .lineChanges,
-        arguments: ["-C", path, "diff", "HEAD", "--shortstat"]
+        arguments: ["-C", path, "--no-optional-locks", "diff", "HEAD", "--shortstat"]
       )
       let changes = parseShortstat(diff)
       return (added: changes.added, removed: changes.removed)
@@ -1322,7 +1323,7 @@ struct GitClient {
     // remote worktree), so it's the display path for either kind. Trailing slash
     // stripped: once the directory is relocated below, git rejects `<path>/` as
     // "not a working tree", stranding an entry the prune skipped (still locked).
-    let worktreePath = RepositoryLocation.normalizedRemotePath(
+    var worktreePath = RepositoryLocation.normalizedRemotePath(
       worktree.workingDirectory.standardizedFileURL.path(percentEncoded: false))
     // A worktree directory replaced by a symlink: unlocking, relocating and
     // `git worktree remove` would all act on the directory it points to.
@@ -1341,6 +1342,13 @@ struct GitClient {
     if let localWorktreeURL = worktree.localWorkingDirectory?.standardizedFileURL {
       await releaseSupacodeLock(forWorktreeAt: localWorktreeURL, repoRoot: worktree.repositoryRootURL)
       relocatedURL = Self.relocateWorktreeDirectory(localWorktreeURL)
+      // Git resolves a worktree whose directory is gone only by the exact path it registered.
+      if worktree.isMissing,
+        let entry = await adminEntry(forWorktreeAt: localWorktreeURL, repoRoot: worktree.repositoryRootURL)
+      {
+        worktreePath = RepositoryLocation.normalizedRemotePath(
+          entry.worktreeDirectory.path(percentEncoded: false))
+      }
     } else {
       relocatedURL = nil
     }
@@ -1381,6 +1389,19 @@ struct GitClient {
       }
     }
     return worktree.workingDirectory
+  }
+
+  /// Whether deleting the worktree's branch would lose commits no other ref holds.
+  nonisolated func branchHasOwnCommits(_ worktree: Worktree) async throws -> Bool {
+    let output = try await runGit(
+      operation: .branchNames,
+      arguments: [
+        "-C", worktree.repositoryRootURL.path(percentEncoded: false),
+        "rev-list", "--max-count=1", "refs/heads/\(worktree.name)",
+        "--not", "--exclude=\(worktree.name)", "--branches", "--remotes", "--tags",
+      ]
+    )
+    return !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
   nonisolated private func parseShortstat(_ output: String) -> (added: Int, removed: Int) {
@@ -1534,6 +1555,28 @@ struct GitClient {
     return result.joined(separator: "/")
   }
 
+  /// A listed worktree's id must not change when its directory is deleted.
+  nonisolated private static func listedWorktreeURL(path: String) -> URL {
+    normalizingExistingAncestor(of: URL(filePath: path, directoryHint: .isDirectory)) { $0.standardizedFileURL }
+  }
+
+  /// Foundation's normalizers (trailing slash, `/private` prefix, symlinks) only
+  /// apply to the parts of a path that exist on disk, so normalize the deepest
+  /// existing ancestor and re-append the missing components.
+  nonisolated private static func normalizingExistingAncestor(of url: URL, _ normalize: (URL) -> URL) -> URL {
+    var existing = url
+    var missingComponents: [String] = []
+    while existing.pathComponents.count > 1,
+      !FileManager.default.fileExists(atPath: existing.path(percentEncoded: false))
+    {
+      missingComponents.insert(existing.lastPathComponent, at: 0)
+      existing = existing.deletingLastPathComponent()
+    }
+    return missingComponents.reduce(normalize(existing)) { url, component in
+      url.appending(path: component, directoryHint: .isDirectory)
+    }
+  }
+
   /// Stat the filesystem first so a directory URL built without a trailing-slash
   /// flag (a freshly cloned destination, where `hasDirectoryPath` is false)
   /// resolves to itself, not its parent (which runs `wt` outside the repo).
@@ -1594,25 +1637,19 @@ struct GitClient {
       Self.removeSupacodeLock(at: adminDir)
       return
     }
-    guard let entries = try? await worktreeAdminEntries(for: repoRoot) else { return }
-    let target = Self.canonicalPath(of: worktreeURL)
-    guard
-      let match = entries.first(where: {
-        Self.canonicalPath(of: $0.worktreeDirectory) == target
-      })
-    else { return }
+    guard let match = await adminEntry(forWorktreeAt: worktreeURL, repoRoot: repoRoot) else { return }
     Self.removeSupacodeLock(at: match.adminDirectory)
   }
 
-  // `resolvingSymlinksInPath` skips the leaf when it's missing on disk;
-  // resolve the parent and re-append so orphan paths still normalize.
+  nonisolated private func adminEntry(forWorktreeAt worktreeURL: URL, repoRoot: URL) async -> WorktreeAdminEntry? {
+    guard let entries = try? await worktreeAdminEntries(for: repoRoot) else { return nil }
+    let target = Self.canonicalPath(of: worktreeURL)
+    return entries.first { Self.canonicalPath(of: $0.worktreeDirectory) == target }
+  }
+
   nonisolated private static func canonicalPath(of url: URL) -> String {
-    let standardized = url.standardizedFileURL
-    let parent = standardized.deletingLastPathComponent()
-    let resolvedParent = parent.resolvingSymlinksInPath()
-    let leaf = standardized.lastPathComponent
-    if leaf.isEmpty { return resolvedParent.path(percentEncoded: false) }
-    return resolvedParent.appending(path: leaf).path(percentEncoded: false)
+    normalizingExistingAncestor(of: url.standardizedFileURL) { $0.resolvingSymlinksInPath() }
+      .path(percentEncoded: false)
   }
 
   nonisolated static func relocateWorktreeDirectory(_ worktreeURL: URL) -> URL? {
