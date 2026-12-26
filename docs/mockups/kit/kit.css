@@ -158,3 +158,6 @@
 .k .menu > .item.over, .k .menu > .item.over .key { color: var(--text); }
 .k .find .field { flex: 1; }
 :root[data-theme=light] .k { --raised: var(--terminal); --cast: 0 8px 22px rgb(0 0 0 / .16); }
+/* Things on top lie over sticky headings and scroll lines. */
+.k .win { isolation: isolate; } .k .shade, .k .at { z-index: 5; } .k :is(.dialog, .popover, .menu) .h { position: static; background: none; }
+.k .s-idle { color: color-mix(in oklab, var(--text) 62%, var(--terminal)); }

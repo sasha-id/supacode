@@ -54,14 +54,16 @@ window.K = (() => {
   const summary = (list) => ['failed', 'waiting', 'working', 'unread'].map((s) => [s, list.filter((w) => isIn(w, s)).length]).filter(([, n]) => n).map(([s, n]) => `${status(s)}<span class="num">${n}</span>`).join('');
 
   // The whole list as chosen: needs you, failed, pinned, working, then repositories in the person's order.
+  // needs: false leaves out Needs you and Failed; those worktrees then sit in their normal place with their state.
   const list = (o = {}) => {
+    const needs = o.needs !== false;
     const selected = o.selected === undefined ? BIG.selected : o.selected;
     const placed = new Set(); const place = (items) => { items.forEach((w) => placed.add(w)); return items; };
     const draw = (w, extra) => row(w, { selected: w.id === selected, hover: w.id === o.hovered, ...extra });
     const group = (label, items, extra = {}, h = {}) => (items.length ? `<section data-g="${label}">${head(label, items.length, h)}${place(items).map((w) => draw(w, { repo: true, ...extra })).join('')}</section>` : '');
-    const waiting = inState('waiting');
+    const waiting = needs ? inState('waiting') : [];
     let html = waiting.length ? head('Needs you', waiting.length, { stay: true, end: '<span class="key">⇧⌘U</span>' }) + place(waiting).map((w) => draw(w, { repo: true })).join('') : '';
-    html += group('Failed', inState('failed')) + group('Pinned', all.filter((w) => w.pinned && !placed.has(w) && !isBusy(w))) + group('Working', all.filter(isBusy), { dim: true }) + '<hr class="cut">';
+    html += group('Failed', needs ? inState('failed') : []) + group('Pinned', all.filter((w) => w.pinned && !placed.has(w) && !isBusy(w))) + group('Working', all.filter(isBusy), { dim: true }) + '<hr class="cut">';
     repositories.forEach((r) => {
       const own = r.worktrees.filter((w) => !placed.has(w));
       if (r.worktrees.length === 1) { if (own.length) html += draw(own[0], { single: true }); return; }
