@@ -28,7 +28,7 @@ struct PaneEndingLine: View {
   }
 
   private func message(_ ending: TabEnding, now: Date) -> some View {
-    KitMessage(ending.text(now: now), mark: .status(ending.status), isInline: true) {
+    KitMessage(ending.title, note: ending.detail(now: now), mark: .status(ending.status), isInline: true) {
       if services?.canRunAgain(tab.id) == true {
         KitButton("Run Again", icon: .run, help: "Run this script again") {
           services?.runScriptAgain(in: tab.id)

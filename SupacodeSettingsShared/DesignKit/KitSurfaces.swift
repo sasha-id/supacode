@@ -166,18 +166,21 @@ public struct KitMessage<Actions: View>: View {
   @Environment(\.kitTheme) private var theme
   @Environment(\.kitMetrics) private var metrics
   private let text: String
+  private let note: String?
   private let detail: String?
   private let mark: KitMark?
   private let isInline: Bool
   private let onDismiss: (() -> Void)?
   private let actions: Actions
 
-  /// `detail` is dimmed below it, three lines at most. Without `onDismiss` there is no close button.
+  /// `note` follows the text, dimmed, and makes the text strong, also when it is empty. `detail` is dimmed below it,
+  /// three lines at most. Without `onDismiss` there is no close button.
   public init(
-    _ text: String, detail: String? = nil, mark: KitMark? = nil, isInline: Bool = false,
+    _ text: String, note: String? = nil, detail: String? = nil, mark: KitMark? = nil, isInline: Bool = false,
     @ViewBuilder actions: () -> Actions = { EmptyView() }, onDismiss: (() -> Void)? = nil
   ) {
     self.text = text
+    self.note = note
     self.detail = detail
     self.mark = mark
     self.isInline = isInline
@@ -189,7 +192,12 @@ public struct KitMessage<Actions: View>: View {
     let bar = HStack(spacing: metrics.scaled(9)) {
       if let mark { KitMarkView(mark) }
       VStack(alignment: .leading, spacing: 0) {
-        Text(text)
+        if let note {
+          let strong = Text(text).fontWeight(.semibold)
+          Text("\(strong) \(Text(note).foregroundStyle(theme.text2))")
+        } else {
+          Text(text)
+        }
         if let detail { Text(detail).foregroundStyle(theme.text2).lineLimit(3).help(detail) }
       }
       .frame(maxWidth: .infinity, alignment: .leading)

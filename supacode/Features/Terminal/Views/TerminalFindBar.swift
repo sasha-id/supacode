@@ -121,6 +121,7 @@ struct TerminalFindBar: View {
 /// user is searching.
 final class FindTextField: NSTextField {
   weak var surfaceView: GhosttySurfaceView?
+  var search: GhosttySurfaceSearch?
   var onFocusChange: ((Bool) -> Void)?
 
   /// Whether the keyboard is in the find bar of `surfaceView`; while it is, the
@@ -128,6 +129,19 @@ final class FindTextField: NSTextField {
   static func isEditing(for surfaceView: GhosttySurfaceView) -> Bool {
     let editor = surfaceView.window?.firstResponder as? NSTextView
     return (editor?.delegate as? FindTextField)?.surfaceView === surfaceView
+  }
+
+  /// Without a window nothing is lost: arriving in one asks again.
+  func takeKeyboardIfWanted() {
+    guard let search, search.wantsFocus, let window else { return }
+    search.wantsFocus = false
+    window.makeFirstResponder(self)
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    // Deferred: taking the keyboard changes state, and SwiftUI is drawing.
+    Task { takeKeyboardIfWanted() }
   }
 
   override func becomeFirstResponder() -> Bool {
@@ -176,6 +190,7 @@ private struct GhosttySearchField: NSViewRepresentable {
     context.coordinator.search = search
     context.coordinator.onEscape = onEscape
     field.surfaceView = surfaceView
+    field.search = search
     field.onFocusChange = onFocusChange
     // Not at every typed letter.
     if context.coordinator.look != look {
@@ -190,13 +205,8 @@ private struct GhosttySearchField: NSViewRepresentable {
     if field.stringValue != needle, (field.currentEditor() as? NSTextView)?.hasMarkedText() != true {
       field.stringValue = needle
     }
-    guard wantsFocus else { return }
-    // Deferred: on the first update the field has no window yet.
-    Task { [search] in
-      guard search.wantsFocus, let window = field.window else { return }
-      search.wantsFocus = false
-      window.makeFirstResponder(field)
-    }
+    // The first time the field has no window yet and takes the keyboard on its arrival there.
+    if wantsFocus { Task { field.takeKeyboardIfWanted() } }
   }
 
   final class Coordinator: NSObject, NSTextFieldDelegate {

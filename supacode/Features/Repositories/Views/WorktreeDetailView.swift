@@ -189,13 +189,6 @@ struct WorktreeDetailView: View {
       .opacity(terminalWorktree == nil ? 0 : 1)
       .allowsHitTesting(terminalWorktree != nil)
       .accessibilityHidden(terminalWorktree == nil)
-      // Outside the stack: each worktree's tree lives in its own hosting
-      // view, and only the selected worktree may raise a window alert.
-      .background {
-        if let worktree = terminalWorktree {
-          WorktreeLayoutAlertHost(terminalsStore: terminalsStore, worktreeID: worktree.id, host: worktree.host)
-        }
-      }
       // The subtree survives a switch now, so `onAppear` no longer fires per
       // selection; the consume has to follow the request itself.
       .onChange(of: pendingTerminalFocus, initial: true) { _, target in
@@ -352,25 +345,6 @@ struct WorktreeDetailView: View {
         .focusedSceneAction(\.stopRunScriptAction, enabled: hasRunningScript) {
           store.send(.stopRunScripts())
         }
-    }
-  }
-
-  /// Layout-alert host. Scoping to optional child state reads the terminals
-  /// state to decide whether the layout is there, so it has to happen in a body
-  /// of its own: done in the detail body it would pull every layout mutation —
-  /// pane drags included — back through the whole detail view.
-  fileprivate struct WorktreeLayoutAlertHost: View {
-    let terminalsStore: StoreOf<TerminalsFeature>
-    let worktreeID: Worktree.ID
-    let host: RemoteHost?
-
-    var body: some View {
-      if let layoutStore = terminalsStore.scope(
-        state: \.layouts[id: worktreeID],
-        action: \.layouts[id: worktreeID]
-      ) {
-        WorktreeLayoutAlertPresenter(store: layoutStore, host: host)
-      }
     }
   }
 

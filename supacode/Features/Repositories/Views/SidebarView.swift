@@ -4,7 +4,7 @@ import SwiftUI
 
 struct SidebarView: View {
   let appStore: StoreOf<AppFeature>
-  @Bindable var store: StoreOf<RepositoriesFeature>
+  let store: StoreOf<RepositoriesFeature>
   let terminalManager: WorktreeTerminalManager
   @Binding var visibility: NavigationSplitViewVisibility
   @Environment(\.kitMetrics) private var metrics
@@ -33,12 +33,6 @@ struct SidebarView: View {
     .toolbar {
       SidebarTopBar(
         store: appStore, repositoriesStore: store, isNarrow: isNarrow, visibility: $visibility)
-    }
-    .sheet(item: $store.scope(state: \.remoteConnectionForm, action: \.remoteConnectionForm)) { formStore in
-      RemoteConnectionFormView(store: formStore)
-    }
-    .sheet(item: $store.scope(state: \.cloneRepositoryForm, action: \.cloneRepositoryForm)) { formStore in
-      CloneRepositoryFormView(store: formStore)
     }
   }
 }

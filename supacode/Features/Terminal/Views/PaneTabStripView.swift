@@ -531,15 +531,6 @@ private struct PaneTabView: View {
         store.send(.renameTab(id: tab.id, title: editingTitle))
       }
     }
-    // The double-click's Button action focuses the terminal after its gesture
-    // fires. Defer one turn so the replacement field wins; tying the task to
-    // edit state cancels a stale focus request when editing ends first.
-    .task(id: isEditing) {
-      guard isEditing else { return }
-      await Task.yield()
-      guard !Task.isCancelled else { return }
-      isFieldFocused = true
-    }
     .onDisappear {
       // A tab torn down mid-drag never sees its session end.
       endDragIfSource()
@@ -635,6 +626,8 @@ private struct PaneTabView: View {
         guard !focused, isEditing else { return }
         store.send(.endTabRename)
       }
+      // Comes after the double-click's Button action, which focuses the terminal.
+      .onArrivalInWindow { isFieldFocused = true }
   }
 
   @ViewBuilder

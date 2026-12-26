@@ -42,7 +42,7 @@ struct SidebarRenameField: View {
           store.send(.cancelRename)
         }
       }
-      .task { isFocused = true }
+      .onArrivalInWindow { isFocused = true }
   }
 
   private func commit() {
