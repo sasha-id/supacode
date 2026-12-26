@@ -28,6 +28,8 @@ public nonisolated struct KitMetrics: Equatable, Sendable {
   public var tallRow: CGFloat { scaled(38) }
   /// A row in the settings sidebar.
   public var settingsSidebarRow: CGFloat { scaled(25) }
+  /// Where a row starts below `level` headings.
+  public func rowIndent(level: Int) -> CGFloat { level == 0 ? space2 : scaled(21) + scaled(14) * CGFloat(level - 1) }
   public var heading: CGFloat { scaled(25) }
   public var menuRow: CGFloat { scaled(23) }
   /// Buttons, tabs, chips and segmented controls.
