@@ -105,6 +105,7 @@ struct WorktreeContentHostProgramStatusTests {
     host.onProgramStatus = { reports.append($1) }
 
     host.handleProgramStatus(surfaceID: surfaceID, report: .clear)
+    host.handleProgramStatus(surfaceID: surfaceID, report: ProgramStatusReport(state: .clear, agent: .codex))
     for report in [blocked("Run rm?"), blocked("Run rm?"), blocked("Run ls?"), .clear, .clear, blocked("Run ls?")] {
       host.handleProgramStatus(surfaceID: surfaceID, report: report)
     }

@@ -51,6 +51,8 @@ final class ZmxSessionWatcher: ZmxSessionWatching {
   /// Fired on the reader thread when it exits (give-up or stop). Test seam for
   /// observing give-up deterministically.
   private let onReaderFinished: (@Sendable () -> Void)?
+  /// Fired on the reader thread when no daemon answers any more.
+  private let onSessionGone: (@Sendable () -> Void)?
   /// Shared by reference so the reader thread never retains `self`.
   private let stopped = LockIsolated(false)
   private var thread: Thread?
@@ -60,12 +62,14 @@ final class ZmxSessionWatcher: ZmxSessionWatching {
     socketPath: String,
     tuning: Tuning = .live,
     onReaderFinished: (@Sendable () -> Void)? = nil,
+    onSessionGone: (@Sendable () -> Void)? = nil,
     onSequences: @escaping @Sendable ([ZmxOSCSequence]) -> Void
   ) {
     self.surfaceID = surfaceID
     self.socketPath = socketPath
     self.tuning = tuning
     self.onReaderFinished = onReaderFinished
+    self.onSessionGone = onSessionGone
     self.onSequences = onSequences
   }
 
@@ -80,14 +84,16 @@ final class ZmxSessionWatcher: ZmxSessionWatching {
     let tuning = self.tuning
     let onSequences = self.onSequences
     let onReaderFinished = self.onReaderFinished
+    let onSessionGone = self.onSessionGone
     let thread = Thread {
-      Self.run(
+      let isGone = Self.run(
         socketPath: socketPath,
         tuning: tuning,
         stopped: stopped,
-        onSequences: onSequences,
-        onReaderFinished: onReaderFinished
+        onSequences: onSequences
       )
+      if isGone, !stopped.value { onSessionGone?() }
+      onReaderFinished?()
     }
     thread.name = "supacode.zmx-watcher"
     self.thread = thread
@@ -115,14 +121,13 @@ final class ZmxSessionWatcher: ZmxSessionWatching {
     case failed
   }
 
+  /// Returns whether it gave up because no daemon answers.
   private nonisolated static func run(
     socketPath: String,
     tuning: Tuning,
     stopped: LockIsolated<Bool>,
-    onSequences: @Sendable ([ZmxOSCSequence]) -> Void,
-    onReaderFinished: (@Sendable () -> Void)?
-  ) {
-    defer { onReaderFinished?() }
+    onSequences: @Sendable ([ZmxOSCSequence]) -> Void
+  ) -> Bool {
     var attempt = 0
     var lastConnectErrno: Int32 = 0
     while !stopped.value {
@@ -131,7 +136,7 @@ final class ZmxSessionWatcher: ZmxSessionWatching {
           advanceFailureBudget(
             attempt: &attempt, socketPath: socketPath, tuning: tuning, stopped: stopped,
             lastConnectErrno: lastConnectErrno)
-        else { return }
+        else { return true }
         continue
       }
       // A successful connect invalidates any earlier connect errno; a later
@@ -140,7 +145,7 @@ final class ZmxSessionWatcher: ZmxSessionWatching {
       let outcome = readUntilClosed(
         socketFD: socketFD, tuning: tuning, stopped: stopped, onSequences: onSequences)
       close(socketFD)
-      if stopped.value { return }
+      if stopped.value { return false }
       switch outcome {
       case .progressed, .cleanEnd:
         // A healthy cycle resets the budget, but still backs off so no reconnect
@@ -152,9 +157,10 @@ final class ZmxSessionWatcher: ZmxSessionWatching {
           advanceFailureBudget(
             attempt: &attempt, socketPath: socketPath, tuning: tuning, stopped: stopped,
             lastConnectErrno: lastConnectErrno)
-        else { return }
+        else { return false }
       }
     }
+    return false
   }
 
   /// Advances the shared reconnect budget after a cycle that made no progress
@@ -340,7 +346,11 @@ struct ZmxSessionWatcherClient: Sendable {
 
 extension ZmxSessionWatcherClient: DependencyKey {
   nonisolated static let liveValue = ZmxSessionWatcherClient { surfaceID, socketPath, onSequences in
-    ZmxSessionWatcher(surfaceID: surfaceID, socketPath: socketPath, onSequences: onSequences)
+    ZmxSessionWatcher(
+      surfaceID: surfaceID, socketPath: socketPath,
+      // A session that is gone ended its command too.
+      onSessionGone: { onSequences([ZmxOSCSequence(code: 133, payload: Array("D".utf8))]) },
+      onSequences: onSequences)
   }
 
   nonisolated static let testValue = ZmxSessionWatcherClient { _, _, _ in

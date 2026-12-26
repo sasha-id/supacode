@@ -1,8 +1,8 @@
 diff --git a/include/ghostty.h b/include/ghostty.h
-index a74725b46..92edebac3 100644
+index 80fe6e550..39d91d74f 100644
 --- a/include/ghostty.h
 +++ b/include/ghostty.h
-@@ -720,6 +720,38 @@ typedef struct {
+@@ -717,6 +717,38 @@ typedef struct {
    const char* metadata;
  } ghostty_action_context_signal_s;
  
@@ -41,7 +41,7 @@ index a74725b46..92edebac3 100644
  // apprt.action.SetTitle.C
  typedef struct {
    const char* title;
-@@ -1027,6 +1059,7 @@ typedef enum {
+@@ -1024,6 +1056,7 @@ typedef enum {
    GHOSTTY_ACTION_MOVE_TAB_TO_NEW_WINDOW,
    GHOSTTY_ACTION_RESIZE_WINDOW,
    GHOSTTY_ACTION_CONTEXT_SIGNAL,
@@ -49,7 +49,7 @@ index a74725b46..92edebac3 100644
  } ghostty_action_tag_e;
  
  typedef union {
-@@ -1046,6 +1079,7 @@ typedef union {
+@@ -1043,6 +1076,7 @@ typedef union {
    ghostty_action_export_terminal_io_s export_terminal_io;
    ghostty_action_desktop_notification_s desktop_notification;
    ghostty_action_context_signal_s context_signal;
@@ -58,10 +58,10 @@ index a74725b46..92edebac3 100644
    ghostty_action_set_title_s set_tab_title;
    ghostty_action_prompt_title_e prompt_title;
 diff --git a/src/Surface.zig b/src/Surface.zig
-index 24e8eda46..fb9543d57 100644
+index e9f2976b3..9fd43a3b1 100644
 --- a/src/Surface.zig
 +++ b/src/Surface.zig
-@@ -1186,6 +1186,16 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
+@@ -1185,6 +1185,16 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
              };
          },
  
@@ -78,6 +78,23 @@ index 24e8eda46..fb9543d57 100644
          .progress_report => |v| {
              _ = self.rt_app.performAction(
                  .{ .surface = self },
+@@ -1205,6 +1215,16 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
+         },
+ 
+         .stop_command => |v| timer: {
++            // The prompt is back, so a program that reported its status is
++            // gone. The timer below is missing if we never saw it start.
++            _ = self.rt_app.performAction(
++                .{ .surface = self },
++                .program_status,
++                .{ .state = .clear },
++            ) catch |err| {
++                log.warn("apprt failed to clear program status err={}", .{err});
++            };
++
+             const end: std.Io.Timestamp = .now(global.io(), .awake);
+             const start = self.command_timer orelse break :timer;
+             self.command_timer = null;
 diff --git a/src/apprt/action.zig b/src/apprt/action.zig
 index 3c7249755..175f07d34 100644
 --- a/src/apprt/action.zig

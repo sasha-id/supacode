@@ -467,6 +467,27 @@ struct ZmxSessionWatcherLifecycleTests {
     #expect(delivered.value == false)
   }
 
+  @Test(arguments: [true, false]) func tellsThatASessionIsGoneUnlessItWasStopped(_ isGone: Bool) {
+    let finished = DispatchSemaphore(value: 0)
+    let gone = LockIsolated(0)
+    var tuning = Self.fastTuning
+    if !isGone { tuning.maxConnectAttempts = .max }
+    let watcher = ZmxSessionWatcher(
+      surfaceID: UUID(),
+      socketPath: "/tmp/zmxw-nonexistent-\(UUID().uuidString.prefix(8)).sock",
+      tuning: tuning,
+      onReaderFinished: { finished.signal() },
+      onSessionGone: { gone.withValue { $0 += 1 } },
+      onSequences: { _ in }
+    )
+    watcher.start()
+    if !isGone { watcher.stop() }
+    defer { watcher.stop() }
+
+    #expect(finished.wait(timeout: .now() + ZmxTestBudget.signalTimeout) == .success)
+    #expect(gone.value == (isGone ? 1 : 0))
+  }
+
   @Test func givesUpWhenDaemonAlwaysDesyncs() {
     guard let daemon = FakeZmxDaemon() else {
       Issue.record("Failed to bind fake zmx daemon socket")

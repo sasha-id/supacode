@@ -282,13 +282,7 @@ struct AgentPresenceFeature {
   ) -> Set<UUID> {
     guard let agent = SkillAgent(rawValue: event.agent) else { return [] }
     let key = PresenceKey(agent: agent, surfaceID: event.surfaceID)
-    if let reporting = reportingKey(on: event.surfaceID, in: state) {
-      // The pid is no state: it still tells when the agent died and what to restore.
-      guard event.eventName == .sessionStart, reporting == key, let pid = event.pid,
-        state.records[key]?.pids.insert(pid).inserted == true
-      else { return [] }
-      return [event.surfaceID]
-    }
+    if let changed = applyWhileReporting(event: event, key: key, into: &state) { return changed }
     switch event.eventName {
     case .sessionStart:
       return applySessionStart(event: event, key: key, into: &state)
@@ -325,28 +319,49 @@ struct AgentPresenceFeature {
     }
   }
 
+  /// Nil when the event counts as usual: no agent on the surface reports its own
+  /// state, or the event is from one that is covered and has to be right when it
+  /// shows again. An agent that starts now is the reporting one's helper.
+  private static func applyWhileReporting(
+    event: AgentHookEvent, key: PresenceKey, into state: inout State
+  ) -> Set<UUID>? {
+    guard let reporting = reportingKey(on: event.surfaceID, in: state) else { return nil }
+    guard reporting == key else { return state.records[key] == nil ? [] : nil }
+    // The pid is no state: it still tells when the agent died and what to restore.
+    guard event.eventName == .sessionStart, let pid = event.pid,
+      state.records[key]?.pids.insert(pid).inserted == true
+    else { return [] }
+    return [event.surfaceID]
+  }
+
   /// The agent on this surface that reports its own state, if one does.
   private static func reportingKey(on surfaceID: UUID, in state: State) -> PresenceKey? {
     state.records.first { $0.key.surfaceID == surfaceID && $0.value.programStatus != nil }?.key
   }
 
-  /// A terminal has one program status, so a report takes the place of every other
-  /// agent on the surface. `clear` hands the surface back to the hooks.
+  /// Shows the agents the reporting one covered. What they needed until now is old.
+  private static func endReporting(_ key: PresenceKey, in state: inout State) {
+    state.records.removeValue(forKey: key)
+    _ = markRead([.waiting, .failed], on: [key.surfaceID], into: &state)
+    rebuildPresence(forSurface: key.surfaceID, in: &state)
+  }
+
+  /// A terminal has one program status, so a report replaces the one before it and
+  /// covers every agent that only has hooks, until `clear`.
   private static func apply(
     report: ProgramStatusReport, surfaceID: UUID, isViewed: Bool, into state: inout State
   ) -> Set<UUID> {
     @Dependency(\.date) var date
     guard let agent = report.agent, let activity = Activity(report.state) else {
       guard let ended = reportingKey(on: surfaceID, in: state) else { return [] }
-      state.records.removeValue(forKey: ended)
-      rebuildPresence(forSurface: surfaceID, in: &state)
+      endReporting(ended, in: &state)
       return [surfaceID]
     }
     let key = PresenceKey(agent: agent, surfaceID: surfaceID)
     var record = state.records[key] ?? PresenceRecord(pids: [], since: date.now)
     guard record.programStatus != report else { return [] }
     record.report(report, as: activity, at: date.now, isViewed: isViewed)
-    state.records = state.records.filter { $0.key.surfaceID != surfaceID }
+    if let replaced = reportingKey(on: surfaceID, in: state) { state.records.removeValue(forKey: replaced) }
     state.records[key] = record
     rebuildPresence(forSurface: surfaceID, in: &state)
     return [surfaceID]
@@ -458,6 +473,7 @@ struct AgentPresenceFeature {
       let deadPids = snapshotPids.subtracting(alive)
       let next = record.pids.subtracting(deadPids)
       if next.isEmpty {
+        if record.programStatus != nil { endReporting(key, in: &state) }
         state.records.removeValue(forKey: key)
         dirtySurfaces.insert(key.surfaceID)
       } else if record.pids != next {
@@ -536,7 +552,12 @@ struct AgentPresenceFeature {
     return dirtySurfaces
   }
 
+  /// The agents a surface shows: the one that reports its own state, or all of them.
   private static func rebuildPresence(forSurface surfaceID: UUID, in state: inout State) {
+    if let reporting = reportingKey(on: surfaceID, in: state) {
+      state.bySurface[surfaceID] = [reporting.agent]
+      return
+    }
     let agents = Set(
       state.records.compactMap { entry in
         entry.key.surfaceID == surfaceID ? entry.key.agent : nil
@@ -571,6 +592,11 @@ extension AgentPresenceFeature.State {
 }
 
 extension AgentPresenceFeature.State {
+  /// False while another agent on the same surface covers this one.
+  private func isShown(_ key: AgentPresenceFeature.PresenceKey) -> Bool {
+    bySurface[key.surfaceID]?.contains(key.agent) == true
+  }
+
   /// Agents on a single surface.
   func agents(forSurface id: UUID) -> Set<SkillAgent> {
     bySurface[id] ?? []
@@ -604,7 +630,7 @@ extension AgentPresenceFeature.State {
     let surfaceSet = Set(surfaceIDs)
     var statuses: [AgentStatus] = []
     var isWorking = false
-    for (key, record) in records where surfaceSet.contains(key.surfaceID) {
+    for (key, record) in records where surfaceSet.contains(key.surfaceID) && isShown(key) {
       statuses.append(AgentStatus(agent: key.agent, surfaceID: key.surfaceID, state: record.state))
       if record.activity.isWorking { isWorking = true }
     }
@@ -621,7 +647,7 @@ extension AgentPresenceFeature.State {
   func hasActivity(in surfaceIDs: some Sequence<UUID>) -> Bool {
     let surfaceSet = Set(surfaceIDs)
     return records.contains { entry in
-      entry.value.activity.isWorking && surfaceSet.contains(entry.key.surfaceID)
+      entry.value.activity.isWorking && surfaceSet.contains(entry.key.surfaceID) && isShown(entry.key)
     }
   }
 
@@ -629,7 +655,7 @@ extension AgentPresenceFeature.State {
   func hasError(in surfaceIDs: some Sequence<UUID>) -> Bool {
     let surfaceSet = Set(surfaceIDs)
     return records.contains { entry in
-      entry.value.shownActivity == .error && surfaceSet.contains(entry.key.surfaceID)
+      entry.value.shownActivity == .error && surfaceSet.contains(entry.key.surfaceID) && isShown(entry.key)
     }
   }
 
@@ -637,7 +663,7 @@ extension AgentPresenceFeature.State {
   func isCompacting(in surfaceIDs: some Sequence<UUID>) -> Bool {
     let surfaceSet = Set(surfaceIDs)
     return records.contains { entry in
-      entry.value.activity == .compacting && surfaceSet.contains(entry.key.surfaceID)
+      entry.value.activity == .compacting && surfaceSet.contains(entry.key.surfaceID) && isShown(entry.key)
     }
   }
 }

@@ -499,16 +499,15 @@ final class WorktreeContentHost {
   func handleProgramStatus(surfaceID: UUID, report: ProgramStatusReport) {
     guard isKnownSurface(surfaceID) else { return }
     let previous = programStatuses[surfaceID]
-    programStatuses[surfaceID] = report.state == .clear ? nil : report
+    let current = report.state == .clear ? nil : report
+    guard current != previous else { return }
+    programStatuses[surfaceID] = current
     onProgramStatus?(surfaceID, report)
-    if report != previous { notify(report, surfaceID: surfaceID) }
-  }
-
-  /// The shell is back at its prompt, so the program that reported is gone. One
-  /// that crashed never said so itself.
-  func handleProgramEnded(surfaceID: UUID) {
-    guard programStatuses[surfaceID] != nil else { return }
-    handleProgramStatus(surfaceID: surfaceID, report: .clear)
+    // A text still held is about the need that just ended.
+    if previous?.state == .blocked || previous?.state == .error {
+      pendingAgentOSCNotifications.removeValue(forKey: surfaceID)?.cancel()
+    }
+    notify(report, surfaceID: surfaceID)
   }
 
   /// Only what needs the user is told. A reported question is shown at once; without
@@ -531,7 +530,9 @@ final class WorktreeContentHost {
     guard let report = programStatuses[surfaceID] else { return false }
     @Shared(.settingsFile) var settingsFile: SettingsFile
     return switch report.state {
-    case .blocked: report.message != nil && settingsFile.global.richAgentNotificationsEnabled
+    case .blocked:
+      settingsFile.global.richAgentNotificationsEnabled && report.message != nil
+        && (body == report.message || body.hasPrefix("Claude needs your ") || body.hasPrefix("Claude Code needs your "))
     case .done: body.hasSuffix("is waiting for your input")
     case .idle, .working, .error, .clear: false
     }
@@ -1358,9 +1359,9 @@ final class WorktreeContentHost {
       guard let payload = sequence.payloadString, let report = ProgramStatusReport.parse(payload) else { return }
       handleProgramStatus(surfaceID: surfaceID, report: report)
     case 133:
-      // `D` is the end of a command, which a live surface reports as command finished.
+      // `D` ends a command, and with it a program that crashed. Ghostty does the same for a live surface.
       guard sequence.payload.first == UInt8(ascii: "D") else { return }
-      handleProgramEnded(surfaceID: surfaceID)
+      handleProgramStatus(surfaceID: surfaceID, report: .clear)
     case 0, 2:
       guard let payload = sequence.payloadString else { return }
       updateDormantTabTitle(surfaceID: surfaceID, title: payload)

@@ -79,11 +79,14 @@ struct LayoutSurfaceConduit {
     }
     view.bridge.onCommandFinished = { [weak view] exitCode in
       guard let view, isLive(view), let tabID = host.tabID(containing: surfaceID) else { return }
-      host.handleProgramEnded(surfaceID: surfaceID)
       host.handleBlockingScriptCommandFinished(tabID: tabID, exitCode: exitCode)
     }
-    view.bridge.onChildExited = { [weak view] exitCode in
+    view.bridge.onChildExited = { [weak view, runtime] exitCode in
       guard let view, isLive(view), let tabID = host.tabID(containing: surfaceID) else { return }
+      // A zmx client that ends says nothing about its session, which may be attached again.
+      if runtime.content(for: contentID)?.isHibernatable != true {
+        host.handleProgramStatus(surfaceID: surfaceID, report: .clear)
+      }
       host.handleBlockingScriptChildExited(tabID: tabID, exitCode: exitCode)
     }
     view.bridge.onDesktopNotification = { [weak view] title, body in
