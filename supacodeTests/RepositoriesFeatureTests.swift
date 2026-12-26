@@ -1727,7 +1727,7 @@ struct RepositoriesFeatureTests {
     await store.finish()
   }
 
-  @Test func createRandomWorktreeFailedWithTraversalNameSkipsCleanup() async {
+  @Test func createRandomWorktreeFailedDeletesNothing() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
@@ -1758,9 +1758,7 @@ struct RepositoriesFeatureTests {
         message: "boom",
         pendingID: "pending:1",
         previousSelection: nil,
-        repositoryID: repository.id,
-        name: "../../Desktop",
-        baseDirectory: URL(fileURLWithPath: "/tmp/repo/.worktrees")
+        repositoryID: repository.id
       )
     ) {
       $0.alert = expectedAlert
@@ -2670,10 +2668,16 @@ struct RepositoriesFeatureTests {
     let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
     @Shared(.settingsFile) var settingsFile
     $settingsFile.withLock { $0.global.promptForWorktreeCreation = false }
+    let didRemove = LockIsolated(false)
     let store = TestStore(initialState: makeState(repositories: [repository])) {
       RepositoriesFeature()
     } withDependencies: {
       $0.uuid = .incrementing
+      $0.gitClient.worktrees = { _ in [mainWorktree] }
+      $0.gitClient.removeWorktree = { worktree, _ in
+        didRemove.setValue(true)
+        return worktree.workingDirectory
+      }
       $0.gitClient.localBranchNames = { _ in [] }
       $0.gitClient.isBareRepository = { _ in false }
       $0.gitClient.automaticWorktreeBaseRef = { _ in "origin/main" }
@@ -2699,84 +2703,18 @@ struct RepositoriesFeatureTests {
         TextState("OK")
       }
     } message: {
-      TextState("Git command failed: wt sw\nboom")
+      TextState(
+        "Git command failed: wt sw\nboom\n\n"
+          + "Supacode didn't remove anything. Git may have left a branch or worktree behind. "
+          + "Check the sidebar before trying again."
+      )
     }
 
+    #expect(!didRemove.value)
     #expect(store.state.pendingWorktrees.isEmpty)
     #expect(store.state.selection == nil)
     #expect(store.state.alert == expectedAlert)
     #expect(store.state.repositories[id: repository.id]?.worktrees[id: mainWorktree.id] != nil)
-  }
-
-  @Test(.dependencies) func createRandomWorktreeFailureUsesProvidedBaseDirectoryForCleanup() async {
-    let repoRoot = "/tmp/repo"
-    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
-    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
-    let createTimeBaseDirectory = SupacodePaths.worktreeBaseDirectory(
-      for: repository.rootURL,
-      globalDefaultPath: "/tmp/worktrees-original",
-      repositoryOverridePath: nil
-    )
-    let changedBaseDirectory = SupacodePaths.worktreeBaseDirectory(
-      for: repository.rootURL,
-      globalDefaultPath: "/tmp/worktrees-changed",
-      repositoryOverridePath: nil
-    )
-    let removedWorktreePath = LockIsolated<String?>(nil)
-    @Shared(.settingsFile) var settingsFile
-    $settingsFile.withLock {
-      $0.global.defaultWorktreeBaseDirectoryPath = "/tmp/worktrees-changed"
-    }
-    let store = TestStore(initialState: makeState(repositories: [repository])) {
-      RepositoriesFeature()
-    } withDependencies: {
-      $0.gitClient.removeWorktree = { worktree, _ in
-        let workingDirectory = await MainActor.run { worktree.workingDirectory }
-        removedWorktreePath.withValue { $0 = workingDirectory.path(percentEncoded: false) }
-        return workingDirectory
-      }
-    }
-    store.exhaustivity = .off
-
-    let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Unable to create worktree")
-    } actions: {
-      ButtonState(role: .cancel) {
-        TextState("OK")
-      }
-    } message: {
-      TextState("boom")
-    }
-
-    await store.send(
-      .createRandomWorktreeFailed(
-        title: "Unable to create worktree",
-        message: "boom",
-        pendingID: "pending:test",
-        previousSelection: nil,
-        repositoryID: repository.id,
-        name: "new-branch",
-        baseDirectory: createTimeBaseDirectory
-      )
-    ) {
-      $0.alert = expectedAlert
-    }
-    await store.finish()
-
-    #expect(changedBaseDirectory != createTimeBaseDirectory)
-    #expect(removedWorktreePath.value != nil)
-    #expect(
-      removedWorktreePath.value
-        == createTimeBaseDirectory
-        .appending(path: "new-branch", directoryHint: .isDirectory)
-        .path(percentEncoded: false)
-    )
-    #expect(
-      removedWorktreePath.value
-        != changedBaseDirectory
-        .appending(path: "new-branch", directoryHint: .isDirectory)
-        .path(percentEncoded: false)
-    )
   }
 
   @Test func pendingProgressUpdateUpdatesPendingWorktreeState() async {
@@ -2910,9 +2848,7 @@ struct RepositoriesFeatureTests {
         message: "boom",
         pendingID: pendingID,
         previousSelection: nil,
-        repositoryID: repository.id,
-        name: nil,
-        baseDirectory: URL(fileURLWithPath: "/tmp/repo/.worktrees")
+        repositoryID: repository.id
       )
     ) {
       $0.pendingWorktrees = []
@@ -3436,9 +3372,7 @@ struct RepositoriesFeatureTests {
         message: "boom",
         pendingID: pendingID,
         previousSelection: nil,
-        repositoryID: repository.id,
-        name: nil,
-        baseDirectory: URL(fileURLWithPath: "/tmp/repo/.worktrees")
+        repositoryID: repository.id
       )
     )
     #expect(store.state.pendingWorktrees.isEmpty)
@@ -3748,7 +3682,8 @@ struct RepositoriesFeatureTests {
     await store.send(.unpinWorktree(pendingID))
     #expect(store.state.pendingWorktrees.first?.pinned == false)
     await store.send(
-      .createRandomWorktreeSucceeded(createdWorktree, repositoryID: repository.id, pendingID: pendingID)
+      .createRandomWorktreeSucceeded(
+        createdWorktree, repositoryID: repository.id, pendingID: pendingID)
     )
     await store.finish()
     #expect(store.state.sidebar.sections[repository.id]?.buckets[.pinned]?.items[createdWorktree.id] == nil)
@@ -3826,7 +3761,7 @@ struct RepositoriesFeatureTests {
 
     await store.send(.cancelPendingWorktree(pendingID))
     #expect(store.state.pendingWorktrees.isEmpty)
-    #expect(store.state.cancelRequestedPendingIDs == [pendingID])
+    #expect(store.state.cancelledPendingWorktrees.keys.contains(pendingID))
     #expect(store.state.selection == .worktree(mainWorktree.id))
     // The leaf must not be carried forward as an in-flight row, and the
     // selection set must follow the selection.
@@ -3834,20 +3769,21 @@ struct RepositoriesFeatureTests {
     #expect(store.state.sidebarSelectedWorktreeIDs == [mainWorktree.id])
 
     await store.send(
-      .createRandomWorktreeSucceeded(createdWorktree, repositoryID: repository.id, pendingID: pendingID)
+      .createRandomWorktreeSucceeded(
+        createdWorktree, repositoryID: repository.id, pendingID: pendingID)
     )
     await store.finish()
 
     #expect(removedWorktreeID.value == createdWorktree.id)
     #expect(removedBranch.value == true)
-    #expect(store.state.cancelRequestedPendingIDs.isEmpty)
+    #expect(store.state.cancelledPendingWorktrees.isEmpty)
     #expect(store.state.repositories[id: repository.id]?.worktrees[id: createdWorktree.id] == nil)
     #expect(store.state.resolvedPendingWorktrees[pendingID] == nil)
   }
 
   @Test(.dependencies) func cancelledPendingCreationFailureSkipsAlert() async {
-    // A cancelled creation failing is the expected outcome; the cleanup runs
-    // but no error alert surfaces.
+    // A cancelled creation failing is the expected outcome; nothing is
+    // deleted and no error alert surfaces.
     let repoRoot = "/tmp/repo"
     let repository = makeRepository(id: repoRoot, worktrees: [makeWorktree(id: repoRoot, name: "main")])
     let pendingID: Worktree.ID = "pending:test"
@@ -3880,17 +3816,57 @@ struct RepositoriesFeatureTests {
         message: "boom",
         pendingID: pendingID,
         previousSelection: nil,
-        repositoryID: repository.id,
-        name: "swift-otter",
-        baseDirectory: URL(fileURLWithPath: "/tmp/repo/.worktrees")
+        repositoryID: repository.id
       )
     )
     await store.finish()
     #expect(store.state.alert == nil)
-    #expect(store.state.cancelRequestedPendingIDs.isEmpty)
+    #expect(store.state.cancelledPendingWorktrees.isEmpty)
     #expect(store.state.pendingWorktrees.isEmpty)
-    // The cancelled failure routes through the verified reap.
-    #expect(removedWorktreeID.value == WorktreeID("/tmp/repo/.worktrees/swift-otter/"))
+    #expect(removedWorktreeID.value == nil)
+  }
+
+  @Test(.dependencies) func cancelKeepsAMaterializedWorktreeWithItsOwnCommits() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
+    let createdWorktree = makeWorktree(id: "/tmp/repo/swift-otter", name: "swift-otter", repoRoot: repoRoot)
+    let pendingID: Worktree.ID = "pending:test"
+    var state = makeState(repositories: [repository])
+    state.pendingWorktrees = [
+      PendingWorktree(
+        id: pendingID,
+        repositoryID: repository.id,
+        progress: WorktreeCreationProgress(stage: .creatingWorktree, worktreeName: "swift-otter")
+      )
+    ]
+    state.reconcileSidebarForTesting()
+    let didRemove = LockIsolated(false)
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.analyticsClient.capture = { _, _ in }
+      $0.gitClient.isBareRepository = { _ in false }
+      $0.gitClient.worktrees = { _ in [mainWorktree, createdWorktree] }
+      $0.gitClient.branchHasOwnCommits = { _ in true }
+      $0.gitClient.removeWorktree = { worktree, _ in
+        didRemove.setValue(true)
+        return worktree.workingDirectory
+      }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.cancelPendingWorktree(pendingID))
+    await store.send(
+      .createRandomWorktreeSucceeded(createdWorktree, repositoryID: repository.id, pendingID: pendingID)
+    )
+    await store.receive(\.presentAlert)
+    await store.receive(\.repositoriesLoaded)
+    await store.finish()
+
+    #expect(!didRemove.value)
+    #expect(store.state.alert?.title == TextState("Cancelled worktree kept"))
+    #expect(store.state.repositories[id: repository.id]?.worktrees[id: createdWorktree.id] != nil)
   }
 
   @Test(.dependencies) func cancelSurvivesRepositoryRemovalUntilCreationTerminates() async {
@@ -3926,14 +3902,15 @@ struct RepositoriesFeatureTests {
 
     await store.send(.cancelPendingWorktree(pendingID))
     await store.send(.repositoriesLoaded([], failures: [], roots: [], animated: false))
-    #expect(store.state.cancelRequestedPendingIDs == [pendingID])
+    #expect(store.state.cancelledPendingWorktrees.keys.contains(pendingID))
 
     await store.send(
-      .createRandomWorktreeSucceeded(createdWorktree, repositoryID: repository.id, pendingID: pendingID)
+      .createRandomWorktreeSucceeded(
+        createdWorktree, repositoryID: repository.id, pendingID: pendingID)
     )
     await store.finish()
     #expect(removedWorktreeID.value == createdWorktree.id)
-    #expect(store.state.cancelRequestedPendingIDs.isEmpty)
+    #expect(store.state.cancelledPendingWorktrees.isEmpty)
   }
 
   @Test func cancelPendingWorktreeIsNoOpForUnknownID() async {
@@ -3947,7 +3924,7 @@ struct RepositoriesFeatureTests {
     store.exhaustivity = .off
 
     await store.send(.cancelPendingWorktree("pending:gone"))
-    #expect(store.state.cancelRequestedPendingIDs.isEmpty)
+    #expect(store.state.cancelledPendingWorktrees.isEmpty)
   }
 
   @Test func plainPendingTransferRecordsResolutionOnDiscovery() async {
@@ -8740,7 +8717,7 @@ struct RepositoriesFeatureTests {
       .createRandomWorktreeSucceeded(
         newWorktree,
         repositoryID: repository.id,
-        pendingID: pendingID,
+        pendingID: pendingID
       )
     ) {
       $0.pendingWorktrees = []
@@ -8805,9 +8782,7 @@ struct RepositoriesFeatureTests {
         message: "boom",
         pendingID: pendingID,
         previousSelection: mainWorktree.id,
-        repositoryID: repository.id,
-        name: nil,
-        baseDirectory: URL(fileURLWithPath: "/tmp/repo/.worktrees"),
+        repositoryID: repository.id
       )
     )
     #expect(store.state.selection == .worktree(mainWorktree.id))
