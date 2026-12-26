@@ -420,11 +420,15 @@ struct CacheInvalidations: OptionSet {
   /// Set it on any arm whose inputs (the repository roster, the installed
   /// editors, the open-action settings) can change the map.
   static let openActionResolution = CacheInvalidations(rawValue: 1 << 4)
-  /// The four row-derived sidebar caches. Excludes `.openActionResolution`,
+  /// The list of agents. Only an agent's status and the set of listed rows feed
+  /// it, so the per-leaf terminal tick must not set it.
+  static let agentOverview = CacheInvalidations(rawValue: 1 << 5)
+  /// The row-derived sidebar caches. Excludes `.openActionResolution`,
   /// which is keyed by repository: no worktree-level mutation (rename, archive,
   /// delete, customize) can change the open-action map.
   static let allSidebar: CacheInvalidations = [
     .sidebarStructure, .selectedWorktreeSlice, .toolbarNotificationGroups, .sidebarSelectionSlice,
+    .agentOverview,
   ]
   /// Every bit: the row-derived caches plus the roster-scoped open-action resolution.
   static let all: CacheInvalidations = [.allSidebar, .openActionResolution]
@@ -436,9 +440,9 @@ extension SidebarItemFeature.Action {
     // `.sidebarSelectionSlice` because the context menu gates archive / delete
     // / rename on the selected rows' lifecycle.
     case .lifecycleChanged:
-      return [.sidebarStructure, .selectedWorktreeSlice, .sidebarSelectionSlice]
+      return [.sidebarStructure, .selectedWorktreeSlice, .sidebarSelectionSlice, .agentOverview]
     case .agentSnapshotChanged:
-      return .sidebarStructure
+      return [.sidebarStructure, .agentOverview]
     // `.selectedWorktreeSlice` because the projection carries the focused row's
     // `runningScripts` (toolbar Run/Stop state). Never `.sidebarSelectionSlice`:
     // this is the per-leaf terminal tick and the selection slice projects none
@@ -546,7 +550,7 @@ extension RepositoriesFeature.Action {
       .archiveScriptCompleted, .deleteScriptCompleted, .scriptCompleted,
       .worktreeCreationSettled,
       .pinWorktree, .unpinWorktree:
-      return [.sidebarStructure, .selectedWorktreeSlice, .sidebarSelectionSlice]
+      return [.sidebarStructure, .selectedWorktreeSlice, .sidebarSelectionSlice, .agentOverview]
 
     // Pull-request data isn't projected into the selection slice.
     case .repositoryPullRequestsLoaded:
@@ -673,6 +677,8 @@ extension RepositoriesFeature.State {
   mutating func applyCacheRecomputes(_ invalidations: CacheInvalidations) {
     if invalidations.contains(.sidebarStructure) {
       recomputeSidebarStructureIfChanged()
+    }
+    if invalidations.contains(.agentOverview) {
       recomputeAgentOverviewIfChanged()
     }
     if invalidations.contains(.selectedWorktreeSlice) {

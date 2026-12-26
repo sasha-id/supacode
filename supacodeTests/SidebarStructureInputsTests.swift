@@ -96,6 +96,17 @@ struct SidebarStructureInputsTests {
     }
   }
 
+  @Test func onlyAgentsAndTheSetOfRowsRebuildTheAgentOverview() {
+    let projection = WorktreeRowProjection(
+      surfaceIDs: [], isProgressBusy: true, hasUnseenNotifications: true, notifications: [])
+    #expect(
+      !SidebarItemFeature.Action.terminalProjectionChanged(projection).cacheInvalidations.contains(.agentOverview))
+    #expect(SidebarItemFeature.Action.agentSnapshotChanged(.init()).cacheInvalidations.contains(.agentOverview))
+    #expect(SidebarItemFeature.Action.lifecycleChanged(.idle).cacheInvalidations.contains(.agentOverview))
+    #expect(CacheInvalidations.allSidebar.contains(.agentOverview))
+    #expect(!RepositoriesFeature.Action.setStatusFilter(.all).cacheInvalidations.contains(.agentOverview))
+  }
+
   @Test func aStatusFlipRunsIt() {
     withDependencies {
       $0.defaultAppStorage = .inMemory

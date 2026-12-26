@@ -115,9 +115,10 @@ struct SidebarItemFeature {
       case .idle: break
       }
       if isMissing { return ActivityState(.missing) }
-      var states = agentSnapshot.statuses.map(\.state)
-      if hasRunningProgram { states.append(ActivityState(.working, since: programSince)) }
-      return .mostUrgent(states)
+      // Read for every row on every tick; `statuses` is sorted, so the first leads.
+      let agents = agentSnapshot.statuses.first?.state ?? .idle
+      guard hasRunningProgram else { return agents }
+      return .mostUrgent([agents, ActivityState(.working, since: programSince)])
     }
     /// A script, or a program that reports progress.
     fileprivate var hasRunningProgram: Bool { isProgressBusy || !runningScripts.isEmpty }

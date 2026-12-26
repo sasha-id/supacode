@@ -52,7 +52,8 @@ struct AgentPresenceFeature {
   /// needs no entry: the badge carries it, and the row treats it as work.
   struct RowSnapshot: Equatable, Sendable {
     var agents: [AgentInstance] = []
-    /// Every agent on the row with its status, whether or not badges are shown.
+    /// Every agent on the row with its status, most urgent first, whether or not
+    /// badges are shown.
     var statuses: [AgentStatus] = []
     var isWorking = false
   }

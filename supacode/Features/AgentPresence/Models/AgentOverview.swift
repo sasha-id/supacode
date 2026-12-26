@@ -32,17 +32,19 @@ nonisolated struct AgentOverview: Equatable, Sendable {
 
   private(set) var items: [Item] = []
   private(set) var workingCount = 0
+  /// Bell and Dock number: agents that wait or failed. Stored, as the Dock number
+  /// is compared after every action.
+  private(set) var attentionCount = 0
 
   init(items: [Item] = []) {
     workingCount = items.count { $0.status == .working }
+    attentionCount = items.count { $0.status.needsAttention }
     self.items = items.filter { $0.status.needsAttention || $0.status == .finished }
       .sorted { $0.agent.isBefore($1.agent) }
   }
 
   func items(_ status: ActivityStatus) -> [Item] { items.filter { $0.status == status } }
 
-  /// Bell and Dock number: agents that wait or failed.
-  var attentionCount: Int { items.count { $0.status.needsAttention } }
   var finishedCount: Int { items.count { $0.status == .finished } }
 
   /// The item after `current`, wrapping round; the first one without a `current`.
