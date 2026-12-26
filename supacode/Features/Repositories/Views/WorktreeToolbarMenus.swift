@@ -149,8 +149,9 @@ private struct ToolbarMoreMenu: View {
     let isRemote: Bool
     let pullRequestNumber: Int?
     let pane: WorktreeInspectorPane?
-    let runTitle: String
-    let scriptIDs: [UUID]
+    let run: String
+    /// The script the entry runs or stops: another repository's has the same title.
+    let scriptID: UUID?
   }
 
   var body: some View {
@@ -189,8 +190,8 @@ private struct ToolbarMoreMenu: View {
     .id(
       Identity(
         isActive: tools.isActive, isFolder: tools.isFolder, isRemote: tools.isRemote,
-        pullRequestNumber: tools.pullRequestNumber, pane: tools.pane, runTitle: scripts.button.title,
-        scriptIDs: scripts.running.map(\.id))
+        pullRequestNumber: tools.pullRequestNumber, pane: tools.pane, run: scripts.button.title,
+        scriptID: scripts.button.scriptID)
     )
     .transaction { $0.animation = nil }
     .modifier(ToolbarScriptPopover(isPresented: $showsList, store: store, tools: tools))

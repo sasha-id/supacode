@@ -81,6 +81,15 @@ struct ToolbarScripts: Equatable {
 }
 
 extension ToolbarScripts.Button {
+  /// What a click runs or stops.
+  var scriptID: UUID? {
+    switch self {
+    case .run(let script): script.id
+    case .stop(let script): script.id
+    case .setUp, .list: nil
+    }
+  }
+
   /// What a click does, for the tooltip and the menu of a narrow toolbar.
   var title: String {
     switch self {
