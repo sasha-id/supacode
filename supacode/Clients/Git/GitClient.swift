@@ -47,10 +47,7 @@ enum GitClientError: LocalizedError {
   var errorDescription: String? {
     switch self {
     case .commandFailed(let command, let message):
-      if message.isEmpty {
-        return "Git command failed: \(command)"
-      }
-      return "Git command failed: \(command)\n\(message)"
+      return message.isEmpty ? "Git command failed: \(command)" : message
     case .symlinkedWorktree(let path):
       return "Nothing was deleted: \(path) is a symbolic link to another folder. Remove the link, then try again."
     case .deletionRefused(let reason):
@@ -2002,18 +1999,10 @@ nonisolated private func wrapShellError(
   var exitCode: Int32 = -1
   if let shellError = error as? ShellClientError {
     exitCode = shellError.exitCode
-    var messageParts: [String] = []
-    if !shellError.stdout.isEmpty {
-      messageParts.append("stdout:\n\(shellError.stdout)")
-    }
-    if !shellError.stderr.isEmpty {
-      messageParts.append("stderr:\n\(shellError.stderr)")
-    }
-    let message = messageParts.joined(separator: "\n")
-    gitError = .commandFailed(command: command, message: message)
+    gitError = .commandFailed(command: command, message: shellError.output ?? "")
   } else {
     gitError = .commandFailed(command: command, message: error.localizedDescription)
   }
-  gitLogger.warning("git command failed operation=\(operation.rawValue) exit_code=\(exitCode)")
+  gitLogger.warning("git command failed operation=\(operation.rawValue) exit_code=\(exitCode) command=\(command)")
   return gitError
 }

@@ -846,8 +846,8 @@ nonisolated private func runGh(
       if isGatewayTimeoutStderr(shellError.stderr) {
         throw GithubCLIError.gatewayTimeout
       }
-      let message = shellError.errorDescription ?? "Command failed: \(command)"
-      throw GithubCLIError.commandFailed(message)
+      SupaLogger("GithubCLI").warning("exit_code=\(shellError.exitCode) command=\(command)")
+      throw GithubCLIError.commandFailed(shellError.output ?? "Command failed: \(command)")
     }
     throw GithubCLIError.commandFailed(error.localizedDescription)
   }

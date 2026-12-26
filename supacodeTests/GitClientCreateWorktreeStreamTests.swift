@@ -327,9 +327,7 @@ struct GitClientCreateWorktreeStreamTests {
       )
       Issue.record("Expected createWorktree to throw")
     } catch let error as GitClientError {
-      #expect(error.localizedDescription.contains("Git command failed"))
-      #expect(error.localizedDescription.contains("stdout:\nout"))
-      #expect(error.localizedDescription.contains("stderr:\nerr"))
+      #expect(error.localizedDescription == "err")
     }
   }
 
