@@ -38,6 +38,14 @@ struct CommandReferenceTests {
     }
   }
 
+  @Test func onlyTheCommandInALinkAsks() {
+    let asks = Dictionary(uniqueKeysWithValues: Self.entries.map { ($0.title, $0.linkAsksFirst) })
+    #expect(asks["Open a tab"] == false)
+    #expect(asks["Run a command in a new tab"] == true)
+    #expect(asks["Split a pane"] == false)
+    #expect(asks["Split a pane and run a command in it"] == true)
+  }
+
   @Test(.timeLimit(.minutes(1))) func everyCommandExists() async throws {
     let tool = try await Self.commandLineTool()
     for entry in Self.entries {

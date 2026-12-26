@@ -88,7 +88,7 @@ enum CommandReference {
       "Start a branch from main", "supacode repo worktree-new --branch feature/map --base main",
       link: "supacode://repo/<repository>/worktree/new?branch=feature/map&base=main", asks: true),
     Entry(
-      "Run the tests in a new tab", #"supacode tab new -i "npm test""#,
+      "Run the tests in a new tab", #"supacode tab new -w <id> -i "npm test""#,
       link: "supacode://worktree/<id>/tab/new?input=npm%20test", asks: true),
   ]
 
@@ -125,8 +125,11 @@ enum CommandReference {
     Entry("Go to a tab", "supacode tab focus [-w <id>] [-t <id>]", link: "supacode://worktree/<id>/tab/<tab>"),
     Entry("List tabs", "supacode tab list [-w <id>] [--focused]"),
     Entry(
-      "Open a tab, with a command if you like",
-      "supacode tab new [-w <id>] [-i <command>] [--title <title>] [-p <pane>] [-n <uuid>]",
+      "Open a tab", "supacode tab new [-w <id>] [--title <title>] [-p <id>] [-n <uuid>]",
+      link: "supacode://worktree/<id>/tab/new[?title=<title>&pane=<pane>&id=<uuid>]"),
+    Entry(
+      "Run a command in a new tab",
+      "supacode tab new [-w <id>] -i <command> [--title <title>] [-p <id>] [-n <uuid>]",
       link: "supacode://worktree/<id>/tab/new?input=<command>[&title=<title>][&pane=<pane>][&id=<uuid>]", asks: true),
     Entry(
       "Type into a tab and press Return", "supacode tab send [-w <id>] -t <id> -i <text>",
@@ -149,8 +152,11 @@ enum CommandReference {
       link: "supacode://worktree/<id>/pane/focus?direction=left|right|up|down"),
     Entry("List panes", "supacode pane list [-w <id>] [--focused]"),
     Entry(
-      "Split a pane, with a command if you like",
-      "supacode pane split [-w <id>] [-p <id>] [-d horizontal|vertical] [-i <command>] [-n <uuid>]",
+      "Split a pane", "supacode pane split [-w <id>] [-p <id>] [-d horizontal|vertical] [-n <uuid>]",
+      link: "supacode://worktree/<id>/pane/<pane>/split[?direction=horizontal|vertical&id=<uuid>]"),
+    Entry(
+      "Split a pane and run a command in it",
+      "supacode pane split [-w <id>] [-p <id>] -i <command> [-d horizontal|vertical] [-n <uuid>]",
       link: """
         supacode://worktree/<id>/pane/<pane>/split?input=<command>[&direction=horizontal|vertical][&id=<uuid>]
         """, asks: true),

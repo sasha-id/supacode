@@ -19,7 +19,8 @@ it into a variable, or you cannot target the tab afterward.
 
 Pane and tab commands resolve an omitted `-w` / `-p` / `-t` from the **focused**
 worktree / pane / tab. That is the target the user is currently looking at, so
-when you act on something you created, **pass its id explicitly.**
+**always pass the ids explicitly**, also `-w` for a new tab: the user may be
+looking at another worktree.
 
 ### Correct pattern — ALWAYS follow this:
 
@@ -29,15 +30,16 @@ variables like `$TAB_ID` will be lost.
 
 ```sh
 # 1. ALWAYS capture the UUID from tab new / pane split.
-TAB_ID=$(supacode tab new -i "npm start")
+#    -w names your own worktree; without it the tab opens where the user is looking.
+TAB_ID=$(supacode tab new -w "$SUPACODE_WORKTREE_ID" -i "npm start")
 
 # 2. pane split opens a new pane; -p accepts a pane, tab, or content UUID.
-SPLIT_ID=$(supacode pane split -p "$TAB_ID" -d v -i "npm test")
+SPLIT_ID=$(supacode pane split -w "$SUPACODE_WORKTREE_ID" -p "$TAB_ID" -d v -i "npm test")
 
 # 3. ALWAYS use captured IDs for subsequent operations.
-supacode tab focus -t "$SPLIT_ID"
-supacode tab close -t "$SPLIT_ID"
-supacode tab close -t "$TAB_ID"
+supacode tab focus -w "$SUPACODE_WORKTREE_ID" -t "$SPLIT_ID"
+supacode tab close -w "$SUPACODE_WORKTREE_ID" -t "$SPLIT_ID"
+supacode tab close -w "$SUPACODE_WORKTREE_ID" -t "$TAB_ID"
 ```
 
 ### WRONG — never do this:

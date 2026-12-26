@@ -13,12 +13,14 @@ struct CommandReferenceView: View {
   @State private var showsOutdated = false
   /// The topic at the top of the page. Scrolling changes it, and changing it scrolls.
   @State private var topic: CommandReference.Topic?
+  /// Kept, so that scrolling does not search again.
+  @State private var words: [String] = []
+  @State private var sections = CommandReference.sections(matching: "", as: .commands, withOutdated: false)
 
   var body: some View {
-    let sections = self.sections
     HStack(spacing: 0) {
-      sidebar(sections).frame(width: metrics.scaled(210))
-      page(sections)
+      sidebar.frame(width: metrics.scaled(210))
+      page
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .kitPanel()
         .padding([.vertical, .trailing], 6)
@@ -30,16 +32,20 @@ struct CommandReferenceView: View {
       ToolbarItem(placement: .principal) { Color.clear.frame(width: 0, height: 0) }
     }
     .frame(minWidth: 640, minHeight: 360)
-    .onChange(of: query) { topic = self.sections.first?.topic }
+    .onChange(of: query) {
+      search()
+      topic = sections.first?.topic
+    }
+    .onChange(of: form) { search() }
+    .onChange(of: showsOutdated) { search() }
   }
 
-  private var sections: [CommandReference.Section] {
-    CommandReference.sections(matching: query, as: form, withOutdated: showsOutdated)
+  private func search() {
+    words = SettingsSearch.words(in: query)
+    sections = CommandReference.sections(matching: query, as: form, withOutdated: showsOutdated)
   }
 
-  private var words: [String] { SettingsSearch.words(in: query) }
-
-  private func sidebar(_ sections: [CommandReference.Section]) -> some View {
+  private var sidebar: some View {
     let isSearching = !words.isEmpty
     let selected = sections.first { $0.topic == topic } ?? sections.first
     return VStack(alignment: .leading, spacing: 1) {
@@ -70,7 +76,7 @@ struct CommandReferenceView: View {
     .padding(.top, metrics.toolbar)
   }
 
-  private func page(_ sections: [CommandReference.Section]) -> some View {
+  private var page: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: metrics.space3) {
         Text("Command and Link Reference").kitFont(.page).lineLimit(1).accessibilityAddTraits(.isHeader)
@@ -83,13 +89,13 @@ struct CommandReferenceView: View {
       if sections.isEmpty {
         KitEmptyState("No results for “\(shownQuery)”", text: "Try another word, such as “tab” or “archive”.")
       } else {
-        list(sections)
+        list
       }
     }
     .foregroundStyle(theme.text)
   }
 
-  private func list(_ sections: [CommandReference.Section]) -> some View {
+  private var list: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
         if words.isEmpty {
@@ -115,8 +121,9 @@ struct CommandReferenceView: View {
   private var hint: String {
     switch form {
     case .commands:
-      "Commands use the worktree, tab and pane you are in, except Archive, Delete and typing into a tab. "
-        + "Parts in [brackets] can be left out."
+      "Parts in [brackets] can be left out. Worktree and repository commands then use those of their terminal, "
+        + "tab and pane commands whatever has the focus in Supacode. "
+        + "Agents and scripts should always name them with -w, -t and -p."
     case .links:
       "Links need the IDs that the List commands print. Other text has to be encoded: a space is %20. "
         + "Parts in [brackets] can be left out."
@@ -209,7 +216,7 @@ private struct OpenReferenceBridge: ViewModifier {
 
   func body(content: Content) -> some View {
     content
-      .onChange(of: store.isDeeplinkReferenceRequested) { _, requested in
+      .onChange(of: store.isDeeplinkReferenceRequested, initial: true) { _, requested in
         guard requested else { return }
         openWindow(id: WindowID.reference)
         store.send(.deeplinkReferenceOpened)
