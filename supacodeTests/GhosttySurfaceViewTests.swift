@@ -395,6 +395,27 @@ struct GhosttySurfaceViewTests {
       + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1_000_000
   }
 
+  /// The renderer makes its buffers as large as the layer's bounds times its scale,
+  /// and draws before the first layout. A frame in pixels makes them twice too wide
+  /// and high on a Retina screen.
+  @Test(arguments: [1.0, 2.0]) func theInitialFrameIsInPoints(_ scale: CGFloat) throws {
+    let points = CGSize(width: 801, height: 600)
+    let geometry = try #require(ContentGeometry.candidate(pointSize: points, scale: scale))
+    let view = GhosttySurfaceView(
+      id: UUID(), runtime: GhosttyRuntime(), workingDirectory: nil,
+      command: "/bin/cat", disableShellIntegration: true,
+      initialGeometry: geometry, context: GHOSTTY_SURFACE_CONTEXT_WINDOW)
+    defer { view.closeSurface() }
+    #expect(view.frame.size == points)
+    let layer = try #require(view.layer)
+    #expect(layer.bounds.size == points)
+    #expect(layer.contentsScale == scale)
+    // The program still starts on the grid of the full pixel size.
+    let surface = try #require(view.surface)
+    let size = ghostty_surface_size(surface)
+    #expect(CGSize(width: Int(size.width_px), height: Int(size.height_px)) == geometry.pixelSize)
+  }
+
   @Test func nativeFrameReleasesPresentationCover() async throws {
     let runtime = GhosttyRuntime()
     let geometry = try #require(ContentGeometry.candidate(pointSize: CGSize(width: 800, height: 600), scale: 2))
