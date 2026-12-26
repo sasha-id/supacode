@@ -561,8 +561,8 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
           .element(id: featureID, action: .pullRequestChanged(replacement, branchAtQueryTime: "feature"))))
       #expect(store.state.sidebarItems[id: featureID]?.pullRequest == replacement)
       await store.send(.alert(.presented(confirm)))
-      await store.receive(\.showToast)
-      #expect(store.state.statusToast == .info("#1212 has changed. Nothing was done."))
+      await store.receive(\.showMessage)
+      #expect(store.state.messages == [.failure("#1212 has changed. Nothing was done.")])
       await store.finish()
     }
     #expect(requests.value.isEmpty)
@@ -630,11 +630,11 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     store.exhaustivity = .off
 
     await confirmPullRequestAction(.merge, for: featureWorktree.id, in: store)
-    await store.receive(\.showToast) {
-      $0.statusToast = .inProgress("Merging pull request…")
+    await store.receive(\.showMessage) {
+      $0.messages = [.progress("Merging pull request…")]
     }
-    await store.receive(\.showToast) {
-      $0.statusToast = .success("Pull request merged")
+    await store.receive(\.showMessage) {
+      $0.messages = [.success("Pull request merged")]
     }
     await store.receive(\.worktreeInfoEvent)
     #expect(store.state.sidebarItems[id: featureWorktree.id]?.pullRequest?.state == .open)
@@ -671,11 +671,11 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     store.exhaustivity = .off
 
     await confirmPullRequestAction(.close, for: featureWorktree.id, in: store)
-    await store.receive(\.showToast) {
-      $0.statusToast = .inProgress("Closing pull request…")
+    await store.receive(\.showMessage) {
+      $0.messages = [.progress("Closing pull request…")]
     }
-    await store.receive(\.showToast) {
-      $0.statusToast = .success("Pull request closed")
+    await store.receive(\.showMessage) {
+      $0.messages = [.success("Pull request closed")]
     }
     await store.receive(\.worktreeInfoEvent)
     #expect(closedNumbers.value == [12])
@@ -968,8 +968,8 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     store.exhaustivity = .off
 
     await confirmPullRequestAction(.merge, for: featureWorktree.id, in: store)
-    await store.receive(\.showToast)
-    await store.receive(\.showToast)
+    await store.receive(\.showMessage)
+    await store.receive(\.showMessage)
     await store.receive(\.worktreeInfoEvent)
     await store.finish()
 
@@ -1008,8 +1008,8 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     store.exhaustivity = .off
 
     await confirmPullRequestAction(.close, for: featureWorktree.id, in: store)
-    await store.receive(\.showToast)
-    await store.receive(\.showToast)
+    await store.receive(\.showMessage)
+    await store.receive(\.showMessage)
     await store.receive(\.worktreeInfoEvent)
     await store.finish()
 
@@ -1797,7 +1797,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     await store.finish()
 
     #expect(opened.value == [URL(string: pullRequest.url)!])
-    #expect(store.state.statusToast == nil)
+    #expect(store.state.messages.isEmpty)
   }
 
   @Test func openSelectedWorktreePullRequestFetchesAndOpensWhenAgentOpenedOne() async {
@@ -1834,7 +1834,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     #expect(store.state.sidebarItems[id: featureWorktree.id]?.pullRequest == pullRequest)
     #expect(opened.value == [URL(string: pullRequest.url)!])
     #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
-    #expect(store.state.statusToast == nil)
+    #expect(store.state.messages.isEmpty)
 
     await store.finish()
   }
@@ -1865,15 +1865,15 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
 
     await store.send(.openSelectedWorktreePullRequest)
     await store.receive(\.pullRequestOpenFetchLoaded)
-    await store.receive(\.showToast)
+    await store.receive(\.showMessage)
 
-    #expect(store.state.statusToast == .info("No pull request found for this worktree."))
+    #expect(store.state.messages == [.failure("No pull request found for this worktree.")])
     #expect(store.state.sidebarItems[id: featureWorktree.id]?.pullRequest == nil)
     #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
     #expect(opened.value.isEmpty)
 
-    await clock.advance(by: .seconds(3))
-    await store.receive(\.dismissToast)
+    await clock.advance(by: .seconds(60))
+    #expect(store.state.messages.count == 1)
     await store.finish()
   }
 
@@ -1904,13 +1904,13 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
 
     await store.send(.openSelectedWorktreePullRequest)
     await store.receive(\.pullRequestOpenFetchFailed)
-    await store.receive(\.showToast)
+    await store.receive(\.showMessage)
 
-    #expect(store.state.statusToast == .info("No supported git forge found for this repository."))
+    #expect(store.state.messages == [.failure("No supported git forge found for this repository.")])
     #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
 
-    await clock.advance(by: .seconds(3))
-    await store.receive(\.dismissToast)
+    await clock.advance(by: .seconds(60))
+    #expect(store.state.messages.count == 1)
     await store.finish()
   }
 
@@ -1939,14 +1939,14 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
 
     await store.send(.openSelectedWorktreePullRequest)
     await store.receive(\.pullRequestOpenFetchFailed)
-    await store.receive(\.showToast)
+    await store.receive(\.showMessage)
 
     // A resolvable remote plus a thrown query is a transient failure, distinct from "no remote".
-    #expect(store.state.statusToast == .info("Couldn't check for pull requests."))
+    #expect(store.state.messages == [.failure("Couldn't check for pull requests.")])
     #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
 
-    await clock.advance(by: .seconds(3))
-    await store.receive(\.dismissToast)
+    await clock.advance(by: .seconds(60))
+    #expect(store.state.messages.count == 1)
     await store.finish()
   }
 
@@ -1973,13 +1973,13 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     store.exhaustivity = .off
 
     await store.send(.openSelectedWorktreePullRequest)
-    await store.receive(\.showToast)
+    await store.receive(\.showMessage)
 
-    #expect(store.state.statusToast == .info("Git forge integration is unavailable."))
+    #expect(store.state.messages == [.failure("Git forge integration is unavailable.")])
     #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
 
-    await clock.advance(by: .seconds(3))
-    await store.receive(\.dismissToast)
+    await clock.advance(by: .seconds(60))
+    #expect(store.state.messages.count == 1)
     await store.finish()
   }
 
@@ -2004,7 +2004,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     await store.send(.openSelectedWorktreePullRequest)
     await store.finish()
 
-    #expect(store.state.statusToast == nil)
+    #expect(store.state.messages.isEmpty)
     #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
   }
 
@@ -2032,7 +2032,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     await store.send(.openSelectedWorktreePullRequest)
     await store.finish()
 
-    #expect(store.state.statusToast == nil)
+    #expect(store.state.messages.isEmpty)
   }
 
   @Test func openSelectedWorktreePullRequestSkipsRemoteWorktree() async {
@@ -2064,13 +2064,13 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     store.exhaustivity = .off
 
     await store.send(.openSelectedWorktreePullRequest)
-    await store.receive(\.showToast)
+    await store.receive(\.showMessage)
 
-    #expect(store.state.statusToast == .info("Pull requests aren't available for remote repositories."))
+    #expect(store.state.messages == [.failure("Pull requests aren't available for remote repositories.")])
     #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
 
-    await clock.advance(by: .seconds(3))
-    await store.receive(\.dismissToast)
+    await clock.advance(by: .seconds(60))
+    #expect(store.state.messages.count == 1)
     await store.finish()
   }
 
@@ -2108,7 +2108,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     #expect(opened.value.isEmpty)
     #expect(store.state.sidebarItems[id: featureWorktree.id]?.pullRequest == nil)
     #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
-    #expect(store.state.statusToast == nil)
+    #expect(store.state.messages.isEmpty)
     await store.finish()
   }
 
@@ -2135,7 +2135,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     await store.send(.openSelectedWorktreePullRequest)
     await store.finish()
 
-    #expect(store.state.statusToast == nil)
+    #expect(store.state.messages.isEmpty)
     #expect(store.state.inFlightPullRequestOpenFetchWorktreeIDs.isEmpty)
   }
 
