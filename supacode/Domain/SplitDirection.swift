@@ -70,7 +70,6 @@ enum TerminalSplitMenuDirection: Equatable, Sendable, CaseIterable {
     }
   }
 
-  /// Short title for the tab bar (context makes "Terminal" obvious).
   var title: String {
     switch self {
     case .right: "Split Right"
@@ -102,20 +101,10 @@ enum TerminalSplitMenuDirection: Equatable, Sendable, CaseIterable {
 
   var focusMenuBarTitle: String {
     switch self {
-    case .right: "Focus Split Right"
-    case .left: "Focus Split Left"
-    case .down: "Focus Split Down"
-    case .up: "Focus Split Up"
-    }
-  }
-
-  /// Long title for the File menu (sits alongside "New Terminal Tab" / "Close Terminal").
-  var menuBarTitle: String {
-    switch self {
-    case .right: "Split Terminal Right"
-    case .left: "Split Terminal Left"
-    case .down: "Split Terminal Down"
-    case .up: "Split Terminal Up"
+    case .right: "Focus Right"
+    case .left: "Focus Left"
+    case .down: "Focus Down"
+    case .up: "Focus Up"
     }
   }
 }

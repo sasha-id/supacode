@@ -1031,7 +1031,7 @@ struct GhosttySurfaceViewTests {
     let down = Self.keyEvent(
       chars: "\u{F701}", ignoringModifiers: "\u{F701}",
       modifiers: [.command, .control, .function, .numericPad], keyCode: kVK_DownArrow)
-    let nextWorktree = Self.menu(title: "Select Next", keyEquivalent: "\u{F701}", mask: [.command, .control])
+    let nextWorktree = Self.menu(title: "Next Worktree", keyEquivalent: "\u{F701}", mask: [.command, .control])
     #expect(Self.constantMenuItem(for: down, in: nextWorktree, overrides: [:]) != nil)
   }
 

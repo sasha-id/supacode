@@ -128,8 +128,9 @@ struct AppFeatureSystemNotificationTests {
     ) {
       AppFeature()
     } withDependencies: {
-      $0.systemNotificationClient.send = { title, body, _ in
-        sends.withValue { $0.append((title, body)) }
+      $0.systemNotificationClient.send = { message in
+        sends.withValue { $0.append((message.title, message.body)) }
+        return true
       }
       $0.terminalClient.tabID = { _, _ in nil }
     }
@@ -164,8 +165,9 @@ struct AppFeatureSystemNotificationTests {
     ) {
       AppFeature()
     } withDependencies: {
-      $0.systemNotificationClient.send = { _, _, _ in
+      $0.systemNotificationClient.send = { _ in
         sends.withValue { $0 += 1 }
+        return true
       }
       $0.terminalClient.tabID = { _, _ in nil }
     }
@@ -201,8 +203,9 @@ struct AppFeatureSystemNotificationTests {
     ) {
       AppFeature()
     } withDependencies: {
-      $0.systemNotificationClient.send = { _, _, _ in
+      $0.systemNotificationClient.send = { _ in
         sends.withValue { $0 += 1 }
+        return true
       }
       $0.terminalClient.tabID = { _, _ in nil }
     }
@@ -308,8 +311,9 @@ struct AppFeatureSystemNotificationTests {
     ) {
       AppFeature()
     } withDependencies: {
-      $0.systemNotificationClient.send = { _, _, _ in
+      $0.systemNotificationClient.send = { _ in
         sends.withValue { $0 += 1 }
+        return true
       }
       $0.notificationSoundClient.play = { _ in
         plays.withValue { $0 += 1 }
@@ -349,7 +353,7 @@ struct AppFeatureSystemNotificationTests {
       $0.notificationSoundClient.play = { _ in
         plays.withValue { $0 += 1 }
       }
-      $0.systemNotificationClient.send = { _, _, _ in }
+      $0.systemNotificationClient.send = { _ in true }
       $0.terminalClient.tabID = { _, _ in nil }
     }
     store.exhaustivity = .off
@@ -386,8 +390,9 @@ struct AppFeatureSystemNotificationTests {
       $0.notificationSoundClient.play = { sound in
         plays.withValue { $0.append(sound) }
       }
-      $0.systemNotificationClient.send = { _, _, _ in
+      $0.systemNotificationClient.send = { _ in
         sends.withValue { $0 += 1 }
+        return true
       }
     }
     store.exhaustivity = .off
@@ -425,8 +430,9 @@ struct AppFeatureSystemNotificationTests {
       $0.notificationSoundClient.play = { sound in
         plays.withValue { $0.append(sound) }
       }
-      $0.systemNotificationClient.send = { _, _, _ in
+      $0.systemNotificationClient.send = { _ in
         sends.withValue { $0 += 1 }
+        return true
       }
     }
     store.exhaustivity = .off
@@ -446,5 +452,206 @@ struct AppFeatureSystemNotificationTests {
 
     #expect(plays.value.isEmpty)
     #expect(sends.value == 0)
+  }
+}
+
+/// Banners for agents: only one that waits or failed, named by its place.
+@MainActor
+struct AgentAlertTests {
+  typealias Message = SystemNotificationClient.Message
+
+  private static let worktreeID = WorktreeID("/tmp/ledger-api/monthly-statements")
+  private let surfaceID = UUID()
+  private let clock = TestClock()
+  private let sent = LockIsolated<[Message]>([])
+  private let plays = LockIsolated(0)
+
+  private func makeStore(
+    _ activity: AgentPresenceFeature.Activity,
+    viewed: Bool = false,
+    isBlocked: Bool = false,
+    branch: String = "monthly-statements",
+    host: RemoteHost? = nil,
+    question: String? = nil
+  ) -> TestStoreOf<AppFeature> {
+    let root = URL(fileURLWithPath: "/tmp/ledger-api")
+    let worktree = Worktree(
+      id: Self.worktreeID, name: branch, detail: "",
+      workingDirectory: URL(fileURLWithPath: Self.worktreeID.rawValue), repositoryRootURL: root)
+    let repository = Repository(id: "/tmp/ledger-api", rootURL: root, name: "ledger-api", worktrees: [worktree])
+    var repositories = RepositoriesFeature.State(reconciledRepositories: [repository])
+    var presence = AgentPresenceFeature.State()
+    presence.bySurface[surfaceID] = [.codex]
+    presence.records[.init(agent: .codex, surfaceID: surfaceID)] = .init(
+      activity: activity, pids: [42], since: Date(timeIntervalSince1970: 1))
+    repositories.sidebarItems[id: Self.worktreeID]?.surfaceIDs = [surfaceID]
+    repositories.sidebarItems[id: Self.worktreeID]?.host = host
+    repositories.sidebarItems[id: Self.worktreeID]?.agentSnapshot = presence.rowSnapshot(across: [surfaceID])
+    if let question {
+      let message = WorktreeTerminalNotification(
+        surfaceID: surfaceID, title: "", body: question, createdAt: Date(timeIntervalSince1970: 100), isRead: false)
+      repositories.sidebarItems[id: Self.worktreeID]?.notifications = [message]
+    }
+    repositories.reconcileSidebarForTesting()
+    var settings = GlobalSettings.default
+    settings.systemNotificationsEnabled = true
+    var state = AppFeature.State(repositories: repositories, settings: SettingsFeature.State(settings: settings))
+    state.agentPresence = presence
+    let store = TestStore(initialState: state) {
+      AppFeature()
+    } withDependencies: { [clock, sent, plays] in
+      $0.continuousClock = clock
+      $0.date = .constant(Date(timeIntervalSince1970: 100))
+      $0.terminalClient.markLayoutsDirty = { _ in }
+      $0.terminalClient.tabID = { _, _ in nil }
+      $0.terminalClient.isSurfaceViewed = { _ in viewed }
+      $0.systemNotificationClient.send = { message in
+        sent.withValue { $0.append(message) }
+        return !isBlocked
+      }
+      $0.notificationSoundClient.play = { _ in plays.withValue { $0 += 1 } }
+    }
+    store.exhaustivity = .off
+    return store
+  }
+
+  private func report(_ name: String, in store: TestStoreOf<AppFeature>) async throws {
+    let json = """
+      {"event": "\(name)", "v": 1, "agent": "codex", "surface_id": "\(surfaceID)", "pid": 42}
+      """
+    let event = try JSONDecoder().decode(AgentHookEvent.self, from: Data(json.utf8))
+    await store.send(.terminalEvent(.agentHookEventReceived(event)))
+  }
+
+  private func say(title: String, _ body: String, in store: TestStoreOf<AppFeature>) async {
+    await store.send(
+      .terminalEvent(
+        .notificationReceived(
+          worktreeID: Self.worktreeID, surfaceID: surfaceID, title: title, body: body, isViewed: false)))
+  }
+
+  private func settle(_ store: TestStoreOf<AppFeature>) async {
+    await clock.advance(by: .seconds(2))
+    await store.finish()
+    await store.skipReceivedActions()
+  }
+
+  @Test(.dependencies) func titleNamesPlace() async throws {
+    let store = makeStore(.busy, question: "Which rounding rule?\nLine or total?")
+    try await report("awaiting_input", in: store)
+    await settle(store)
+
+    let message = try #require(sent.value.first)
+    #expect(sent.value.count == 1)
+    #expect(message.title == "ledger-api / monthly-statements")
+    #expect(message.subtitle == "Codex needs you")
+    #expect(message.body == "Which rounding rule? Line or total?")
+    #expect(plays.value == 0)
+  }
+
+  @Test(.dependencies) func withoutAQuestionTheBodyIsEmpty() async throws {
+    let store = makeStore(.busy, host: RemoteHost(alias: "build-box"))
+    try await report("awaiting_input", in: store)
+    await settle(store)
+
+    #expect(sent.value.map(\.subtitle) == ["Codex on build-box needs you"])
+    #expect(sent.value.map(\.body) == [""])
+  }
+
+  @Test(.dependencies) func aLongNameKeepsItsEnd() async throws {
+    let store = makeStore(.busy, branch: "legend-panel-docks-behind-the-toolbar")
+    try await report("awaiting_input", in: store)
+    await settle(store)
+
+    let title = try #require(sent.value.first?.title)
+    #expect(title.hasPrefix("ledger-api / legend"))
+    #expect(title.contains("…"))
+    #expect(title.hasSuffix("toolbar"))
+  }
+
+  @Test(.dependencies) func failedAlerts() async throws {
+    let store = makeStore(.busy)
+    try await report("error", in: store)
+    await say(title: "Agent error", "Session stopped on an error", in: store)
+    await settle(store)
+
+    #expect(sent.value.map(\.subtitle) == ["Codex failed"])
+    #expect(sent.value.map(\.body) == ["The session stopped on an error."])
+  }
+
+  @Test(.dependencies) func finishedIsSilent() async throws {
+    let store = makeStore(.busy)
+    // The last words of a turn come through the hook, or from the agent itself.
+    await say(title: "Codex", "All tests pass.", in: store)
+    await say(title: "", "Agent turn complete", in: store)
+    try await report("idle", in: store)
+    await settle(store)
+
+    #expect(sent.value.isEmpty)
+    #expect(plays.value == 0)
+  }
+
+  @Test(.dependencies) func theLastWordsOfATurnAreSilentAlsoWhenTheAgentGoesOn() async throws {
+    let store = makeStore(.busy)
+    await say(title: "Codex", "All tests pass.", in: store)
+    await settle(store)
+
+    #expect(sent.value.isEmpty)
+  }
+
+  @Test(.dependencies) func anAgentThatOnlyWritesToItsTerminalStillAlerts() async throws {
+    let store = makeStore(.busy)
+    await say(title: "", "Approval requested: npm install", in: store)
+    await settle(store)
+
+    #expect(sent.value.map(\.subtitle) == ["Codex"])
+    #expect(sent.value.map(\.body) == ["Approval requested: npm install"])
+  }
+
+  @Test(.dependencies) func aWaitThatEndedAtOnceIsSilent() async throws {
+    let store = makeStore(.busy)
+    try await report("awaiting_input", in: store)
+    try await report("busy", in: store)
+    await settle(store)
+
+    #expect(sent.value.isEmpty)
+  }
+
+  @Test(.dependencies) func aRepeatedReportAlertsOnce() async throws {
+    let store = makeStore(.busy)
+    try await report("awaiting_input", in: store)
+    await settle(store)
+    try await report("awaiting_input", in: store)
+    await settle(store)
+
+    #expect(sent.value.count == 1)
+  }
+
+  @Test(.dependencies) func mutedForVisibleTab() async throws {
+    let store = makeStore(.busy, viewed: true)
+    try await report("awaiting_input", in: store)
+    await settle(store)
+
+    #expect(sent.value.isEmpty)
+    #expect(plays.value == 0)
+  }
+
+  @Test(.dependencies) func oneThreadPerWorktree() async throws {
+    let store = makeStore(.busy)
+    try await report("awaiting_input", in: store)
+    await settle(store)
+    try await report("busy", in: store)
+    try await report("error", in: store)
+    await settle(store)
+
+    #expect(sent.value.map(\.threadID) == [Self.worktreeID.rawValue, Self.worktreeID.rawValue])
+  }
+
+  @Test(.dependencies) func aBlockedBannerBecomesASound() async throws {
+    let store = makeStore(.busy, isBlocked: true)
+    try await report("awaiting_input", in: store)
+    await settle(store)
+
+    #expect(plays.value == 1)
   }
 }

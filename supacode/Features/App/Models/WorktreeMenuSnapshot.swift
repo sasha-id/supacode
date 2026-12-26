@@ -20,6 +20,26 @@ struct WorktreeMenuSnapshot: Equatable {
   /// A git worktree (not a folder) is selected, so Open Pull Request can act.
   var hasSelectedGitWorktree: Bool = false
   var canShowNextAgent: Bool = false
+  var hasFinishedAgents: Bool = false
+  /// The selected worktree or folder is there, so its path can be copied.
+  var canCopyPath: Bool = false
+}
+
+extension RepositoriesFeature.State {
+  /// The first line of the File menu while a question is open; nil when none is.
+  var questionMenuTitle: String? {
+    guard let question = confirmWorktreeAlert else { return nil }
+    switch question {
+    case .confirmArchiveWorktree(let worktreeID, _):
+      guard let row = sidebarItems[id: worktreeID] else { return "Archive Worktree" }
+      let name = SidebarDisplayName.resolved(custom: row.customTitle, fallback: row.branchName) ?? row.branchName
+      return "Archive “\(AgentSignal.sanitizeNotificationText(name, max: 60))”"
+    case .confirmArchiveWorktrees(let targets):
+      return "Archive \(targets.count) Worktrees"
+    default:
+      return "Confirm Action"
+    }
+  }
 }
 
 extension AppFeature.State {
@@ -38,7 +58,9 @@ extension AppFeature.State {
       isInitialLoadComplete: repositories.isInitialLoadComplete,
       selectedPullRequestURL: pullRequestURL,
       hasSelectedGitWorktree: repositories.selectedWorktreeSlice.map { !$0.isFolder } ?? false,
-      canShowNextAgent: !repositories.agentOverview.items.isEmpty
+      canShowNextAgent: !repositories.agentOverview.items.isEmpty,
+      hasFinishedAgents: repositories.agentOverview.finishedCount > 0,
+      canCopyPath: repositories.selectedWorktreeSlice.map { !$0.lifecycle.isPending } ?? false
     )
   }
 
@@ -78,6 +100,10 @@ extension AppFeature.State {
       if old.canShowNextAgent != new.canShowNextAgent {
         diffs.append("canShowNextAgent")
       }
+      if old.hasFinishedAgents != new.hasFinishedAgents {
+        diffs.append("hasFinishedAgents")
+      }
+      if old.canCopyPath != new.canCopyPath { diffs.append("canCopyPath") }
       menuSnapshotLogger.info("MenuSnapshot mutated. Fields: \(diffs.joined(separator: ", "))")
     }
   #endif
@@ -139,7 +165,7 @@ extension AppFeature.Action {
       .stopScript, .stopRunScripts, .closeTab, .closeSurface,
       .startSearch, .searchSelection, .navigateSearchNext,
       .navigateSearchPrevious,
-      .systemNotificationsPermissionFailed, .deeplinkReceived,
+      .systemNotificationsPermissionFailed, .agentAlertDue, .agentMessageDue, .deeplinkReceived,
       .deeplink, .commandAckTimedOut, .deeplinkConfirmationTimedOut,
       .deeplinkReferenceOpened, .settingsRelocationDidNotFinish, .settingsStoreUnreadable,
       .alert, .deeplinkInputConfirmation:
