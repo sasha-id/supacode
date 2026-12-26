@@ -56,7 +56,8 @@ private final class RenderedTerminal {
       id: UUID(),
       runtime: GhosttyRuntime(
         configResolutionPlan: .init(loadUserDefaultFiles: false, loadSupacodeUserConfig: false)),
-      workingDirectory: nil, command: script, disableShellIntegration: true,
+      // Ghostty runs `exec <command>`, which would end with the first command of a bare script.
+      workingDirectory: nil, command: "/bin/sh -c '\(script)'", disableShellIntegration: true,
       initialGeometry: geometry, context: GHOSTTY_SURFACE_CONTEXT_WINDOW)
     _ = try #require(view.surface, "Rendering requires an active display.")
     window.contentView = view.hostedView()

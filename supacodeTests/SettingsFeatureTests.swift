@@ -1267,7 +1267,9 @@ struct SettingsFeatureTests {
       #expect(written.archiveScript == "docker compose down")
       #expect(written.worktreeBaseDirectoryPath == "/tmp/theirs/")
       await store.skipReceivedActions(strict: false)
-      #expect(store.state.repositorySettingsByID[summary.id] == written)
+      // The file takes its old `runScript` from the scripts, so compare what each of them writes.
+      let shown = try JSONEncoder().encode(#require(store.state.repositorySettingsByID[summary.id]))
+      #expect(try JSONDecoder().decode(RepositorySettings.self, from: shown) == written)
       #expect(written.mergedWorktreeAction == .delete)
       #expect(written.scripts.map(\.command) == ["npm run dev", "npm test"])
     }

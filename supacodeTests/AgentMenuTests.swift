@@ -56,7 +56,7 @@ struct AgentMenuTests {
     repositories.alert = AlertState {
       TextState("Remove?")
     } actions: {
-      ButtonState(action: .confirmDeleteRepository("/tmp/repo")) { TextState("Remove") }
+      ButtonState(action: .confirmRemoveFailedRepository("/tmp/repo")) { TextState("Remove") }
     }
     #expect(repositories.questionMenuTitle == "Confirm Action")
   }
