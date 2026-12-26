@@ -8,6 +8,7 @@ import Testing
 @testable import supacode
 
 @MainActor
+@Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 1_000))))
 struct WorktreeCreationPromptParentTests {
   private let repoID: Repository.ID = "/tmp/create-wt-repo"
 
