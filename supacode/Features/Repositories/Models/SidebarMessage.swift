@@ -1,5 +1,6 @@
 import ComposableArchitecture
 import Foundation
+import SupacodeSettingsShared
 
 /// A message at the foot of the sidebar. A success leaves by itself; a failure stays until it is closed.
 struct SidebarMessage: Equatable, Identifiable {
