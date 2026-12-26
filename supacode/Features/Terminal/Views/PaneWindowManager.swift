@@ -643,14 +643,14 @@ private struct WindowedPaneRootView: View {
           enabled: pane.selectedTab != nil,
           token: pane.selectedTab?.content.id
         ) {
-          performOnSelectedSurface(of: pane) { $0.navigateSearch(.next) }
+          performOnSelectedSurface(of: pane) { $0.bridge.state.search?.navigate(.next) }
         }
         .focusedSceneAction(
           \.navigateSearchPreviousAction,
           enabled: pane.selectedTab != nil,
           token: pane.selectedTab?.content.id
         ) {
-          performOnSelectedSurface(of: pane) { $0.navigateSearch(.previous) }
+          performOnSelectedSurface(of: pane) { $0.bridge.state.search?.navigate(.previous) }
         }
       } else {
         // The reconcile closes this window on the same layout change.

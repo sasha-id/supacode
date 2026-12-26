@@ -392,9 +392,6 @@ struct PaneStripView: View {
         services: services,
         dragModel: dragModel
       )
-      if let contentID = pane.selectedTab?.content.id {
-        PaneContentToolbarView(contentID: contentID, runtime: runtime)
-      }
       Group {
         if let contentID = pane.selectedTab?.content.id {
           PaneRendererView(
@@ -406,6 +403,13 @@ struct PaneStripView: View {
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
+      // Over the content, never beside it: a bar that takes rows resizes the
+      // terminal, which redraws its program and restarts the search.
+      .overlay(alignment: .topTrailing) {
+        if let contentID = pane.selectedTab?.content.id {
+          PaneContentToolbarView(contentID: contentID, runtime: runtime)
+        }
+      }
       // On the whole content region, so a dormant pane still takes drops.
       .overlay {
         if context == .embedded, let dragModel {
@@ -453,7 +457,7 @@ struct PaneRendererView: View {
   }
 }
 
-/// Docks a content's own toolbar above its renderer, resolved from the runtime
+/// Floats a content's own toolbar over its renderer, resolved from the runtime
 /// like the renderer and chrome. Content-agnostic: it names no toolbar kind, so
 /// a terminal find bar or a browser URL bar renders here without the layout
 /// knowing which. Reads register on the content's observable toolbar, so the
