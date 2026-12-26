@@ -27,7 +27,7 @@ struct WorktreeCreationPromptFeatureTests {
 
   @Test func baseRefSelectedUpdatesSelectionAndClearsValidation() async {
     var state = makeState()
-    state.problem = .init(field: .baseRef, message: "stale")
+    state.problem = .init(message: "stale")
     let store = TestStore(initialState: state) {
       WorktreeCreationPromptFeature()
     }
@@ -63,7 +63,7 @@ struct WorktreeCreationPromptFeatureTests {
 
   @Test func upstreamSelectedUpdatesSelectionAndClearsValidation() async {
     var state = makeState()
-    state.problem = .init(field: .baseRef, message: "stale")
+    state.problem = .init(message: "stale")
     let store = TestStore(initialState: state) {
       WorktreeCreationPromptFeature()
     }
@@ -408,7 +408,14 @@ struct WorktreeCreationPromptFeatureTests {
 
   @Test func aMissingBaseStopsTheCreationUntilAnotherIsPicked() async {
     var state = makeState(selectedBaseRef: "origin/gone")
-    state.problem = .init(field: .baseRef, message: "gone")
+    state.branches = BranchList(
+      GitBranchInventory(
+        localBranches: ["main"],
+        remotes: [
+          GitRemoteBranchGroup(name: "origin", branches: ["main"])
+        ]))
+    #expect(state.baseRefProblem == "This branch is no longer on the server. Pick another one.")
+    #expect(state.isStepDisabled)
     let store = TestStore(initialState: state) {
       WorktreeCreationPromptFeature()
     } withDependencies: {
@@ -421,7 +428,6 @@ struct WorktreeCreationPromptFeatureTests {
     await store.send(.createButtonTapped)
     await store.send(.baseRefSelected("origin/main")) {
       $0.selectedBaseRef = "origin/main"
-      $0.problem = nil
     }
     await store.send(.createButtonTapped)
     await store.receive(\.delegate.submit)

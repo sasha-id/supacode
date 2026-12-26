@@ -159,7 +159,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       remotes: [GitRemoteBranchGroup(name: "origin", branches: ["main"])]
     )
     await store.send(.promptedWorktreeBranchesLoaded(repositoryID: repository.id, inventory: inventory)) {
-      $0.worktreeCreationPrompt?.branches = BranchList(inventory)
+      $0.worktreeCreationPrompt?.branches = BranchList(inventory, automatic: "origin/main")
       $0.worktreeCreationPrompt?.selectedBaseRef = nil
     }
   }
@@ -190,11 +190,11 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       remotes: [GitRemoteBranchGroup(name: "origin", branches: ["dev", "main"])]
     )
     await store.send(.promptedWorktreeBranchesLoaded(repositoryID: repository.id, inventory: inventory)) {
-      $0.worktreeCreationPrompt?.branches = BranchList(inventory)
+      $0.worktreeCreationPrompt?.branches = BranchList(inventory, automatic: "origin/main")
     }
   }
 
-  @Test func promptedWorktreeBranchesLoadedResetsDeadSeededUpstream() async {
+  @Test func promptedWorktreeBranchesLoadedKeepsAndMarksADeadUpstream() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
@@ -221,9 +221,12 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       remotes: [GitRemoteBranchGroup(name: "origin", branches: ["main"])]
     )
     await store.send(.promptedWorktreeBranchesLoaded(repositoryID: repository.id, inventory: inventory)) {
-      $0.worktreeCreationPrompt?.branches = BranchList(inventory)
-      $0.worktreeCreationPrompt?.selectedUpstream = .automatic
+      $0.worktreeCreationPrompt?.branches = BranchList(inventory, automatic: "origin/main")
+      $0.worktreeCreationPrompt?.showAdvancedOptions = true
     }
+    #expect(store.state.worktreeCreationPrompt?.selectedUpstream == .branch("origin/tpyo"))
+    #expect(store.state.worktreeCreationPrompt?.upstreamProblem == "This branch was not found. Pick another one.")
+    #expect(store.state.worktreeCreationPrompt?.isStepDisabled == true)
   }
 
   @Test func promptedWorktreeBranchesLoadedKeepsSeededUpstreamPresentInInventory() async {
@@ -253,7 +256,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       remotes: [GitRemoteBranchGroup(name: "origin", branches: ["dev", "main"])]
     )
     await store.send(.promptedWorktreeBranchesLoaded(repositoryID: repository.id, inventory: inventory)) {
-      $0.worktreeCreationPrompt?.branches = BranchList(inventory)
+      $0.worktreeCreationPrompt?.branches = BranchList(inventory, automatic: "origin/main")
     }
   }
 
@@ -286,7 +289,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       remotes: [GitRemoteBranchGroup(name: "origin", branches: ["main"])]
     )
     await store.send(.promptedWorktreeBranchesLoaded(repositoryID: repository.id, inventory: inventory)) {
-      $0.worktreeCreationPrompt?.branches = BranchList(inventory)
+      $0.worktreeCreationPrompt?.branches = BranchList(inventory, automatic: "origin/main")
     }
   }
 
@@ -315,7 +318,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     await store.send(
       .promptedWorktreeBranchesLoaded(repositoryID: repository.id, inventory: GitBranchInventory())
     ) {
-      $0.worktreeCreationPrompt?.branches = BranchList(GitBranchInventory())
+      $0.worktreeCreationPrompt?.branches = BranchList(GitBranchInventory(), automatic: "origin/main")
     }
   }
 
@@ -345,7 +348,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       remotes: [GitRemoteBranchGroup(name: "origin", branches: ["main"])]
     )
     await store.send(.promptedWorktreeBranchesLoaded(repositoryID: repository.id, inventory: inventory)) {
-      $0.worktreeCreationPrompt?.branches = BranchList(inventory)
+      $0.worktreeCreationPrompt?.branches = BranchList(inventory, automatic: "origin/main")
     }
   }
 
@@ -612,7 +615,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     }
     store.exhaustivity = .off
 
-    let expectedDetail = "Enter a valid git branch name and try again."
+    let expectedDetail = "A branch name cannot contain two dots in a row."
 
     await store.send(
       .createWorktreeInRepository(
@@ -625,6 +628,36 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     await store.receive(\.createRandomWorktreeFailed)
     #expect(store.state.alert == nil)
     #expect(store.state.messages.map(\.detail) == [expectedDetail])
+    #expect(store.state.pendingWorktrees.isEmpty)
+    await store.finish()
+  }
+
+  /// Name, base and upstream.
+  @Test(
+    .dependencies,
+    arguments: [
+      ["feature/x", "-D", nil], ["feature/x", "main", "--force"], ["feature x", nil, nil], ["-x", nil, nil],
+    ] as [[String?]], [nil, "build-box"])
+  func aRequestGitCouldMisreadIsRefusedBeforeAnyGit(request: [String?], host: String?) async {
+    let repoRoot = "/tmp/repo"
+    var repository = makeRepository(id: repoRoot, worktrees: [])
+    if let host {
+      repository = Repository(
+        id: repository.id, rootURL: repository.rootURL, name: "repo", worktrees: [], host: RemoteHost(alias: host))
+    }
+    // No git client is set up, so any call to it fails the test.
+    let store = TestStore(initialState: makeState(repositories: [repository])) {
+      RepositoriesFeature()
+    }
+    store.exhaustivity = .off
+
+    await store.send(
+      .createWorktreeInRepository(
+        repositoryID: repository.id, nameSource: .explicit(request[0] ?? ""), baseRefSource: .explicit(request[1]),
+        upstream: request[2].map { .branch($0) } ?? .automatic, fetchOrigin: false,
+        pendingID: "pending:cli-1"))
+    await store.receive(\.createRandomWorktreeFailed)
+    #expect(store.state.messages.first?.detail?.isEmpty == false)
     #expect(store.state.pendingWorktrees.isEmpty)
     await store.finish()
   }

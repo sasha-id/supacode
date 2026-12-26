@@ -228,6 +228,85 @@ struct RepositoriesFeatureCreationDataLossTests {
     #expect(FileManager.default.fileExists(atPath: keep.path(percentEncoded: false)))
   }
 
+  /// Git accepts an empty folder, and the cancel would then remove it.
+  @Test(.dependencies, arguments: [true, false])
+  func aNewBranchNeverTakesAnEmptyFolder(isCancelled: Bool) async throws {
+    let sandbox = try await Sandbox()
+    defer { sandbox.cleanup() }
+    useSandboxBase(sandbox)
+    let folder = sandbox.baseDirectory.appending(path: "feature", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let store = makeReuseStore(sandbox)
+    let pendingID = WorktreeID("\(WorktreeID.pendingPrefix)empty-folder")
+    let release = holdNameCheck(of: store)
+
+    await store.send(createFeature(in: sandbox, pendingID: pendingID))
+    if isCancelled { await store.send(.cancelPendingWorktree(pendingID)) }
+    release.finish()
+    await store.receive(\.createRandomWorktreeFailed, timeout: .seconds(60))
+    await store.finish(timeout: .seconds(60))
+
+    #expect(store.state.messages.first?.detail?.contains("already exists") == (isCancelled ? nil : true))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false)).isEmpty)
+    #expect(try await !branchExists("feature", in: sandbox))
+  }
+
+  /// Somebody else makes the branch, with or without a worktree, between the check and `wt`.
+  @Test(.dependencies, arguments: [true, false], [true, false])
+  func aBranchMadeAfterTheCheckIsNeverAdopted(hasWorktree: Bool, isCancelled: Bool) async throws {
+    let sandbox = try await Sandbox()
+    defer { sandbox.cleanup() }
+    useSandboxBase(sandbox)
+    let other = sandbox.root.appending(path: "other", directoryHint: .isDirectory)
+    let uncommitted = other.appending(path: "uncommitted.txt")
+    let repoPath = sandbox.repoURL.path(percentEncoded: false)
+    let store = makeReuseStore(sandbox)
+    let pendingID = WorktreeID("\(WorktreeID.pendingPrefix)new-race")
+    let release = holdNameCheck(of: store)
+    store.dependencies.gitClient.isBareRepository = { _ in
+      if hasWorktree {
+        try await Sandbox.git([
+          "-C", repoPath, "worktree", "add", "-b", "feature", other.path(percentEncoded: false),
+        ])
+        try "precious".write(to: uncommitted, atomically: true, encoding: .utf8)
+      } else {
+        try await Sandbox.git(["-C", repoPath, "branch", "feature"])
+      }
+      return false
+    }
+
+    // With a folder of its own, `wt` checks out a branch that exists.
+    await store.send(
+      createFeature(
+        in: sandbox, pendingID: pendingID, placement: WorktreePlacementOverride(name: "mine", path: nil)))
+    if isCancelled { await store.send(.cancelPendingWorktree(pendingID)) }
+    release.finish()
+    await store.receive(\.createRandomWorktreeFailed, timeout: .seconds(60))
+    await store.finish(timeout: .seconds(60))
+
+    #expect(FileManager.default.fileExists(atPath: uncommitted.path(percentEncoded: false)) == hasWorktree)
+    #expect(try await branchExists("feature", in: sandbox))
+  }
+
+  private func createFeature(
+    in sandbox: Sandbox, pendingID: Worktree.ID, placement: WorktreePlacementOverride? = nil
+  ) -> RepositoriesFeature.Action {
+    .createWorktreeInRepository(
+      repositoryID: RepositoryID(sandbox.repoURL.path(percentEncoded: false)), nameSource: .explicit("feature"),
+      baseRefSource: .repositorySetting, fetchOrigin: false, placement: placement, pendingID: pendingID)
+  }
+
+  /// Until the result is finished, so that a cancel is in before the creation can settle.
+  private func holdNameCheck(of store: TestStoreOf<RepositoriesFeature>) -> AsyncStream<Void>.Continuation {
+    let (released, continuation) = AsyncStream.makeStream(of: Void.self)
+    let localBranchNames = store.dependencies.gitClient.localBranchNames
+    store.dependencies.gitClient.localBranchNames = { root in
+      for await _ in released {}
+      return try await localBranchNames(root)
+    }
+    return continuation
+  }
+
   @Test(.dependencies) func ownCommitsAreOnlyThoseNoOtherRefHolds() async throws {
     let sandbox = try await Sandbox()
     defer { sandbox.cleanup() }
@@ -507,6 +586,22 @@ struct RepositoriesFeatureCreationDataLossTests {
     await store.finish(timeout: .seconds(60))
 
     #expect(try await !branchExists("existing", in: sandbox))
+  }
+
+  /// What a remote creation runs, with positional arguments behind `--`.
+  @Test(.dependencies) func gitTakesTheRemoteCreationArguments() async throws {
+    let sandbox = try await Sandbox()
+    defer { sandbox.cleanup() }
+    let client = GitClient()
+    let folder = sandbox.root.appending(path: "added", directoryHint: .isDirectory)
+
+    try await client.createGitWorktree(in: sandbox.repoURL, name: "added", baseRef: "main", worktreePath: folder)
+    #expect(FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)))
+    let upstream = ["-C", sandbox.repoURL.path(percentEncoded: false), "for-each-ref", "--format=%(upstream)"]
+    try await client.setUpstreamBranch("added", to: "main", for: sandbox.repoURL)
+    #expect(try await Sandbox.git(upstream + ["refs/heads/added"]).contains("refs/heads/main"))
+    try await client.unsetUpstreamBranch("added", for: sandbox.repoURL)
+    #expect(try await !Sandbox.git(upstream + ["refs/heads/added"]).contains("main"))
   }
 
   @Test(.dependencies) func branchAvailabilityClassifiesRealBranches() async throws {

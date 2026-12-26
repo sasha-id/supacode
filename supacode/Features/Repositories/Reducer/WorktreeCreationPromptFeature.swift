@@ -11,7 +11,7 @@ struct WorktreeCreationPromptFeature {
 
   /// What is wrong, shown under its field; without a field it stands at the top.
   struct Problem: Equatable {
-    enum Field { case name, baseRef, folder, upstream }
+    enum Field { case name, folder }
     var field: Field?
     var message: String
   }
@@ -46,6 +46,8 @@ struct WorktreeCreationPromptFeature {
     /// Set for a repository on another computer. Its existing branches cannot be opened.
     var hostAlias: String?
     var repositories: [RepositoryChoice] = []
+    /// Set while a command-line request waits for its worktree in this repository.
+    var isRepositoryFixed = false
     /// The resolved auto base ref (e.g. `origin/main`); empty while it loads.
     var automaticBaseRef = ""
     /// Configured remote names, used to classify the selected ref as local or remote.
@@ -96,12 +98,35 @@ struct WorktreeCreationPromptFeature {
       problem(under: .folder) ?? WorktreePlacementOverride.nameValidationError(worktreeNameOverride)
     }
 
+    /// A chosen branch that is not there stays chosen, so that nothing starts from another one unnoticed.
+    var baseRefProblem: String? {
+      guard let branches, step != .openExistingBranch, let ref = selectedBaseRef, ref != automaticBaseRef,
+        !branches.contains(ref)
+      else { return nil }
+      return GitReferenceQueries.localBranchName(fromRemoteRef: ref, remoteNames: remoteNames) == nil
+        ? "This branch was not found. Pick another one."
+        : "This branch is no longer on the server. Pick another one."
+    }
+
+    var upstreamProblem: String? {
+      // The list has short names only, so the creation checks a qualified one.
+      guard let branches, step != .openExistingBranch, case .branch(let ref) = selectedUpstream,
+        !ref.hasPrefix("refs/"), !branches.contains(ref)
+      else { return nil }
+      return "This branch was not found. Pick another one."
+    }
+
+    /// Something was typed or is being submitted, so no other request may take the sheet over.
+    var isInUse: Bool {
+      isValidating || !usesSuggestedName || !worktreeNameOverride.isEmpty || !worktreePathOverride.isEmpty
+    }
+
     func problem(under field: Problem.Field?) -> String? {
       problem.flatMap { $0.field == field ? $0.message : nil }
     }
 
     var isStepDisabled: Bool {
-      isValidating || nameProblem != nil || folderProblem != nil
+      isValidating || nameProblem != nil || folderProblem != nil || baseRefProblem != nil || upstreamProblem != nil
     }
 
     /// Where the worktree will be, mirroring the reducer's resolution.
@@ -155,14 +180,6 @@ struct WorktreeCreationPromptFeature {
       branchAvailability = availability
     }
 
-    /// Replaces the name from outside the field; `checkBranch` then looks it up like a typed one.
-    mutating func setBranchName(_ name: String) {
-      guard branchName != name else { return }
-      branchName = name
-      branchAvailability = nil
-      if problem?.field == .name { problem = nil }
-    }
-
     mutating func suggestName(excluding taken: Set<String>) {
       suggestedName = WorktreeNameGenerator.suggestion(excluding: taken.union(branches?.names ?? [])) ?? ""
     }
@@ -178,7 +195,6 @@ struct WorktreeCreationPromptFeature {
       branches = other.branches
       suggestedName = other.suggestedName
       selectedBaseRef = other.selectedBaseRef
-      if case .branch = selectedUpstream { selectedUpstream = .automatic }
       defaultWorktreeBaseDirectory = other.defaultWorktreeBaseDirectory
       problem = nil
       isValidating = false
@@ -245,8 +261,7 @@ struct WorktreeCreationPromptFeature {
     Reduce { state, action in
       switch action {
       case .binding(\.branchName), .binding(\.worktreeNameOverride), .binding(\.worktreePathOverride):
-        // A branch that is gone stays wrong until another one is picked.
-        if state.problem?.field != .baseRef, state.problem?.field != .upstream { state.problem = nil }
+        state.problem = nil
         return .none
 
       case .binding:
@@ -307,8 +322,7 @@ struct WorktreeCreationPromptFeature {
       return .none
     }
     let isReusing = step == .openExistingBranch
-    // Neither is used for an existing branch.
-    guard isReusing || (state.problem?.field != .baseRef && state.problem?.field != .upstream) else { return .none }
+    guard state.baseRefProblem == nil, state.upstreamProblem == nil else { return .none }
     state.problem = nil
     let nameOverride = state.worktreeNameOverride.trimmingCharacters(in: .whitespacesAndNewlines)
     let pathOverride = state.worktreePathOverride.trimmingCharacters(in: .whitespacesAndNewlines)

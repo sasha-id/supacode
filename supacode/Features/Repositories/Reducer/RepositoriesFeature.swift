@@ -408,7 +408,7 @@ struct RepositoriesFeature {
       pin: Bool = false
     )
     /// A CLI-initiated creation prompt was abandoned; drains the parked ack.
-    case cliWorktreeAckCancelled(pendingID: Worktree.ID)
+    case cliWorktreeAckCancelled(pendingID: Worktree.ID, message: String = "Worktree creation cancelled.")
     /// User cancelled an in-flight creation; the row drops now, the git-side
     /// cleanup happens when the creation's terminal action lands.
     case cancelPendingWorktree(Worktree.ID)
@@ -1990,6 +1990,8 @@ struct RepositoriesFeature {
     }
     for resolved in resolvedIDs {
       state.resolvedPendingWorktrees[resolved.pendingID] = resolved.resolved
+      // It says that the worktree was not created.
+      state.messages.remove(id: Self.creationMessageID(resolved.pendingID))
     }
   }
 

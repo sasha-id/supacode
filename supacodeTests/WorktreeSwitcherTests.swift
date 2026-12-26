@@ -286,7 +286,7 @@ struct WorktreeSwitcherTests {
     await store.send(.repositories(.createRandomWorktreeInRepository(repositoryID)))
     await store.finish()
     await store.skipReceivedActions()
-    #expect(store.state.repositories.parkedWorktreeRequests.isEmpty)
+    #expect(store.state.repositories.parkedWorktreeRequests[repositoryID]?.branchName == "print-margins")
     // The sheet is open already, and nothing in it is lost.
     #expect(store.state.repositories.worktreeCreationPrompt?.branchName == "print-margins")
   }

@@ -31,7 +31,10 @@ struct WorktreeCreationPromptView: View {
             BranchPickerLabel.shortened(
               store.repositories.first { $0.id == id }?.title ?? store.repositoryName)
           }
-          .help("The repository the worktree belongs to")
+          .disabled(store.isRepositoryFixed)
+          .help(
+            store.isRepositoryFixed
+              ? "The command that opened this sheet chose the repository" : "The repository the worktree belongs to")
         }
         KitFormRow("Name") {
           KitTextField(store.suggestedName, text: $store.branchName, isWrong: store.nameProblem != nil)
@@ -44,27 +47,30 @@ struct WorktreeCreationPromptView: View {
             BranchPicker(
               "Start from", value: store.baseRefLabel,
               selection: store.selectedBaseRef ?? store.automaticBaseRef,
-              branches: { store.branches?.baseRefs(automatic: store.automaticBaseRef) }, title: \.self,
+              branches: { store.branches?.baseRefs }, title: \.self,
               onSelect: { store.send(.baseRefSelected($0)) }
             )
           }
-          if let message = store.state.problem(under: .baseRef) { KitFormNote(error: message) }
+          if let message = store.baseRefProblem { KitFormNote(error: message) }
         }
         if store.showAdvancedOptions {
           KitDisclosure("Advanced", isExpanded: $store.showAdvancedOptions).gridCellColumns(2)
           WorktreeAdvancedRows(store: store)
         }
       }
+      .disabled(store.isValidating)
       if !store.showAdvancedOptions {
         KitDisclosure("Advanced", isExpanded: $store.showAdvancedOptions)
       }
     } accessory: {
       Toggle("Add another", isOn: $store.addsAnother)
         .toggleStyle(.kitCheckbox)
+        .disabled(store.isValidating)
         .help("Keep this sheet open for the next worktree")
     }
     .task { isNameFocused = true }
-    .onChange(of: store.creation?.id) { isNameFocused = true }
+    // Being disabled took the focus from the field.
+    .onChange(of: store.isValidating) { if !store.isValidating { isNameFocused = true } }
   }
 }
 
@@ -102,11 +108,11 @@ private struct WorktreeAdvancedRows: View {
         BranchPicker(
           "Tracks", value: store.selectedUpstream.title,
           selection: store.selectedUpstream, others: [.automatic, .unset],
-          branches: { store.branches?.remote.map(WorktreeUpstreamPreference.branch) }, title: \.title,
+          branches: { store.branches?.upstreams }, title: \.title,
           onSelect: { store.send(.upstreamSelected($0)) }
         )
       }
-      if let message = store.state.problem(under: .upstream) { KitFormNote(error: message) }
+      if let message = store.upstreamProblem { KitFormNote(error: message) }
       GridRow {
         Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
         Toggle("Fetch the branch first", isOn: $store.fetchOrigin)
@@ -194,6 +200,9 @@ private struct BranchPickerList<Option: Hashable>: View {
   @FocusState private var isSearchFocused: Bool
   @State private var query = ""
   @State private var highlighted = 0
+  /// Kept, as a long list would otherwise be searched again for every arrow key.
+  @State private var matches: [Option] = []
+  @State private var foundBranches = 0
   let selection: Option
   let others: [Option]
   let branches: () -> [Option]?
@@ -202,17 +211,16 @@ private struct BranchPickerList<Option: Hashable>: View {
 
   var body: some View {
     let branches = branches()
-    let found = matching(branches ?? [])
     VStack(alignment: .leading, spacing: 0) {
       KitSearchField("Find a branch", text: $query)
         .focused($isSearchFocused)
         .onKeyPress(.downArrow) { move(by: 1) }
         .onKeyPress(.upArrow) { move(by: -1) }
         .onKeyPress(.return) { choose() }
-      list(matching(others) + found)
+      list
         .padding(.top, metrics.space2)
         .padding(.horizontal, -metrics.space1)
-      Text(branches.map { "\(found.count) of \($0.count) branches" } ?? "Loading branches…")
+      Text(branches.map { "\(foundBranches) of \($0.count) branches" } ?? "Loading branches…")
         .foregroundStyle(theme.text2)
         .padding(.top, metrics.scaled(6))
         .padding(.horizontal, metrics.space1)
@@ -223,16 +231,18 @@ private struct BranchPickerList<Option: Hashable>: View {
     .frame(width: metrics.scaled(290))
     .presentationBackground(theme.raised)
     .task { isSearchFocused = true }
-    .onChange(of: query) { highlighted = 0 }
+    .onChange(of: query, initial: true) { search(branches ?? []) }
+    .onChange(of: branches) { search(branches ?? []) }
   }
 
-  private func list(_ matches: [Option]) -> some View {
-    ScrollViewReader { proxy in
+  private var list: some View {
+    let current = matches.indices.contains(highlighted) ? matches[highlighted] : nil
+    return ScrollViewReader { proxy in
       ScrollView {
         LazyVStack(spacing: 0) {
-          ForEach(Array(matches.enumerated()), id: \.element) { index, option in
+          ForEach(matches, id: \.self) { option in
             KitMenuRow(
-              title(option), mark: option == selection ? .icon(.check) : .blank, isHighlighted: index == highlighted
+              title(option), mark: option == selection ? .icon(.check) : .blank, isHighlighted: option == current
             ) { onSelect(option) }
             .help(title(option))
           }
@@ -246,7 +256,12 @@ private struct BranchPickerList<Option: Hashable>: View {
     }
   }
 
-  private var matches: [Option] { matching(others) + matching(branches() ?? []) }
+  private func search(_ branches: [Option]) {
+    let found = matching(branches)
+    matches = matching(others) + found
+    foundBranches = found.count
+    highlighted = 0
+  }
 
   private func matching(_ options: [Option]) -> [Option] {
     let query = query.trimmingCharacters(in: .whitespaces)
@@ -255,14 +270,12 @@ private struct BranchPickerList<Option: Hashable>: View {
   }
 
   private func move(by step: Int) -> KeyPress.Result {
-    let count = matches.count
-    guard count > 0 else { return .handled }
-    highlighted = min(max(highlighted + step, 0), count - 1)
+    guard !matches.isEmpty else { return .handled }
+    highlighted = min(max(highlighted + step, 0), matches.count - 1)
     return .handled
   }
 
   private func choose() -> KeyPress.Result {
-    let matches = matches
     if matches.indices.contains(highlighted) { onSelect(matches[highlighted]) }
     return .handled
   }

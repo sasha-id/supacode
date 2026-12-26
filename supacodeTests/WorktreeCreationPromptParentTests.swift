@@ -575,9 +575,10 @@ struct WorktreeCreationPromptParentTests {
     // The branches tell that the chosen one is gone.
     await store.receive(\.promptedWorktreeBranchesLoaded)
     #expect(store.state.worktreeCreationPrompt?.selectedBaseRef == "origin/release-9")
+    #expect(store.state.worktreeCreationPrompt?.problem == nil)
     #expect(
-      store.state.worktreeCreationPrompt?.problem
-        == .init(field: .baseRef, message: "This branch is no longer on the server. Pick another one."))
+      store.state.worktreeCreationPrompt?.baseRefProblem
+        == "This branch is no longer on the server. Pick another one.")
     await store.finish()
 
     // Closing the sheet keeps the row, and a new try uses the same one.
@@ -633,6 +634,7 @@ struct WorktreeCreationPromptParentTests {
     #expect(store.state.pendingWorktrees.isEmpty)
     #expect(store.state.sidebarItems[id: id] == nil)
     #expect(store.state.sidebarItems[id: made.id] != nil)
+    #expect(store.state.messages.isEmpty)
     await store.finish()
   }
 
@@ -693,7 +695,7 @@ struct WorktreeCreationPromptParentTests {
   @Test(.dependencies, arguments: [true, false]) func aNameFromThePaletteIsCheckedLikeATypedOne(isOpen: Bool) async {
     @Shared(.settingsFile) var settingsFile
     $settingsFile.withLock { $0.global.promptForWorktreeCreation = true }
-    var state = makeStateWithPrompt(branchName: "old")
+    var state = makeStateWithPrompt()
     if !isOpen { state.worktreeCreationPrompt = nil }
     let store = makeFailingStore(state)
     store.dependencies.continuousClock = ImmediateClock()
@@ -713,7 +715,7 @@ struct WorktreeCreationPromptParentTests {
       id: otherID, rootURL: URL(fileURLWithPath: otherID.rawValue), name: "other", worktrees: [])
     state.repositories.append(other)
     state.repositoryRoots.append(other.rootURL)
-    state.parkedWorktreeRequests[repoID] = .init(pendingID: "pending:cli-1", background: true)
+    state.parkedWorktreeRequests[repoID] = .init(pendingID: nil, background: true)
     let store = makeFailingStore(state)
     store.dependencies.continuousClock = ImmediateClock()
 
@@ -722,7 +724,47 @@ struct WorktreeCreationPromptParentTests {
     #expect(store.state.worktreeCreationPrompt?.repositoryID == otherID)
     #expect(store.state.worktreeCreationPrompt?.branchName == "feature/x")
     #expect(store.state.parkedWorktreeRequests[repoID] == nil)
-    #expect(store.state.parkedWorktreeRequests[otherID]?.pendingID == "pending:cli-1")
+    #expect(store.state.parkedWorktreeRequests[otherID]?.background == true)
+    await store.finish()
+  }
+
+  @Test(.dependencies, arguments: ["feature/x", ""], ["pending:cli-1", nil] as [Worktree.ID?])
+  func aSheetInUseIsNotTakenOver(typed: String, pendingID: Worktree.ID?) async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.promptForWorktreeCreation = true }
+    var state = makeStateWithPrompt(branchName: typed)
+    state.worktreeCreationPrompt?.isValidating = typed.isEmpty
+    let prompt = state.worktreeCreationPrompt
+    let store = makeStore(initialState: state)
+
+    await store.send(
+      .createRandomWorktreeInRepository(repoID, branchName: "other", upstream: .unset, pendingID: pendingID))
+    if let pendingID {
+      await store.receive({
+        guard case .cliWorktreeAckCancelled(pendingID, let message) = $0 else { return false }
+        return message == "The New Worktree dialog is open. Finish or close it, then try again."
+      })
+    }
+    #expect(store.state.worktreeCreationPrompt == prompt)
+    #expect(store.state.parkedWorktreeRequests.isEmpty)
+    await store.finish()
+  }
+
+  @Test(.dependencies) func aCommandKeepsItsRepositoryUntilItIsAnswered() async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.promptForWorktreeCreation = true }
+    var state = makeStateWithPrompt()
+    state.worktreeCreationPrompt = nil
+    let store = makeFailingStore(state)
+
+    await store.send(.createRandomWorktreeInRepository(repoID, pendingID: "pending:cli-1"))
+    #expect(store.state.worktreeCreationPrompt?.isRepositoryFixed == true)
+    await store.send(.worktreeCreationPrompt(.presented(.set(\.addsAnother, true))))
+    await store.send(.worktreeCreationPrompt(.presented(.createButtonTapped)))
+    await store.receive(\.promptedWorktreeCreationChecked)
+    #expect(store.state.worktreeCreationPrompt?.isRepositoryFixed == false)
+    #expect(store.state.pendingWorktrees.first?.id == "pending:cli-1")
+    #expect(store.state.pendingWorktrees.first?.draft?.isRepositoryFixed == false)
     await store.finish()
   }
 

@@ -115,6 +115,13 @@ extension RepositoriesFeature {
             )
           )
         }
+        if state.worktreeCreationPrompt?.isInUse == true {
+          return pendingID.map {
+            .send(
+              .cliWorktreeAckCancelled(
+                pendingID: $0, message: "The New Worktree dialog is open. Finish or close it, then try again."))
+          } ?? .none
+        }
         // The interactive prompt mints the worktree later; park the CLI ack id so
         // the prompt's create threads it and a cancel / dismiss drains it. A new
         // prompt supersedes any prior one (single slot), so drain a stale parked
@@ -129,9 +136,10 @@ extension RepositoriesFeature {
         state.parkedWorktreeRequests[repository.id] = .init(
           pendingID: pendingID, background: background, pin: pin, upstream: upstream, branchName: branchName)
         if state.worktreeCreationPrompt?.repositoryID == repository.id {
-          // Already open: what was typed stays, and only an explicit choice replaces a pick.
+          // Already open: only an explicit choice replaces a pick.
           if upstream != .automatic { state.worktreeCreationPrompt?.selectedUpstream = upstream }
-          if let branchName { state.worktreeCreationPrompt?.setBranchName(branchName) }
+          if let branchName { state.worktreeCreationPrompt?.branchName = branchName }
+          state.worktreeCreationPrompt?.isRepositoryFixed = pendingID != nil
         } else {
           state.worktreeCreationPrompt = makePrompt(for: repository, state: state)
         }
@@ -149,14 +157,19 @@ extension RepositoriesFeature {
         guard var prompt = state.worktreeCreationPrompt, prompt.repositoryID == repositoryID else {
           return .none
         }
-        let branches = BranchList(inventory)
+        let branches = BranchList(inventory, automatic: prompt.automaticBaseRef)
         prompt.branches = branches
         if branches.names.contains(prompt.suggestedName) {
           prompt.suggestName(excluding: state.takenWorktreeNames(in: repositoryID))
         }
-        // Reconcile only against a non-empty inventory, so a failed load doesn't wipe a valid ref.
-        if !inventory.isEmpty {
-          prompt.dropMissingBranches(inventory)
+        if prompt.failedCreationID == nil, prompt.baseRefProblem != nil {
+          // Only the settings chose it, so the automatic one takes its place.
+          prompt.selectedBaseRef = nil
+        }
+        if prompt.upstreamProblem != nil { prompt.showAdvancedOptions = true }
+        if prompt.problem?.field == nil, prompt.baseRefProblem != nil || prompt.upstreamProblem != nil {
+          // Says better what went wrong than Git did.
+          prompt.problem = nil
         }
         state.worktreeCreationPrompt = prompt
         return .none
@@ -323,6 +336,7 @@ extension RepositoriesFeature {
         // Consume the parked CLI ack id so it threads into this creation and the
         // subsequent success-path dismiss doesn't mistake it for a cancel.
         let parked = state.parkedWorktreeRequests.removeValue(forKey: repositoryID)
+        prompt.isRepositoryFixed = false
         let failed = state.pendingWorktrees.first { $0.id == prompt.failedCreationID }
         // The row of the failed try becomes the row of this one, unless the repository was changed.
         let retried = failed.flatMap { $0.repositoryID == repositoryID ? $0 : nil }
@@ -563,12 +577,22 @@ extension RepositoriesFeature {
           )
           return .none
         }
+        // Honor a deeplink-supplied pending id so a CLI completion ack can
+        // correlate this exact creation through to its success / failure.
+        let pendingID = providedPendingID ?? WorktreeID("\(WorktreeID.pendingPrefix)\(uuid().uuidString)")
+        @Shared(.repositorySettings(repository.rootURL, host: repository.host)) var repositorySettings
+        let baseRef = if case .explicit(let ref) = baseRefSource { ref } else { repositorySettings.worktreeBaseRef }
+        if let problem = Self.requestProblem(name: nameSource, refs: [baseRef, upstream.deeplinkValue]) {
+          return .send(
+            .createRandomWorktreeFailed(
+              title: "Unable to create worktree", message: problem, pendingID: pendingID,
+              previousSelection: state.selectedWorktreeID, repositoryID: repositoryID))
+        }
         // Remote repos create worktrees over ssh via `git worktree add`, then
         // reload to re-list. This bypasses the local pending/stream flow below
         // (so `pin` has no pending row to ride on and is ignored), but honors
         // the same name + base-ref choices from the prompt.
         if repository.host != nil {
-          let pendingID = providedPendingID ?? WorktreeID("\(WorktreeID.pendingPrefix)\(uuid().uuidString)")
           let selection = state.selectedWorktreeID
           return .concatenate(
             remoteCreateWorktree(
@@ -593,11 +617,7 @@ extension RepositoriesFeature {
           return .none
         }
         let previousSelection = state.selectedWorktreeID
-        // Honor a deeplink-supplied pending id so a CLI completion ack can
-        // correlate this exact creation through to its success / failure.
-        let pendingID = providedPendingID ?? WorktreeID("\(WorktreeID.pendingPrefix)\(uuid().uuidString)")
         @Shared(.settingsFile) var settingsFile
-        @Shared(.repositorySettings(repository.rootURL, host: repository.host)) var repositorySettings
         let globalDefaultWorktreeBaseDirectoryPath = settingsFile.global.defaultWorktreeBaseDirectoryPath
         let worktreeBaseDirectory = SupacodePaths.worktreeBaseDirectory(
           for: repository.rootURL,
@@ -693,18 +713,6 @@ extension RepositoriesFeature {
                 )
                 return
               }
-              guard !trimmed.contains(where: \.isWhitespace) else {
-                await send(
-                  .createRandomWorktreeFailed(
-                    title: "Branch name invalid",
-                    message: "Branch names can't contain spaces.",
-                    pendingID: pendingID,
-                    previousSelection: previousSelection,
-                    repositoryID: repository.id
-                  )
-                )
-                return
-              }
               guard await isValidBranchName(trimmed, repository.rootURL) else {
                 await send(
                   .createRandomWorktreeFailed(
@@ -752,7 +760,7 @@ extension RepositoriesFeature {
               pathOverride: placement?.path,
               branchName: name
             )
-            func refuseReuse(_ refusal: ExistingBranchReuse.Refusal) async {
+            func refuse(_ refusal: ExistingBranchReuse.Refusal) async {
               await send(
                 .createRandomWorktreeFailed(
                   title: refusal.title,
@@ -763,22 +771,23 @@ extension RepositoriesFeature {
                 )
               )
             }
+            let folder =
+              worktreeDirectoryURL
+              ?? worktreeBaseDirectory.standardizedFileURL.appending(path: name, directoryHint: .isDirectory)
+            var refusal = ExistingBranchReuse.folderRefusal(folder)
             if reuseExistingBranch {
               // `wt` checks out an existing branch only at an explicit path.
-              let folder =
-                worktreeDirectoryURL
-                ?? worktreeBaseDirectory.standardizedFileURL.appending(path: name, directoryHint: .isDirectory)
               worktreeDirectoryURL = folder
-              let refusal = ExistingBranchReuse.refusal(
+              refusal = ExistingBranchReuse.refusal(
                 branch: name,
                 availability: try await gitClient.branchAvailability(name, repository.rootURL),
                 isNameInUse: existingNames.contains(name.lowercased()),
                 folder: folder
               )
-              if let refusal {
-                await refuseReuse(refusal)
-                return
-              }
+            }
+            if let refusal {
+              await refuse(refusal)
+              return
             }
             // A reused branch keeps its commit and upstream. Naming it as the base makes `wt` fail,
             // rather than create a new branch, when it is deleted in the meantime.
@@ -994,9 +1003,9 @@ extension RepositoriesFeature {
                   )
                 }
               case .finished(let newWorktree):
-                if reuseExistingBranch, !didCheckOutBranch {
-                  // The branch was checked out elsewhere since the check above; that worktree isn't ours.
-                  await refuseReuse(
+                if didCheckOutBranch != reuseExistingBranch {
+                  // Somebody else took the branch, or made one of this name, since the checks above.
+                  await refuse(
                     ExistingBranchReuse.checkedOutRefusal(
                       worktreePath: newWorktree.workingDirectory.path(percentEncoded: false)))
                   await send(.reloadRepositories(animated: true))
@@ -1130,6 +1139,17 @@ extension RepositoriesFeature {
       title: title, message: message, pendingID: pendingID, previousSelection: selection, repositoryID: repositoryID)
   }
 
+  /// The one check of what the sheet, the command line or a link asks for, before any git runs.
+  private static func requestProblem(name: WorktreeCreationNameSource, refs: [String?]) -> String? {
+    if case .explicit(let name) = name,
+      let problem = BranchNameRules.problemWhenDone(in: name.trimmingCharacters(in: .whitespacesAndNewlines))
+    {
+      return problem
+    }
+    // Git would read it as an option.
+    return refs.compactMap(\.self).first { $0.hasPrefix("-") }.map { "“\($0)” is not a branch." }
+  }
+
   private func makePrompt(for repository: Repository, state: State) -> WorktreeCreationPromptFeature.State {
     @Shared(.settingsFile) var settingsFile
     @Shared(.repositorySettings(repository.rootURL, host: repository.host)) var repositorySettings
@@ -1151,6 +1171,8 @@ extension RepositoriesFeature {
       fetchOrigin: settingsFile.global.fetchOriginBeforeWorktreeCreation,
       defaultWorktreeBaseDirectory: repository.host == nil ? defaultFolder.path(percentEncoded: false) : ""
     )
+    // The caller waits for a worktree in this repository.
+    prompt.isRepositoryFixed = state.parkedWorktreeRequests[repository.id]?.pendingID != nil
     prompt.suggestName(excluding: state.takenWorktreeNames(in: repository.id))
     return prompt
   }
@@ -1346,37 +1368,6 @@ extension RepositoriesFeature.State {
     } else {
       pendingWorktrees.append(pending)
     }
-  }
-}
-
-extension WorktreeCreationPromptFeature.State {
-  /// A chosen branch can be gone: a saved one gives way to the automatic one, but what was picked for a
-  /// creation that failed stays and is marked.
-  fileprivate mutating func dropMissingBranches(_ inventory: GitBranchInventory) {
-    // An existing branch neither starts from one nor changes what it tracks.
-    guard step != .openExistingBranch else { return }
-    if let ref = selectedBaseRef, ref != automaticBaseRef, !inventory.contains(ref: ref) {
-      if failedCreationID == nil {
-        selectedBaseRef = nil
-      } else {
-        problem = .init(field: .baseRef, message: missingBranchMessage(ref))
-      }
-    }
-    // Qualified refs are skipped: the inventory only carries short names.
-    if case .branch(let ref) = selectedUpstream, !ref.hasPrefix("refs/"), !inventory.contains(ref: ref) {
-      if failedCreationID == nil {
-        selectedUpstream = .automatic
-      } else if problem?.field != .baseRef {
-        problem = .init(field: .upstream, message: missingBranchMessage(ref))
-        showAdvancedOptions = true
-      }
-    }
-  }
-
-  private func missingBranchMessage(_ ref: String) -> String {
-    GitReferenceQueries.localBranchName(fromRemoteRef: ref, remoteNames: remoteNames) == nil
-      ? "This branch no longer exists. Pick another one."
-      : "This branch is no longer on the server. Pick another one."
   }
 }
 
