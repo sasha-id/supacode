@@ -1286,6 +1286,7 @@ struct SettingsFeatureTests {
       $0.selection = nil
       $0.lastSelection = .notifications
     }
+    await store.send(.setSelection(nil))
     await store.send(.openTapped)
     await store.receive(\.setSelection) { $0.selection = .notifications }
   }

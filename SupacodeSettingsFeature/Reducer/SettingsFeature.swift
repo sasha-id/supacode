@@ -810,7 +810,7 @@ public struct SettingsFeature {
 
       case .setSelection(let selection):
         if selection == nil {
-          state.lastSelection = state.selection
+          state.lastSelection = state.selection ?? state.lastSelection
           state.archivedDeletionQuestion = nil
         }
         state.markedSettingID = nil
