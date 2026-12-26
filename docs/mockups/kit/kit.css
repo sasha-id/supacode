@@ -156,5 +156,5 @@
 .k.board { display: grid; gap: 24px; align-content: start; justify-content: start; padding: 24px; background: var(--desktop); overflow: hidden; } .k.board > figure { margin: 0; } .k.board > figure > figcaption { margin: 0 0 7px; color: color-mix(in oklab, var(--text) 78%, var(--terminal)); }
 .k.board .surface { position: relative; padding: 12px; border-radius: var(--r-panel); background: var(--frame); box-shadow: 0 0 0 1px var(--line-2); } .k.board .surface.term { background: var(--terminal); }
 .k .menu > .item.over, .k .menu > .item.over .key { color: var(--text); }
-.k .find .field { flex: 1; } .k .tool .more { stroke-width: 2; }
+.k .find .field { flex: 1; }
 :root[data-theme=light] .k { --raised: var(--terminal); --cast: 0 8px 22px rgb(0 0 0 / .16); }

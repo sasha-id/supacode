@@ -11,7 +11,7 @@
     <div class="answer"><button class="pb" data-say="approve" aria-pressed="false">Approve</button><button class="pb" data-say="change" aria-pressed="false">Change</button><textarea rows="1" placeholder="What should change?" aria-label="Note for ${esc(label(s))}"></textarea></div>` : '<div class="missing">Not drawn yet.</div>'}</article>`;
 
   const page = () => {
-    document.body.innerHTML = `<div class="page-bar"><b>Supacode screens</b><nav>${groups.map((g) => `<a href="#${g.id}">${g.letter} ${esc(g.title.split(/[ ,]/)[0])}</a>`).join('')}</nav><span class="progress" role="status"></span><button class="pb" data-daily aria-pressed="false">Everyday screens first</button><button class="pb" data-light></button><button class="pb" data-copy>Copy my answers</button></div>
+    document.body.innerHTML = `<div class="page-bar"><b>Supacode screens</b><nav>${groups.map((g) => `<a href="#${g.id}">${g.letter} ${esc(g.id === 'window' ? 'Window' : g.title.split(/,| and /)[0])}</a>`).join('')}</nav><span class="progress" role="status"></span><button class="pb" data-daily aria-pressed="false">Everyday first</button><button class="pb" data-light></button><button class="pb" data-copy>Copy my answers</button></div>
       <main><p>Approve a screen or say what should change. Your answers stay in this browser. When you are done, use “Copy my answers” and paste them into the chat. Click a drawing to see it at full size; the arrow keys go to the next one. All names are invented.</p>
       ${groups.map((g) => `<section class="screen-group" data-group="${g.id}"><header id="${g.id}"><h2>${g.letter} ${esc(g.title)}</h2><button class="pb" data-all="${g.id}">Approve all in this group</button></header>${g.screens.map(screen).join('')}</section>`).join('')}
       <p style="margin-top:32px">Not drawn because they stay as they are: 11 drag and drop, 20 back and forward, 36 tab dragging, 41 file dialogs, 49 rename branch and start-up alerts, 56 shortcut recorder. 27 hover popovers goes away.</p></main>
@@ -66,6 +66,8 @@
         groups.forEach((g) => { const section = $(`[data-group=${g.id}]`); g.screens.forEach((s) => { if (!(on && s.daily)) section.append($(`#n${s.n}`)); }); });
         if (!on) old?.remove();
         scrollTo(0, 0);
+        // Moving a drawing resets how far it is scrolled, so draw again.
+        boxes().forEach((box) => { box.replaceChildren(); near.observe(box); });
       }
     });
     document.addEventListener('input', (e) => { const el = e.target.closest('.answer textarea'); if (!el) return; const { n } = el.closest('.screen').dataset; answers[n] = { ...answers[n], note: el.value }; if (el.value && !answers[n].say) answers[n].say = 'change'; save(); });
