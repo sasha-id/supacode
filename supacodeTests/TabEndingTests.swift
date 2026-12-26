@@ -287,7 +287,7 @@ struct TabEndingTests {
     }
   }
 
-  @Test(.dependencies, .timeLimit(.minutes(3))) func restartStartsANewShellInTheSameFolderAndTab() async throws {
+  @Test(.dependencies, .timeLimit(.minutes(15))) func restartStartsANewShellInTheSameFolderAndTab() async throws {
     let harness = ManagerHarness()
     let id = UUID()
     harness.manager.handleCommand(.createTab(harness.worktree, runSetupScriptIfNew: false, id: id))

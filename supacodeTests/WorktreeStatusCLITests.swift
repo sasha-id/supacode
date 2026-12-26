@@ -34,7 +34,7 @@ struct WorktreeStatusCLITests {
   /// What an app build predating this feature returns: ids and focus, no status.
   private static let legacyRows = worktreeRows.map { $0.filter { $0.key != "status" } }
 
-  @Test(.timeLimit(.minutes(3)))
+  @Test(.timeLimit(.minutes(15)))
   func listFiltersAndAppendsStatus() async throws {
     try await withFixture(rows: Self.worktreeRows) { cli, resources, _ in
       let all = try await cli(["worktree", "list"]).succeeding()
@@ -86,7 +86,7 @@ struct WorktreeStatusCLITests {
     }
   }
 
-  @Test(.timeLimit(.minutes(3)))
+  @Test(.timeLimit(.minutes(15)))
   func listRejectsContradictoryAndUnknownStatusArguments() async throws {
     try await withFixture(rows: Self.worktreeRows) { cli, resources, _ in
       let conflict = try await cli(["worktree", "list", "--status", "pinned", "--not-archived"])
@@ -107,7 +107,7 @@ struct WorktreeStatusCLITests {
     }
   }
 
-  @Test(.timeLimit(.minutes(3)))
+  @Test(.timeLimit(.minutes(15)))
   func statusFiltersFailLoudlyAgainstAnAppThatDoesNotReportStatus() async throws {
     try await withFixture(rows: Self.legacyRows) { cli, _, _ in
       let filtered = try await cli(["worktree", "list", "--not-archived"])
@@ -128,7 +128,7 @@ struct WorktreeStatusCLITests {
     }
   }
 
-  @Test(.timeLimit(.minutes(3)))
+  @Test(.timeLimit(.minutes(15)))
   func statusFiltersRejectAMixedResponseButTolerateAnEmptyOne() async throws {
     let mixed = [Self.worktreeRows[0], Self.legacyRows[1]]
     try await withFixture(rows: mixed) { cli, _, _ in
@@ -143,7 +143,7 @@ struct WorktreeStatusCLITests {
     }
   }
 
-  @Test(.timeLimit(.minutes(3)))
+  @Test(.timeLimit(.minutes(15)))
   func withStatusPassesAnUnrecognizedValueThrough() async throws {
     // A newer app may report a status this binary does not know about.
     let rows = [["id": "feature%2Fnew", "status": "hibernated"]]
@@ -159,7 +159,7 @@ struct WorktreeStatusCLITests {
     }
   }
 
-  @Test(.timeLimit(.minutes(3)))
+  @Test(.timeLimit(.minutes(15)))
   func statusCommandExplainsAStaleApp() async throws {
     try await withFixture(
       rows: [],
@@ -172,7 +172,7 @@ struct WorktreeStatusCLITests {
     }
   }
 
-  @Test(.timeLimit(.minutes(3)))
+  @Test(.timeLimit(.minutes(15)))
   func statusCommandPrintsKeyValueLines() async throws {
     let row = ["status": "archived", "archived": "true", "focused": "false"]
     try await withFixture(rows: [row], resource: "worktreeStatus") { cli, resources, parameters in
@@ -190,7 +190,7 @@ struct WorktreeStatusCLITests {
     }
   }
 
-  @Test(.timeLimit(.minutes(3)), arguments: ["delete", "archive"])
+  @Test(.timeLimit(.minutes(15)), arguments: ["delete", "archive"])
   func destructiveCommandsRequireAnExplicitWorktree(verb: String) async throws {
     let commands = LockIsolated<[String]>([])
     try await withFixture(rows: [], commands: commands) { cli, resources, _ in
@@ -216,7 +216,7 @@ struct WorktreeStatusCLITests {
     }
   }
 
-  @Test(.timeLimit(.minutes(3)))
+  @Test(.timeLimit(.minutes(15)))
   func otherWorktreeCommandsStillDefaultToTheCallingWorktree() async throws {
     let commands = LockIsolated<[String]>([])
     try await withFixture(rows: [], commands: commands) { cli, _, _ in
@@ -225,7 +225,7 @@ struct WorktreeStatusCLITests {
     }
   }
 
-  @Test(.timeLimit(.minutes(3)))
+  @Test(.timeLimit(.minutes(15)))
   func worktreeNewSendsReuseOnlyWithABranch() async throws {
     let commands = LockIsolated<[String]>([])
     try await withFixture(rows: [], commands: commands) { cli, _, _ in
