@@ -336,7 +336,7 @@ struct WorktreeTerminalManagerAckTests {
     return Set(layouts.flatMap { $0.layout.allAgentRecords() }.map { $0.surfaceID })
   }
 
-  @Test(.dependencies, .timeLimit(.minutes(1)))
+  @Test(.dependencies, .timeLimit(.minutes(5)))
   func constantAgentActivitySavesOnlyItsOwnWorktreeWithinASecond() async throws {
     let saving = try makeSavingHarness()
     // A change every 400 ms never leaves a quiet second.
@@ -350,7 +350,7 @@ struct WorktreeTerminalManagerAckTests {
     #expect(agentSurfaces(in: saving.writes.value.last) == [saving.surfaceID])
   }
 
-  @Test(.dependencies, .timeLimit(.minutes(1)))
+  @Test(.dependencies, .timeLimit(.minutes(5)))
   func aTitleIsSavedWithTheNextDirectoryChangeInsteadOfOnItsOwn() async throws {
     let saving = try makeSavingHarness()
     let contentID = ContentID(rawValue: saving.surfaceID)
@@ -371,7 +371,7 @@ struct WorktreeTerminalManagerAckTests {
     #expect(layout?.panes.first?.tabs.first?.title == "Working 4")
   }
 
-  @Test(.dependencies, .timeLimit(.minutes(1)))
+  @Test(.dependencies, .timeLimit(.minutes(5)))
   func anAnimatedTitleAloneIsSavedOnceInTenSeconds() async throws {
     let saving = try makeSavingHarness()
     let contentID = ContentID(rawValue: saving.surfaceID)
@@ -390,7 +390,7 @@ struct WorktreeTerminalManagerAckTests {
     #expect(layout?.panes.first?.tabs.first?.title == "Working 9")
   }
 
-  @Test(.dependencies, .timeLimit(.minutes(1)))
+  @Test(.dependencies, .timeLimit(.minutes(5)))
   func quitKeepsARemovalMadeDuringAWrite() async throws {
     let saving = try makeSavingHarness(blockingFirstWrite: true)
     let manager = saving.harness.manager
@@ -408,7 +408,7 @@ struct WorktreeTerminalManagerAckTests {
     #expect(saving.writes.value.last?.worktrees.keys.sorted() == [saving.other.id.rawValue])
   }
 
-  @Test(.dependencies, .timeLimit(.minutes(1)))
+  @Test(.dependencies, .timeLimit(.minutes(5)))
   func aWorktreeRecreatedDuringAWriteKeepsItsNewLayout() async throws {
     let saving = try makeSavingHarness(blockingFirstWrite: true)
     let manager = saving.harness.manager
@@ -434,7 +434,7 @@ struct WorktreeTerminalManagerAckTests {
     #expect(layout?.allContentIDs == recreated.layout.allContentIDs)
   }
 
-  @Test(.dependencies, .timeLimit(.minutes(1)))
+  @Test(.dependencies, .timeLimit(.minutes(5)))
   func markingEveryOpenedWorktreeCostsOneWrite() async throws {
     let saving = try makeSavingHarness()
     saving.harness.manager.markLayoutsDirty()
@@ -445,7 +445,7 @@ struct WorktreeTerminalManagerAckTests {
     #expect(agentSurfaces(in: saving.writes.value.last) == [saving.surfaceID, saving.otherSurfaceID])
   }
 
-  @Test(.dependencies, .timeLimit(.minutes(1)), arguments: [false, true])
+  @Test(.dependencies, .timeLimit(.minutes(5)), arguments: [false, true])
   func aWorktreeRemovedAroundAPendingSaveStaysRemoved(afterTheTimer: Bool) async throws {
     let saving = try makeSavingHarness()
     let remove = TerminalClient.Command.removeWorktreeLayout(

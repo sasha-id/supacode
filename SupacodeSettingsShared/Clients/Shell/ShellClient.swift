@@ -347,6 +347,13 @@ nonisolated private func runProcessHandle(
     sendTerminationSignals(to: pid)
   }
   let events = AsyncThrowingStream<ShellStreamEvent, Error> { continuation in
+    // Terminate the child only when the consuming task is cancelled (e.g. a
+    // remote load probe timing out). Installed before the launch: a handler set
+    // after the cancellation is never called, and the child would live on.
+    continuation.onTermination = { @Sendable termination in
+      guard case .cancelled = termination else { return }
+      terminate()
+    }
     Task.detached {
       let outputAccumulator = ShellOutputAccumulator()
       let process = Process()
@@ -372,21 +379,12 @@ nonisolated private func runProcessHandle(
       }
       do {
         try process.run()
-        // Terminate the child only when the consuming task is cancelled (e.g. a
-        // remote load probe timing out); on normal completion the process already
-        // exited, so signalling its pid would risk a reused pid.
         let pid = process.processIdentifier
         let terminateRaced = signalState.withValue { state -> Bool in
           state.pid = pid
           return state.terminateRequested
         }
         if terminateRaced { sendTerminationSignals(to: pid) }
-        continuation.onTermination = { @Sendable termination in
-          guard case .cancelled = termination else { return }
-          // Skip the signal once the process is reaped so a cancel that races a
-          // natural exit never targets a reused pid.
-          sendTerminationSignals(to: signalState.withValue { $0.exited ? 0 : $0.pid })
-        }
         let stdoutTask = Task.detached {
           for await line in lineStream(from: outputHandle) {
             await outputAccumulator.append(line, source: .stdout)
