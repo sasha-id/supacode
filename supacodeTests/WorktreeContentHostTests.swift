@@ -1,4 +1,5 @@
 import AppKit
+import ConcurrencyExtras
 import Dependencies
 import DependenciesTestSupport
 import Foundation
@@ -294,6 +295,66 @@ struct WorktreeContentHostTests {
     host.applySurfaceActivity()
 
     #expect(view.recordedBindingActions == ["paste:first", "text:\\r", "paste:second", "text:\\r"])
+  }
+
+  /// Double-clicking a sleeping tab selects it, which asks for the keyboard, and then opens its rename field.
+  @Test func aLateFocusLeavesTheKeyboardInATextField() async throws {
+    let view = makeSurfaceView(id: UUID())
+    let content = makeContent(view)
+    let runtime = ContentRuntime()
+    let host = makeHost(layout: singleTabLayout(contentID: view.id), runtime: runtime)
+    host.setWorktreeSelected(true)
+    host.focusSelectedTab()
+    #expect(host.pendingFocusClaim)
+
+    let window = AlwaysKeyWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+      styleMask: .borderless, backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    let root = try #require(window.contentView)
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+    root.addSubview(field)
+    #expect(window.makeFirstResponder(field))
+
+    // The wake lands.
+    #expect(runtime.provision(content, at: .fallback))
+    root.addSubview(view)
+    defer {
+      window.contentView = nil
+      runtime.remove(content.id, tombstone: false)
+    }
+    host.applySurfaceActivity()
+    await Task.megaYield()
+    #expect(!host.pendingFocusClaim)
+    #expect((window.firstResponder as? NSTextView)?.delegate === field)
+
+    // Asked for now, the terminal takes it.
+    host.focusSelectedTab()
+    await Task.megaYield()
+    #expect(window.firstResponder === view)
+  }
+
+  /// A new tab opened while Find is in use: that find bar goes with its own tab.
+  @Test func aLateFocusTakesTheKeyboardFromTheFindBarOfAnotherTerminal() throws {
+    let view = makeSurfaceView(id: UUID())
+    let other = makeSurfaceView(id: UUID())
+    let window = AlwaysKeyWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+      styleMask: .borderless, backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    let root = try #require(window.contentView)
+    let find = FindTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+    for subview in [view, other, find] { root.addSubview(subview) }
+    defer {
+      window.contentView = nil
+      view.closeSurface()
+      other.closeSurface()
+    }
+    find.surfaceView = other
+    #expect(window.makeFirstResponder(find))
+    #expect(view.mayTakeKeyboard(isLate: true))
+    #expect(!other.mayTakeKeyboard(isLate: true))
+    #expect(!other.mayTakeKeyboard(isLate: false))
   }
 
   /// Key without being ordered in, so a focus claim resolves off screen.

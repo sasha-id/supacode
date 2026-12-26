@@ -124,13 +124,6 @@ final class FindTextField: NSTextField {
   var search: GhosttySurfaceSearch?
   var onFocusChange: ((Bool) -> Void)?
 
-  /// Whether the keyboard is in the find bar of `surfaceView`; while it is, the
-  /// window's first responder is the field editor, not the field.
-  static func isEditing(for surfaceView: GhosttySurfaceView) -> Bool {
-    let editor = surfaceView.window?.firstResponder as? NSTextView
-    return (editor?.delegate as? FindTextField)?.surfaceView === surfaceView
-  }
-
   /// Without a window nothing is lost: arriving in one asks again.
   func takeKeyboardIfWanted() {
     guard let search, search.wantsFocus, let window else { return }
@@ -149,6 +142,20 @@ final class FindTextField: NSTextField {
     surfaceView?.onFocusChange?(true)
     onFocusChange?(true)
     return true
+  }
+}
+
+extension GhosttySurfaceView {
+  /// Whether focus that follows a selection or a window may move the keyboard
+  /// here. `isLate` is one that comes some time after what the person did: it
+  /// never takes the keyboard out of a text field, which may have opened since.
+  /// A find bar goes with its terminal: this one's keeps the keyboard, another's
+  /// gives it up. A click into the terminal and `requestFocus()` do not ask.
+  func mayTakeKeyboard(isLate: Bool) -> Bool {
+    // While a text field is in use the first responder is its editor.
+    guard let editor = window?.firstResponder as? NSTextView, editor.isEditable else { return true }
+    if let find = editor.delegate as? FindTextField { return find.surfaceView !== self }
+    return !isLate
   }
 }
 
