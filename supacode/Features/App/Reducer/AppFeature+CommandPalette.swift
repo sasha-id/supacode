@@ -9,7 +9,18 @@ extension AppFeature {
   var commandPaletteReducer: some Reducer<State, Action> {
     Reduce { state, action in
       switch action {
+      // This reducer runs before the palette's own, so the switcher opens with its rows.
+      case .commandPalette(.togglePresentInMode(.worktreeSwitcher)):
+        if !state.commandPalette.isPresented || state.commandPalette.mode != .worktreeSwitcher {
+          state.commandPalette.switcher = WorktreeSwitcher(state.repositories)
+        }
+        return .none
+
       case .commandPalette(.delegate(.selectWorktree(let worktreeID))):
+        // The switcher keeps its rows while open, so a worktree can be gone by now.
+        guard state.repositories.sidebarItems[id: state.repositories.resolvedWorktreeID(for: worktreeID)] != nil else {
+          return .send(.commandPalette(.delegate(.dismissedWithoutSelection)))
+        }
         // Always-focused-terminal: palette completion lands focus in the
         // chosen worktree's terminal, matching the menu/deeplink paths
         // that already passed focusTerminal: true.
@@ -62,6 +73,13 @@ extension AppFeature {
 
       case .commandPalette(.delegate(.newWorktree)):
         return .send(.repositories(.createRandomWorktree))
+
+      case .commandPalette(.delegate(.newWorktreeNamed(let name))):
+        guard let repository = state.repositories.repositoryForWorktreeCreation else {
+          // Says why there is none to create in.
+          return .send(.repositories(.createRandomWorktree))
+        }
+        return .send(.repositories(.createRandomWorktreeInRepository(repository.id, branchName: name)))
 
       case .commandPalette(.delegate(.openRepository)):
         return .send(.repositories(.setOpenPanelPresented(true)))
