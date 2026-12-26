@@ -548,6 +548,9 @@ struct SettingsFeatureTests {
 
     await store.send(.setSelection(.repository(summary.id))) {
       $0.selection = .repository(summary.id)
+    }
+    await store.receive(\.repositorySettingsRead) {
+      $0.repositorySettingsByID = [summary.id: .default]
       $0.repositorySettings = RepositorySettingsFeature.State(
         rootURL: summary.rootURL,
         settings: .default
@@ -561,6 +564,7 @@ struct SettingsFeatureTests {
     var initial = SettingsFeature.State()
     initial.selection = scriptsSelection
     initial.repositorySummaries = [summary]
+    initial.repositorySettingsByID = [summary.id: .default]
     initial.repositorySettings = RepositorySettingsFeature.State(
       rootURL: summary.rootURL,
       isGitRepository: true,
@@ -1128,111 +1132,37 @@ struct SettingsFeatureTests {
     await store.receive(\.delegate.settingsChanged)
   }
 
-  private static let now = Date(timeIntervalSince1970: 1_000_000)
-
-  private func archived(_ name: String, daysAgo: Double) -> ArchivedWorktree {
-    ArchivedWorktree(
-      id: "/tmp/\(name)", name: name, repositoryName: "repo", archivedAt: Self.now - daysAgo * secondsPerDay)
-  }
-
-  private func autoDeleteStore(
-    from period: AutoDeletePeriod? = .fourteenDays, deletesBranch: Bool = true,
-    worktrees: LockIsolated<[ArchivedWorktree]>,
-    losses: LockIsolated<[String: String]> = LockIsolated([:])
-  ) -> TestStoreOf<SettingsFeature> {
+  @Test(.dependencies) func shorterPeriodIsAskedAboutBeforeItApplies() async {
     var settings = GlobalSettings.default
-    settings.autoDeleteArchivedWorktreesAfterDays = period
-    settings.deleteBranchOnDeleteWorktree = deletesBranch
-    return TestStore(initialState: SettingsFeature.State(settings: settings)) {
-      SettingsFeature()
-    } withDependencies: {
-      $0.date = .constant(Self.now)
-      $0.archivedWorktreesClient = ArchivedWorktreesClient(
-        load: { worktrees.value }, losses: { ids in losses.value.filter { ids.contains($0.key) } })
-    }
-  }
+    settings.autoDeleteArchivedWorktreesAfterDays = .sevenDays
+    let store = TestStore(initialState: SettingsFeature.State(settings: settings)) { SettingsFeature() }
 
-  @Test(.dependencies) func shorterPeriodNamesWorktrees() async {
-    let old = archived("fix/print-margins", daysAgo: 10)
-    let losses = [old.id: "1 changed file"]
-    let store = autoDeleteStore(
-      worktrees: LockIsolated([old, archived("new", daysAgo: 1)]), losses: LockIsolated(losses))
-
-    await store.send(.requestAutoDeleteDaysChange(.sevenDays))
-    // The period stays until he answers, or the next sweep would delete them unasked.
-    await store.receive(\.archivedWorktreesLoaded) {
-      $0.archivedDeletionQuestion = ArchivedDeletionQuestion(period: .sevenDays, worktrees: [old], deletesBranch: true)
-    }
-    #expect(store.state.archivedDeletionQuestion?.canDelete == false)
-    await store.receive(\.archivedLossesChecked) {
-      $0.archivedDeletionQuestion?.losses = losses
-    }
-    #expect(store.state.archivedDeletionQuestion?.title == "Delete 1 archived worktree now?")
-    await store.send(.archivedDeletionConfirmed) {
-      $0.archivedDeletionQuestion?.isConfirming = true
-    }
-    await store.receive(\.archivedLossesChecked) {
-      $0.archivedDeletionQuestion = nil
-      $0.autoDeleteArchivedWorktreesAfterDays = .sevenDays
-    }
+    await store.send(.requestAutoDeleteDaysChange(.oneDay))
+    await store.receive(\.delegate.shorterArchivePeriodRequested)
+    await store.send(.archivePeriodAccepted(.oneDay)) { $0.autoDeleteArchivedWorktreesAfterDays = .oneDay }
     await store.receive(\.delegate.settingsChanged)
   }
 
-  /// One was archived long ago in a repository that only loaded now, and the other got a change.
-  @Test(.dependencies) func moreToLoseAsksAgain() async {
-    let first = archived("first", daysAgo: 10)
-    let second = archived("second", daysAgo: 12)
-    let worktrees = LockIsolated([first])
-    let losses = LockIsolated([first.id: "all committed"])
-    let store = autoDeleteStore(worktrees: worktrees, losses: losses)
-    store.exhaustivity = .off
+  @Test(.dependencies) func aFolderThatCannotBeUsedIsNotSaved() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "folder-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appending(path: "file")
+    try Data().write(to: file)
+    let good = try #require(
+      SupacodePaths.normalizedWorktreeBaseDirectoryPath(folder.appending(path: "new").path(percentEncoded: false)))
+    let bad = try #require(
+      SupacodePaths.normalizedWorktreeBaseDirectoryPath(file.appending(path: "in").path(percentEncoded: false)))
+    let store = TestStore(initialState: SettingsFeature.State()) { SettingsFeature() }
 
-    await store.send(.requestAutoDeleteDaysChange(.sevenDays))
-    await store.receive(\.archivedLossesChecked)
-    worktrees.setValue([first, second])
-    losses.setValue([first.id: "1 changed file", second.id: "all committed"])
-    await store.send(.archivedDeletionConfirmed)
-    await store.receive(\.archivedLossesChecked)
-
-    #expect(store.state.archivedDeletionQuestion?.worktrees == [first, second])
-    #expect(store.state.archivedDeletionQuestion?.hasChanged == true)
-    #expect(store.state.archivedDeletionQuestion?.canDelete == true)
-    #expect(store.state.autoDeleteArchivedWorktreesAfterDays == .fourteenDays)
-  }
-
-  @Test(.dependencies) func shorterPeriodWithNothingToDeleteApplies() async {
-    let store = autoDeleteStore(from: nil, worktrees: LockIsolated([archived("new", daysAgo: 1)]))
-
-    await store.send(.requestAutoDeleteDaysChange(.sevenDays))
-    await store.receive(\.archivedWorktreesLoaded) {
-      $0.autoDeleteArchivedWorktreesAfterDays = .sevenDays
-    }
+    await store.send(.worktreeFolderEntered(good))
+    await store.receive(\.worktreeFolderChecked) { $0.defaultWorktreeBaseDirectoryPath = good }
     await store.receive(\.delegate.settingsChanged)
-  }
-
-  @Test(.dependencies) func cancelledQuestionKeepsThePeriod() async {
-    let store = autoDeleteStore(worktrees: LockIsolated([archived("old", daysAgo: 10)]))
-    store.exhaustivity = .off
-
-    await store.send(.requestAutoDeleteDaysChange(.sevenDays))
-    await store.receive(\.archivedLossesChecked)
-    await store.send(.archivedDeletionCancelled)
-    #expect(store.state.archivedDeletionQuestion == nil)
-    #expect(store.state.autoDeleteArchivedWorktreesAfterDays == .fourteenDays)
-  }
-
-  @Test func deletionQuestionSaysWhatIsLost() {
-    let two = [archived("one", daysAgo: 9), archived("two", daysAgo: 9)]
-    var question = ArchivedDeletionQuestion(period: .sevenDays, worktrees: two, deletesBranch: true)
-    #expect(question.title == "Delete 2 archived worktrees now?")
-    #expect(
-      question.text
-        == "They were archived more than 7 days ago. Uncommitted changes, ignored files such as .env and "
-        + "their local branches are lost.")
-    question.deletesBranch = false
-    #expect(
-      question.text
-        == "They were archived more than 7 days ago. Uncommitted changes and ignored files such as .env are lost.")
+    await store.send(.worktreeFolderEntered(bad))
+    await store.receive(\.worktreeFolderChecked) { $0.refusedWorktreeFolder = bad }
+    @Shared(.settingsFile) var settingsFile
+    #expect(settingsFile.global.defaultWorktreeBaseDirectoryPath == good)
+    await store.send(.worktreeFolderEntered(good)) { $0.refusedWorktreeFolder = nil }
   }
 
   // MARK: - After a merge.
@@ -1266,7 +1196,7 @@ struct SettingsFeatureTests {
     let store = TestStore(initialState: state) { SettingsFeature() }
     store.exhaustivity = .off
 
-    await store.send(.readRepositorySettings)
+    await store.send(.setSelection(.general))
     await store.receive(\.repositorySettingsRead)
     #expect(WorktreeSettingsView.repositories(in: store.state).map(\.repository.name) == ["delete"])
     #expect(WorktreeSettingsView.repositories(in: store.state).map(\.value) == ["Delete"])
@@ -1318,10 +1248,15 @@ struct SettingsFeatureTests {
       let store = TestStore(initialState: state) { SettingsFeature() }
       store.exhaustivity = .off
       await store.send(.setSelection(.repository(summary.id)))
+      await store.receive(\.repositorySettingsRead)
       #expect(store.state.repositorySettings?.settings.setupScript == "npm ci")
+
+      await store.send(.repositorySettings(.binding(.set(\.settings.worktreeBaseDirectoryPath, "/tmp/mine"))))
+      #expect(store.state.repositorySettings?.settings.worktreeBaseDirectoryPath == "/tmp/mine")
 
       // A pull while the page is open.
       saved.archiveScript = "docker compose down"
+      saved.worktreeBaseDirectoryPath = "/tmp/theirs/"
       saved.scripts = [run, test]
       try storage.save(JSONEncoder().encode(saved), at: fileURL)
       await store.send(.repositorySettings(.binding(.set(\.settings.mergedWorktreeAction, .delete))))
@@ -1330,9 +1265,23 @@ struct SettingsFeatureTests {
       let written = try JSONDecoder().decode(RepositorySettings.self, from: #require(storage.data(at: fileURL)))
       #expect(written.setupScript == "npm ci")
       #expect(written.archiveScript == "docker compose down")
+      #expect(written.worktreeBaseDirectoryPath == "/tmp/theirs/")
+      await store.skipReceivedActions(strict: false)
+      #expect(store.state.repositorySettingsByID[summary.id] == written)
       #expect(written.mergedWorktreeAction == .delete)
       #expect(written.scripts.map(\.command) == ["npm run dev", "npm test"])
     }
+  }
+
+  @Test(.dependencies) func lateAnswerFromGitKeepsAnEdit() async {
+    var settings = RepositorySettings.default
+    settings.setupScript = "npm ci"
+    var state = RepositorySettingsFeature.State(rootURL: URL(filePath: "/tmp/repo"), settings: .default)
+    state.settings = settings
+    let store = TestStore(initialState: state) { RepositorySettingsFeature() }
+
+    await store.send(.bareRepositoryChecked(true)) { $0.isBareRepository = true }
+    #expect(store.state.settings == settings)
   }
 
   // MARK: - GlobalSettings Decoding Validation

@@ -647,7 +647,7 @@ extension RepositoriesFeature {
 
       case .autoDeleteExpiredArchivedWorktrees:
         guard let period = state.autoDeleteArchivedWorktreesAfterDays else { return .none }
-        let cutoff = now.addingTimeInterval(-Double(period.rawValue) * secondsPerDay)
+        let cutoff = period.cutoff(at: now)
         var targets: [(Worktree.ID, Repository.ID)] = []
         // Folder-synthetic archived entries can't be produced by
         // any current user path (context-menu / shortcut / deeplink
@@ -706,7 +706,8 @@ extension RepositoriesFeature {
         repositoriesLogger.info("Auto-deleting \(targets.count) expired archived worktree(s).")
         return .merge(
           targets.map { worktreeID, repositoryID in
-            .send(.deleteSidebarItemConfirmed(worktreeID, repositoryID))
+            .send(
+              .deleteSidebarItemConfirmed(worktreeID, repositoryID, order: state.approvedExpiries[worktreeID]))
           }
         )
 

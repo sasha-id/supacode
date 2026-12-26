@@ -30,7 +30,6 @@ public struct AppearanceSettingsView: View {
       app
       OpeningFilesSection(store: store)
     }
-    .task { store.send(.readRepositorySettings) }
   }
 
   private var look: some View {

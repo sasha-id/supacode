@@ -46,7 +46,15 @@ enum GhosttyUserConfigFile {
 }
 
 public struct TerminalSettingsView: View {
-  public static let searchEntries: [SettingsSearchEntry] = []
+  public static let searchEntries: [SettingsSearchEntry] = [
+    SettingsSearchEntry(
+      id: "confirmCloseTab", title: "Ask before closing a tab", words: ["confirm", "kill"], section: .terminal),
+    SettingsSearchEntry(
+      id: "confirmQuitMode", title: "Ask before quitting", words: ["confirm", "quit", "exit"], section: .terminal),
+    SettingsSearchEntry(
+      id: "hoverFocusMode", title: "Focus a pane when the pointer is over it", words: ["hover", "mouse", "split"],
+      section: .terminal),
+  ]
 
   @Bindable var store: StoreOf<SettingsFeature>
   let standardConfigPath: String?
@@ -74,6 +82,23 @@ public struct TerminalSettingsView: View {
         Toggle(isOn: $store.terminalTranslucencyEnabled) {
           Text("Translucent background")
           Text("Blurs the window behind the terminal. Costs GPU time on every frame.")
+        }
+      }
+      Section {
+        Picker("Focus a pane when the pointer is over it", selection: $store.hoverFocusMode) {
+          ForEach(HoverFocusMode.allCases, id: \.self) { Text($0.label).tag($0) }
+        }
+        Picker(selection: $store.confirmCloseTab) {
+          ForEach(ConfirmCloseTabMode.allCases, id: \.self) { Text($0.label).tag($0) }
+        } label: {
+          Text("Ask before closing a tab")
+          Text(store.confirmCloseTab.subtitle)
+        }
+        Picker(selection: $store.confirmQuitMode) {
+          ForEach(ConfirmQuitMode.allCases, id: \.self) { Text($0.label).tag($0) }
+        } label: {
+          Text("Ask before quitting")
+          Text(store.confirmQuitMode.subtitle)
         }
       }
       Section("Persistence") {

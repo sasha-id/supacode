@@ -8,9 +8,11 @@ struct SettingsView: View {
   @Environment(\.kitTheme) private var theme
   @Environment(\.kitMetrics) private var metrics
   @Bindable var settingsStore: StoreOf<SettingsFeature>
+  @Bindable var repositoriesStore: StoreOf<RepositoriesFeature>
 
   init(store: StoreOf<AppFeature>) {
     settingsStore = store.scope(state: \.settings, action: \.settings)
+    repositoriesStore = store.scope(state: \.repositories, action: \.repositories)
   }
 
   var body: some View {
@@ -36,14 +38,22 @@ struct SettingsView: View {
       ToolbarItem(placement: .principal) { Color.clear.frame(width: 0, height: 0) }
     }
     .alert($settingsStore.scope(state: \.alert, action: \.alert))
+    .sheet(item: $repositoriesStore.scope(state: \.expiryQuestion, action: \.expiryQuestion)) {
+      ExpiryQuestionView(store: $0, colors: repositoryColors)
+    }
     .frame(minWidth: 750, minHeight: 500)
     .onAppear {
       settingsStore.send(.openTapped)
-      settingsStore.send(.readRepositorySettings)
     }
     .onDisappear {
       settingsStore.send(.setSelection(nil))
+      if repositoriesStore.expiryQuestion != nil { repositoriesStore.send(.expiryQuestion(.dismiss)) }
     }
+  }
+
+  private var repositoryColors: [String: RepositoryColor] {
+    let colors = settingsStore.repositorySummaries.map { ($0.id, $0.color) }
+    return Dictionary(colors) { first, _ in first }.compactMapValues(\.self)
   }
 }
 
@@ -54,7 +64,6 @@ private struct SettingsSidebarView: View {
     AppearanceSettingsView.searchEntries + AgentsSettingsView.searchEntries + NotificationsSettingsView.searchEntries
     + TerminalSettingsView.searchEntries + WorktreeSettingsView.searchEntries + ForgesSettingsView.searchEntries
     + GlobalScriptsSettingsView.searchEntries + KeyboardShortcutsSettingsView.searchEntries
-    + RepositorySettingsView.searchEntries + RepositoryScriptsSettingsView.searchEntries
 
   @Environment(\.kitMetrics) private var metrics
   let store: StoreOf<SettingsFeature>
@@ -91,8 +100,7 @@ private struct SettingsSidebarView: View {
     }
     // The window's buttons lie on top of it.
     .padding(.top, metrics.toolbar)
-    .onChange(of: query) { search(startsOver: true) }
-    .onChange(of: store.repositorySettingsByID) { search(startsOver: false) }
+    .onChange(of: query) { search() }
   }
 
   private var isSearching: Bool { !SettingsSearch.words(in: query).isEmpty }
@@ -120,7 +128,7 @@ private struct SettingsSidebarView: View {
     }
   }
 
-  private func search(startsOver: Bool) {
+  private func search() {
     guard isSearching else {
       groups = []
       highlighted = nil
@@ -128,10 +136,8 @@ private struct SettingsSidebarView: View {
     }
     groups = SettingsSearch.groups(
       for: query, entries: Self.searchEntries, shortcutOverrides: store.shortcutOverrides,
-      repositories: store.repositorySummaries, repositorySettings: store.repositorySettingsByID)
-    let results = groups.flatMap(\.results)
-    guard startsOver || !results.contains(where: { $0.id == highlighted }) else { return }
-    highlighted = results.first?.id
+      repositories: store.repositorySummaries)
+    highlighted = groups.first?.results.first?.id
   }
 
   private func move(by step: Int) -> KeyPress.Result {
@@ -258,7 +264,6 @@ private struct SettingsResultsList: View {
         KitHeading(page.title)
       }
     case .repositories: KitHeading("Repositories")
-    case .repository(let repository): KitHeading(repository: repository.name, color: repository.color)
     }
   }
 

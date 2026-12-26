@@ -338,6 +338,12 @@ extension RepositoriesFeature {
 
       case .requestDeleteSidebarItems(let targets, let origin, let hasChanged):
         let refusal: Effect<Action> = origin.map { .send(.deletionRefused($0)) } ?? .none
+        // Or the automatic delete takes an archived one unasked while this asks, or after a "no".
+        if hasChanged {
+          for target in targets {
+            state.restartArchivePeriod(of: target.worktreeID, in: target.repositoryID, at: now)
+          }
+        }
         // Kind discriminator: folders skip the main-worktree guard
         // (their synthetic worktree IS main). Mixed kind selections
         // get rejected, the context menu already blocks mixed

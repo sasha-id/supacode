@@ -254,7 +254,11 @@ private struct GitLabForgeStatusView: View {
 }
 
 struct ForgesSettingsView: View {
-  static let searchEntries: [SettingsSearchEntry] = []
+  static let searchEntries: [SettingsSearchEntry] = [
+    SettingsSearchEntry(
+      id: "automaticRepositoryRefreshEnabled", title: "Check for changes in the background",
+      words: ["refresh", "automatic", "fetch", "update"], section: .forges)
+  ]
 
   @Bindable var store: StoreOf<SettingsFeature>
   @State private var viewModel = GithubSettingsViewModel()
@@ -282,6 +286,12 @@ struct ForgesSettingsView: View {
         }
       } footer: {
         Text("Worktree merge actions only affect pre-existing local worktrees.")
+      }
+      Section {
+        Toggle(isOn: $store.automaticRepositoryRefreshEnabled) {
+          Text("Check for changes in the background")
+          Text("Turn off if it triggers SSH passphrase prompts or GitHub rate limiting.")
+        }
       }
       Section {
         ForgeRow(

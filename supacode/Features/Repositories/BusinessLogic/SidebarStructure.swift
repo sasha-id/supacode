@@ -741,7 +741,7 @@ extension RepositoriesFeature.Action {
     // Their answers mark rows as being archived or deleted.
     case .archiveQuestion(.presented):
       return .allSidebar
-    case .archiveQuestion, .deletionQuestion:
+    case .archiveQuestion, .deletionQuestion, .expiryQuestion, .shorterArchivePeriodRequested:
       return []
 
     // The two confirm handlers that seed `removingRepositoryIDs` and resync the

@@ -73,15 +73,7 @@ public struct RepositorySettingsFeature {
 
   public enum Action: BindableAction {
     case task
-    case settingsLoaded(
-      RepositorySettings,
-      isBareRepository: Bool,
-      globalDefaultWorktreeBaseDirectoryPath: String?,
-      globalCopyIgnoredOnWorktreeCreate: Bool,
-      globalCopyUntrackedOnWorktreeCreate: Bool,
-      globalPullRequestMergeStrategy: PullRequestMergeStrategy,
-      globalMergedWorktreeAction: MergedWorktreeAction
-    )
+    case bareRepositoryChecked(Bool)
     case branchDataLoaded([String], defaultBaseRef: String)
     case addScript(ScriptKind)
     case removeScript(ScriptDefinition.ID)
@@ -103,18 +95,10 @@ public struct RepositorySettingsFeature {
     BindingReducer()
     Reduce { state, action in
       switch action {
+      // The settings themselves come with the state, so a late answer from Git cannot undo an edit.
       case .task:
         let rootURL = state.rootURL
         let isGitRepository = state.isGitRepository
-        @Shared(.settingsFile) var settingsFile
-        // Not the shared reference: a live terminal keeps the value it was opened with.
-        let settings = RepositorySettingsKey(rootURL: rootURL, host: state.host).currentSettings()
-        let global = settingsFile.global
-        let globalDefaultWorktreeBaseDirectoryPath = global.defaultWorktreeBaseDirectoryPath
-        let globalCopyIgnored = global.copyIgnoredOnWorktreeCreate
-        let globalCopyUntracked = global.copyUntrackedOnWorktreeCreate
-        let globalMergeStrategy = global.pullRequestMergeStrategy
-        let globalMergedWorktreeAction = global.mergedWorktreeAction
         let gitClient = gitClient
         return .run { send in
           // Folders don't expose the general settings page, so skip
@@ -122,32 +106,10 @@ public struct RepositorySettingsFeature {
           // `automaticWorktreeBaseRef`) that would otherwise log
           // subprocess warnings against a non-git directory.
           guard isGitRepository else {
-            await send(
-              .settingsLoaded(
-                settings,
-                isBareRepository: false,
-                globalDefaultWorktreeBaseDirectoryPath: globalDefaultWorktreeBaseDirectoryPath,
-                globalCopyIgnoredOnWorktreeCreate: globalCopyIgnored,
-                globalCopyUntrackedOnWorktreeCreate: globalCopyUntracked,
-                globalPullRequestMergeStrategy: globalMergeStrategy,
-                globalMergedWorktreeAction: globalMergedWorktreeAction
-              )
-            )
             await send(.branchDataLoaded([], defaultBaseRef: "HEAD"))
             return
           }
-          let isBareRepository = (try? await gitClient.isBareRepository(rootURL)) ?? false
-          await send(
-            .settingsLoaded(
-              settings,
-              isBareRepository: isBareRepository,
-              globalDefaultWorktreeBaseDirectoryPath: globalDefaultWorktreeBaseDirectoryPath,
-              globalCopyIgnoredOnWorktreeCreate: globalCopyIgnored,
-              globalCopyUntrackedOnWorktreeCreate: globalCopyUntracked,
-              globalPullRequestMergeStrategy: globalMergeStrategy,
-              globalMergedWorktreeAction: globalMergedWorktreeAction
-            )
-          )
+          await send(.bareRepositoryChecked((try? await gitClient.isBareRepository(rootURL)) ?? false))
           let branches: [String]
           do {
             branches = try await gitClient.branchRefs(rootURL)
@@ -162,35 +124,9 @@ public struct RepositorySettingsFeature {
           await send(.branchDataLoaded(branches, defaultBaseRef: defaultBaseRef))
         }
 
-      case .settingsLoaded(
-        let settings,
-        let isBareRepository,
-        let globalDefaultWorktreeBaseDirectoryPath,
-        let globalCopyIgnoredOnWorktreeCreate,
-        let globalCopyUntrackedOnWorktreeCreate,
-        let globalPullRequestMergeStrategy,
-        let globalMergedWorktreeAction
-      ):
-        var updatedSettings = settings
-        updatedSettings.worktreeBaseDirectoryPath = SupacodePaths.normalizedWorktreeBaseDirectoryPath(
-          updatedSettings.worktreeBaseDirectoryPath,
-          repositoryRootURL: state.rootURL
-        )
-        if isBareRepository {
-          updatedSettings.copyIgnoredOnWorktreeCreate = nil
-          updatedSettings.copyUntrackedOnWorktreeCreate = nil
-        }
-        state.settings = updatedSettings
-        state.savedSettings = settings
-        state.globalDefaultWorktreeBaseDirectoryPath =
-          SupacodePaths.normalizedWorktreeBaseDirectoryPath(globalDefaultWorktreeBaseDirectoryPath)
-        state.globalCopyIgnoredOnWorktreeCreate = globalCopyIgnoredOnWorktreeCreate
-        state.globalCopyUntrackedOnWorktreeCreate = globalCopyUntrackedOnWorktreeCreate
-        state.globalPullRequestMergeStrategy = globalPullRequestMergeStrategy
-        state.globalMergedWorktreeAction = globalMergedWorktreeAction
-        state.isBareRepository = isBareRepository
-        guard updatedSettings != settings else { return .none }
-        return persistAndNotify(state: &state)
+      case .bareRepositoryChecked(let isBare):
+        state.isBareRepository = isBare
+        return .none
 
       case .branchDataLoaded(let branches, let defaultBaseRef):
         state.defaultWorktreeBaseRef = defaultBaseRef
@@ -258,20 +194,22 @@ public struct RepositorySettingsFeature {
   private func persistAndNotify(state: inout State) -> Effect<Action> {
     let rootURL = state.rootURL
     let host = state.host
+    let typedPath = state.settings.worktreeBaseDirectoryPath
     var normalizedSettings = state.settings
-    normalizedSettings.worktreeBaseDirectoryPath = SupacodePaths.normalizedWorktreeBaseDirectoryPath(
-      normalizedSettings.worktreeBaseDirectoryPath,
-      repositoryRootURL: rootURL
-    )
+    if typedPath != state.savedSettings.worktreeBaseDirectoryPath {
+      normalizedSettings.worktreeBaseDirectoryPath = SupacodePaths.normalizedWorktreeBaseDirectoryPath(
+        typedPath, repositoryRootURL: rootURL)
+    }
     // A pull, an agent or the editor menu may have changed the file since the page read it.
     let current = RepositorySettingsKey(rootURL: rootURL, host: host).currentSettings()
     let merged = normalizedSettings.changes(since: state.savedSettings, appliedTo: current)
     @Shared(.repositorySettings(rootURL, host: host)) var repositorySettings
     $repositorySettings.withLock { $0 = merged }
-    // The folder stays as it was typed.
-    let typedPath = state.settings.worktreeBaseDirectoryPath
     state.settings = merged
-    state.settings.worktreeBaseDirectoryPath = typedPath
+    // The folder stays as it was typed while it means the same.
+    if merged.worktreeBaseDirectoryPath == normalizedSettings.worktreeBaseDirectoryPath {
+      state.settings.worktreeBaseDirectoryPath = typedPath
+    }
     state.savedSettings = merged
     return .send(.delegate(.settingsChanged(rootURL, host: host)))
   }
@@ -306,12 +244,6 @@ extension RepositorySettings {
         }
     }
     return result
-  }
-
-  /// Every value by its key in `supacode.json`.
-  var storedFields: [String: NSObject] {
-    guard let data = try? JSONEncoder().encode(self) else { return [:] }
-    return (try? JSONSerialization.jsonObject(with: data)) as? [String: NSObject] ?? [:]
   }
 }
 

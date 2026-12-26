@@ -45,6 +45,8 @@ struct DeletionQuestionFeature {
     var origin: DeletionOrigin?
     /// More would be lost than the question said when he answered it.
     var hasChanged = false
+    /// Set where a shorter period for archived worktrees asks, which has its own words.
+    var archivePeriod: AutoDeletePeriod?
 
     var isChecking: Bool { items.contains { $0.check == .asking } }
     var canDelete: Bool { !items.isEmpty && !isChecking && !isConfirming }

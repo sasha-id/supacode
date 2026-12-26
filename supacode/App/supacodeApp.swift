@@ -358,9 +358,6 @@ struct SupacodeApp: App {
           worktreeInfoWatcher.eventStream()
         }
       )
-      values.archivedWorktreesClient = .live { [weak terminalManager] in
-        terminalManager?.appStore?.withState { $0 }
-      }
       // Force the live continuous clock so the agent-presence liveness
       // sweep (`AgentPresenceFeature.start`) doesn't trip the unimplemented
       // test clock when the app shell happens to launch inside an XCTest

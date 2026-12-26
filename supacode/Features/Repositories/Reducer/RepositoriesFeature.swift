@@ -277,6 +277,10 @@ struct RepositoriesFeature {
     @Presents var deletionQuestion: DeletionQuestionFeature.State?
     /// Deletions whose script is running.
     var deletionOrders: [Worktree.ID: DeletionOrder] = [:]
+    /// Shown in the settings window.
+    @Presents var expiryQuestion: DeletionQuestionFeature.State?
+    /// What the automatic delete may take of the worktrees named in `expiryQuestion`.
+    var approvedExpiries: [Worktree.ID: DeletionOrder] = [:]
     @Presents var archiveQuestion: ArchiveQuestionFeature.State?
     @Presents var pullRequestQuestion: PullRequestQuestionFeature.State?
     @Presents var alert: AlertState<Alert>?
@@ -566,6 +570,8 @@ struct RepositoriesFeature {
     case setMergedWorktreeAction(MergedWorktreeAction)
     case setAutoDeleteArchivedWorktreesAfterDays(AutoDeletePeriod?)
     case autoDeleteExpiredArchivedWorktrees
+    /// `hasChanged` when more would go than the question said.
+    case shorterArchivePeriodRequested(AutoDeletePeriod, hasChanged: Bool = false)
     case setShowAgentsThatNeedYouAtTop(Bool)
     case setStatusFilter(StatusFilter)
     /// Handled by `AppFeature`, which owns the agents and the terminals.
@@ -611,6 +617,7 @@ struct RepositoriesFeature {
     case worktreeCustomization(PresentationAction<WorktreeCustomizationFeature.Action>)
     case renameBranchPrompt(PresentationAction<RenameBranchFeature.Action>)
     case deletionQuestion(PresentationAction<DeletionQuestionFeature.Action>)
+    case expiryQuestion(PresentationAction<DeletionQuestionFeature.Action>)
     case archiveQuestion(PresentationAction<ArchiveQuestionFeature.Action>)
     case pullRequestQuestion(PresentationAction<PullRequestQuestionFeature.Action>)
     case alert(PresentationAction<Alert>)
@@ -681,6 +688,7 @@ struct RepositoriesFeature {
   @CasePathable
   enum Delegate: Equatable {
     case selectedWorktreeChanged(Worktree?)
+    case archivePeriodAccepted(AutoDeletePeriod)
     case repositoriesChanged(IdentifiedArrayOf<Repository>)
     case openRepositorySettings(Repository.ID)
     case openWorktreeInApp(Worktree.ID, OpenWorktreeAction)
@@ -1336,7 +1344,7 @@ struct RepositoriesFeature {
         return .none
 
       case .reopenFailedCreation, .dismissFailedCreation, .unarchiveWorktrees,
-        .deletionQuestion, .archiveQuestion, .pullRequestQuestion:
+        .deletionQuestion, .expiryQuestion, .shorterArchivePeriodRequested, .archiveQuestion, .pullRequestQuestion:
         // Handled by the creation, archive, removal and pull request reducers.
         return .none
 
@@ -1539,6 +1547,10 @@ struct RepositoriesFeature {
       }
     worktreeRemovalReducer
       .ifLet(\.$deletionQuestion, action: \.deletionQuestion) {
+        DeletionQuestionFeature()
+      }
+    archiveExpiryReducer
+      .ifLet(\.$expiryQuestion, action: \.expiryQuestion) {
         DeletionQuestionFeature()
       }
     worktreeCreateInRepoReducer

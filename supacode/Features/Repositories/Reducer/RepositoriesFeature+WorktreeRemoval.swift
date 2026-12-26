@@ -264,6 +264,7 @@ extension RepositoriesFeature {
         let previousSelectedWorktree = state.worktree(for: previousSelection)
         withAnimation(.easeOut(duration: 0.2)) {
           state.pendingWorktrees.removeAll { $0.id == worktreeID }
+          state.approvedExpiries[worktreeID] = nil
           state.resetRowLifecycleSyncBeforeReconcile(itemID: worktreeID)
           // Drop the worktree from every bucket in its section. The worktree is
           // going away entirely so its current bucket doesn't matter.
