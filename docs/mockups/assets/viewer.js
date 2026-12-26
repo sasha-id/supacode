@@ -28,7 +28,7 @@ window.Viewer = (() => {
     if (e.key === 't') toggleTheme();
   });
 
-  const verdictLabel = (v) => (v ? `<span class="verdict ${v}">${{ leave: 'Leave', restyle: 'Restyle', redesign: 'Redesign' }[v]}</span>` : '<span class="muted">Not decided</span>');
+  const verdictLabel = (v) => (v ? `<span class="verdict ${v}">${{ leave: 'Leave', restyle: 'Restyle', redesign: 'Redesign', remove: 'Remove' }[v]}</span>` : '<span class="muted">Not decided</span>');
   const statusLabel = (s) => ({ todo: 'Not started', drawing: 'Drawing', ready: 'Ready to look at', decided: 'Decided' })[s];
   const all = () => SCREENS.flatMap((g) => g.screens);
 
@@ -43,7 +43,7 @@ window.Viewer = (() => {
 
   const compare = async (host) => {
     const id = params.get('id') || '_sample';
-    const list = all();
+    const list = all().filter((s) => !s.with);
     const screen = id === '_sample' ? { id, name: 'Sample of this page', size: [1440, 900], verdict: null, status: 'ready', drawn: true, shots: {} } : list.find((s) => s.id === id);
     if (!screen) { host.innerHTML = `<div class="page"><p>There is no screen called “${esc(id)}”.</p></div>`; return; }
     if (screen.drawn) await load(id);
@@ -55,7 +55,7 @@ window.Viewer = (() => {
 
     const drawing = (k) => (variants[k]
       ? `<div data-variant="${k}" style="width:100%;height:100%">${variants[k].render()}</div>`
-      : `<div class="placeholder">${slotName(k)} is not drawn yet<br>${w} × ${h}</div>`);
+      : `<div class="placeholder">${k === 'current' ? 'Empty until real screenshots<br>of the app exist' : `${slotName(k)} is not drawn yet<br>${w} × ${h}`}</div>`);
     const frame = (k) => `<div class="stage"><div class="frame" style="width:${w}px;height:${h}px">${drawing(k)}</div></div>`;
     const style = slots.filter((k) => variants[k]?.css).map((k) => `[data-variant=${k}] { ${variants[k].css} }`).join('\n');
 
@@ -119,8 +119,8 @@ window.Viewer = (() => {
   };
 
   const index = (host) => {
-    host.innerHTML = SCREENS.map((g) => `<h2>${esc(g.area)}</h2><table class="screens"><thead><tr><th scope="col">Screen</th><th scope="col">Size</th><th scope="col">Verdict</th><th scope="col">Status</th></tr></thead><tbody>${
-      g.screens.map((s) => `<tr><th scope="row"><a data-page href="screen.html?id=${s.id}">${esc(s.name)}</a></th><td class="muted">${s.size.join(' × ')}</td><td>${verdictLabel(s.verdict)}</td><td>${statusLabel(s.status)}</td></tr>`).join('')}</tbody></table>`).join('');
+    host.innerHTML = `<p>Ready to look at: ${all().filter((s) => s.drawn).map((s) => `<a data-page href="screen.html?id=${s.id}">${esc(s.name)}</a>`).join(', ')}.</p>` + SCREENS.map((g) => `<h2>${esc(g.area)}</h2><table class="screens"><thead><tr><th scope="col">Screen</th><th scope="col">Size</th><th scope="col">Verdict</th><th scope="col">Status</th></tr></thead><tbody>${
+      g.screens.map((s) => `<tr><th scope="row"><a data-page href="screen.html?id=${s.with || s.id}">${esc(s.name)}</a>${s.with ? `<br><span class="muted">Drawn together with “${esc(all().find((o) => o.id === s.with).name)}”</span>` : ''}</th><td class="muted">${s.size.join(' × ')}</td><td>${verdictLabel(s.verdict)}</td><td>${statusLabel(s.status)}</td></tr>`).join('')}</tbody></table>`).join('');
   };
 
   return { define, compare, index };

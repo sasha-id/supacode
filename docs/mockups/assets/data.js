@@ -77,8 +77,8 @@ window.MOCK = (() => {
   ];
 
   const states = {
-    failed: 'Failed', waiting: 'Waiting for input', unread: 'Unread', working: 'Working',
-    creating: 'Being created', archiving: 'Being archived', missing: 'Folder missing', idle: 'Idle',
+    failed: 'Failed', waiting: 'Needs you', unread: 'Finished', working: 'Working',
+    creating: 'Creating', archiving: 'Archiving', missing: 'Folder missing', idle: 'Idle',
   };
 
   const agents = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', kimi: 'Kimi Code', copilot: 'Copilot CLI' };
@@ -142,6 +142,55 @@ window.MOCK = (() => {
       { title: 'Offline map tiles', agent: 'claude', state: 'waiting', selected: true },
       { title: 'npm run dev', state: 'working' },
       { title: 'zsh', state: 'idle' },
+    ],
+    // A pane with more tabs than fit.
+    manyTabs: [
+      { title: 'Offline map tiles', agent: 'claude', state: 'waiting', selected: true, seen: true },
+      { title: 'npm run dev', state: 'working' },
+      { title: 'Marker flicker', agent: 'codex', state: 'working' },
+      { title: 'zsh', state: 'idle' },
+      { title: 'Review tile loader', agent: 'claude', state: 'unread' },
+      { title: 'Write migration notes', agent: 'opencode', state: 'working' },
+      { title: 'Compare tile formats', agent: 'codex', state: 'unread' },
+      { title: 'psql atlas', state: 'idle' },
+      { title: 'Upgrade map library', agent: 'claude', state: 'waiting' },
+      { title: 'Benchmark zoom', agent: 'kimi', state: 'working' },
+      { title: 'npm test', state: 'failed' },
+      { title: 'Terminal 12', state: 'idle' },
+    ],
+    // What would be lost, for the delete question.
+    deletion: [
+      { id: 'w02', files: ['src/tiles/TileStore.ts', 'src/worker/cache.ts', 'package.json'], commits: 2 },
+      { id: 'w13', files: ['rates_test.go'], commits: 0 },
+      { id: 'w07', files: [], commits: 0 },
+    ],
+    // Settings in their new grouping. Rows are [label, kind, value, note]; kinds: switch, choice, button, text.
+    settings: [
+      { name: 'General', icon: 'gear', summary: 'Looks, Dock and menu bar, editor', groups: [
+        ['Look', [['Appearance', 'choice', 'System'], ['Text size', 'choice', 'Regular'], ['Animations', 'switch', true]]],
+        ['App', [['Show Supacode in', 'choice', 'Dock and menu bar'], ['Open worktrees with', 'choice', 'Automatic']]]] },
+      { name: 'Agents', icon: 'terminal', summary: 'Integrations, command line, permissions', groups: [
+        ['Integrations', [['Claude Code', 'text', 'Installed'], ['Codex', 'text', 'Installed'], ['Copilot CLI', 'text', 'Installed'],
+          ['OpenCode', 'button', 'Update'], ['Kimi Code', 'button', 'Install']]],
+        ['Command line', [['supacode command', 'text', 'Installed', 'Lets scripts and agents open worktrees and tabs.']]],
+        ['Permissions', [['Ask before links change something', 'switch', true], ['Ask before the command line changes something', 'switch', false]]]] },
+      { name: 'Notifications', icon: 'bell', summary: 'How to alert, unread list', groups: [
+        ['Alert me with', [['When an agent needs you', 'choice', 'Banner and sound'], ['Sound', 'choice', 'Hero'],
+          ['Stay quiet for the terminal I am looking at', 'switch', true], ['Show the agent’s last message', 'switch', true]]],
+        ['Unread list', [['Keep a list of unread notifications', 'switch', true]]]] },
+      { name: 'Terminal', icon: 'splitRight', summary: 'Look, sessions, closing and quitting', groups: [
+        ['Look', [['Use Supacode’s colours', 'switch', true], ['Translucent background', 'switch', false]]],
+        ['Closing and quitting', [['Ask before closing a tab', 'choice', 'When busy'], ['When quitting', 'choice', 'Keep agents running']]]] },
+      { name: 'Worktrees', icon: 'branch', summary: 'Creating, after a merge, cleaning up', groups: [
+        ['Creating', [['Ask for a branch name', 'switch', true], ['Fetch first', 'switch', true]]],
+        ['After a merge', [['When a pull request is merged', 'choice', 'Do nothing']]],
+        ['Cleaning up', [['Delete archived worktrees', 'choice', 'Never'], ['Delete the local branch too', 'switch', true]]]] },
+      { name: 'Git Hosting', icon: 'remote', summary: 'GitHub, GitLab', groups: [
+        ['Accounts', [['GitHub', 'text', 'Signed in'], ['GitLab', 'button', 'Sign In…']]], ['Pull requests', [['Merge method', 'choice', 'Merge']]]] },
+      { name: 'Scripts', icon: 'play', summary: 'For every repository', groups: [
+        ['Global scripts', [['Run', 'button', 'Edit…'], ['Test', 'button', 'Edit…'], ['Deploy preview', 'button', 'Edit…']]]] },
+      { name: 'Shortcuts', icon: 'keyboard', summary: 'Keys for every action', groups: [
+        ['Agents', [['Next agent that needs you', 'button', '⇧⌘U'], ['Go to worktree', 'button', '⌘P']]]] },
     ],
     checks: [
       { name: 'Build', state: 'passing', time: '1m 12s' },

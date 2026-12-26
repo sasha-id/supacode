@@ -15,7 +15,7 @@ a { color: var(--blue-text); }
 .screens thead th { color: var(--text-2); font-size: 12px; }
 .screens th:first-child { width: 46%; }
 .verdict { font-weight: 600; }
-.verdict.leave { color: var(--green-text); } .verdict.restyle { color: var(--yellow-text); } .verdict.redesign { color: var(--purple-text); }
+.verdict.leave { color: var(--green-text); } .verdict.restyle { color: var(--yellow-text); } .verdict.redesign { color: var(--purple-text); } .verdict.remove { color: var(--red-text); }
 
 .variants { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; padding: 20px 24px 48px; align-items: start; }
 .variants.scroll { grid-template-columns: repeat(4, max-content); width: max-content; }
@@ -37,7 +37,7 @@ dialog.full .bar { left: 0; }
 dialog.full .hold { margin: auto; padding: 24px; }
 
 .parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 24px; align-items: start; padding: 24px; background: var(--desktop); border-radius: 6px; }
-.wide { overflow: auto; background: var(--desktop); padding: 24px; border-radius: 6px; margin-bottom: 24px; }
+.board { overflow: auto; background: var(--desktop); padding: 24px; border-radius: 6px; margin-bottom: 24px; }
 .icons { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 12px; }
 .icons div { display: grid; justify-items: center; gap: 4px; font-size: 11px; color: var(--text-2); }
 .icons .icon { width: 24px; height: 24px; color: var(--text); }

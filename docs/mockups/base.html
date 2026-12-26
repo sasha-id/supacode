@@ -6,10 +6,12 @@
 <title>Base parts · Supacode mockups</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="assets/macos.css">
+<link rel="stylesheet" href="assets/directions.css">
 <link rel="stylesheet" href="assets/viewer.css">
 <script src="assets/data.js"></script>
 <script src="assets/ui.js"></script>
 <script src="assets/samples.js"></script>
+<script src="assets/directions.js"></script>
 <script src="assets/screens.js"></script>
 <script src="assets/viewer.js"></script>
 </head>
@@ -18,7 +20,7 @@
 <main class="page" style="max-width:none" id="parts"></main>
 <script>
 (() => {
-  const wide = (w, h, html) => `<div class="wide"><div style="width:${w}px;height:${h}px">${html}</div></div>`;
+  const wide = (w, h, html) => `<div class="board"><div style="width:${w}px;height:${h}px">${html}</div></div>`;
   document.getElementById('parts').innerHTML = `
     <p class="muted">The neutral starting point for every drawing. It is not the app’s current look and not a proposal.</p>
     <h2>Main window, 1440 × 900</h2>${wide(1440, 900, SAMPLES.mainWindow())}

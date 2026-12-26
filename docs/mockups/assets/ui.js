@@ -45,15 +45,18 @@ window.UI = (() => {
     `<div class="mac-row" aria-selected="${selected}" title="${esc(title || label)}">${leading || (name ? icon(name) : '')}<span class="label truncate">${esc(label)}</span>${trailing}</div>`;
 
   const spinner = () => '<span class="mac-spinner" role="img" aria-label="Working"></span>';
-  const status = (state) => {
-    const label = MOCK.states[state];
-    const mark = {
-      failed: ['error', 't-red'], waiting: ['ellipsis', 't-yellow'], missing: ['warning', 't-yellow'], archiving: ['archive', 't-dim'],
-    }[state];
-    if (state === 'working' || state === 'creating') return `<span title="${label}">${spinner()}</span>`;
-    if (state === 'unread') return `<span class="mac-dot" style="background:var(--accent)" role="img" title="${label}" aria-label="${label}"></span>`;
-    return mark ? `<span class="${mark[1]}" role="img" title="${label}" aria-label="${label}">${icon(mark[0])}</span>` : '';
+  // One still mark per state. The silhouette differs, so it reads without colour.
+  const marks = {
+    waiting: '<path fill="var(--orange)" d="M3 1.5h10a2 2 0 012 2v6a2 2 0 01-2 2H8.5L5 14.8v-3.3H3a2 2 0 01-2-2v-6a2 2 0 012-2z"/><path stroke="#000" stroke-width="1.7" d="M8 3.8v3.2"/><circle cx="8" cy="9.2" r="1" fill="#000"/>',
+    failed: '<path fill="var(--red)" d="M5.1 1h5.8L15 5.1v5.8L10.9 15H5.1L1 10.9V5.1z"/><path stroke="#fff" stroke-width="1.7" d="M5.5 5.5l5 5M10.5 5.5l-5 5"/>',
+    working: '<circle cx="8" cy="8" r="6" stroke="var(--text-2)" stroke-width="1.4"/><circle cx="8" cy="8" r="2.5" fill="var(--text-2)"/>',
+    unread: '<circle cx="8" cy="8" r="7" fill="var(--accent)"/><path stroke="#fff" stroke-width="1.7" d="M4.8 8.3l2.3 2.3 4.2-4.7"/>',
+    creating: '<circle cx="8" cy="8" r="6" stroke="var(--text-2)" stroke-width="1.4" stroke-dasharray="2.4 2.31"/><path stroke="var(--text-2)" stroke-width="1.4" d="M8 5.5v5M5.5 8h5"/>',
+    archiving: '<circle cx="8" cy="8" r="6" stroke="var(--text-2)" stroke-width="1.4" stroke-dasharray="2.4 2.31"/><path stroke="var(--text-2)" stroke-width="1.4" d="M8 5v5.5M5.8 8.5L8 10.7l2.2-2.2"/>',
+    missing: '<path stroke="var(--yellow-text)" stroke-width="1.4" d="M8 1.8l6.5 12h-13z"/><path stroke="var(--yellow-text)" stroke-width="1.4" d="M8 6v3.5"/><circle cx="8" cy="11.7" r=".9" fill="var(--yellow-text)"/>',
+    idle: '<circle cx="8" cy="8" r="3" stroke="var(--text-3)" stroke-width="1.4"/>',
   };
+  const status = (state) => `<svg class="icon mark" viewBox="0 0 16 16" fill="none" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="${MOCK.states[state]}"><title>${MOCK.states[state]}</title>${marks[state]}</svg>`;
   const stats = (w) => (w.added || w.removed ? `<span class="mac-stats"><span class="t-green">+${w.added}</span> <span class="t-red">−${w.removed}</span></span>` : '');
   const pullRequest = (pr) => {
     if (!pr) return '';
@@ -63,11 +66,11 @@ window.UI = (() => {
   };
   const worktreeRow = (w) => row({
     label: w.branch, icon: w.main ? 'folder' : 'branch', selected: w.id === MOCK.selectedWorktree,
-    title: [w.branch, w.note].filter(Boolean).join('\n'), trailing: `${pullRequest(w.pr)}${status(w.state)}`,
+    title: [w.branch, w.note].filter(Boolean).join('\n'), trailing: `${pullRequest(w.pr)}${w.state === 'idle' ? '' : status(w.state)}`,
   });
 
   const tabStrip = (tabs, trailing = '') => `<div class="mac-tabs" role="tablist">${tabs.map((t) =>
-    `<div class="mac-tab" role="tab" aria-selected="${!!t.selected}" title="${esc(t.title)}">${status(t.state) || icon('terminal')}<span class="truncate">${esc(t.title)}</span></div>`).join('')}<div class="spacer"></div>${trailing}</div>`;
+    `<div class="mac-tab" role="tab" aria-selected="${!!t.selected}" title="${esc(t.title)}">${t.state === 'idle' ? icon('terminal') : status(t.state)}<span class="truncate">${esc(t.title)}</span></div>`).join('')}<div class="spacer"></div>${trailing}</div>`;
   const terminal = (lines, cursor = false) => `<pre class="mac-terminal">${lines.map(([style, text]) =>
     (style ? `<span class="t-${style}">${esc(text)}</span>` : esc(text))).join('\n')}${cursor ? '\n<span class="cursor"> </span>' : ''}</pre>`;
   const pane = ({ tabs, lines, cursor, trailing }) => `<section class="mac-pane">${tabs ? tabStrip(tabs, trailing) : ''}${terminal(lines, cursor)}</section>`;

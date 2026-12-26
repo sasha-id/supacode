@@ -1,10 +1,10 @@
 /* Neutral macOS 26 base. Colours follow the system palette; nothing here is a design direction. */
 :root {
   color-scheme: light;
-  --text: rgba(0, 0, 0, .85); --text-2: rgba(0, 0, 0, .55); --text-3: rgba(0, 0, 0, .3);
+  --text: rgba(0, 0, 0, .85); --text-2: rgba(0, 0, 0, .6); --text-3: rgba(0, 0, 0, .3);
   --separator: rgba(0, 0, 0, .1);
   --fill: rgba(0, 0, 0, .06); --fill-2: rgba(0, 0, 0, .1);
-  --window: #fff; --content: #fff; --sidebar: #f5f5f5; --group: #f7f7f7; --control: #fff; --segment: #fff;
+  --window: #fff; --content: #fff; --sidebar: #f5f5f5; --group: #f7f7f7; --control: #fff; --segment: #fff; --raised: #fff;
   --menu: rgba(246, 246, 246, .96); --desktop: #d9dce0;
   --terminal: #fff; --terminal-text: #1d1d1f;
   --edge: rgba(0, 0, 0, .18); --shadow: 0 14px 40px rgba(0, 0, 0, .28);
@@ -19,7 +19,7 @@
   --text: rgba(255, 255, 255, .85); --text-2: rgba(255, 255, 255, .55); --text-3: rgba(255, 255, 255, .28);
   --separator: rgba(255, 255, 255, .12);
   --fill: rgba(255, 255, 255, .08); --fill-2: rgba(255, 255, 255, .14);
-  --window: #1e1e1e; --content: #1e1e1e; --sidebar: #282828; --group: #282828; --control: #3a3a3a; --segment: #6b6b6b;
+  --window: #1e1e1e; --content: #1e1e1e; --sidebar: #282828; --group: #282828; --control: #3a3a3a; --segment: #6b6b6b; --raised: #2e2e2e;
   --menu: rgba(44, 44, 44, .97); --desktop: #101214;
   --terminal: #1e1e1e; --terminal-text: #e4e4e6;
   --edge: rgba(255, 255, 255, .2); --shadow: 0 14px 40px rgba(0, 0, 0, .6);
