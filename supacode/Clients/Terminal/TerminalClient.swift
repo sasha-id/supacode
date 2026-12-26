@@ -151,6 +151,8 @@ struct TerminalClient {
     case focusChanged(worktreeID: Worktree.ID, surfaceID: UUID)
     /// The surface came to the front of the key window, focused or not.
     case surfaceViewed(surfaceID: UUID)
+    /// "Mark as Read" in a tab's menu.
+    case tabMarkedRead(surfaceID: UUID)
     case taskStatusChanged(worktreeID: Worktree.ID, status: WorktreeTaskStatus)
     case blockingScriptCompleted(
       worktreeID: Worktree.ID, kind: BlockingScriptKind, exitCode: Int?, tabId: TabID?)
