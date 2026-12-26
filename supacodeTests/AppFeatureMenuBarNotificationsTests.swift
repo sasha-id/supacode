@@ -1,6 +1,7 @@
 import ComposableArchitecture
 import DependenciesTestSupport
 import Foundation
+import IdentifiedCollections
 import Testing
 
 @testable import SupacodeSettingsFeature
@@ -9,143 +10,60 @@ import Testing
 
 @MainActor
 struct AppFeatureMenuBarNotificationsTests {
-  @Test(.dependencies) func menuBarWorktreeSelectedSelectsWorktreeAndSurfacesTheWindow() async {
-    let worktree = makeWorktree()
-    let surfaced = LockIsolated(0)
-    let store = makeStore(worktree: worktree) {
-      $0.appLifecycleClient.surfaceMainWindow = {
-        surfaced.withValue { $0 += 1 }
-        return true
-      }
-    }
+  // MARK: - The number.
 
-    await store.send(.menuBarWorktreeSelected(worktreeID: worktree.id))
-    await store.receive(\.repositories.selectWorktree)
-    await store.finish()
-
-    #expect(store.state.repositories.selectedWorktreeID == worktree.id)
-    #expect(surfaced.value == 1)
+  @Test func sixMessagesCountOne() async {
+    let surfaceID = UUID()
+    var state = agentState([(.waiting, surfaceID)])
+    state.repositories.sidebarItems[id: makeWorktree().id]?.notifications = IdentifiedArray(
+      uniqueElements: (0..<6).map {
+        WorktreeTerminalNotification(
+          surfaceID: surfaceID, title: "claude", body: "Message \($0)", createdAt: Date(timeIntervalSince1970: 1))
+      })
+    await expectNumber(1, "1", in: state)
   }
 
-  @Test(.dependencies) func menuBarWorktreeSelectedStillSurfacesTheWindowWhenTheWorktreeIsGone() async {
-    let worktree = makeWorktree()
-    let surfaced = LockIsolated(0)
-    let store = makeStore(worktree: worktree) {
-      $0.appLifecycleClient.surfaceMainWindow = {
-        surfaced.withValue { $0 += 1 }
-        return true
-      }
-    }
-
-    // A stale click must never be a no-op: in menu bar mode that is
-    // indistinguishable from a hung app.
-    await store.send(.menuBarWorktreeSelected(worktreeID: Worktree.ID("/tmp/repo/vanished")))
-    await store.finish()
-
-    #expect(surfaced.value == 1)
+  @Test func finishedNeverCounts() async {
+    let statuses: [ActivityStatus] =
+      Array(repeating: .waiting, count: 3) + Array(repeating: .failed, count: 2)
+      + Array(repeating: .finished, count: 5)
+    await expectNumber(5, "5", in: agentState(statuses.map { ($0, UUID()) }))
   }
 
-  @Test(.dependencies) func menuBarWorktreeSelectedSelectsPendingWorktree() async {
-    // A pinned still-creating row lists in the menu bar's Pinned section; a
-    // click must select it like a sidebar row, not fall into the stale path.
-    let worktree = makeWorktree()
-    let pendingID = Worktree.ID("pending:pinned")
-    var repositoriesState = RepositoriesFeature.State()
+  @Test func noneMeansNoBadge() async {
+    var state = agentState([(.finished, UUID()), (.working, UUID())])
+    state.dockAttentionCount = 2
+    await expectNumber(0, nil, in: state)
+  }
+
+  @Test func listOffShowsNoNumber() async {
+    var state = agentState([(.waiting, UUID())])
+    state.dockAttentionCount = 1
+    state.settings.inAppNotificationsEnabled = false
+    await expectNumber(0, nil, in: state)
+  }
+
+  private func expectNumber(_ count: Int, _ label: String?, in state: AppFeature.State) async {
+    let store = TestStore(initialState: state) { AppFeature().dockBadgeReducer }
+    await store.send(.periodicRefreshTick) { $0.dockAttentionCount = count }
+    await store.finish()
+    #expect(store.state.dockBadgeLabel == label)
+  }
+
+  /// All agents in one worktree.
+  private func agentState(_ agents: [(ActivityStatus, UUID)]) -> AppFeature.State {
     let repository = Repository(
       id: "/tmp/repo",
       rootURL: URL(fileURLWithPath: "/tmp/repo"),
       name: "repo",
-      worktrees: [worktree],
+      worktrees: [makeWorktree()],
     )
-    repositoriesState.repositories = [repository]
-    repositoriesState.isInitialLoadComplete = true
-    repositoriesState.pendingWorktrees = [
-      PendingWorktree(
-        id: pendingID,
-        repositoryID: repository.id,
-        progress: WorktreeCreationProgress(stage: .creatingWorktree, worktreeName: "swift-otter"),
-        pinned: true
-      )
-    ]
-    repositoriesState.reconcileSidebarForTesting()
-    let surfaced = LockIsolated(0)
-    let store = TestStore(
-      initialState: AppFeature.State(
-        repositories: repositoriesState,
-        settings: SettingsFeature.State()
-      )
-    ) {
-      AppFeature()
-    } withDependencies: {
-      $0.appLifecycleClient.surfaceMainWindow = {
-        surfaced.withValue { $0 += 1 }
-        return true
-      }
+    var repositories = RepositoriesFeature.State(reconciledRepositories: [repository])
+    repositories.sidebarItems[id: makeWorktree().id]?.agentSnapshot.statuses = agents.map {
+      AgentStatus(agent: .claude, surfaceID: $0.1, state: ActivityState($0.0))
     }
-    store.exhaustivity = .off
-
-    await store.send(.menuBarWorktreeSelected(worktreeID: pendingID))
-    await store.receive(\.repositories.selectWorktree)
-    await store.finish()
-
-    #expect(store.state.repositories.selectedWorktreeID == pendingID)
-    #expect(surfaced.value == 1)
-  }
-
-  @Test(.dependencies) func menuBarWorktreeSelectedRetargetsMaterializedPendingID() async {
-    // A menu snapshot can hold a pending id whose creation landed before the
-    // click; the resolution map routes it to the real worktree.
-    let worktree = makeWorktree()
-    let pendingID = Worktree.ID("pending:materialized")
-    var repositoriesState = RepositoriesFeature.State()
-    let repository = Repository(
-      id: "/tmp/repo",
-      rootURL: URL(fileURLWithPath: "/tmp/repo"),
-      name: "repo",
-      worktrees: [worktree],
-    )
-    repositoriesState.repositories = [repository]
-    repositoriesState.isInitialLoadComplete = true
-    repositoriesState.resolvedPendingWorktrees = [
-      pendingID: .init(worktreeID: worktree.id, repositoryID: repository.id)
-    ]
-    let surfaced = LockIsolated(0)
-    let store = TestStore(
-      initialState: AppFeature.State(
-        repositories: repositoriesState,
-        settings: SettingsFeature.State()
-      )
-    ) {
-      AppFeature()
-    } withDependencies: {
-      $0.appLifecycleClient.surfaceMainWindow = {
-        surfaced.withValue { $0 += 1 }
-        return true
-      }
-    }
-    store.exhaustivity = .off
-
-    await store.send(.menuBarWorktreeSelected(worktreeID: pendingID))
-    await store.receive(\.repositories.selectWorktree)
-    await store.finish()
-
-    #expect(store.state.repositories.selectedWorktreeID == worktree.id)
-    #expect(surfaced.value == 1)
-  }
-
-  @Test(.dependencies) func markAllNotificationsReadForwardsToTerminalClient() async {
-    let worktree = makeWorktree()
-    let calls = LockIsolated(0)
-    let store = makeStore(worktree: worktree) {
-      $0.terminalClient.markAllNotificationsRead = {
-        calls.withValue { $0 += 1 }
-      }
-    }
-
-    await store.send(.markAllNotificationsRead)
-    await store.finish()
-
-    #expect(calls.value == 1)
+    repositories.reconcileSidebarForTesting()
+    return AppFeature.State(repositories: repositories, settings: SettingsFeature.State())
   }
 
   // MARK: - Activation policy.

@@ -1,0 +1,185 @@
+import ComposableArchitecture
+import SupacodeSettingsShared
+import SwiftUI
+
+/// What the toolbar says about the agents of one worktree.
+struct ToolbarAgentState: Equatable {
+  struct Others: Hashable {
+    let status: ActivityStatus
+    let count: Int
+  }
+
+  let activity: ActivityState
+  /// The agent the shown state belongs to; nil when a program or the worktree itself is the reason.
+  let agent: AgentStatus?
+  let question: String?
+  /// The remaining agents by state, most urgent first.
+  let others: [Others]
+
+  init(row: SidebarItemFeature.State) {
+    let activity = row.activity
+    let agents = row.lifecycle == .idle && !row.isMissing ? row.agentSnapshot.statuses : []
+    let shown = row.failure == nil ? agents.first { $0.state == activity } : nil
+    self.activity = activity
+    agent = shown
+    // Only a waiting agent reads the notifications, so they do not redraw any other state.
+    if let shown, shown.state.status == .waiting {
+      question = AgentQuestion.text(for: shown, in: Array(row.notifications))
+    } else {
+      question = nil
+    }
+    others = Dictionary(grouping: agents.filter { $0.id != shown?.id }, by: \.state.status)
+      .map { Others(status: $0.key, count: $0.value.count) }
+      .sorted { $0.status.urgency < $1.status.urgency }
+  }
+
+  func showAction(in worktreeID: Worktree.ID) -> RepositoriesFeature.AgentStatusAction? {
+    agent.map { .show(worktreeID: worktreeID, surfaceID: $0.surfaceID) }
+  }
+}
+
+/// State, age and question of the selected worktree's agents. Reads its row itself, so an agent redraws only this.
+struct ToolbarAgentStateView: View {
+  let store: StoreOf<AppFeature>
+  let repositoriesStore: StoreOf<RepositoriesFeature>
+  let worktreeID: Worktree.ID
+
+  var body: some View {
+    if let item = repositoriesStore.scope(
+      state: \.sidebarItems[id: worktreeID], action: \.sidebarItems[id: worktreeID])
+    {
+      ToolbarAgentStateContent(store: store, repositoriesStore: repositoriesStore, item: item)
+    }
+  }
+}
+
+private struct ToolbarAgentStateContent: View {
+  @Environment(\.kitMetrics) private var metrics
+  let store: StoreOf<AppFeature>
+  let repositoriesStore: StoreOf<RepositoriesFeature>
+  let item: StoreOf<SidebarItemFeature>
+  @State private var showsAgents = false
+
+  var body: some View {
+    let worktreeID = item.state.id
+    let state = ToolbarAgentState(row: item.state)
+    HStack(spacing: metrics.scaled(10)) {
+      if let action = state.showAction(in: worktreeID) {
+        Button {
+          repositoriesStore.send(.agentStatus(action))
+        } label: {
+          ToolbarAgentStateLabel(state: state)
+        }
+        .buttonStyle(.plain)
+        .help(state.question.map { "\($0)\nGo to the agent" } ?? "Go to the agent")
+      } else {
+        ToolbarAgentStateLabel(state: state)
+      }
+      if !state.others.isEmpty {
+        Button {
+          showsAgents = true
+        } label: {
+          ForEach(state.others, id: \.self) { others in
+            HStack(spacing: metrics.space2) {
+              KitStatusMark(others.status)
+              Text(others.count, format: .number.grouping(.never)).kitFont(.mono)
+            }
+            .accessibilityElement(children: .combine)
+          }
+        }
+        .buttonStyle(KitChipButtonStyle(isOn: showsAgents))
+        .fixedSize()
+        .help("Agents in this worktree")
+        .popover(isPresented: $showsAgents, arrowEdge: .bottom) {
+          ToolbarAgentList(store: store, item: item) { surfaceID in
+            showsAgents = false
+            repositoriesStore.send(.agentStatus(.show(worktreeID: worktreeID, surfaceID: surfaceID)))
+          }
+        }
+      }
+    }
+  }
+}
+
+private struct ToolbarAgentStateLabel: View {
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+  let state: ToolbarAgentState
+
+  var body: some View {
+    let status = state.activity.status
+    HStack(spacing: metrics.scaled(7)) {
+      KitStatusMark(status).accessibilityHidden(true)
+      Text(status.title).foregroundStyle(color(for: status)).fixedSize()
+      if let since = state.activity.since { ToolbarAge(since: since) }
+      if let question = state.question {
+        Text(question).foregroundStyle(theme.text2).lineLimit(1)
+      }
+    }
+    .kitFont(.body)
+    .frame(height: metrics.control)
+    .contentShape(.rect)
+    .accessibilityElement(children: .combine)
+  }
+
+  private func color(for status: ActivityStatus) -> Color {
+    switch status {
+    case .idle: theme.text2
+    case .missing: theme.yellowText
+    default: theme.color(for: status)
+    }
+  }
+}
+
+/// How long a state lasts. Ticks once a minute by itself, so nothing around it is drawn again.
+struct ToolbarAge: View {
+  @Environment(\.kitTheme) private var theme
+  let since: Date
+
+  var body: some View {
+    TimelineView(.periodic(from: since, by: 60)) { context in
+      Text(Self.text(since: since, now: context.date))
+        .kitFont(.mono)
+        .foregroundStyle(theme.text2)
+        .fixedSize()
+    }
+  }
+
+  static func text(since: Date, now: Date) -> String {
+    let minutes = Int(now.timeIntervalSince(since) / 60)
+    return switch minutes {
+    case ..<1: "now"
+    case ..<60: "\(minutes)m"
+    case ..<1_440: "\(minutes / 60)h"
+    default: "\(minutes / 1_440)d"
+    }
+  }
+}
+
+/// Every agent of the worktree. The tab titles are read only while the list is open.
+private struct ToolbarAgentList: View {
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+  let store: StoreOf<AppFeature>
+  let item: StoreOf<SidebarItemFeature>
+  let onShow: (UUID) -> Void
+
+  var body: some View {
+    let layout = store.terminals.layouts[id: item.state.id]?.layout
+    VStack(alignment: .leading, spacing: 0) {
+      KitMenuHeading("Agents in this worktree")
+      ForEach(item.agentSnapshot.statuses) { agent in
+        let tab = layout?.tab(containingContent: ContentID(rawValue: agent.surfaceID))?.tab
+        let title = tab.map { "\(TabTitle.resolved(for: $0, runtime: .liveValue)), " } ?? ""
+        KitMenuRow(title + agent.agent.displayName, mark: .status(agent.state.status)) {
+          onShow(agent.surfaceID)
+        } end: {
+          if let since = agent.state.since { ToolbarAge(since: since) }
+        }
+      }
+    }
+    .padding(metrics.space1)
+    .frame(width: metrics.scaled(310))
+    .background(theme.raised)
+  }
+}

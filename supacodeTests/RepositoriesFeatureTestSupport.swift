@@ -37,7 +37,11 @@ extension RepositoriesFeatureTestSupport {
     headRefName: String? = nil,
     number: Int = 1,
     mergedAt: Date? = nil,
-    baseRefName: String = "main"
+    baseRefName: String = "main",
+    isDraft: Bool = false,
+    reviewDecision: String? = nil,
+    checks: [String]? = nil,
+    headCommitID: String? = "a1"
   ) -> ForgePullRequest {
     ForgePullRequest(
       number: number,
@@ -45,8 +49,8 @@ extension RepositoriesFeatureTestSupport {
       state: state,
       additions: 0,
       deletions: 0,
-      isDraft: false,
-      reviewDecision: nil,
+      isDraft: isDraft,
+      reviewDecision: reviewDecision,
       mergeable: nil,
       mergeStateStatus: nil,
       updatedAt: nil,
@@ -56,8 +60,16 @@ extension RepositoriesFeatureTestSupport {
       baseRefName: baseRefName,
       commitsCount: 1,
       authorLogin: "khoi",
-      statusCheckRollup: nil,
-      mergeQueueEntry: nil
+      statusCheckRollup: checks.map { conclusions in
+        ForgePullRequestStatusCheckRollup(
+          checks: conclusions.map {
+            $0 == "RUNNING"
+              ? ForgePullRequestStatusCheck(status: "IN_PROGRESS")
+              : ForgePullRequestStatusCheck(status: "COMPLETED", conclusion: $0)
+          })
+      },
+      mergeQueueEntry: nil,
+      headCommitID: headCommitID
     )
   }
 
