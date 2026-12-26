@@ -52,19 +52,25 @@ public nonisolated struct RepositorySettingsKey: SharedKey {
       // stalled mount) leaves a file on disk that still wins the next successful read,
       // so it must not be treated as absent: persisting the user's change anywhere else
       // would silently revert it.
-      guard !RepositoryLocalSettingsStorage.isMissingFile(error) else { return nil }
+      guard !RepositoryLocalSettingsStorage.isMissingFile(error) else {
+        repositoryLocalSettingsStorage.lastGood[repositorySettingsURL] = nil
+        return nil
+      }
       return .failure(error)
     }
 
     do {
-      return .success(try JSONDecoder().decode(RepositorySettings.self, from: localData))
+      let settings = try JSONDecoder().decode(RepositorySettings.self, from: localData)
+      repositoryLocalSettingsStorage.lastGood[repositorySettingsURL] = settings
+      return .success(settings)
     } catch {
       return .failure(error)
     }
   }
 
   /// Reads the repository's settings straight from storage: the local `supacode.json`
-  /// first, then the global settings file, then `initialValue`, then the defaults.
+  /// first, or what it last held while it cannot be read, then the global settings file,
+  /// then `initialValue`, then the defaults.
   ///
   /// Callers that need the file's *current* contents must use this rather than
   /// `@Shared(.repositorySettings(...))`. Those references are cached, and anything
@@ -82,8 +88,12 @@ public nonisolated struct RepositorySettingsKey: SharedKey {
       if RepositorySettingsFailureLog.shared.shouldReport(error, .read, for: repositoryID) {
         let path = SupacodePaths.repositorySettingsURL(for: rootURL).path(percentEncoded: false)
         SupaLogger("Settings").warning(
-          "Unable to read repository settings at \(path): \(error); falling back to global settings."
+          "Unable to read repository settings at \(path): \(error); using the last good or the global settings."
         )
+      }
+      @Dependency(\.repositoryLocalSettingsStorage) var repositoryLocalSettingsStorage
+      if let lastGood = repositoryLocalSettingsStorage.lastGood[SupacodePaths.repositorySettingsURL(for: rootURL)] {
+        return lastGood
       }
     case nil:
       RepositorySettingsFailureLog.shared.clear(repositoryID)

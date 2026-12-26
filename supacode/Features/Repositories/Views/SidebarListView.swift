@@ -125,7 +125,15 @@ struct SidebarListView: View {
         .onKeyPress { keyPress in
           if keyPress.key == .escape {
             // Never forwarded below: in a terminal it interrupts the agent.
-            if isFiltered { store.send(.setStatusFilter(.all)) }
+            if state.sidebarSelectedWorktreeIDs.count > 1 {
+              SelectionBar.clear(store)
+            } else if isFiltered {
+              store.send(.setStatusFilter(.all))
+            }
+            return .handled
+          }
+          if keyPress.key == .return, store.selection == nil {
+            if keyPress.phase == .down { NothingSelectedPage(store.state).rows.first?.open(in: store) }
             return .handled
           }
           guard !keyPress.characters.isEmpty else { return .ignored }
@@ -547,7 +555,7 @@ struct SidebarRepositoryMenuItems: View {
 }
 
 /// `KitRow` draws the selection, so the table under the `List` must not. SwiftUI has no setting for it.
-private struct SidebarSelectionHighlightRemover: NSViewRepresentable {
+struct SidebarSelectionHighlightRemover: NSViewRepresentable {
   func makeNSView(context: Context) -> NSView { FinderView() }
 
   func updateNSView(_ nsView: NSView, context: Context) {}

@@ -11,75 +11,16 @@ extension RepositoriesFeature {
   var worktreeNotificationReducer: some Reducer<State, Action> {
     Reduce { state, action in
       switch action {
-      case .pinWorktree(let rawWorktreeID):
-        let worktreeID = state.resolvedWorktreeID(for: rawWorktreeID)
-        // A still-creating row carries pin intent on its transient PendingWorktree;
-        // the pin lands on the real id when the creation materializes.
-        if let index = state.pendingWorktrees.firstIndex(where: { $0.id == worktreeID }) {
-          let pending = state.pendingWorktrees[index]
-          // A repo mid-removal is about to drop the row; don't fake a successful pin.
-          if state.removingRepositoryIDs[pending.repositoryID] != nil {
-            repositoriesLogger.warning("Ignoring pin for pending worktree \(worktreeID) in a removing repository.")
-            return .none
-          }
-          guard !pending.pinned else { return .none }
-          state.pendingWorktrees[index].pinned = true
-          Self.syncSidebar(&state)
-          return .none
-        }
-        // Git main worktrees render in the main slot, never the pinned list, so pinning is a no-op.
-        // Scope the skip to git repos: folder synthetics are `isMainWorktree` by geometry but ARE pinnable.
-        guard let worktree = state.worktree(for: worktreeID),
-          let repositoryID = state.repositoryID(containing: worktreeID),
-          let repository = state.repositories[id: repositoryID]
-        else {
-          // Reachable when a menu snapshot outlives its row (e.g. a pending id
-          // whose creation just materialized under a new id).
-          repositoriesLogger.warning("Ignoring pin for unresolvable worktree \(worktreeID).")
-          return .none
-        }
-        if repository.isGitRepository, state.isMainWorktree(worktree) {
-          return .none
-        }
-        // Pin / unpin are unarchive-adjacent (the new bucket flow drops
-        // `archivedAt` via `removeAnywhere` + `insert`). Refuse to pin
-        // an archived row so a deeplink or programmatic dispatch can't
-        // silently resurrect it; the user must unarchive first.
-        if state.isWorktreeArchived(worktreeID) { return .none }
-        state.$sidebar.withLock { sidebar in
-          sidebar.pin(worktree: worktreeID, in: repositoryID)
-        }
-        RepositoriesFeature.syncSidebar(&state)
+      case .pinWorktree(let worktreeID):
+        setPinned([worktreeID], true, state: &state)
         return .none
 
-      case .unpinWorktree(let rawWorktreeID):
-        let worktreeID = state.resolvedWorktreeID(for: rawWorktreeID)
-        // Mirror of the `pinWorktree` pending branch: drop the transient intent.
-        if let index = state.pendingWorktrees.firstIndex(where: { $0.id == worktreeID }) {
-          let pending = state.pendingWorktrees[index]
-          if state.removingRepositoryIDs[pending.repositoryID] != nil {
-            repositoriesLogger.warning("Ignoring unpin for pending worktree \(worktreeID) in a removing repository.")
-            return .none
-          }
-          guard pending.pinned else { return .none }
-          state.pendingWorktrees[index].pinned = false
-          Self.syncSidebar(&state)
-          return .none
-        }
-        guard let repositoryID = state.repositoryID(containing: worktreeID),
-          state.repositories[id: repositoryID] != nil
-        else {
-          repositoriesLogger.warning("Ignoring unpin for unresolvable worktree \(worktreeID).")
-          return .none
-        }
-        // Mirrors the `pinWorktree` archive guard: don't let an archived
-        // row trip through the bucket machinery and lose its `archivedAt`
-        // timestamp as a side effect.
-        if state.isWorktreeArchived(worktreeID) { return .none }
-        state.$sidebar.withLock { sidebar in
-          sidebar.unpin(worktree: worktreeID, in: repositoryID)
-        }
-        RepositoriesFeature.syncSidebar(&state)
+      case .unpinWorktree(let worktreeID):
+        setPinned([worktreeID], false, state: &state)
+        return .none
+
+      case .setWorktreesPinned(let worktreeIDs, let isPinned):
+        setPinned(worktreeIDs, isPinned, state: &state)
         return .none
 
       case .presentAlert(let title, let message):
@@ -264,5 +205,53 @@ extension RepositoriesFeature {
         return .none
       }
     }
+  }
+
+  /// One change and one sync for all of them.
+  private func setPinned(_ rawWorktreeIDs: [Worktree.ID], _ isPinned: Bool, state: inout State) {
+    var targets: [(worktreeID: Worktree.ID, repositoryID: Repository.ID)] = []
+    var hasChangedPending = false
+    for rawWorktreeID in rawWorktreeIDs {
+      let worktreeID = state.resolvedWorktreeID(for: rawWorktreeID)
+      // A still-creating row carries pin intent on its transient PendingWorktree;
+      // the pin lands on the real id when the creation materializes.
+      if let index = state.pendingWorktrees.firstIndex(where: { $0.id == worktreeID }) {
+        // A repo mid-removal is about to drop the row; don't fake a successful pin.
+        guard state.removingRepositoryIDs[state.pendingWorktrees[index].repositoryID] == nil else {
+          repositoriesLogger.warning("Ignoring pin change for \(worktreeID) in a removing repository.")
+          continue
+        }
+        guard state.pendingWorktrees[index].pinned != isPinned else { continue }
+        state.pendingWorktrees[index].pinned = isPinned
+        hasChangedPending = true
+        continue
+      }
+      guard let repositoryID = state.repositoryID(containing: worktreeID),
+        state.repositories[id: repositoryID] != nil
+      else {
+        // Reachable when a menu snapshot outlives its row (e.g. a pending id
+        // whose creation just materialized under a new id).
+        repositoriesLogger.warning("Ignoring pin change for unresolvable worktree \(worktreeID).")
+        continue
+      }
+      // Both would drop `archivedAt`, so a deeplink could silently resurrect
+      // an archived row; the user must unarchive first.
+      if state.isWorktreeArchived(worktreeID) { continue }
+      targets.append((worktreeID, repositoryID))
+    }
+    guard hasChangedPending || !targets.isEmpty else { return }
+    if !targets.isEmpty {
+      state.$sidebar.withLock { sidebar in
+        // From the last to the first: each goes to the top.
+        for target in targets.reversed() {
+          if isPinned {
+            sidebar.pin(worktree: target.worktreeID, in: target.repositoryID)
+          } else {
+            sidebar.unpin(worktree: target.worktreeID, in: target.repositoryID)
+          }
+        }
+      }
+    }
+    Self.syncSidebar(&state)
   }
 }

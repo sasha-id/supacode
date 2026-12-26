@@ -18,6 +18,7 @@ struct PendingWorktree: Identifiable, Equatable {
   let id: Worktree.ID
   let repositoryID: Repository.ID
   var progress: WorktreeCreationProgress
+  var stepStarts = WorktreeCreationStepStarts()
   var customization: Customization?
   /// Transient pin intent. Pending ids are throwaway, so the pin never enters
   /// the persisted buckets; on success it lands on the real worktree id.

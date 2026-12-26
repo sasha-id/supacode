@@ -244,11 +244,13 @@ private struct BranchPickerList<Option: Hashable>: View {
             KitMenuRow(
               title(option), mark: option == selection ? .icon(.check) : .blank, isHighlighted: option == current
             ) { onSelect(option) }
+            .truncationMode(.middle)
             .help(title(option))
           }
         }
       }
       .scrollBounceBehavior(.basedOnSize)
+      .kitScrollLine()
       .frame(height: metrics.menuRow * CGFloat(min(matches.count, 10)))
       .onChange(of: highlighted) {
         if matches.indices.contains(highlighted) { proxy.scrollTo(matches[highlighted]) }

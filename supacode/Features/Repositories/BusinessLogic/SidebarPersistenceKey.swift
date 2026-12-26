@@ -93,7 +93,7 @@ nonisolated extension SharedReaderKey where Self == SidebarKey.Default {
 /// drifting on either the key string or the default value.
 nonisolated extension SharedReaderKey where Self == AppStorageKey<Bool>.Default {
   static var sidebarNestWorktreesByBranch: Self {
-    Self[.appStorage("sidebarNestWorktreesByBranch"), default: true]
+    Self[.appStorage("sidebarNestWorktreesByBranch"), default: false]
   }
 }
 

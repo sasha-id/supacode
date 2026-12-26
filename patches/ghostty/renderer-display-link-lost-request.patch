@@ -1,0 +1,27 @@
+diff --git a/src/renderer/DisplayLink.zig b/src/renderer/DisplayLink.zig
+index a8da3189..9889ec24 100644
+--- a/src/renderer/DisplayLink.zig
++++ b/src/renderer/DisplayLink.zig
+@@ -215,15 +215,18 @@ fn syncCallback(ud: ?*anyopaque) callconv(.c) void {
+         return;
+     }
+ 
+-    self.sync();
++    const requested = self.requested.load(.seq_cst);
++    self.sync(requested);
++
++    // A request made during the sync may have seen the link's old state and
++    // queued nothing, which would leave a rebuilt frame undrawn.
++    if (self.requested.load(.seq_cst) != requested) self.queueSync();
+ }
+ 
+ /// Make the link's actual state match the requested state. Main thread
+ /// only. Every CoreVideo call that changes the link's state is made
+ /// from here or from `close`.
+-fn sync(self: *DisplayLink) void {
+-    const requested = self.requested.load(.seq_cst);
+-
++fn sync(self: *DisplayLink, requested: Requested) void {
+     if (requested.display != 0 and requested.display != self.display) {
+         // Record the display even if binding fails so that we don't
+         // retry on every sync. The next display change tries again.

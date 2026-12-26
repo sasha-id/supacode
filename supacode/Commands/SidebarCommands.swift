@@ -22,12 +22,13 @@ struct SidebarCommands: Commands {
     let togglePullRequestInspector = AppShortcuts.togglePullRequestInspector.effective(from: overrides)
     let toggleFilesInspector = AppShortcuts.toggleFilesInspector.effective(from: overrides)
     let toggleNotificationsInspector = AppShortcuts.toggleNotificationsInspector.effective(from: overrides)
+    let isHidden = toggleLeftSidebarAction?.token == AnyHashable(true)
     CommandGroup(replacing: .sidebar) {
-      Button("Toggle Left Sidebar", systemImage: "sidebar.leading") {
+      Button(isHidden ? "Show Sidebar" : "Hide Sidebar") {
         toggleLeftSidebarAction?()
       }
       .appKeyboardShortcut(toggleLeftSidebar)
-      .help("Toggle Left Sidebar (\(toggleLeftSidebar?.display ?? "none"))")
+      .help("Show or hide the sidebar (\(toggleLeftSidebar?.display ?? "none"))")
       .disabled(toggleLeftSidebarAction?.isEnabled != true)
       Button("Reveal in Sidebar") {
         revealInSidebarAction?()
@@ -36,13 +37,13 @@ struct SidebarCommands: Commands {
       .help("Reveal in Sidebar (\(revealInSidebar?.display ?? "none"))")
       .disabled(revealInSidebarAction?.isEnabled != true)
       Section {
-        Button("Expand All", systemImage: "chevron.down") {
+        Button("Expand All") {
           expandAllSidebarGroupsAction?()
         }
         .appKeyboardShortcut(expandAll)
         .help("Expand all sidebar groups (\(expandAll?.display ?? "none"))")
         .disabled(expandAllSidebarGroupsAction?.isEnabled != true)
-        Button("Collapse All", systemImage: "chevron.right") {
+        Button("Collapse All") {
           collapseAllSidebarGroupsAction?()
         }
         .appKeyboardShortcut(collapseAll)
@@ -50,19 +51,19 @@ struct SidebarCommands: Commands {
         .disabled(collapseAllSidebarGroupsAction?.isEnabled != true)
       }
       Section {
-        Button("Toggle Pull Request Inspector", systemImage: "arrow.trianglehead.branch") {
+        Button("Show Pull Request") {
           toggleInspectorPaneAction?(.git)
         }
         .appKeyboardShortcut(togglePullRequestInspector)
-        .help("Toggle Pull Request Inspector (\(togglePullRequestInspector?.display ?? "none"))")
+        .help("Show or hide the pull request (\(togglePullRequestInspector?.display ?? "none"))")
         .disabled(toggleInspectorPaneAction?.isEnabled != true)
-        Button("Toggle Files Inspector", systemImage: "list.bullet") {
+        Button("Show Files") {
           toggleInspectorPaneAction?(.files)
         }
         .appKeyboardShortcut(toggleFilesInspector)
-        .help("Toggle Files Inspector (\(toggleFilesInspector?.display ?? "none"))")
+        .help("Show or hide the files (\(toggleFilesInspector?.display ?? "none"))")
         .disabled(toggleInspectorPaneAction?.isEnabled != true)
-        Button("Show Notifications", systemImage: "bell") {
+        Button("Show Notifications") {
           toggleNotificationsPaneAction?()
         }
         .appKeyboardShortcut(toggleNotificationsInspector)

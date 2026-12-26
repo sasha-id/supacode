@@ -1,4 +1,5 @@
 import ComposableArchitecture
+import DependenciesTestSupport
 import Foundation
 import OrderedCollections
 import Testing
@@ -386,5 +387,47 @@ struct AppFeatureSettingsSelectionTests {
     }
     // No `.settings(.repositoriesChanged(...))` follows: the TestStore fails
     // at scope completion if an action went un-received.
+  }
+
+  /// Sections were renamed; links and commands written before still open them.
+  @Test(.dependencies) func oldLinksStillOpen() async throws {
+    let sections: [(String, SettingsSection)] = [
+      ("developer", .developer), ("codingAgents", .developer), ("github", .forges), ("forges", .forges),
+    ]
+    for (name, section) in sections {
+      let url = try #require(URL(string: "supacode://settings/\(name)"))
+      let deeplink = try #require(DeeplinkClient.liveValue.parse(url))
+      var repositories = RepositoriesFeature.State(reconciledRepositories: [])
+      repositories.isInitialLoadComplete = true
+      let store = TestStore(
+        initialState: AppFeature.State(repositories: repositories, settings: SettingsFeature.State())
+      ) {
+        AppFeature()
+      }
+      store.exhaustivity = .off
+      await store.send(.deeplink(deeplink))
+      await store.receive(\.settings.setSelection)
+      #expect(store.state.settings.selection == section)
+    }
+  }
+
+  @Test func archivedWorktreesNameWhatIsNotLoaded() {
+    var state = RepositoriesFeature.State(reconciledRepositories: [])
+    let archivedAt = Date(timeIntervalSince1970: 1_000_000)
+    state.$sidebar.withLock { sidebar in
+      sidebar.sections["/tmp/ledger-api"] = .init(
+        buckets: [.archived: .init(items: ["/tmp/worktrees/rename-accounts": .init(archivedAt: archivedAt)])])
+    }
+    let archived = ArchivedWorktreesClient.archivedWorktrees(in: state)
+    #expect(archived.map(\.name) == ["rename-accounts"])
+    #expect(archived.map(\.repositoryName) == ["ledger-api"])
+  }
+
+  @Test func archivedLossesInWords() {
+    var details = DeletionDetails()
+    #expect(ArchivedWorktreesClient.words(for: details) == "all committed")
+    details.changedFiles = .init(["a.swift"])
+    details.unpushedCommits = .init(["1", "2"])
+    #expect(ArchivedWorktreesClient.words(for: details) == "1 changed file, 2 commits not pushed")
   }
 }

@@ -78,6 +78,7 @@ extension WorktreeDetailView {
         .environment(\.overlayInspectorStore, repositoriesStore)
         // The pane's own margin goes outside the surface.
         .padding([.trailing, .bottom], -6)
+        .clipShape(.rect(cornerRadius: KitMetrics.popoverRadius))
         .kitSurface(.message)
         .padding([.trailing, .bottom], 6)
         .frame(width: metrics.scaled(266))
