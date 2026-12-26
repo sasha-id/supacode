@@ -549,6 +549,17 @@ struct WorktreeTerminalManagerAckTests {
     #expect(killed.value == ["build-box", ZmxSessionID.make(surfaceID: contentID)])
   }
 
+  @Test(.dependencies) func stoppingAllOnQuitEndsTabsNotOpenedSinceLaunchToo() async {
+    let killed = LockIsolated<[String]>([])
+    let harness = makeHarness(killRemoteSession: { host, session in killed.withValue { $0 += [host.alias, session] } })
+    let contentID = UUID()
+    let record = LayoutRecord(layout: singleTabLayout(contentID: contentID))
+    harness.store.send(.terminals(.layoutsHydrated(LayoutsFile(worktrees: ["build-box/srv/app": record]))))
+
+    await harness.manager.terminateAllSessions()
+    #expect(killed.value == ["build-box", ZmxSessionID.make(surfaceID: contentID)])
+  }
+
   @Test(.dependencies) func anchoredCreateLandsInTheAnchorsPane() async {
     let harness = makeHarness()
     let pump = CreationEvents(harness.manager)

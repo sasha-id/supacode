@@ -78,7 +78,8 @@ struct RemoveRepositoryQuestion: Equatable {
   }
 
   func goesBeyond(_ shown: Self) -> Bool {
-    scriptFacts != shown.scriptFacts || busy.stopsMore(than: shown.busy)
+    scriptFacts != shown.scriptFacts || !surfaces.isSubset(of: shown.surfaces)
+      || !busy.stopped.isSubset(of: shown.busy.stopped)
   }
 
   // MARK: - What the question says
@@ -156,13 +157,13 @@ extension [ArchiveQuestionFeature.Item] {
     return counts.isEmpty ? nil : counts.joined(separator: " and ")
   }
 
-  func stopsMore(than shown: Self) -> Bool {
-    let agents = Set(shown.flatMap { $0.subject.agents.map(\.id) })
-    let scripts = Set(shown.flatMap { item in item.subject.stoppedScripts.map { "\(item.id.rawValue) \($0.id)" } })
-    return contains { item in
-      item.subject.agents.contains { !agents.contains($0.id) }
-        || item.subject.stoppedScripts.contains { !scripts.contains("\(item.id.rawValue) \($0.id)") }
-    }
+  /// The agents and scripts, to notice when more would be stopped by the time of the answer.
+  var stopped: Set<AnyHashable> {
+    Set(
+      flatMap { item in
+        let scripts = item.subject.stoppedScripts.map { AnyHashable([item.id.rawValue, $0.id.uuidString]) }
+        return item.subject.agents.map { AnyHashable($0.id) } + scripts
+      })
   }
 }
 
@@ -177,7 +178,7 @@ extension RepositoriesFeature.State {
         guard let row = sidebarItems[id: worktree.id],
           !row.runningScripts.isEmpty || row.agentSnapshot.statuses.contains(where: { $0.interrupted != nil })
         else { continue }
-        let subject = archiveSubject(of: worktree)
+        let subject = stoppedSubject(of: worktree)
         let agents = subject.agents.map(\.state)
         items.append(
           ArchiveQuestionFeature.Item(

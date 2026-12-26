@@ -3624,10 +3624,12 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     )
 
     await store.send(.openRepositories([tempDir]))
+    await store.receive(\.repositoryRootsResolved) {
+      $0.repositoryRoots = [standardizedURL]
+    }
     await store.receive(\.gitEnvironmentChanged)
     await store.receive(\.openRepositoriesFinished) {
       $0.repositories = [folderRepo]
-      $0.repositoryRoots = [standardizedURL]
       $0.isInitialLoadComplete = true
       $0.reconcileSidebarForTesting()
     }

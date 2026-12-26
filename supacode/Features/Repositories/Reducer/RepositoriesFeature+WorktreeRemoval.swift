@@ -364,11 +364,10 @@ extension RepositoriesFeature {
           _ = sidebar.sections.removeValue(forKey: repositoryID)
         }
         state.dropStaleFailedRepositorySelection()
+        // Not the saved list: one just added may not be in it yet.
+        let remaining = RepositoryPathNormalizer.normalize(
+          state.repositoryRoots.map { $0.path(percentEncoded: false) })
         return .run { send in
-          let loadedPaths = await repositoryPersistence.loadRoots()
-          var seen: Set<String> = []
-          let rootPaths = loadedPaths.filter { seen.insert($0).inserted }
-          let remaining = rootPaths.filter { $0 != repositoryID.rawValue }
           await repositoryPersistence.saveRoots(remaining)
           await repositoryPersistence.pruneRepositoryConfigs([repositoryID.rawValue])
           let roots = remaining.map { URL(fileURLWithPath: $0) }

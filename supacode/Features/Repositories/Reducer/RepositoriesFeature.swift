@@ -394,6 +394,7 @@ struct RepositoriesFeature {
     case selectArchivedWorktrees
     case setSidebarSelectedWorktreeIDs(Set<Worktree.ID>)
     case openRepositories([URL])
+    case repositoryRootsResolved([URL], invalidRoots: [String])
     case openRepositoriesFinished(
       [Repository],
       failures: [LoadFailure],
@@ -1055,8 +1056,6 @@ struct RepositoriesFeature {
 
       case .openRepositories(let urls):
         return .run { send in
-          let loadedPaths = await repositoryPersistence.loadRoots()
-          let existingRootPaths = RepositoryPathNormalizer.normalize(loadedPaths)
           var resolvedRoots: [URL] = []
           var invalidRoots: [String] = []
           for url in urls {
@@ -1082,11 +1081,21 @@ struct RepositoriesFeature {
               }
             }
           }
-          let resolvedRootPaths = RepositoryPathNormalizer.normalize(
-            resolvedRoots.map { $0.path(percentEncoded: false) }
-          )
-          let mergedPaths = RepositoryPathNormalizer.normalize(existingRootPaths + resolvedRootPaths)
+          await send(.repositoryRootsResolved(resolvedRoots, invalidRoots: invalidRoots))
+        }
+
+      case .repositoryRootsResolved(let roots, let invalidRoots):
+        // In the list at once: whatever ends the loading below, and a removal meanwhile, goes on from there.
+        let paths = RepositoryPathNormalizer.normalize(
+          (state.repositoryRoots + roots).map { $0.path(percentEncoded: false) })
+        state.repositoryRoots = paths.map { URL(fileURLWithPath: $0) }
+        let isListLoaded = state.isInitialLoadComplete
+        return .run { send in
+          // The saved list may still hold one that was just removed, so it is asked only before the first load.
+          let savedPaths = await isListLoaded ? [] : repositoryPersistence.loadRoots()
+          let mergedPaths = RepositoryPathNormalizer.normalize(savedPaths + paths)
           let mergedRoots = mergedPaths.map { URL(fileURLWithPath: $0) }
+          // Also runs when it is already cancelled.
           await repositoryPersistence.saveRoots(mergedPaths)
           let loadResult = await loadRepositoriesData(mergedRoots)
           await send(.gitEnvironmentChanged(loadResult.environmentError))

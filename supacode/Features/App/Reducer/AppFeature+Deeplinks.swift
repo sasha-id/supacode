@@ -77,8 +77,10 @@ extension AppFeature {
         // Nobody waits for the answer to its question any more; one already given counts.
         let question = state.repositories.deletionQuestion
         let isAsking = question?.origin?.ackToken == token && question?.isConfirming == false
+        let isAskingToRemove = state.repositories.removalQuestion?.origin?.ackToken == token
         return .merge(
           isAsking ? .send(.repositories(.deletionQuestion(.dismiss))) : .none,
+          isAskingToRemove ? .send(.repositories(.removalQuestion(.dismiss))) : .none,
           sendSocketResponse(
             clientFD: ack.responseFD, ok: false,
             error: "Timed out waiting for the operation to complete."))

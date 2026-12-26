@@ -3942,11 +3942,12 @@ struct AppFeatureDeeplinkTests {
       repositories: makeRepositoriesState(worktree: worktree),
       settings: SettingsFeature.State(),
     )
-    initialState.quitQuestion = QuitQuestion(.quit, in: initialState, hasScripts: false, endsTerminals: false)
+    initialState.quitQuestion = QuitQuestion(.quit, in: initialState, hasScripts: false, hasZmx: true)
     let store = TestStore(initialState: initialState) {
       AppFeature()
     } withDependencies: {
       $0.appLifecycleClient.terminate = { terminated.setValue(true) }
+      $0.terminalClient.hasInflightBlockingScripts = { false }
       $0.terminalClient.terminateAllSessions = { terminateSessionsCalled.setValue(true) }
     }
     store.exhaustivity = .off
@@ -4147,6 +4148,7 @@ struct AppFeatureDeeplinkTests {
       $0[ContentSessionKiller.self] = ContentSessionKiller { contentID, _ in
         killed.withValue { _ = $0.insert(contentID) }
       }
+      $0.terminalClient.hasInflightBlockingScripts = { false }
       $0.terminalClient.reapOrphanSessions = { spared.setValue($0) }
     }
     store.exhaustivity = .off

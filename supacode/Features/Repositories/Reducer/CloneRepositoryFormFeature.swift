@@ -13,9 +13,11 @@ struct RepositoryClone: Equatable, Identifiable {
 
   enum Event: Equatable {
     case progress(String)
-    /// The root of the new repository.
+    /// The new repository.
     case finished(URL)
     case failed(String)
+    /// Git ended after a cancel, and what it left is deleted.
+    case cancelled
     /// Also takes a failed one off the list.
     case cancelTapped
     case retryTapped
@@ -25,10 +27,13 @@ struct RepositoryClone: Equatable, Identifiable {
   let request: Request
   var progress: String?
   var failure: String?
+  /// Keeps the folder taken until git has ended and what it left is deleted.
+  var isCancelling = false
 
   var name: String { request.destination.lastPathComponent }
   var isRunning: Bool { failure == nil }
-  var isInSidebar: Bool { progress != nil || failure != nil }
+  var isInSidebar: Bool { progress != nil || failure != nil || isCancelling }
+  var subtitle: String? { isCancelling ? "Cancelling…" : failure ?? progress }
 
   /// "Cloning, 45 %" while it downloads, else Git's own word for the step; `nil` for a line without a percentage.
   nonisolated static func progressText(_ line: String) -> String? {

@@ -1360,6 +1360,22 @@ struct AppFeatureCommandAckTests {
     #expect((readPipeJSON(readFD)?["error"] as? String)?.contains("another dialog is open") == true)
   }
 
+  @Test(.dependencies) func aCommandThatTimedOutClosesItsQuestionToRemove() async {
+    let (readFD, writeFD) = makePipe()
+    defer { close(readFD) }
+    let store = makeAskingStore(makeWorktree()) {
+      $0.pendingCommandAcks[id: writeFD] = AppFeature.PendingCommandAck(
+        responseFD: writeFD, token: 3, match: .folderRemoved(repositoryID: "/tmp/repo"))
+      $0.repositories.removalQuestion = RemoveRepositoryQuestion(
+        .unloaded("/tmp/repo"), origin: .init(ackToken: 3), in: $0.repositories)
+    }
+    await store.send(.commandAckTimedOut(responseFD: writeFD, token: 3))
+    await store.receive(\.repositories.removalQuestion.dismiss)
+    await store.finish()
+    #expect(store.state.repositories.removalQuestion == nil)
+    #expect((readPipeJSON(readFD)?["error"] as? String)?.contains("Timed out") == true)
+  }
+
   @Test(.dependencies) func aQuestionThatCannotBeAskedAnswersTheCommand() async {
     let worktree = makeWorktree()
     let (readFD, writeFD) = makePipe()

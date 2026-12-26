@@ -1,3 +1,4 @@
+import AppKit
 import ComposableArchitecture
 import Foundation
 import SupacodeSettingsShared
@@ -16,28 +17,50 @@ struct QuitQuestion: Equatable {
 
   let kind: Kind
   let busy: [ArchiveQuestionFeature.Item]
-  private let terminals: Int
+  /// More would be stopped than the question said when he answered it.
+  var hasChanged = false
+  private let terminals: Set<ContentID>
   /// The worktrees that have terminals.
   private let places: Int
   /// Worktrees being made, archived or deleted, and running clones.
   private let unfinished: [String]
   /// Any script, with the setup, archive and delete scripts no row names.
   private let hasScripts: Bool
-  private let endsTerminals: Bool
-  private let keepsRemoteTerminals: Bool
+  /// The setting. Without zmx they end too, as children of the app.
+  private let stopsOnQuit: Bool
+  let endsTerminals: Bool
+  /// Script tabs do not run in zmx, so an agent in one ends with the app.
+  private let agentsInScriptTabs: Int
+  private let agentsElsewhere: Int
+  /// Whether it goes on there, zmx on that computer decides, and the setting at the time it was started.
+  private let hasRemoteTerminals: Bool
 
-  init(_ kind: Kind, in state: AppFeature.State, hasScripts: Bool, endsTerminals: Bool) {
+  init(_ kind: Kind, in state: AppFeature.State, hasScripts: Bool, hasZmx: Bool) {
     self.kind = kind
     self.hasScripts = hasScripts
-    self.endsTerminals = endsTerminals
-    busy = state.repositories.busyWorktrees()
-    let counts = state.terminals.layouts.map(\.layout.allContentIDs.count).filter { $0 > 0 }
-    terminals = counts.reduce(0, +)
-    places = counts.count
+    stopsOnQuit = state.settings.terminateSessionsOnQuit
+    endsTerminals = stopsOnQuit || !hasZmx
+    let busy = state.repositories.busyWorktrees()
+    self.busy = busy
+    let layouts = state.terminals.layouts.filter { !$0.layout.allContentIDs.isEmpty }
+    terminals = Set(layouts.flatMap(\.layout.allContentIDs))
+    places = layouts.count
+    let tabs = layouts.flatMap { $0.layout.panes.flatMap(\.tabs) }
+    let scriptTabs = Set(tabs.filter(\.isLocked).map(\.content.id.rawValue))
+    agentsInScriptTabs = busy.reduce(0) { $0 + $1.subject.agents.count { scriptTabs.contains($0.surfaceID) } }
+    agentsElsewhere = busy.reduce(0) { count, item in
+      guard item.worktree.host != nil else { return count }
+      return count + item.subject.agents.count { !scriptTabs.contains($0.surfaceID) }
+    }
+    hasRemoteTerminals = layouts.contains { RepositoriesFeature.parseRemoteRoot($0.id.rawValue) != nil }
     let clones = state.repositories.clones.filter(\.isRunning).map(\.name)
     let rows = state.repositories.sidebarItems.filter(\.isUnfinished).map(\.name)
     unfinished = clones + rows
-    keepsRemoteTerminals = state.settings.remoteSessionPersistenceEnabled
+  }
+
+  func goesBeyond(_ shown: Self) -> Bool {
+    !terminals.isSubset(of: shown.terminals) || !busy.stopped.isSubset(of: shown.busy.stopped)
+      || (hasScripts && !shown.hasScripts) || !Set(unfinished).isSubset(of: shown.unfinished)
   }
 
   // MARK: - What the question says
@@ -45,19 +68,23 @@ struct QuitQuestion: Equatable {
   var title: String {
     switch kind {
     case .quit: "Quit Supacode?"
-    case .stopAll: terminals == 1 ? "Stop the only terminal?" : "Stop all \(terminals) terminals?"
+    case .stopAll: terminals.count == 1 ? "Stop the only terminal?" : "Stop all \(terminals.count) terminals?"
     }
   }
 
-  var text: String { (kind == .quit ? quitSentences : stopSentences).joined(separator: " ") }
+  var text: String {
+    let changed = hasChanged ? ["Something changed since you were asked."] : []
+    return (changed + (kind == .quit ? quitSentences : stopSentences)).joined(separator: " ")
+  }
 
   /// Those with an agent, for the list. The scripts are in the text.
   var agentRows: [ArchiveQuestionFeature.Item] { busy.filter { !$0.subject.agents.isEmpty } }
 
   private var stopSentences: [String] {
-    let place = "\(terminals == 1 ? "It runs" : "They run") in \(places.counted("worktree"))"
+    let isSingle = terminals.count == 1
+    let place = "\(isSingle ? "It runs" : "They run") in \(places.counted("worktree"))"
     let scripts = hasScripts ? "Running scripts are stopped too. " : ""
-    let end = "\(scripts)\(terminals == 1 ? "Its tab closes" : "Their tabs close"). Files stay as they are."
+    let end = "\(scripts)\(isSingle ? "Its tab closes" : "Their tabs close"). Files stay as they are."
     guard let agents else { return ["\(place).", end] }
     return ["\(place).", "\(agents); \(agentCount == 1 ? "it" : "all of them") will be stopped.", end]
   }
@@ -70,16 +97,30 @@ struct QuitQuestion: Equatable {
       sentences.append("\(Self.list(unfinished.map { "“\(DeeplinkQuestion.oneLine($0))”" })) will be left unfinished.")
     }
     guard !endsTerminals else { return sentences + ["All terminals will be stopped."] }
-    let subject = agents == nil ? "Agents and terminals keep" : agentCount == 1 ? "It keeps" : "They keep"
-    let isBack = agents != nil && agentCount == 1 ? "is" : "are"
-    sentences.append("\(subject) running after you quit, and \(isBack) here again when you open Supacode.")
-    if busy.contains(where: { $0.worktree.host != nil }) {
-      sentences.append(
-        keepsRemoteTerminals
-          ? "On another computer that needs zmx to be installed there."
-          : "What runs on another computer will be stopped.")
+    if agentsInScriptTabs > 0 {
+      let some = agentsInScriptTabs == agentCount ? "" : "\(agentsInScriptTabs) of them "
+      let runs = agentsInScriptTabs == 1 ? "runs" : "run"
+      let start = some.isEmpty ? (agentCount == 1 ? "It " : "They ") : some
+      sentences.append("\(start)\(runs) in a script tab and will be stopped.")
     }
+    if hasRemoteTerminals || agentsElsewhere > 0 { sentences.append("What runs on another computer may stop.") }
+    sentences.append(survival)
     return sentences
+  }
+
+  /// Said only of what runs in zmx on this Mac.
+  private var survival: String {
+    let ends = agentsInScriptTabs + agentsElsewhere
+    if ends == 0, agentCount == 1 {
+      return "It keeps running after you quit, and is here again when you open Supacode."
+    }
+    let subject =
+      if ends > 0 || hasRemoteTerminals {
+        "All other terminals keep"
+      } else {
+        agentCount == 0 ? "Agents and terminals keep" : "They keep"
+      }
+    return "\(subject) running after you quit, and are here again when you open Supacode."
   }
 
   private var agentCount: Int { busy.reduce(0) { $0 + $1.subject.agents.count } }
@@ -117,21 +158,50 @@ struct QuitQuestion: Equatable {
     return shown.dropLast().joined(separator: ", ") + " and " + last
   }
 
+  /// The title of the button that stops everything, and what it answers.
+  private var stopping: (title: String, answer: Answer) {
+    guard kind == .quit else { return ("Stop All", .stopAll) }
+    let title = agentCount == 0 || endsTerminals ? "Quit and Stop All" : "Quit and Stop All Agents"
+    return (title, endsTerminals && !stopsOnQuit ? .quit : .quitAndStopAll)
+  }
+
   /// Return never quits and never stops anything.
-  func actions(cancel: @escaping () -> Void, send: @escaping (Answer) -> Void) -> [KitDialogAction] {
-    guard kind == .quit else {
-      return [.cancel(action: cancel), .destructive("Stop All") { send(.stopAll) }]
+  func actions(
+    isRead: Bool = true, cancel: @escaping () -> Void, send: @escaping (Answer) -> Void
+  ) -> [KitDialogAction] {
+    let stopping = self.stopping
+    let canStay = kind == .quit && !endsTerminals
+    let stop = KitDialogAction.destructive(
+      stopping.title, hasKey: kind == .stopAll, side: canStay ? .leading : .trailing, isDisabled: !isRead
+    ) { send(stopping.answer) }
+    let stay = KitDialogAction.cancel(isDefault: kind == .quit, action: cancel)
+    guard canStay else { return [stay, stop] }
+    return [stop, stay, .other("Quit", side: .trailing, isDisabled: !isRead) { send(.quit) }]
+  }
+
+  /// The same words where another dialog is open, behind which the sheet would wait unseen.
+  func askInAlert() async -> Answer? {
+    var answers: [(title: String, answer: Answer)] = [stopping]
+    if kind == .quit, !endsTerminals { answers.insert(("Quit", .quit), at: 0) }
+    let alert = NSAlert()
+    alert.messageText = title
+    alert.informativeText = text
+    // First, so that Return never quits, and Esc finds it by its title.
+    alert.addButton(withTitle: "Cancel")
+    for answer in answers {
+      alert.addButton(withTitle: answer.title).hasDestructiveAction = answer.title != "Quit"
     }
-    let stay = KitDialogAction.cancel(isDefault: true, action: cancel)
-    guard !endsTerminals else {
-      return [stay, .destructive("Quit and Stop All", hasKey: false) { send(.quit) }]
+    // An unanswered question must not hold up a logout or shutdown.
+    alert.window.preventsApplicationTerminationWhenModal = false
+    let response = await withCheckedContinuation {
+      (continuation: CheckedContinuation<NSApplication.ModalResponse, Never>) in
+      // From the run loop: inside a task the main queue, and with it every terminal, would stand still meanwhile.
+      RunLoop.main.perform {
+        MainActor.assumeIsolated { continuation.resume(returning: alert.runModal()) }
+      }
     }
-    let stops = agentCount == 0 ? "Quit and Stop All" : "Quit and Stop All Agents"
-    return [
-      .destructive(stops, hasKey: false, side: .leading) { send(.quitAndStopAll) },
-      stay,
-      .other("Quit", side: .trailing) { send(.quit) },
-    ]
+    let index = response.rawValue - NSApplication.ModalResponse.alertSecondButtonReturn.rawValue
+    return answers.indices.contains(index) ? answers[index].answer : nil
   }
 }
 
@@ -140,18 +210,21 @@ struct QuitQuestionView: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.kitTheme) private var theme
   @Environment(\.kitMetrics) private var metrics
+  @State private var read: QuitQuestion?
   let store: Store<QuitQuestion, QuitQuestion.Answer>
 
   var body: some View {
     let question = store.state
     KitDialog(
       question.title, text: question.text, width: 460,
-      actions: question.actions(cancel: { dismiss() }, send: { store.send($0) })
+      actions: question.actions(
+        isRead: !question.hasChanged || read == question, cancel: { dismiss() }, send: { store.send($0) })
     ) {
       if question.kind == .quit, !question.agentRows.isEmpty {
         ShortList { rows(question.agentRows) }.padding(.horizontal, -metrics.space2)
       }
     }
+    .pausesAnswer(to: question, read: $read)
     // An unanswered question must not hold up a logout or shutdown.
     .presentationPreventsAppTermination(false)
   }

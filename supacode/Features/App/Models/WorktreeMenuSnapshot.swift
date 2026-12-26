@@ -152,7 +152,7 @@ extension AppFeature.Action {
       .systemNotificationsPermissionFailed, .agentAlertDue, .agentMessageDue, .deeplinkReceived,
       .deeplink, .commandAckTimedOut, .deeplinkConfirmationTimedOut,
       .deeplinkReferenceOpened, .settingsRelocationDidNotFinish, .settingsStoreUnreadable,
-      .alert, .quitQuestion, .deeplinkInputConfirmation:
+      .alert, .quitQuestion, .quitAlertAnswered, .quitNow, .quitDidNotHappen, .deeplinkInputConfirmation:
       return false
     }
   }

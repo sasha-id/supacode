@@ -75,6 +75,16 @@ struct RemoveRepositoryQuestionTests: RepositoriesFeatureTestSupport {
     #expect(store.state.repositories.isEmpty)
   }
 
+  @Test(.dependencies) func asksAgainOnceARepositoryHasLoaded() async {
+    let store = makeStore([.working])
+    await store.send(.requestRemoveFailedRepository(RepositoryID(Self.root)))
+    #expect(store.state.removalQuestion?.busy.isEmpty == true)
+    await store.send(.removalQuestion(.presented(.remove)))
+    #expect(store.state.removalQuestion?.hasChanged == true)
+    #expect(store.state.removalQuestion?.text.hasSuffix("1 agent will be stopped:") == true)
+    #expect(store.state.repositories.count == 1)
+  }
+
   @Test(.dependencies) func aFolderGoesToTheTrashOnlyByItsOwnButton() async {
     let store = makeStore([], isFolder: true)
     let row = store.state.repositories[0].worktrees[0].id

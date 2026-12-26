@@ -296,10 +296,13 @@ extension RepositoriesFeature {
       case .removalQuestion(.presented(let answer)):
         guard let question = state.removalQuestion else { return .none }
         state.removalQuestion = nil
-        guard var now = RemoveRepositoryQuestion(question.subject, origin: question.origin, in: state) else {
+        var subject = question.subject
+        // It has loaded meanwhile, so now it is known what runs there.
+        if case .unloaded(let id) = subject, state.repositories[id: id] != nil { subject = .repository(id) }
+        guard var now = RemoveRepositoryQuestion(subject, origin: question.origin, in: state) else {
           return question.origin.map { .send(.deletionRefused($0)) } ?? .none
         }
-        guard !now.goesBeyond(question) else {
+        guard subject == question.subject, !now.goesBeyond(question) else {
           now.hasChanged = true
           state.removalQuestion = now
           return .none

@@ -146,6 +146,7 @@ struct AppFeature {
     var isOpeningQuestion = false
     var isAsking: Bool {
       isOpeningQuestion || deeplinkInputConfirmation != nil || alert != nil || quitQuestion != nil
+        || quitAlert != nil
         || repositories.isShowingDialog
     }
     var isDeeplinkReferenceRequested = false
@@ -157,6 +158,10 @@ struct AppFeature {
     var worktreeMenuSnapshot: WorktreeMenuSnapshot = .init()
     @Presents var alert: AlertState<Alert>?
     @Presents var quitQuestion: QuitQuestion?
+    /// The same question in a system alert, where another dialog is open.
+    var quitAlert: QuitQuestion?
+    /// Set once quitting was decided.
+    var quit: Quit?
     @Presents var deeplinkInputConfirmation: DeeplinkInputConfirmationFeature.State?
     /// CLI socket commands whose ack is deferred until the operation is
     /// observably complete, keyed by the open client fd. A watchdog drains each
@@ -343,6 +348,9 @@ struct AppFeature {
     case settingsStoreUnreadable
     case alert(PresentationAction<Alert>)
     case quitQuestion(PresentationAction<QuitQuestion.Answer>)
+    case quitAlertAnswered(QuitQuestion.Answer?)
+    case quitNow
+    case quitDidNotHappen
     case deeplinkInputConfirmation(PresentationAction<DeeplinkInputConfirmationFeature.Action>)
     case terminalEvent(TerminalClient.Event)
   }
@@ -1436,7 +1444,8 @@ struct AppFeature {
       case .settings:
         return .none
 
-      case .requestQuit, .requestTerminateAllTerminalSessions, .quitQuestion, .jumpToLatestUnread,
+      case .requestQuit, .requestTerminateAllTerminalSessions, .quitQuestion, .quitAlertAnswered, .quitNow,
+        .quitDidNotHappen, .jumpToLatestUnread,
         .menuBarWorktreeSelected, .markAllNotificationsRead, .agentAlertDue, .agentMessageDue, .deeplinkReceived,
         .deeplink, .commandAckTimedOut, .deeplinkConfirmationTimedOut, .deeplinkReferenceOpened,
         .deeplinkInputConfirmation:

@@ -131,7 +131,8 @@ struct CloneRepositoryParentWiringTests {
 
   /// A store whose clone does what the test tells `stream`.
   private func makeStore(
-    _ stream: AsyncThrowingStream<GitCloneEvent, Error>, defaults: UserDefaults? = nil,
+    _ stream: AsyncThrowingStream<GitCloneEvent, Error>, terminate: @escaping @Sendable () -> Void = {},
+    defaults: UserDefaults? = nil,
     saved: LockIsolated<[String]> = LockIsolated([])
   ) -> TestStoreOf<RepositoriesFeature> {
     let store = TestStore(initialState: RepositoriesFeature.State()) {
@@ -144,7 +145,7 @@ struct CloneRepositoryParentWiringTests {
       $0.repositoryPersistence.saveRoots = { saved.setValue($0) }
       $0.gitClient.repoRoot = { $0 }
       $0.gitClient.worktrees = { _ in [] }
-      $0.gitClient.cloneStream = { _, _, _, _ in stream }
+      $0.gitClient.clone = { _, _, _, _ in GitClone(events: stream, terminate: terminate) }
     }
     store.exhaustivity = .off
     return store
@@ -184,12 +185,13 @@ struct CloneRepositoryParentWiringTests {
     continuation.yield(.finished(directory: URL(fileURLWithPath: "/tmp/dest/repo")))
     await store.receive(\.clone)
     #expect(store.state.clones.isEmpty)
-    // Whatever ends the opening, a refresh loads it and the next launch knows it.
-    #expect(store.state.repositoryRoots.map(\.path) == ["/tmp/dest/repo"])
-    #expect(saved.value == ["/tmp/dest/repo"])
-    #expect(suite.string(forKey: "lastCloneLocationPath") == "/tmp/dest")
     await store.receive(\.openRepositories)
+    await store.receive(\.repositoryRootsResolved)
+    // Whatever ends the loading, a refresh loads it and the next launch knows it.
+    #expect(store.state.repositoryRoots.map(\.path) == ["/tmp/dest/repo"])
+    #expect(suite.string(forKey: "lastCloneLocationPath") == "/tmp/dest")
     await store.finish()
+    #expect(saved.value == ["/tmp/dest/repo"])
   }
 
   @Test(.dependencies) func aFailureBeforeTheAnswerKeepsTheInput() async {
@@ -227,11 +229,10 @@ struct CloneRepositoryParentWiringTests {
   }
 
   @Test(.dependencies, arguments: [false, true])
-  func cancelEndsGit(inSheet: Bool) async {
+  func cancelKeepsTheFolderTakenUntilGitHasEnded(inSheet: Bool) async {
     let (stream, continuation) = AsyncThrowingStream<GitCloneEvent, Error>.makeStream()
-    let ended = AsyncStream<Void>.makeStream()
-    continuation.onTermination = { _ in ended.continuation.finish() }
-    let store = makeStore(stream)
+    let asked = AsyncStream<Void>.makeStream()
+    let store = makeStore(stream, terminate: { asked.continuation.finish() })
     await submit(store)
     if inSheet {
       await store.send(.cloneRepositoryForm(.presented(.cancelButtonTapped)))
@@ -242,10 +243,35 @@ struct CloneRepositoryParentWiringTests {
       await store.receive(\.clone)
       await store.send(.clone(store.state.clones[0].id, .cancelTapped))
     }
-    #expect(store.state.clones.isEmpty)
+    for await _ in asked.stream {}
     #expect(store.state.cloneRepositoryForm == nil)
-    for await _ in ended.stream {}
+    #expect(store.state.clones.first?.subtitle == "Cancelling…")
+    #expect(store.state.clones.first?.isInSidebar == true)
+    await submit(store)
+    #expect(store.state.clones.count == 1)
+
+    continuation.finish(throwing: CancellationError())
+    await store.receive(\.clone)
+    #expect(store.state.clones.isEmpty)
     await store.finish()
+  }
+
+  @Test(.dependencies) func twoThatOpenAtOnceAreBothKept() async {
+    let saved = LockIsolated<[String]>([])
+    let store = makeStore(AsyncThrowingStream { $0.finish() }, saved: saved)
+    // The second ends the loading of the first.
+    await store.send(.repositoryRootsResolved([URL(filePath: "/tmp/one")], invalidRoots: []))
+    await store.send(.repositoryRootsResolved([URL(filePath: "/tmp/two")], invalidRoots: []))
+    await store.finish()
+    #expect(saved.value == ["/tmp/one", "/tmp/two"])
+    await store.skipReceivedActions()
+    #expect(store.state.repositoryRoots.map(\.path) == ["/tmp/one", "/tmp/two"])
+
+    // One still loading survives the removal of another.
+    await store.send(.repositoryRootsResolved([URL(filePath: "/tmp/three")], invalidRoots: []))
+    await store.send(.removeFailedRepository(RepositoryID("/tmp/one")))
+    await store.finish()
+    #expect(saved.value == ["/tmp/two", "/tmp/three"])
   }
 
   @Test(.dependencies) func aSecondCloneIntoTheSameFolderIsRefused() async {
@@ -260,6 +286,7 @@ struct CloneRepositoryParentWiringTests {
     #expect(
       store.state.cloneRepositoryForm?.cloneFailureMessage == "Supacode is already cloning into this folder.")
     await store.send(.clone(store.state.clones[0].id, .cancelTapped))
+    continuation.finish(throwing: CancellationError())
     await store.finish()
   }
 

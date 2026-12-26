@@ -26,8 +26,7 @@ extension RepositoriesFeature {
 
       case .cloneRepositoryForm(.presented(.delegate(.clone(let request)))):
         // Two at once would each take the other's folder for a leftover of its own.
-        let path = Self.comparablePath(request.destination)
-        let same = state.clones.first { Self.comparablePath($0.request.destination) == path }
+        let same = state.clones.first { $0.request.destination == request.destination }
         guard same?.isRunning != true else {
           state.cloneRepositoryForm?.cloneFailureMessage = "Supacode is already cloning into this folder."
           return .none
@@ -59,12 +58,13 @@ extension RepositoriesFeature {
     let isInSheet = state.cloneRepositoryForm?.cloneID == id
     switch event {
     case .progress(let text):
+      guard !clone.isCancelling else { return .none }
       state.clones[id: id]?.progress = text
       // The server has answered: the sheet has nothing left to ask.
       if isInSheet { state.cloneRepositoryForm = nil }
       return .none
 
-    case .finished(let root):
+    case .finished(let directory):
       state.clones.remove(id: id)
       if isInSheet { state.cloneRepositoryForm = nil }
       @Shared(.appStorage("lastCloneLocationPath")) var lastCloneLocationPath = ""
@@ -75,14 +75,16 @@ extension RepositoriesFeature {
         parent.removeLast()
       }
       $lastCloneLocationPath.withLock { $0 = parent }
-      // A refresh that starts while it opens loads these, and it ends the opening.
-      if !state.repositoryRoots.contains(where: { Self.comparablePath($0) == Self.comparablePath(root) }) {
-        state.repositoryRoots.append(root)
-      }
-      return .send(.openRepositories([root]))
+      return .send(.openRepositories([directory]))
+
+    case .cancelled:
+      state.clones.remove(id: id)
+      return .none
 
     case .failed(let message):
-      if isInSheet {
+      if clone.isCancelling {
+        state.clones.remove(id: id)
+      } else if isInSheet {
         state.clones.remove(id: id)
         state.cloneRepositoryForm?.cloneID = nil
         state.cloneRepositoryForm?.cloneFailureMessage = message
@@ -92,8 +94,11 @@ extension RepositoriesFeature {
       return .none
 
     case .cancelTapped:
-      state.clones.remove(id: id)
-      // Git ends, and then what it left is deleted.
+      guard clone.isRunning else {
+        state.clones.remove(id: id)
+        return .none
+      }
+      state.clones[id: id]?.isCancelling = true
       return .cancel(id: CancelID.clone(id))
 
     case .retryTapped:
@@ -108,41 +113,44 @@ extension RepositoriesFeature {
   private func cloning(_ clone: RepositoryClone) -> Effect<Action> {
     let id = clone.id
     let request = clone.request
-    let cloneStream = gitClient.cloneStream
-    let repoRoot = gitClient.repoRoot
-    return .run { [repositoryPersistence] send in
-      var throttle = WorktreeCreationProgressUpdateThrottle(stride: 4)
-      var progress: String?
-      do {
-        for try await event in cloneStream(request.url, request.destination, request.branch, request.depth) {
-          switch event {
-          case .outputLine(let line):
-            guard let text = RepositoryClone.progressText(line.text), text != progress else { continue }
-            progress = text
-            if throttle.recordLine() { await send(.clone(id, .progress(text))) }
-          case .finished(let directory):
-            let root = (try? await repoRoot(directory)) ?? directory
-            // Kept before it is opened, which a refresh can end.
-            let known = await repositoryPersistence.loadRoots()
-            await repositoryPersistence.saveRoots(
-              RepositoryPathNormalizer.normalize(known + [root.path(percentEncoded: false)]))
-            await send(.clone(id, .finished(root)))
-            return
-          }
+    let cancelID = CancelID.clone(id)
+    let start = gitClient.clone
+    return .run { send in
+      let running = start(request.url, request.destination, request.branch, request.depth)
+      await withTaskGroup(of: Void.self) { group in
+        // Only this part is cancelled: the other one still has to hear that git has ended.
+        group.addTask {
+          try? await withTaskCancellation(id: cancelID) { try await Task.never() }
+          running.terminate()
         }
-        await send(.clone(id, .failed("Git could not clone it.")))
-      } catch is CancellationError {
-        // Cancelled by hand, and its row is gone.
-      } catch {
-        let message = await RepositoryClone.failureText(error, progress: progress)
-        await send(.clone(id, .failed(message)))
+        await send(.clone(id, Self.follow(running.events) { await send(.clone(id, .progress($0))) }))
+        group.cancelAll()
       }
     }
-    .cancellable(id: CancelID.clone(id))
   }
 
-  /// The file system takes "Repo" and "repo" for the same folder.
-  private static func comparablePath(_ url: URL) -> String {
-    url.standardizedFileURL.pathComponents.joined(separator: "/").lowercased()
+  /// Hands on the progress, and returns how it ended.
+  private nonisolated static func follow(
+    _ events: AsyncThrowingStream<GitCloneEvent, Error>, report: (String) async -> Void
+  ) async -> RepositoryClone.Event {
+    var throttle = WorktreeCreationProgressUpdateThrottle(stride: 4)
+    var progress: String?
+    do {
+      for try await event in events {
+        switch event {
+        case .outputLine(let line):
+          guard let text = RepositoryClone.progressText(line.text), text != progress else { continue }
+          progress = text
+          if throttle.recordLine() { await report(text) }
+        case .finished(let directory):
+          return .finished(directory)
+        }
+      }
+      return .failed("Git could not clone it.")
+    } catch is CancellationError {
+      return .cancelled
+    } catch {
+      return .failed(await RepositoryClone.failureText(error, progress: progress))
+    }
   }
 }

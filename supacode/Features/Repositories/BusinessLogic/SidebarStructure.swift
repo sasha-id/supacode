@@ -767,7 +767,7 @@ extension RepositoriesFeature.Action {
       // Blocked-git warning rows recompute via the paired bulk load action that
       // always follows `.gitEnvironmentChanged`, so this needs no invalidation.
       .gitEnvironmentChanged,
-      .openRepositories,
+      .openRepositories, .repositoryRootsResolved,
       .revealSelectedWorktreeInSidebar,
       .consumePendingSidebarReveal,
       .createRandomWorktree,

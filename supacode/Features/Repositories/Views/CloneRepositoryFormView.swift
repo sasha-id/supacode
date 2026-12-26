@@ -89,9 +89,10 @@ struct SidebarCloneRows: View {
 
   var body: some View {
     ForEach(store.clones.filter(\.isInSidebar)) { clone in
-      let subtitle = clone.failure ?? clone.progress
-      KitRow(.name(clone.name), mark: .status(clone.isRunning ? .creating : .failed), subtitle: subtitle) {
-        if clone.isRunning {
+      KitRow(.name(clone.name), mark: .status(clone.isRunning ? .creating : .failed), subtitle: clone.subtitle) {
+        if clone.isCancelling {
+          EmptyView()
+        } else if clone.isRunning {
           KitButton("Cancel", help: "Stop cloning and delete what is there so far") {
             store.send(.clone(clone.id, .cancelTapped))
           }
@@ -100,7 +101,7 @@ struct SidebarCloneRows: View {
           KitToolButton(.close, label: "Take off the list") { store.send(.clone(clone.id, .cancelTapped)) }
         }
       }
-      .help("\(clone.request.destination.path(percentEncoded: false))\n\(subtitle ?? "")")
+      .help("\(clone.request.destination.path(percentEncoded: false))\n\(clone.subtitle ?? "")")
       .sidebarListRow()
       .selectionDisabled()
       .listRowSeparator(.hidden)
