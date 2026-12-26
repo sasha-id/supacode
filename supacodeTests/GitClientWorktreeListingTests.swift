@@ -178,8 +178,8 @@ private struct Fixture {
 
     case .movedBehindSymlink:
       try await makeRepository("repo")
-      for name in ["repo/.worktrees/feature", "repo/.worktrees/gone"] {
-        try await git("repo", "worktree", "add", path(name), "-b", name)
+      for name in ["feature", "gone"] {
+        try await git("repo", "worktree", "add", path("repo/.worktrees/\(name)"), "-b", name)
       }
       try remove("repo/.worktrees/gone")
       try FileManager.default.moveItem(atPath: path("repo"), toPath: path("moved"))

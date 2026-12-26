@@ -246,8 +246,8 @@ struct WorktreeDeletionConfirmationTests {
     await store.send(.alert(.presented(.confirmDeleteRepository(repository.id)))) { $0.alert = nil }
     await store.receive(\.removeRemoteRepository)
     #expect(remoteRepositoryRoots.isEmpty)
-    await store.skipReceivedActions()
-    await store.skipInFlightEffects()
+    await store.receive(\.repositoriesLoaded)
+    await store.skipInFlightEffects(strict: false)
   }
 
   private var uncheckedAlert: AlertState<RepositoriesFeature.Alert> {
