@@ -1438,25 +1438,24 @@ final class GhosttySurfaceView: NSView, Identifiable {
     }
 
     let bindingFlags = bindingFlags(for: event, surface: surface)
+    let menu = shouldAttemptMenu(for: bindingFlags) ? NSApp.mainMenu : nil
+    // Plain typing resolves no binding and must not walk the menu.
+    let isChord = bindingFlags != nil || !event.modifierFlags.isDisjoint(with: [.command, .control])
+    let item = isChord ? menu.flatMap { Self.forwardableMenuItem(for: event, in: $0) } : nil
     // `NSMenu.performKeyEquivalent` refreshes every menu before it fires the item, which costs
     // more than the switch it starts. An item with a constant action needs no refresh.
-    if shouldAttemptMenu(for: bindingFlags), let menu = NSApp.mainMenu,
-      let item = Self.constantMenuItem(for: event, in: menu, overrides: Self.shortcutOverrides),
+    if let item, Self.isConstantMenuItem(item, for: event, overrides: Self.shortcutOverrides),
       Self.performMenuItem(item)
     {
       return true
     }
 
-    if let bindingFlags {
+    if bindingFlags != nil {
       // Forward to the menu only when the chord resolves to an app-owned item, so Ghostty-only
       // shortcuts like `⌘⇧,` aren't eaten by AppKit's menu-matching quirks. A chord with no
       // forwardable item (e.g. `⌘⌥H` Hide Others vs a `goto_split` binding) falls through to
       // Ghostty so the terminal binding wins.
-      if shouldAttemptMenu(for: bindingFlags),
-        let menu = NSApp.mainMenu,
-        let item = Self.forwardableMenuItem(for: event, in: menu),
-        Self.dispatchForwardableChord(item, for: event, in: menu)
-      {
+      if let menu, let item, Self.dispatchForwardableChord(item, for: event, in: menu) {
         return true
       }
       keyDown(with: event)
@@ -1774,20 +1773,16 @@ final class GhosttySurfaceView: NSView, Identifiable {
     return settingsFile.global.shortcutOverrides
   }
 
-  /// The item to fire for `event` without refreshing the menu, or nil to take the native path.
+  /// Whether `item` can fire for `event` without refreshing the menu, instead of the native path.
   /// An item can hold its old key equivalent for a while after the user changed or disabled the
   /// chord, so the settings decide, not the item.
-  static func constantMenuItem(
+  static func isConstantMenuItem(
+    _ item: NSMenuItem,
     for event: NSEvent,
-    in menu: NSMenu,
     overrides: @autoclosure () -> [AppShortcutID: AppShortcutOverride]
-  ) -> NSMenuItem? {
-    guard !event.modifierFlags.isDisjoint(with: [.command, .control]),
-      let item = forwardableMenuItem(for: event, in: menu),
-      let shortcut = constantMenuShortcuts[item.title],
-      shortcut.effective(from: overrides())?.matches(event) == true
-    else { return nil }
-    return item
+  ) -> Bool {
+    guard let shortcut = constantMenuShortcuts[item.title] else { return false }
+    return shortcut.effective(from: overrides())?.matches(event) == true
   }
 
   /// True when `item`'s key equivalent and modifier mask match `event` exactly. An exact
