@@ -502,7 +502,8 @@ struct RepositoriesFeatureCreationDataLossTests {
       await store.skipReceivedActions(strict: false)
     }
 
-    #expect(store.state.messages.first?.detail?.contains("already checked out") == true)
+    // Each failed creation has its own message.
+    #expect(store.state.messages.last?.detail?.contains("already checked out") == true)
     let created = sandbox.baseDirectory.appending(path: "existing").path(percentEncoded: false)
     #expect(FileManager.default.fileExists(atPath: created))
     try await expectUntouched(tip: tip, in: sandbox)
