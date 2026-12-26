@@ -428,11 +428,14 @@ struct GithubCLIClientTests {
     let client = GithubCLIClient.live(shell: shell)
     let remote = GithubRemoteInfo(host: "github.com", owner: "upstream-org", repo: "upstream-repo")
 
-    try await client.mergePullRequest(URL(fileURLWithPath: "/tmp/fork"), remote, 42, .squash)
+    try await client.mergePullRequest(URL(fileURLWithPath: "/tmp/fork"), remote, 42, .squash, "abc123")
 
     #expect(
       recordedArguments.value == [
-        ["pr", "merge", "42", "--squash", "--repo", "github.com/upstream-org/upstream-repo"]
+        [
+          "pr", "merge", "42", "--squash", "--match-head-commit", "abc123", "--repo",
+          "github.com/upstream-org/upstream-repo",
+        ]
       ]
     )
   }
@@ -456,9 +459,9 @@ struct GithubCLIClientTests {
     )
     let client = GithubCLIClient.live(shell: shell)
 
-    try await client.mergePullRequest(URL(fileURLWithPath: "/tmp/fork"), nil, 42, .squash)
+    try await client.mergePullRequest(URL(fileURLWithPath: "/tmp/fork"), nil, 42, .squash, "abc123")
 
-    #expect(recordedArguments.value == [["pr", "merge", "42", "--squash"]])
+    #expect(recordedArguments.value == [["pr", "merge", "42", "--squash", "--match-head-commit", "abc123"]])
   }
 
   @Test func closePullRequestForwardsRepoSlug() async throws {

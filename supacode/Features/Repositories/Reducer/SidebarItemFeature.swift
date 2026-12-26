@@ -472,6 +472,7 @@ extension SidebarItemFeature {
       existing.state == summary.state,
       summary.state == .open,
       existing.updatedAt == summary.updatedAt,
+      existing.headCommitID == summary.headCommitID,
       summary.detail == ForgePullRequestDetail(statusCheckRollup: summary.statusCheckRollup)
     else {
       return summary
