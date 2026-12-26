@@ -82,9 +82,13 @@ fi
 # 6. pinned mise tools
 if has_mise; then
   missing_tools=()
-  for tool in zig tuist swiftlint xcbeautify swift-format; do
+  for tool in tuist swiftlint xcbeautify swift-format; do
     "${mise_bin}" which "${tool}" >/dev/null 2>&1 || missing_tools+=("${tool}")
   done
+  # `which` only sees the first of several pinned versions.
+  if [ -n "$("${mise_bin}" ls --missing --no-header zig 2>/dev/null)" ]; then
+    missing_tools+=("zig")
+  fi
   if [ "${#missing_tools[@]}" -eq 0 ]; then
     pass "mise tools installed (zig, tuist, swiftlint, xcbeautify, swift-format)"
   else
