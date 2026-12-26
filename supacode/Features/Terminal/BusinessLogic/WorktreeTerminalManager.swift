@@ -82,25 +82,20 @@ final class WorktreeTerminalManager {
   /// windows run on the same time source as the manager.
   @ObservationIgnored private let clock: any Clock<Duration>
   @ObservationIgnored @Dependency(\.zmxClient) private var zmxClient
-  @ObservationIgnored @Dependency(\.analyticsClient) private var analyticsClient
   /// Serialized off-main writer that merges per-worktree layout changes into
   /// `layouts.json` without clobbering keys it isn't carrying. Built from the
   /// dependency context at init so async flushes use the same storage the test
   /// or app configured, not whatever context happens to be current at flush.
   @ObservationIgnored private let layoutsWriter: LayoutsIncrementalWriter
-  /// Per-worktree debounce timers for incremental layout saves.
-  @ObservationIgnored private var layoutDirtyTasks: [Worktree.ID: Task<Void, Never>] = [:]
-  /// Per-worktree in-flight positive flush Tasks. A delete awaits the live one
-  /// for its key so `.delete` always lands on the writer after the `.snapshot`,
-  /// preventing a stale positive flush from resurrecting a pruned worktree.
-  @ObservationIgnored private var layoutFlushTasks: [Worktree.ID: (generation: UInt64, task: Task<Void, Never>)] = [:]
-  /// Monotonic stamp for `layoutFlushTasks` so an older task's completion can
-  /// never erase a newer registration for the same key.
-  @ObservationIgnored private var layoutFlushGeneration: UInt64 = 0
+  /// Worktrees awaiting the next incremental layout save, and its one timer.
+  @ObservationIgnored private var dirtyLayoutIDs: Set<Worktree.ID> = []
+  @ObservationIgnored private var layoutDirtyTask: Task<Void, Never>?
+  @ObservationIgnored private var layoutDirtyTaskIsTitleOnly = false
   /// Sleeps the incremental-save debounce window; injected so tests drive it.
   @ObservationIgnored private let layoutDebounceSleep: @Sendable (Duration) async throws -> Void
   /// Debounce window before an incremental layout snapshot is flushed.
   private static let layoutDebounceDuration: Duration = .seconds(1)
+  private static let titleDebounceDuration: Duration = .seconds(10)
   /// Reads the freshest `agentsBySurface` at flush time so incremental captures
   /// embed live badge records instead of the empty default.
   var currentAgentsBySurface: (() -> [UUID: [TerminalLayoutSnapshot.SurfaceAgentRecord]])?
@@ -211,8 +206,7 @@ final class WorktreeTerminalManager {
 
   isolated deinit {
     for task in pendingIdleHookEvents.values { task.cancel() }
-    for task in layoutDirtyTasks.values { task.cancel() }
-    for entry in layoutFlushTasks.values { entry.task.cancel() }
+    layoutDirtyTask?.cancel()
     for observer in runtimeObservers {
       NotificationCenter.default.removeObserver(observer)
     }
@@ -406,6 +400,9 @@ final class WorktreeTerminalManager {
         sendLayout(worktree.id, .renameTab(id: tabID, title: title))
       }
       emit(.tabRenamed(worktreeID: worktree.id, tabID: tabID, applied: applied))
+    case .sendInput(let worktree, let tabID, let input, let focusing, let requestID):
+      let delivery = host(for: worktree).sendInput(input, toTab: tabID, focusing: focusing)
+      emit(.tabInputSent(requestID: requestID, delivery: delivery))
     case .selectTab(let worktree, let tabID):
       sendLayout(worktree.id, .wakeTab(id: tabID))
       sendLayout(worktree.id, .selectTab(id: tabID))
@@ -513,7 +510,7 @@ final class WorktreeTerminalManager {
       host.focusSelectedTab()
     }
     if let input, !input.isEmpty {
-      host.focusAndInsertText(input + "\r")
+      host.focusAndInsertText(input, submit: true)
     }
   }
 
@@ -536,7 +533,7 @@ final class WorktreeTerminalManager {
       .stopRunScript, .stopScript,
       .runBlockingScript, .closeFocusedTab, .closeFocusedSurface, .performBindingAction,
       .performBindingActionOnSurface, .selectTab, .selectTabAtIndex, .selectRelativeTab, .focusSurface, .splitSurface,
-      .destroyTab, .destroySurface, .renameTab, .setImagePasteAgents, .prune, .removeWorktreeLayout,
+      .destroyTab, .destroySurface, .renameTab, .sendInput, .setImagePasteAgents, .prune, .removeWorktreeLayout,
       .setNotificationsEnabled, .enforceNotificationRetentionLimit, .setSelectedWorktreeID, .beginTabRename,
       .setTerminalHibernationEnabled, .toggleWindowModeForFocusedPane,
       .splitFocusedPane, .focusSplit, .toggleSplitZoom, .equalizeSplits,
@@ -582,7 +579,7 @@ final class WorktreeTerminalManager {
       .stopRunScript, .stopScript,
       .runBlockingScript, .closeFocusedTab, .closeFocusedSurface, .startSearch, .searchSelection,
       .navigateSearchNext, .navigateSearchPrevious, .selectTab, .selectTabAtIndex, .selectRelativeTab,
-      .focusSurface, .splitSurface, .destroyTab, .destroySurface, .renameTab, .prune, .removeWorktreeLayout,
+      .focusSurface, .splitSurface, .destroyTab, .destroySurface, .renameTab, .sendInput, .prune, .removeWorktreeLayout,
       .setNotificationsEnabled, .enforceNotificationRetentionLimit, .setSelectedWorktreeID, .beginTabRename,
       .setTerminalHibernationEnabled, .toggleWindowModeForFocusedPane:
       return false
@@ -637,7 +634,7 @@ final class WorktreeTerminalManager {
       .runBlockingScript, .closeFocusedTab, .closeFocusedSurface, .performBindingAction,
       .performBindingActionOnSurface, .setImagePasteAgents, .startSearch, .searchSelection, .navigateSearchNext,
       .navigateSearchPrevious, .selectTab, .selectTabAtIndex, .selectRelativeTab, .focusSurface,
-      .splitSurface, .destroyTab, .destroySurface, .renameTab, .beginTabRename,
+      .splitSurface, .destroyTab, .destroySurface, .renameTab, .sendInput, .beginTabRename,
       .splitFocusedPane, .focusSplit, .toggleSplitZoom, .equalizeSplits,
       .splitPane, .focusPane, .closePane, .toggleZoomPane, .toggleWindowModeForPane, .moveTabToSplit:
       assertionFailure("Unhandled terminal command reached management handler: \(command)")
@@ -821,10 +818,10 @@ final class WorktreeTerminalManager {
       self?.emitNotificationIndicatorCountIfNeeded()
       self?.emitProjection(for: worktree.id)
     }
-    // Only the debounce: the title itself is read back off the chrome when the
-    // snapshot is built, so a title storm costs one coalesced write, not one
-    // store send per report.
     host.onReportedTitleChanged = { [weak self] in
+      self?.markLayoutDirty(worktreeID: worktree.id, titleOnly: true)
+    }
+    host.onWorkingDirectoryChanged = { [weak self] in
       self?.markLayoutDirty(worktreeID: worktree.id)
     }
     host.onFocusChanged = { [weak self] surfaceID in
@@ -921,13 +918,6 @@ final class WorktreeTerminalManager {
       : hosts[worktreeID]?.worktree.host
         ?? appStore?.withState { $0.repositories.worktree(for: worktreeID)?.host }
     guard killLocal || remoteHost != nil else { return }
-    analyticsClient.capture(
-      "terminal_persistence_session_killed",
-      [
-        "reason": "user_close", "count": killLocal ? 1 : 0,
-        "remote_count": remoteHost == nil ? 0 : 1,
-      ]
-    )
     await zmxClient.killSurfaceSessions(
       sessionID: ZmxSessionID.make(surfaceID: contentID.rawValue),
       remoteHost: remoteHost,
@@ -935,15 +925,14 @@ final class WorktreeTerminalManager {
     )
   }
 
-  /// Hands the content's last reported title back to the layout. The title is
-  /// carried by the content's chrome alone, so every teardown that keeps the
-  /// tab — a reattach rebuild, quit-time termination — must commit it first or
-  /// the tab falls back to its creation-time name.
-  private func commitReportedTitle(of contentID: ContentID, worktreeID: Worktree.ID) {
-    guard let title = ContentRuntime.liveValue.content(for: contentID)?.chrome?.reportedTitle,
-      !title.isEmpty
-    else { return }
-    sendLayout(worktreeID, .runtime(.titleCommitted(id: contentID, title: title)))
+  /// Hands the content's live state (working directory, grid) and last reported
+  /// title back to the layout. Only the content carries them, so every teardown
+  /// that keeps the tab — a reattach rebuild, quit-time termination — must
+  /// commit them first or the tab falls back to its creation-time state.
+  private func commitLiveState(of contentID: ContentID, worktreeID: Worktree.ID) {
+    guard let content = ContentRuntime.liveValue.content(for: contentID) else { return }
+    sendLayout(
+      worktreeID, .runtime(.contentCommitted(content.snapshot(), title: content.chrome?.reportedTitle)))
   }
 
   /// An unexpected zmx exit: probe the session, then spare, kill, or reattach.
@@ -965,7 +954,7 @@ final class WorktreeTerminalManager {
         self.sendLayout(worktreeID, .closeTab(id: tabID))
       case .alive(otherClients: 0):
         // Reattachable: rebuild the same content at its persisted geometry.
-        self.commitReportedTitle(of: ContentID(rawValue: surfaceID), worktreeID: worktreeID)
+        self.commitLiveState(of: ContentID(rawValue: surfaceID), worktreeID: worktreeID)
         ContentRuntime.liveValue.remove(ContentID(rawValue: surfaceID), tombstone: false)
         self.sendLayout(worktreeID, .wakeTab(id: tabID))
       case .alive:
@@ -1622,83 +1611,71 @@ final class WorktreeTerminalManager {
   }
 
   /// Schedules a debounced incremental layout save for `worktreeID`. Coalesces
-  /// a burst of mutations into one write; the snapshot is captured at fire time
-  /// (freshest tree + agent records), mutated into the in-memory `@Shared` dict
-  /// on main, then merged into `layouts.json` off main.
-  func markLayoutDirty(worktreeID: Worktree.ID) {
+  /// a burst of mutations, across worktrees, into one write; the snapshots are
+  /// captured at fire time (freshest tree + agent records) and merged into the
+  /// persisted layouts off main.
+  /// A new title alone may wait longer: working agents animate theirs.
+  func markLayoutDirty(worktreeID: Worktree.ID, titleOnly: Bool = false) {
+    dirtyLayoutIDs.insert(worktreeID)
     // Max-latency coalesce, not a trailing debounce: the pending flush already
     // covers this mutation (the snapshot is captured at fire time), while
-    // cancel-and-re-arm would let a title storm postpone persistence — splits
-    // and closes included — for as long as the storm lasts.
-    guard layoutDirtyTasks[worktreeID] == nil else { return }
-    layoutDirtyTasks[worktreeID] = Task { [weak self, layoutDebounceSleep] in
-      try? await layoutDebounceSleep(Self.layoutDebounceDuration)
+    // cancel-and-re-arm would let busy agents postpone persistence — splits
+    // and closes included — for as long as they keep reporting.
+    // Only a real change behind a title's longer wait shortens it.
+    guard layoutDirtyTask == nil || (layoutDirtyTaskIsTitleOnly && !titleOnly) else { return }
+    layoutDirtyTask?.cancel()
+    layoutDirtyTaskIsTitleOnly = titleOnly
+    layoutDirtyTask = Task { [weak self, layoutDebounceSleep] in
+      try? await layoutDebounceSleep(titleOnly ? Self.titleDebounceDuration : Self.layoutDebounceDuration)
       guard !Task.isCancelled else { return }
-      self?.flushLayoutSnapshot(worktreeID: worktreeID)
+      self?.flushDirtyLayouts()
     }
   }
 
-  /// Fires after the debounce window: builds the freshest record for
-  /// `worktreeID` (live-grid + agent overlay), then queues the off-main
-  /// per-key merge. Its only caller is `markLayoutDirty`.
-  private func flushLayoutSnapshot(worktreeID: Worktree.ID) {
-    layoutDirtyTasks[worktreeID] = nil
-    guard let layoutState = layoutState(for: worktreeID) else { return }
+  /// Marks the opened worktrees holding any of `surfaceIDs`; nil marks them all.
+  func markLayoutsDirty(surfaceIDs: Set<UUID>? = nil) {
+    for (id, host) in hosts where surfaceIDs?.isDisjoint(with: host.allSurfaceIDs) != true {
+      markLayoutDirty(worktreeID: id)
+    }
+  }
+
+  /// Fires after the debounce window: builds the freshest record for each dirty
+  /// worktree (live-grid + agent overlay), then queues the off-main per-key
+  /// merge. Its only caller is `markLayoutDirty`.
+  private func flushDirtyLayouts() {
+    layoutDirtyTask = nil
+    defer { dirtyLayoutIDs.removeAll() }
     // A file written by a newer schema is served read-only; never write back.
     guard appStore?.withState({ $0.terminals.layoutsAreReadOnly }) != true else { return }
-    let record = LayoutPersistence.record(
-      for: layoutState.layout,
-      runtime: ContentRuntime.liveValue,
-      agentsBySurface: currentAgentsBySurface?() ?? [:]
-    )
-    // An empty layout clears the key rather than persisting an empty record,
-    // matching the on-disk "no trace" semantics for emptiness.
-    let change: LayoutsIncrementalWriter.RecordChange =
-      record.layout.panes.isEmpty ? .delete : .record(record)
-    let writer = layoutsWriter
-    layoutFlushGeneration += 1
-    let generation = layoutFlushGeneration
-    let task = Task { [weak self] in
-      await writer.flush(records: [worktreeID.rawValue: change])
-      // Generation-gated: an older task's completion must not erase a newer
-      // registration, or a delete could stop awaiting the in-flight record.
-      guard let self, self.layoutFlushTasks[worktreeID]?.generation == generation else { return }
-      self.layoutFlushTasks[worktreeID] = nil
+    let agentsBySurface = currentAgentsBySurface?() ?? [:]
+    var changes: [String: LayoutsIncrementalWriter.RecordChange] = [:]
+    for layoutState in dirtyLayoutIDs.compactMap({ layoutState(for: $0) }) {
+      let record = LayoutPersistence.record(
+        for: layoutState.layout,
+        runtime: ContentRuntime.liveValue,
+        agentsBySurface: agentsBySurface
+      )
+      // An empty layout clears the key rather than persisting an empty record,
+      // matching the on-disk "no trace" semantics for emptiness.
+      changes[layoutState.id.rawValue] = record.layout.panes.isEmpty ? .delete : .record(record)
     }
-    layoutFlushTasks[worktreeID] = (generation, task)
+    layoutsWriter.flush(records: changes)
   }
 
-  /// Removes `worktreeID` from disk immediately, bypassing the debounce and
-  /// cancelling any queued positive save so a stale snapshot can't resurrect a
-  /// removed worktree. Awaits any in-flight positive flush for the key first so
-  /// the `.delete` always reaches the writer after the record.
+  /// Removes `worktreeID` from disk without waiting for the debounce. The writer
+  /// applies changes in the order they are queued, so this lands after any
+  /// earlier save and before the save of a worktree recreated at the same path.
   private func deleteLayoutSnapshot(worktreeID: Worktree.ID) {
-    layoutDirtyTasks[worktreeID]?.cancel()
-    layoutDirtyTasks[worktreeID] = nil
-    let inflightFlush = layoutFlushTasks[worktreeID]?.task
-    let writer = layoutsWriter
-    layoutFlushGeneration += 1
-    let generation = layoutFlushGeneration
-    let task = Task { [weak self] in
-      await inflightFlush?.value
-      await writer.flush(records: [worktreeID.rawValue: .delete])
-      guard let self, self.layoutFlushTasks[worktreeID]?.generation == generation else { return }
-      self.layoutFlushTasks[worktreeID] = nil
-    }
-    layoutFlushTasks[worktreeID] = (generation, task)
+    dirtyLayoutIDs.remove(worktreeID)
+    layoutsWriter.flush(records: [worktreeID.rawValue: .delete])
   }
 
-  /// Cancels every queued incremental save. Called before the on-quit
-  /// synchronous flush becomes the terminal write.
+  /// Drops the saves still waiting for the debounce; quit writes every opened
+  /// layout itself, after the changes already queued on the writer.
   func cancelPendingLayoutSaves() {
-    for task in layoutDirtyTasks.values { task.cancel() }
-    layoutDirtyTasks.removeAll()
-    // Cancels debounced saves that have not enqueued yet; a flush already on the
-    // writer's queue runs to completion. That is safe now: the on-quit terminal
-    // write runs on the same serial queue, so it is ordered strictly after those
-    // and can never be overtaken and regressed by a late flush.
-    for entry in layoutFlushTasks.values { entry.task.cancel() }
-    layoutFlushTasks.removeAll()
+    layoutDirtyTask?.cancel()
+    layoutDirtyTask = nil
+    dirtyLayoutIDs.removeAll()
   }
 
   /// Tears down persistent zmx sessions for worktrees that just left the keep
@@ -1720,10 +1697,6 @@ final class WorktreeTerminalManager {
       return
     }
     let client = zmxClient
-    analyticsClient.capture(
-      "terminal_persistence_session_killed",
-      ["reason": "worktree_pruned", "count": sessionIDs.count, "remote_count": remoteSessions.count]
-    )
     let plan = Self.killPlan(localSessionIDs: sessionIDs, remoteSessions: remoteSessions)
     Task.detached {
       await withTaskGroup(of: Void.self) { group in
@@ -1854,8 +1827,8 @@ final class WorktreeTerminalManager {
         let contentID = ContentID(rawValue: surfaceID)
         guard ContentRuntime.liveValue.content(for: contentID) != nil else { continue }
         // The quit-time snapshot save runs after this sweep has emptied the
-        // runtime, so the titles have to be in the layout by then.
-        commitReportedTitle(of: contentID, worktreeID: worktreeID)
+        // runtime, so the live state has to be in the layout by then.
+        commitLiveState(of: contentID, worktreeID: worktreeID)
         ContentRuntime.liveValue.hibernate(contentID)
         ContentRuntime.liveValue.remove(contentID, tombstone: false)
       }
@@ -1885,15 +1858,6 @@ final class WorktreeTerminalManager {
     }
     let allSessions = Array(trackedSessionIDs.union(orphanSessions))
     guard !allSessions.isEmpty || !trackedRemoteSessions.isEmpty else { return }
-    analyticsClient.capture(
-      "terminal_persistence_session_killed",
-      [
-        "reason": "user_quit",
-        "count": allSessions.count,
-        "orphan_count": orphanSessions.count,
-        "remote_count": trackedRemoteSessions.count,
-      ]
-    )
     let client = zmxClient
     if !trackedRemoteSessions.isEmpty {
       terminalLogger.info(
@@ -1986,10 +1950,6 @@ final class WorktreeTerminalManager {
     .map(\.name)
     guard !orphans.isEmpty else { return }
     terminalLogger.info("Reaping \(orphans.count) orphan zmx session(s)")
-    analyticsClient.capture(
-      "terminal_persistence_session_killed",
-      ["reason": "orphan_reaped", "count": orphans.count]
-    )
     let client = zmxClient
     await withTaskGroup(of: Void.self) { group in
       for id in orphans {
@@ -2075,6 +2035,7 @@ final class WorktreeTerminalManager {
     }
   }
 
+  /// Quit only: blocks the main thread until every opened layout is stored.
   /// Embed `agentsBySurface` in each record so badges survive relaunch.
   func saveAllLayoutSnapshots(
     agentsBySurface: [UUID: [TerminalLayoutSnapshot.SurfaceAgentRecord]]? = nil
@@ -2089,6 +2050,12 @@ final class WorktreeTerminalManager {
         agentsBySurface: agentsBySurface ?? [:]
       )
       changes[id.rawValue] = record.layout.panes.isEmpty ? .delete : .record(record)
+    }
+    // Terminate All also clears layouts no host was ever made for; quit drops
+    // their debounced delete, so it has to go out here.
+    for layout in appStore?.withState({ $0.terminals.layouts }) ?? []
+    where hosts[layout.id] == nil && layout.layout.panes.isEmpty {
+      changes[layout.id.rawValue] = .delete
     }
     layoutsWriter.flushSync(records: changes)
   }
@@ -2321,11 +2288,10 @@ final class WorktreeTerminalManager {
   }
 
   /// Emits only on flip; nil previous treated as false to match the reducer's
-  /// default and avoid a stream-start `hasAny: false` echo. Uses
-  /// `hasAnySurface` (O(1) on `surfaces.isEmpty`) so the per-projection check
-  /// doesn't walk every split tree.
+  /// default and avoid a stream-start `hasAny: false` echo. Reads the layouts,
+  /// not the hosts, so saved tabs of a worktree not opened yet count too.
   private func emitHasAnyTerminalSurfaceIfNeeded() {
-    let hasAny = hosts.values.contains(where: \.hasAnySurface)
+    let hasAny = appStore?.withState { $0.terminals.layouts.contains { !$0.layout.panes.isEmpty } } ?? false
     let previous = lastEmittedHasAnyTerminalSurface ?? false
     guard hasAny != previous else { return }
     lastEmittedHasAnyTerminalSurface = hasAny

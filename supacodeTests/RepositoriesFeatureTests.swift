@@ -1712,7 +1712,7 @@ struct RepositoriesFeatureTests {
     await store.finish()
   }
 
-  @Test func createRandomWorktreeFailedWithTraversalNameSkipsCleanup() async {
+  @Test func createRandomWorktreeFailedDeletesNothing() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
@@ -1743,9 +1743,7 @@ struct RepositoriesFeatureTests {
         message: "boom",
         pendingID: "pending:1",
         previousSelection: nil,
-        repositoryID: repository.id,
-        name: "../../Desktop",
-        baseDirectory: URL(fileURLWithPath: "/tmp/repo/.worktrees")
+        repositoryID: repository.id
       )
     ) {
       $0.alert = expectedAlert
@@ -2655,10 +2653,16 @@ struct RepositoriesFeatureTests {
     let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
     @Shared(.settingsFile) var settingsFile
     $settingsFile.withLock { $0.global.promptForWorktreeCreation = false }
+    let didRemove = LockIsolated(false)
     let store = TestStore(initialState: makeState(repositories: [repository])) {
       RepositoriesFeature()
     } withDependencies: {
       $0.uuid = .incrementing
+      $0.gitClient.worktrees = { _ in [mainWorktree] }
+      $0.gitClient.removeWorktree = { worktree, _ in
+        didRemove.setValue(true)
+        return worktree.workingDirectory
+      }
       $0.gitClient.localBranchNames = { _ in [] }
       $0.gitClient.isBareRepository = { _ in false }
       $0.gitClient.automaticWorktreeBaseRef = { _ in "origin/main" }
@@ -2684,84 +2688,18 @@ struct RepositoriesFeatureTests {
         TextState("OK")
       }
     } message: {
-      TextState("Git command failed: wt sw\nboom")
+      TextState(
+        "Git command failed: wt sw\nboom\n\n"
+          + "Supacode didn't remove anything. Git may have left a branch or worktree behind. "
+          + "Check the sidebar before trying again."
+      )
     }
 
+    #expect(!didRemove.value)
     #expect(store.state.pendingWorktrees.isEmpty)
     #expect(store.state.selection == nil)
     #expect(store.state.alert == expectedAlert)
     #expect(store.state.repositories[id: repository.id]?.worktrees[id: mainWorktree.id] != nil)
-  }
-
-  @Test(.dependencies) func createRandomWorktreeFailureUsesProvidedBaseDirectoryForCleanup() async {
-    let repoRoot = "/tmp/repo"
-    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
-    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
-    let createTimeBaseDirectory = SupacodePaths.worktreeBaseDirectory(
-      for: repository.rootURL,
-      globalDefaultPath: "/tmp/worktrees-original",
-      repositoryOverridePath: nil
-    )
-    let changedBaseDirectory = SupacodePaths.worktreeBaseDirectory(
-      for: repository.rootURL,
-      globalDefaultPath: "/tmp/worktrees-changed",
-      repositoryOverridePath: nil
-    )
-    let removedWorktreePath = LockIsolated<String?>(nil)
-    @Shared(.settingsFile) var settingsFile
-    $settingsFile.withLock {
-      $0.global.defaultWorktreeBaseDirectoryPath = "/tmp/worktrees-changed"
-    }
-    let store = TestStore(initialState: makeState(repositories: [repository])) {
-      RepositoriesFeature()
-    } withDependencies: {
-      $0.gitClient.removeWorktree = { worktree, _ in
-        let workingDirectory = await MainActor.run { worktree.workingDirectory }
-        removedWorktreePath.withValue { $0 = workingDirectory.path(percentEncoded: false) }
-        return workingDirectory
-      }
-    }
-    store.exhaustivity = .off
-
-    let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Unable to create worktree")
-    } actions: {
-      ButtonState(role: .cancel) {
-        TextState("OK")
-      }
-    } message: {
-      TextState("boom")
-    }
-
-    await store.send(
-      .createRandomWorktreeFailed(
-        title: "Unable to create worktree",
-        message: "boom",
-        pendingID: "pending:test",
-        previousSelection: nil,
-        repositoryID: repository.id,
-        name: "new-branch",
-        baseDirectory: createTimeBaseDirectory
-      )
-    ) {
-      $0.alert = expectedAlert
-    }
-    await store.finish()
-
-    #expect(changedBaseDirectory != createTimeBaseDirectory)
-    #expect(removedWorktreePath.value != nil)
-    #expect(
-      removedWorktreePath.value
-        == createTimeBaseDirectory
-        .appending(path: "new-branch", directoryHint: .isDirectory)
-        .path(percentEncoded: false)
-    )
-    #expect(
-      removedWorktreePath.value
-        != changedBaseDirectory
-        .appending(path: "new-branch", directoryHint: .isDirectory)
-        .path(percentEncoded: false)
-    )
   }
 
   @Test func pendingProgressUpdateUpdatesPendingWorktreeState() async {
@@ -2895,9 +2833,7 @@ struct RepositoriesFeatureTests {
         message: "boom",
         pendingID: pendingID,
         previousSelection: nil,
-        repositoryID: repository.id,
-        name: nil,
-        baseDirectory: URL(fileURLWithPath: "/tmp/repo/.worktrees")
+        repositoryID: repository.id
       )
     ) {
       $0.pendingWorktrees = []
@@ -2920,12 +2856,15 @@ struct RepositoriesFeatureTests {
     let repository = makeRepository(id: "/tmp/repo", worktrees: [worktree])
     let store = TestStore(initialState: makeState(repositories: [repository])) {
       RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.gitClient.deletionLosses = { _, _ in WorktreeDeletionLosses() }
     }
 
     let target = RepositoriesFeature.DeleteWorktreeTarget(
-      worktreeID: worktree.id, repositoryID: repository.id)
+      worktreeID: worktree.id, repositoryID: repository.id, worktree: worktree, deletesBranch: true)
     let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Delete worktree?")
+      TextState("Delete owl?")
     } actions: {
       ButtonState(
         role: .destructive,
@@ -2937,10 +2876,12 @@ struct RepositoriesFeatureTests {
         TextState("Cancel")
       }
     } message: {
-      TextState("This deletes the worktree directory and its local branch.")
+      TextState(
+        "This deletes the worktree directory and its local branch. Ignored files such as .env are deleted too.")
     }
 
-    await store.send(.requestDeleteSidebarItems([target])) {
+    await store.send(.requestDeleteSidebarItems([target]))
+    await store.receive(\.deletionLossesLoaded) {
       $0.alert = expectedAlert
     }
   }
@@ -2982,17 +2923,21 @@ struct RepositoriesFeatureTests {
 
     let store = TestStore(initialState: makeState(repositories: [repository])) {
       RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.gitClient.deletionLosses = { _, _ in WorktreeDeletionLosses() }
     }
 
     let targets = [
       RepositoriesFeature.DeleteWorktreeTarget(
         worktreeID: mainWorktree.id, repositoryID: repository.id),
       RepositoriesFeature.DeleteWorktreeTarget(
-        worktreeID: feature.id, repositoryID: repository.id),
+        worktreeID: feature.id, repositoryID: repository.id, worktree: feature, deletesBranch: true),
     ]
-    await store.send(.requestDeleteSidebarItems(targets)) {
+    await store.send(.requestDeleteSidebarItems(targets))
+    await store.receive(\.deletionLossesLoaded) {
       $0.alert = AlertState {
-        TextState("Delete worktree?")
+        TextState("Delete feature?")
       } actions: {
         ButtonState(
           role: .destructive,
@@ -3004,7 +2949,8 @@ struct RepositoriesFeatureTests {
           TextState("Cancel")
         }
       } message: {
-        TextState("This deletes the worktree directory and its local branch.")
+        TextState(
+          "This deletes the worktree directory and its local branch. Ignored files such as .env are deleted too.")
       }
     }
   }
@@ -3013,11 +2959,16 @@ struct RepositoriesFeatureTests {
     let worktree2 = makeWorktree(id: "/tmp/repo/wt2", name: "hawk", repoRoot: "/tmp/repo")
     let repository = makeRepository(id: "/tmp/repo", worktrees: [worktree1, worktree2])
     let targets = [
-      RepositoriesFeature.DeleteWorktreeTarget(worktreeID: worktree1.id, repositoryID: repository.id),
-      RepositoriesFeature.DeleteWorktreeTarget(worktreeID: worktree2.id, repositoryID: repository.id),
+      RepositoriesFeature.DeleteWorktreeTarget(
+        worktreeID: worktree1.id, repositoryID: repository.id, worktree: worktree1, deletesBranch: true),
+      RepositoriesFeature.DeleteWorktreeTarget(
+        worktreeID: worktree2.id, repositoryID: repository.id, worktree: worktree2, deletesBranch: true),
     ]
     let store = TestStore(initialState: makeState(repositories: [repository])) {
       RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.gitClient.deletionLosses = { _, _ in WorktreeDeletionLosses(changedFiles: 1, unpushedCommits: 2) }
     }
 
     let expectedAlert = AlertState<RepositoriesFeature.Alert> {
@@ -3033,10 +2984,13 @@ struct RepositoriesFeatureTests {
         TextState("Cancel")
       }
     } message: {
-      TextState("This deletes 2 worktree directories and their local branches.")
+      TextState(
+        "owl, hawk. 1 changed file and 2 unpushed commits will be lost. "
+          + "This deletes 2 worktree directories and 2 local branches. Ignored files such as .env are deleted too.")
     }
 
-    await store.send(.requestDeleteSidebarItems(targets)) {
+    await store.send(.requestDeleteSidebarItems(targets))
+    await store.receive(\.deletionLossesLoaded) {
       $0.alert = expectedAlert
     }
   }
@@ -3094,8 +3048,6 @@ struct RepositoriesFeatureTests {
     )
     let store = TestStore(initialState: makeState(repositories: [folderRepo])) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -3151,8 +3103,6 @@ struct RepositoriesFeatureTests {
     }
     let store = TestStore(initialState: initial) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -3179,8 +3129,6 @@ struct RepositoriesFeatureTests {
     }
     let store = TestStore(initialState: initial) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -3204,8 +3152,6 @@ struct RepositoriesFeatureTests {
     }
     let store = TestStore(initialState: initial) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -3241,8 +3187,6 @@ struct RepositoriesFeatureTests {
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -3370,8 +3314,6 @@ struct RepositoriesFeatureTests {
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -3421,9 +3363,7 @@ struct RepositoriesFeatureTests {
         message: "boom",
         pendingID: pendingID,
         previousSelection: nil,
-        repositoryID: repository.id,
-        name: nil,
-        baseDirectory: URL(fileURLWithPath: "/tmp/repo/.worktrees")
+        repositoryID: repository.id
       )
     )
     #expect(store.state.pendingWorktrees.isEmpty)
@@ -3688,8 +3628,6 @@ struct RepositoriesFeatureTests {
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -3724,7 +3662,6 @@ struct RepositoriesFeatureTests {
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
       $0.gitClient.isBareRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [createdWorktree, mainWorktree] }
     }
@@ -3733,16 +3670,17 @@ struct RepositoriesFeatureTests {
     await store.send(.unpinWorktree(pendingID))
     #expect(store.state.pendingWorktrees.first?.pinned == false)
     await store.send(
-      .createRandomWorktreeSucceeded(createdWorktree, repositoryID: repository.id, pendingID: pendingID)
+      .createRandomWorktreeSucceeded(
+        createdWorktree, repositoryID: repository.id, pendingID: pendingID)
     )
     await store.finish()
     #expect(store.state.sidebar.sections[repository.id]?.buckets[.pinned]?.items[createdWorktree.id] == nil)
     #expect(store.state.sidebarItems[id: createdWorktree.id]?.isPinned == false)
   }
 
-  @Test func pendingPinNoOpSkipsDuplicateAnalytics() async {
-    // Re-pinning an already-pinned pending row is a pure no-op: one capture,
-    // no extra sidebar churn.
+  @Test func repeatedPendingPinIsANoOp() async {
+    // Re-pinning an already-pinned pending row is a pure no-op: the second
+    // send changes no state.
     let repoRoot = "/tmp/repo"
     let repository = makeRepository(
       id: repoRoot,
@@ -3758,19 +3696,14 @@ struct RepositoriesFeatureTests {
       )
     ]
     state.reconcileSidebarForTesting()
-    let captures = LockIsolated<[String]>([])
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { event, _ in
-        captures.withValue { $0.append(event) }
-      }
     }
     store.exhaustivity = .off
 
     await store.send(.pinWorktree(pendingID))
+    store.exhaustivity = .on
     await store.send(.pinWorktree(pendingID))
-    #expect(captures.value == ["worktree_pinned"])
     #expect(store.state.pendingWorktrees.first?.pinned == true)
   }
 
@@ -3798,7 +3731,6 @@ struct RepositoriesFeatureTests {
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
       $0.gitClient.isBareRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [mainWorktree] }
       $0.gitClient.removeWorktree = { worktree, deleteBranch in
@@ -3811,7 +3743,7 @@ struct RepositoriesFeatureTests {
 
     await store.send(.cancelPendingWorktree(pendingID))
     #expect(store.state.pendingWorktrees.isEmpty)
-    #expect(store.state.cancelRequestedPendingIDs == [pendingID])
+    #expect(store.state.cancelledPendingWorktrees.keys.contains(pendingID))
     #expect(store.state.selection == .worktree(mainWorktree.id))
     // The leaf must not be carried forward as an in-flight row, and the
     // selection set must follow the selection.
@@ -3819,20 +3751,21 @@ struct RepositoriesFeatureTests {
     #expect(store.state.sidebarSelectedWorktreeIDs == [mainWorktree.id])
 
     await store.send(
-      .createRandomWorktreeSucceeded(createdWorktree, repositoryID: repository.id, pendingID: pendingID)
+      .createRandomWorktreeSucceeded(
+        createdWorktree, repositoryID: repository.id, pendingID: pendingID)
     )
     await store.finish()
 
     #expect(removedWorktreeID.value == createdWorktree.id)
     #expect(removedBranch.value == true)
-    #expect(store.state.cancelRequestedPendingIDs.isEmpty)
+    #expect(store.state.cancelledPendingWorktrees.isEmpty)
     #expect(store.state.repositories[id: repository.id]?.worktrees[id: createdWorktree.id] == nil)
     #expect(store.state.resolvedPendingWorktrees[pendingID] == nil)
   }
 
   @Test(.dependencies) func cancelledPendingCreationFailureSkipsAlert() async {
-    // A cancelled creation failing is the expected outcome; the cleanup runs
-    // but no error alert surfaces.
+    // A cancelled creation failing is the expected outcome; nothing is
+    // deleted and no error alert surfaces.
     let repoRoot = "/tmp/repo"
     let repository = makeRepository(id: repoRoot, worktrees: [makeWorktree(id: repoRoot, name: "main")])
     let pendingID: Worktree.ID = "pending:test"
@@ -3849,7 +3782,6 @@ struct RepositoriesFeatureTests {
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
       $0.gitClient.removeWorktree = { worktree, _ in
         removedWorktreeID.setValue(worktree.id)
         return URL(fileURLWithPath: "/tmp/removed")
@@ -3865,17 +3797,56 @@ struct RepositoriesFeatureTests {
         message: "boom",
         pendingID: pendingID,
         previousSelection: nil,
-        repositoryID: repository.id,
-        name: "swift-otter",
-        baseDirectory: URL(fileURLWithPath: "/tmp/repo/.worktrees")
+        repositoryID: repository.id
       )
     )
     await store.finish()
     #expect(store.state.alert == nil)
-    #expect(store.state.cancelRequestedPendingIDs.isEmpty)
+    #expect(store.state.cancelledPendingWorktrees.isEmpty)
     #expect(store.state.pendingWorktrees.isEmpty)
-    // The cancelled failure routes through the verified reap.
-    #expect(removedWorktreeID.value == WorktreeID("/tmp/repo/.worktrees/swift-otter/"))
+    #expect(removedWorktreeID.value == nil)
+  }
+
+  @Test(.dependencies) func cancelKeepsAMaterializedWorktreeWithItsOwnCommits() async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
+    let createdWorktree = makeWorktree(id: "/tmp/repo/swift-otter", name: "swift-otter", repoRoot: repoRoot)
+    let pendingID: Worktree.ID = "pending:test"
+    var state = makeState(repositories: [repository])
+    state.pendingWorktrees = [
+      PendingWorktree(
+        id: pendingID,
+        repositoryID: repository.id,
+        progress: WorktreeCreationProgress(stage: .creatingWorktree, worktreeName: "swift-otter")
+      )
+    ]
+    state.reconcileSidebarForTesting()
+    let didRemove = LockIsolated(false)
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.gitClient.isBareRepository = { _ in false }
+      $0.gitClient.worktrees = { _ in [mainWorktree, createdWorktree] }
+      $0.gitClient.branchHasOwnCommits = { _ in true }
+      $0.gitClient.removeWorktree = { worktree, _ in
+        didRemove.setValue(true)
+        return worktree.workingDirectory
+      }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.cancelPendingWorktree(pendingID))
+    await store.send(
+      .createRandomWorktreeSucceeded(createdWorktree, repositoryID: repository.id, pendingID: pendingID)
+    )
+    await store.receive(\.presentAlert)
+    await store.receive(\.repositoriesLoaded)
+    await store.finish()
+
+    #expect(!didRemove.value)
+    #expect(store.state.alert?.title == TextState("Cancelled worktree kept"))
+    #expect(store.state.repositories[id: repository.id]?.worktrees[id: createdWorktree.id] != nil)
   }
 
   @Test(.dependencies) func cancelSurvivesRepositoryRemovalUntilCreationTerminates() async {
@@ -3900,7 +3871,6 @@ struct RepositoriesFeatureTests {
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
       $0.gitClient.worktrees = { _ in [] }
       $0.gitClient.removeWorktree = { worktree, _ in
         removedWorktreeID.setValue(worktree.id)
@@ -3911,14 +3881,15 @@ struct RepositoriesFeatureTests {
 
     await store.send(.cancelPendingWorktree(pendingID))
     await store.send(.repositoriesLoaded([], failures: [], roots: [], animated: false))
-    #expect(store.state.cancelRequestedPendingIDs == [pendingID])
+    #expect(store.state.cancelledPendingWorktrees.keys.contains(pendingID))
 
     await store.send(
-      .createRandomWorktreeSucceeded(createdWorktree, repositoryID: repository.id, pendingID: pendingID)
+      .createRandomWorktreeSucceeded(
+        createdWorktree, repositoryID: repository.id, pendingID: pendingID)
     )
     await store.finish()
     #expect(removedWorktreeID.value == createdWorktree.id)
-    #expect(store.state.cancelRequestedPendingIDs.isEmpty)
+    #expect(store.state.cancelledPendingWorktrees.isEmpty)
   }
 
   @Test func cancelPendingWorktreeIsNoOpForUnknownID() async {
@@ -3932,7 +3903,7 @@ struct RepositoriesFeatureTests {
     store.exhaustivity = .off
 
     await store.send(.cancelPendingWorktree("pending:gone"))
-    #expect(store.state.cancelRequestedPendingIDs.isEmpty)
+    #expect(store.state.cancelledPendingWorktrees.isEmpty)
   }
 
   @Test func plainPendingTransferRecordsResolutionOnDiscovery() async {
@@ -3954,8 +3925,6 @@ struct RepositoriesFeatureTests {
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -4105,8 +4074,6 @@ struct RepositoriesFeatureTests {
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -6552,6 +6519,133 @@ struct RepositoriesFeatureTests {
     await store.finish()
   }
 
+  @Test func mergeAndCloseAskFirstNamingThePullRequest() async {
+    let (state, featureID) = makePullRequestConfirmationState()
+    let requests = LockIsolated<[String]>([])
+    let store = makePullRequestConfirmationStore(state, requests: requests)
+    let pullRequest = makePullRequest(state: .open, headRefName: "feature", number: 1212)
+
+    await store.send(.pullRequestAction(featureID, .merge)) {
+      $0.alert = AlertState {
+        TextState(verbatim: "Merge #1212 'PR' into main?")
+      } actions: {
+        ButtonState(role: .destructive, action: .confirmPullRequestAction(featureID, .merge, pullRequest)) {
+          TextState("Merge Pull Request")
+        }
+        ButtonState(role: .cancel) {
+          TextState("Cancel")
+        }
+      }
+    }
+    await store.send(.pullRequestAction(featureID, .close)) {
+      $0.alert = AlertState {
+        TextState(verbatim: "Close #1212 'PR'?")
+      } actions: {
+        ButtonState(role: .destructive, action: .confirmPullRequestAction(featureID, .close, pullRequest)) {
+          TextState("Close Pull Request")
+        }
+        ButtonState(role: .cancel) {
+          TextState("Cancel")
+        }
+      }
+    }
+    await store.finish()
+    #expect(requests.value.isEmpty)
+  }
+
+  @Test(arguments: [RepositoriesFeature.PullRequestAction.merge, .close])
+  func cancellingPullRequestConfirmationDoesNothing(action: RepositoriesFeature.PullRequestAction) async {
+    let (state, featureID) = makePullRequestConfirmationState()
+    let requests = LockIsolated<[String]>([])
+    let store = makePullRequestConfirmationStore(state, requests: requests)
+    store.exhaustivity = .off
+
+    await store.send(.pullRequestAction(featureID, action))
+    #expect(store.state.alert != nil)
+    await store.send(.alert(.dismiss))
+    await store.finish()
+    #expect(store.state.alert == nil)
+    #expect(requests.value.isEmpty)
+  }
+
+  @Test(arguments: [RepositoriesFeature.PullRequestAction.merge, .close])
+  func pullRequestConfirmationKeepsItsTargetAfterSwitchingWorktree(
+    action: RepositoriesFeature.PullRequestAction
+  ) async throws {
+    let (state, featureID) = makePullRequestConfirmationState()
+    let otherID: Worktree.ID = "/tmp/repo/other"
+    let requests = LockIsolated<[String]>([])
+    let store = makePullRequestConfirmationStore(state, requests: requests)
+    store.exhaustivity = .off
+
+    await store.send(.pullRequestAction(featureID, action))
+    let confirm = try #require(store.state.alert?.buttons.first?.action.action)
+    await store.send(.selectWorktree(otherID))
+    #expect(store.state.selectedWorktreeID == otherID)
+    await store.send(.alert(.presented(confirm)))
+    await store.receive(\.worktreeInfoEvent)
+    await store.finish()
+    #expect(requests.value == [action == .merge ? "merge 1212" : "close 1212"])
+  }
+
+  @Test func pullRequestConfirmationRefusesAPullRequestThatChanged() async throws {
+    let (state, featureID) = makePullRequestConfirmationState()
+    let requests = LockIsolated<[String]>([])
+    let replacements = [
+      makePullRequest(state: .open, headRefName: "feature", number: 1313),
+      makePullRequest(state: .merged, headRefName: "feature", number: 1212),
+      makePullRequest(state: .open, headRefName: "feature", number: 1212, baseRefName: "release"),
+    ]
+    for replacement in replacements {
+      let store = makePullRequestConfirmationStore(state, requests: requests)
+      store.exhaustivity = .off
+      await store.send(.pullRequestAction(featureID, .merge))
+      let confirm = try #require(store.state.alert?.buttons.first?.action.action)
+      await store.send(
+        .sidebarItems(
+          .element(id: featureID, action: .pullRequestChanged(replacement, branchAtQueryTime: "feature"))))
+      #expect(store.state.sidebarItems[id: featureID]?.pullRequest == replacement)
+      await store.send(.alert(.presented(confirm)))
+      await store.receive(\.showToast)
+      #expect(store.state.statusToast == .info("#1212 has changed. Nothing was done."))
+      await store.finish()
+    }
+    #expect(requests.value.isEmpty)
+  }
+
+  @Test func markingPullRequestReadyAsksNothing() async {
+    let (state, featureID) = makePullRequestConfirmationState()
+    let requests = LockIsolated<[String]>([])
+    let store = makePullRequestConfirmationStore(state, requests: requests)
+    store.exhaustivity = .off
+
+    await store.send(.pullRequestAction(featureID, .markReadyForReview))
+    await store.receive(\.delayedPullRequestRefresh)
+    await store.finish()
+    #expect(store.state.alert == nil)
+    #expect(requests.value == ["ready 1212"])
+  }
+
+  @Test func markingPullRequestReadyTargetsItsOwnRepository() async throws {
+    let (state, featureID) = makePullRequestConfirmationState()
+    let project = try #require(state.sidebarItems[id: featureID]?.pullRequest).project
+    let remotes = LockIsolated<[GithubRemoteInfo?]>([])
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.githubIntegration.isAvailable = { true }
+      $0.githubCLI.resolveRemoteInfo = { _ in GithubRemoteInfo(host: "github.com", owner: "other", repo: "other") }
+      $0.githubCLI.markPullRequestReady = { _, remote, _ in remotes.withValue { $0.append(remote) } }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.pullRequestAction(featureID, .markReadyForReview))
+    await store.receive(\.delayedPullRequestRefresh)
+    await store.finish()
+    #expect(remotes.value == [GithubRemoteInfo(project)])
+  }
+
   @Test func pullRequestActionMergeRefreshesImmediatelyWithoutSyntheticMergedState() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
@@ -6580,7 +6674,7 @@ struct RepositoriesFeatureTests {
     }
     store.exhaustivity = .off
 
-    await store.send(.pullRequestAction(featureWorktree.id, .merge))
+    await confirmPullRequestAction(.merge, for: featureWorktree.id, in: store)
     await store.receive(\.showToast) {
       $0.statusToast = .inProgress("Merging pull request…")
     }
@@ -6621,7 +6715,7 @@ struct RepositoriesFeatureTests {
     }
     store.exhaustivity = .off
 
-    await store.send(.pullRequestAction(featureWorktree.id, .close))
+    await confirmPullRequestAction(.close, for: featureWorktree.id, in: store)
     await store.receive(\.showToast) {
       $0.statusToast = .inProgress("Closing pull request…")
     }
@@ -6805,7 +6899,7 @@ struct RepositoriesFeatureTests {
 
     // The post-merge refresh is a manual trigger, so it runs gh despite the
     // background-refresh opt-out.
-    await store.send(.pullRequestAction(featureWorktree.id, .merge))
+    await confirmPullRequestAction(.merge, for: featureWorktree.id, in: store)
     await store.receive(\.repositoryPullRequestRefreshCompleted)
     await store.finish()
     #expect(!batchCalls.value.isEmpty)
@@ -6888,7 +6982,7 @@ struct RepositoriesFeatureTests {
     #expect(queriedBranches.value == ["main", "new-feature"])
   }
 
-  @Test func pullRequestActionMergePassesResolvedRemoteToGh() async {
+  @Test func mergeTargetsTheConfirmedRepositoryWhenTheDefaultRepositoryChanged() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let featureWorktree = makeWorktree(
@@ -6910,7 +7004,7 @@ struct RepositoriesFeatureTests {
       $0.continuousClock = TestClock()
       $0.githubIntegration.isAvailable = { true }
       $0.githubCLI.resolveRemoteInfo = { _ in
-        GithubRemoteInfo(host: "github.com", owner: "upstream", repo: "project")
+        GithubRemoteInfo(host: "github.com", owner: "fork", repo: "project")
       }
       $0.githubCLI.mergePullRequest = { _, remote, _, _ in
         recordedRemote.withValue { $0 = remote }
@@ -6918,7 +7012,7 @@ struct RepositoriesFeatureTests {
     }
     store.exhaustivity = .off
 
-    await store.send(.pullRequestAction(featureWorktree.id, .merge))
+    await confirmPullRequestAction(.merge, for: featureWorktree.id, in: store)
     await store.receive(\.showToast)
     await store.receive(\.showToast)
     await store.receive(\.worktreeInfoEvent)
@@ -6927,7 +7021,7 @@ struct RepositoriesFeatureTests {
     #expect(recordedRemote.value == GithubRemoteInfo(host: "github.com", owner: "upstream", repo: "project"))
   }
 
-  @Test func pullRequestActionMergeFallsBackToGitRemoteWhenGhResolverReturnsNil() async {
+  @Test func closeTargetsTheConfirmedRepositoryWhenTheLookupFallsBackToTheFork() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let featureWorktree = makeWorktree(
@@ -6952,19 +7046,19 @@ struct RepositoriesFeatureTests {
       $0.gitClient.remoteInfo = { _ in
         GithubRemoteInfo(host: "github.com", owner: "fork", repo: "project")
       }
-      $0.githubCLI.mergePullRequest = { _, remote, _, _ in
+      $0.githubCLI.closePullRequest = { _, remote, _ in
         recordedRemote.withValue { $0 = remote }
       }
     }
     store.exhaustivity = .off
 
-    await store.send(.pullRequestAction(featureWorktree.id, .merge))
+    await confirmPullRequestAction(.close, for: featureWorktree.id, in: store)
     await store.receive(\.showToast)
     await store.receive(\.showToast)
     await store.receive(\.worktreeInfoEvent)
     await store.finish()
 
-    #expect(recordedRemote.value == GithubRemoteInfo(host: "github.com", owner: "fork", repo: "project"))
+    #expect(recordedRemote.value == GithubRemoteInfo(host: "github.com", owner: "upstream", repo: "project"))
   }
 
   @Test func worktreeInfoEventRepositoryPullRequestRefreshMarksInFlightThenCompletes() async {
@@ -7318,7 +7412,7 @@ struct RepositoriesFeatureTests {
     }
 
     store.exhaustivity = .off
-    await store.send(.pullRequestAction(featureWorktree.id, .merge))
+    await confirmPullRequestAction(.merge, for: featureWorktree.id, in: store)
     await store.receive(\.presentAlert)
     await store.finish()
     #expect(store.state.alert?.title == TextState("No git forge configured"))
@@ -7372,7 +7466,6 @@ struct RepositoriesFeatureTests {
       $0.resolvedForgeByRepositoryID = [:]
     }
     await store.receive(\.repositoryPullRequestsLoaded)
-    await store.receive(\.sidebarItems)
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.pullRequest = nil
     }
@@ -7677,12 +7770,6 @@ struct RepositoriesFeatureTests {
         featureWorktree.id: featureWorktree.name,
       ]
     }
-    await store.receive(\.sidebarItems) {
-      $0.sidebarItems[id: mainWorktree.id]?.pullRequestBranchAtQueryTime = mainWorktree.name
-    }
-    await store.receive(\.sidebarItems) {
-      $0.sidebarItems[id: featureWorktree.id]?.pullRequestBranchAtQueryTime = featureWorktree.name
-    }
     await store.receive(\.repositoryForgeResolved)
     await store.receive(\.repositoryPullRequestRefreshCompleted) {
       $0.inFlightPullRequestRefreshRepositoryIDs = []
@@ -7691,7 +7778,7 @@ struct RepositoriesFeatureTests {
     await store.finish()
   }
 
-  @Test func repositoryPullRequestsLoadedDispatchesUnchangedPullRequestToClearWatermark() async {
+  @Test func repositoryPullRequestsLoadedSendsNothingForUnchangedPullRequest() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let featureWorktree = makeWorktree(
@@ -7705,9 +7792,6 @@ struct RepositoriesFeatureTests {
     state.reconcileSidebarForTesting()
     state.setWorktreeInfoForTesting(
       id: featureWorktree.id, addedLines: nil, removedLines: nil, pullRequest: pullRequest)
-    // Watermark armed by a prior `pullRequestQueryStarted`; the identical-PR
-    // completion must clear it so the row can re-arm a future query.
-    state.sidebarItems[id: featureWorktree.id]?.pullRequestBranchAtQueryTime = featureWorktree.name
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     }
@@ -7718,9 +7802,7 @@ struct RepositoriesFeatureTests {
         pullRequestsByWorktreeID: [featureWorktree.id: pullRequest]
       )
     )
-    await store.receive(\.sidebarItems[id: featureWorktree.id].pullRequestChanged) {
-      $0.sidebarItems[id: featureWorktree.id]?.pullRequestBranchAtQueryTime = nil
-    }
+    // Exhaustive: an unexpected row action would fail here.
     await store.finish()
   }
 
@@ -7754,7 +7836,7 @@ struct RepositoriesFeatureTests {
     }
   }
 
-  @Test func worktreeInfoEventRepositoryPullRequestRefreshArmsAndClearsWatermark() async {
+  @Test func worktreeInfoEventRepositoryPullRequestRefreshUpdatesOnlyChangedRows() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let featureWorktree = makeWorktree(
@@ -7790,22 +7872,11 @@ struct RepositoriesFeatureTests {
         featureWorktree.id: featureWorktree.name,
       ]
     }
-    await store.receive(\.sidebarItems) {
-      $0.sidebarItems[id: mainWorktree.id]?.pullRequestBranchAtQueryTime = mainWorktree.name
-    }
-    await store.receive(\.sidebarItems) {
-      $0.sidebarItems[id: featureWorktree.id]?.pullRequestBranchAtQueryTime = featureWorktree.name
-    }
     await store.receive(\.repositoryForgeResolved)
     await store.receive(\.repositoryPullRequestsLoaded)
-    // Main carries `pullRequest == nil` and the completion result is `nil`; the row reducer
-    // skips the PR-value mutation but still clears the watermark armed above.
-    await store.receive(\.sidebarItems[id: mainWorktree.id].pullRequestChanged) {
-      $0.sidebarItems[id: mainWorktree.id]?.pullRequestBranchAtQueryTime = nil
-    }
+    // Main had no pull request and still has none, so only the feature row is sent an action.
     await store.receive(\.sidebarItems[id: featureWorktree.id].pullRequestChanged) {
       $0.sidebarItems[id: featureWorktree.id]?.pullRequest = pullRequest
-      $0.sidebarItems[id: featureWorktree.id]?.pullRequestBranchAtQueryTime = nil
     }
     await store.receive(\.repositoryPullRequestRefreshCompleted) {
       $0.inFlightPullRequestRefreshRepositoryIDs = []
@@ -8712,7 +8783,7 @@ struct RepositoriesFeatureTests {
       .createRandomWorktreeSucceeded(
         newWorktree,
         repositoryID: repository.id,
-        pendingID: pendingID,
+        pendingID: pendingID
       )
     ) {
       $0.pendingWorktrees = []
@@ -8777,9 +8848,7 @@ struct RepositoriesFeatureTests {
         message: "boom",
         pendingID: pendingID,
         previousSelection: mainWorktree.id,
-        repositoryID: repository.id,
-        name: nil,
-        baseDirectory: URL(fileURLWithPath: "/tmp/repo/.worktrees"),
+        repositoryID: repository.id
       )
     )
     #expect(store.state.selection == .worktree(mainWorktree.id))
@@ -9369,11 +9438,66 @@ struct RepositoriesFeatureTests {
     )
   }
 
+  /// Two worktrees with their own open pull request (1212 on the selected one, 34 on the other).
+  private func makePullRequestConfirmationState() -> (
+    state: RepositoriesFeature.State, featureID: Worktree.ID
+  ) {
+    let repoRoot = "/tmp/repo"
+    let feature = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
+    let other = makeWorktree(id: "\(repoRoot)/other", name: "other", repoRoot: repoRoot)
+    var state = makeState(repositories: [makeRepository(id: repoRoot, worktrees: [feature, other])])
+    state.githubIntegrationAvailability = .disabled
+    state.reconcileSidebarForTesting()
+    state.selection = .worktree(feature.id)
+    state.setWorktreeInfoForTesting(
+      id: feature.id, addedLines: nil, removedLines: nil,
+      pullRequest: makePullRequest(state: .open, headRefName: feature.name, number: 1212))
+    state.setWorktreeInfoForTesting(
+      id: other.id, addedLines: nil, removedLines: nil,
+      pullRequest: makePullRequest(state: .open, headRefName: other.name, number: 34))
+    return (state, feature.id)
+  }
+
+  private func makePullRequestConfirmationStore(
+    _ state: RepositoriesFeature.State,
+    requests: LockIsolated<[String]>
+  ) -> TestStoreOf<RepositoriesFeature> {
+    TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.githubIntegration.isAvailable = { true }
+      $0.githubCLI.mergePullRequest = { _, _, number, _ in
+        requests.withValue { $0.append("merge \(number)") }
+      }
+      $0.githubCLI.closePullRequest = { _, _, number in
+        requests.withValue { $0.append("close \(number)") }
+      }
+      $0.githubCLI.markPullRequestReady = { _, _, number in
+        requests.withValue { $0.append("ready \(number)") }
+      }
+    }
+  }
+
+  private func confirmPullRequestAction(
+    _ action: RepositoriesFeature.PullRequestAction,
+    for worktreeID: Worktree.ID,
+    in store: TestStoreOf<RepositoriesFeature>
+  ) async {
+    await store.send(.pullRequestAction(worktreeID, action))
+    guard let confirm = store.state.alert?.buttons.first?.action.action else {
+      Issue.record("Expected a confirmation")
+      return
+    }
+    await store.send(.alert(.presented(confirm)))
+  }
+
   private func makePullRequest(
     state: PullRequestState,
     headRefName: String? = nil,
     number: Int = 1,
-    mergedAt: Date? = nil
+    mergedAt: Date? = nil,
+    baseRefName: String = "main"
   ) -> ForgePullRequest {
     ForgePullRequest(
       number: number,
@@ -9387,9 +9511,9 @@ struct RepositoriesFeatureTests {
       mergeStateStatus: nil,
       updatedAt: nil,
       mergedAt: mergedAt,
-      url: "https://example.com/pull/\(number)",
+      url: "https://github.com/upstream/project/pull/\(number)",
       headRefName: headRefName,
-      baseRefName: "main",
+      baseRefName: baseRefName,
       commitsCount: 1,
       authorLogin: "khoi",
       statusCheckRollup: nil,
@@ -10265,7 +10389,6 @@ struct RepositoriesFeatureTests {
       $0.gitClient.isGitRepository = { _ in true }
       $0.gitClient.worktrees = { _ in throw licenseError }
       $0.gitClient.checkGitEnvironment = { .xcodeLicenseNotAccepted }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -10295,7 +10418,6 @@ struct RepositoriesFeatureTests {
       $0.gitClient.repoRoot = { _ in throw licenseError }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.checkGitEnvironment = { .xcodeLicenseNotAccepted }
-      $0.analyticsClient.capture = { _, _ in }
     }
 
     let folderWorktree = Worktree(
@@ -10350,7 +10472,6 @@ struct RepositoriesFeatureTests {
       $0.gitClient.worktrees = { _ in throw licenseError }
       // A real block fails `git --version` too, so the authoritative probe confirms it.
       $0.gitClient.checkGitEnvironment = { .xcodeLicenseNotAccepted }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -10379,7 +10500,6 @@ struct RepositoriesFeatureTests {
         if url.path(percentEncoded: false) == goodRoot { return [goodWorktree] }
         throw phraseError
       }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -10413,7 +10533,6 @@ struct RepositoriesFeatureTests {
       $0.gitClient.isGitRepository = { _ in true }
       $0.gitClient.worktrees = { _ in [worktree] }
       $0.gitClient.checkGitEnvironment = { nil }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -10450,7 +10569,6 @@ struct RepositoriesFeatureTests {
       $0.gitClient.isGitRepository = { $0.path(percentEncoded: false) == gitRoot }
       $0.gitClient.worktrees = { _ in throw licenseError }
       $0.gitClient.checkGitEnvironment = { .xcodeLicenseNotAccepted }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -10484,7 +10602,6 @@ struct RepositoriesFeatureTests {
       $0.gitClient.isGitRepository = { _ in true }
       $0.gitClient.worktrees = { _ in throw licenseError }
       $0.gitClient.checkGitEnvironment = { .xcodeLicenseNotAccepted }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -10519,7 +10636,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.saveRoots = { savedRoots.setValue($0) }
       $0.repositoryPersistence.pruneRepositoryConfigs = { _ in }
       $0.gitClient.checkGitEnvironment = { .xcodeLicenseNotAccepted }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -10548,7 +10664,6 @@ struct RepositoriesFeatureTests {
       $0.gitClient.worktrees = { _ in throw phraseError }
       // `git --version` succeeds: git is not actually blocked.
       $0.gitClient.checkGitEnvironment = { nil }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -10574,7 +10689,6 @@ struct RepositoriesFeatureTests {
       $0.gitClient.worktrees = { _ in throw opaqueError }
       // The locale-independent probe is what confirms the block.
       $0.gitClient.checkGitEnvironment = { .xcodeLicenseNotAccepted }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off
 
@@ -10688,7 +10802,6 @@ struct RepositoriesFeatureTests {
         Issue.record("worktrees() must not be called for folder repositories")
         return []
       }
-      $0.analyticsClient.capture = { _, _ in }
     }
 
     let folderWorktree = Worktree(
@@ -10785,8 +10898,6 @@ struct RepositoriesFeatureTests {
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
 
     let targets = [
@@ -10835,8 +10946,6 @@ struct RepositoriesFeatureTests {
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
-    } withDependencies: {
-      $0.analyticsClient.capture = { _, _ in }
     }
 
     let target = RepositoriesFeature.DeleteWorktreeTarget(worktreeID: remoteRowID, repositoryID: remoteFolder.id)
@@ -10898,7 +11007,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.saveRoots = { _ in }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
       $0.uuid = .incrementing
     }
 
@@ -10984,7 +11092,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.saveRoots = { _ in }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
       $0.uuid = .incrementing
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -11056,7 +11163,6 @@ struct RepositoriesFeatureTests {
         Issue.record("removeWorktree must not be called for a folder repository")
         return folderURL
       }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
@@ -11388,7 +11494,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.saveRoots = { _ in }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
       $0.uuid = .incrementing
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -11441,7 +11546,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.saveRoots = { _ in }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
       $0.uuid = .incrementing
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -11517,7 +11621,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.pruneRepositoryConfigs = { _ in }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
       $0.uuid = .incrementing
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -11606,7 +11709,6 @@ struct RepositoriesFeatureTests {
       $0.gitClient.removeWorktree = { _, _ in
         URL(fileURLWithPath: "\(gitRoot)/wt-1")
       }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
@@ -11672,7 +11774,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.pruneRepositoryConfigs = { _ in }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
@@ -11736,7 +11837,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.saveRoots = { _ in }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
       $0.uuid = .incrementing
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -11812,7 +11912,6 @@ struct RepositoriesFeatureTests {
       }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
       $0.uuid = .incrementing
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -11888,7 +11987,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.saveRoots = { _ in }
       $0.gitClient.isGitRepository = { _ in false }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
       $0.uuid = .incrementing
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -12020,7 +12118,6 @@ struct RepositoriesFeatureTests {
         removeCalled.setValue(true)
         return await MainActor.run { worktree.workingDirectory }
       }
-      $0.analyticsClient.capture = { _, _ in }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
@@ -12036,7 +12133,7 @@ struct RepositoriesFeatureTests {
   @Test func deleteSidebarItemConfirmedIsIdempotentForFolderWithEmptyScript() async {
     // Regression for the double-tap bug: the empty-script folder
     // branch of `.deleteSidebarItemConfirmed` used to re-fire the
-    // repo-removal terminal (and duplicate analytics) on every repeat
+    // repo-removal terminal on every repeat
     // of the confirm action because it had no re-entrancy guard.
     // The first invocation sets `removingRepositoryIDs` and drains
     // through the batch aggregator; the second must now be a no-op.
@@ -12131,7 +12228,6 @@ struct RepositoriesFeatureTests {
       $0.repositoryPersistence.saveRoots = { _ in }
       $0.gitClient.isGitRepository = { _ in true }
       $0.gitClient.worktrees = { _ in [] }
-      $0.analyticsClient.capture = { _, _ in }
       $0.uuid = .incrementing
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -12197,7 +12293,6 @@ struct RepositoriesFeatureTests {
         $0.repositoryPersistence.saveRoots = { _ in }
         $0.gitClient.isGitRepository = { _ in false }
         $0.gitClient.worktrees = { _ in [] }
-        $0.analyticsClient.capture = { _, _ in }
       }
       store.exhaustivity = .off(showSkippedAssertions: false)
 
@@ -12250,7 +12345,6 @@ struct RepositoriesFeatureTests {
         $0.repositoryPersistence.pruneRepositoryConfigs = { _ in }
         $0.gitClient.isGitRepository = { _ in false }
         $0.gitClient.worktrees = { _ in [] }
-        $0.analyticsClient.capture = { _, _ in }
       }
       store.exhaustivity = .off(showSkippedAssertions: false)
 

@@ -107,8 +107,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
   public var systemNotificationsEnabled: Bool
   public var muteNotificationsForActiveSurface: Bool
   public var notificationRetentionLimit: NotificationRetentionLimit
-  public var analyticsEnabled: Bool
-  public var crashReportsEnabled: Bool
   public var githubIntegrationEnabled: Bool
   /// Per-forge integration enablement keyed by forge id. GitHub stays on the
   /// legacy flag above so downgraded builds keep their setting.
@@ -194,8 +192,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     systemNotificationsEnabled: false,
     muteNotificationsForActiveSurface: true,
     notificationRetentionLimit: .defaultValue,
-    analyticsEnabled: true,
-    crashReportsEnabled: true,
     githubIntegrationEnabled: true,
     forgeEnabledByID: [:],
     deleteBranchOnDeleteWorktree: true,
@@ -236,8 +232,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     systemNotificationsEnabled: Bool = false,
     muteNotificationsForActiveSurface: Bool = true,
     notificationRetentionLimit: NotificationRetentionLimit = .defaultValue,
-    analyticsEnabled: Bool,
-    crashReportsEnabled: Bool,
     githubIntegrationEnabled: Bool,
     forgeEnabledByID: [String: Bool] = [:],
     deleteBranchOnDeleteWorktree: Bool,
@@ -280,8 +274,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     self.systemNotificationsEnabled = systemNotificationsEnabled
     self.muteNotificationsForActiveSurface = muteNotificationsForActiveSurface
     self.notificationRetentionLimit = notificationRetentionLimit
-    self.analyticsEnabled = analyticsEnabled
-    self.crashReportsEnabled = crashReportsEnabled
     self.githubIntegrationEnabled = githubIntegrationEnabled
     self.forgeEnabledByID = forgeEnabledByID
     self.deleteBranchOnDeleteWorktree = deleteBranchOnDeleteWorktree
@@ -360,12 +352,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
       (try container.decodeIfPresent(Int.self, forKey: .notificationRetentionLimit))
       .flatMap(NotificationRetentionLimit.init(rawValue:))
       ?? Self.default.notificationRetentionLimit
-    analyticsEnabled =
-      try container.decodeIfPresent(Bool.self, forKey: .analyticsEnabled)
-      ?? Self.default.analyticsEnabled
-    crashReportsEnabled =
-      try container.decodeIfPresent(Bool.self, forKey: .crashReportsEnabled)
-      ?? Self.default.crashReportsEnabled
     githubIntegrationEnabled =
       try container.decodeIfPresent(Bool.self, forKey: .githubIntegrationEnabled)
       ?? Self.default.githubIntegrationEnabled

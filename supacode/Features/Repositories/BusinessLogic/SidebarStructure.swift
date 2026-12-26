@@ -197,7 +197,7 @@ struct SidebarStructure: Equatable, Sendable {
   /// Pre-projected menu slots for `focusedSceneValue(\.visibleHotkeyWorktreeRows, …)`.
   var hotkeySlots: [HotkeyWorktreeSlot]
   /// Visible top-down position of each hotkey-eligible row, used by the
-  /// view's `commandKeyObserver`-gated shortcut hint render.
+  /// view's shortcut hint render.
   var slotByID: [Worktree.ID: Int]
   /// Per-repo color + name payload used to render the `repo · trail`
   /// subtitle on highlight rows. Built only for repos that contributed at
@@ -449,7 +449,7 @@ extension SidebarItemFeature.Action {
     // row's resolved pull-request glyph into that cache.
     case .pullRequestChanged, .pullRequestDetailApplied:
       return [.selectedWorktreeSlice, .toolbarNotificationGroups]
-    case .diffStatsChanged, .pullRequestQueryStarted,
+    case .diffStatsChanged,
       .dragSessionChanged,
       .focusTerminalRequested, .focusTerminalConsumed:
       return []
@@ -609,6 +609,7 @@ extension RepositoriesFeature.Action {
       .alert(.presented(.confirmArchiveWorktrees)),
       .alert(.presented(.confirmRemoveFailedRepository)),
       .alert(.presented(.viewTerminalTab)),
+      .alert(.presented(.confirmPullRequestAction)),
       .alert(.dismiss):
       return []
 
@@ -632,7 +633,7 @@ extension RepositoriesFeature.Action {
       .promptedWorktreeCreationChecked,
       .requestArchiveWorktree, .requestArchiveWorktrees,
       .archiveWorktreeConfirmed,
-      .requestDeleteSidebarItems, .deleteSidebarItemConfirmed,
+      .requestDeleteSidebarItems, .deletionLossesLoaded, .deleteSidebarItemConfirmed,
       .deleteWorktreeFailed,
       .requestDeleteRepository, .requestRemoveFailedRepository,
       .presentAlert,

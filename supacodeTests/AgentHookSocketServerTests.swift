@@ -1,5 +1,7 @@
+import AppKit
 import ConcurrencyExtras
 import Darwin
+import DependenciesTestSupport
 import Foundation
 import SupacodeSettingsShared
 import Testing
@@ -518,6 +520,19 @@ struct AgentHookSocketServerTests {
     #expect(!FileManager.default.fileExists(atPath: path))
     let response = await Self.sendAndReceive(path: path, payload: "{}")
     #expect(response == nil)
+  }
+
+  @Test(.dependencies) func quittingRemovesTheSockets() throws {
+    let path = "/tmp/supacode-tests/\(UUID().uuidString)"
+    let server = AgentHookSocketServer(socketPathOverride: path)
+    let signalPath = try #require(server.signalSocketPath)
+    let delegate = SupacodeAppDelegate()
+    delegate.terminalManager = WorktreeTerminalManager(runtime: GhosttyRuntime(), socketServer: server)
+
+    delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+
+    #expect(!FileManager.default.fileExists(atPath: path))
+    #expect(!FileManager.default.fileExists(atPath: signalPath))
   }
 
   @Test func aSenderThatNeverHalfClosesIsStillAcked() async throws {

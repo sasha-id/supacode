@@ -46,9 +46,9 @@ nonisolated struct NewTabSpec: Equatable, Sendable {
 }
 
 /// Creates live content for a tab; the real surface-backed factory is wired
-/// by the integration layer.
+/// by the integration layer. `nil` refuses the request, leaving the layout untouched.
 nonisolated struct LayoutContentFactory: Sendable {
-  var make: @MainActor @Sendable (ContentRequest) -> any TabContent
+  var make: @MainActor @Sendable (ContentRequest) -> (any TabContent)?
 }
 
 extension LayoutContentFactory: DependencyKey {
@@ -145,10 +145,10 @@ struct LayoutFeature {
     /// A deferred wake finished provisioning the tab's content; the live
     /// surface replaces the placeholder and the stored snapshot refreshes.
     case wakeCompleted(tab: TabID)
-    /// The content's last reported title, handed back before the content
-    /// leaves the runtime; the chrome that carried it dies with it, and the
-    /// layout's own title is what the tab falls back to afterwards.
-    case titleCommitted(id: ContentID, title: String)
+    /// The content's last live state and reported title, handed back before the
+    /// content leaves the runtime; both die with it, and the layout's own copy
+    /// is what the tab falls back to afterwards.
+    case contentCommitted(ContentSnapshot, title: String?)
   }
 
   /// What `focusPane` aims at. One payload instead of two `focusPane`
@@ -247,7 +247,7 @@ struct LayoutFeature {
     case .newTab, .splitPane, .closeTab, .closePane, .selectTab, .renameTab, .focusPane,
       .moveTab, .moveTabToSplit, .moveTabToSpanningSplit, .enterWindowMode, .exitWindowMode,
       .equalizePanes, .toggleZoom, .hibernateTab, .wakeTab, .runtime(.killConfirmed),
-      .runtime(.wakeCompleted), .runtime(.titleCommitted), .contentRequestedClose, .contentRequestedNewTab,
+      .runtime(.wakeCompleted), .runtime(.contentCommitted), .contentRequestedClose, .contentRequestedNewTab,
       .contentRequestedSplit, .contentRequestedFocus, .contentRequestedFocusSplit,
       .contentRequestedToggleZoom, .contentRequestedResize, .contentRequestedGotoTab,
       .contentRequestedMoveTab, .alert:
@@ -805,7 +805,7 @@ extension LayoutFeature {
             inheritedFrom: nil
           )
         )
-        if !contentRuntime.provision(content, at: geometry) {
+        if content.map({ contentRuntime.provision($0, at: geometry) }) != true {
           Self.logger.warning("wakeTab provision refused for \(snapshot.id.rawValue)")
         }
       }
@@ -1133,13 +1133,16 @@ extension LayoutFeature {
         break
       }
       landWokenSnapshot(&state, tabID: tabID, content: content)
-    case .titleCommitted(let contentID, let title):
-      guard let located = state.layout.tab(containingContent: contentID) else { break }
+    case .contentCommitted(let snapshot, let title):
+      guard let located = state.layout.tab(containingContent: snapshot.id) else { break }
+      var tab = located.tab
+      tab.content = snapshot
       // A script tab owns its title; shell reports must not overwrite it.
-      guard !located.tab.isLocked, located.tab.title != title else { break }
-      var pane = located.pane
-      pane.tabs[id: located.tab.id]?.title = title
-      state.layout.panes[id: pane.id] = pane
+      if !tab.isLocked, let title, !title.isEmpty {
+        tab.title = title
+      }
+      guard tab != located.tab else { break }
+      state.layout.panes[id: located.pane.id]?.tabs[id: tab.id] = tab
     }
     return .none
   }
@@ -1186,19 +1189,23 @@ extension LayoutFeature {
     }
   }
 
-  /// Creates and provisions content; false when the runtime refuses
-  /// (tombstoned or already registered), dropping the freshly made content
-  /// unprovisioned. `splitAxis`, when given, halves `geometry` along that
-  /// axis first: a split's new surface spawns near its post-layout size
-  /// instead of the anchor's full size, one PTY grid alloc/reflow/SIGWINCH
-  /// cheaper than spawning full-size and correcting after mount.
+  /// Creates and provisions content; false when the factory refuses the
+  /// request or the runtime refuses the content (tombstoned or already
+  /// registered), dropping the freshly made content unprovisioned.
+  /// `splitAxis`, when given, halves `geometry` along that axis first: a
+  /// split's new surface spawns near its post-layout size instead of the
+  /// anchor's full size, one PTY grid alloc/reflow/SIGWINCH cheaper than
+  /// spawning full-size and correcting after mount.
   private func provisionContent(
     _ request: ContentRequest,
     at geometry: ContentGeometry,
     splitAxis: SplitDirection? = nil,
     operation: StaticString
   ) -> Bool {
-    let content = layoutContentFactory.make(request)
+    guard let content = layoutContentFactory.make(request) else {
+      Self.logger.info("\(operation) refused by the content factory for \(request.contentID.rawValue)")
+      return false
+    }
     let geometry = splitAxis.map(geometry.halved(along:)) ?? geometry
     guard contentRuntime.provision(content, at: geometry) else {
       Self.logger.warning("\(operation) provision refused for content \(request.contentID.rawValue)")

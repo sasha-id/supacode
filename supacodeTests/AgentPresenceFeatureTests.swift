@@ -273,7 +273,7 @@ struct AgentPresenceFeatureTests {
     #expect(harness.state.hasError(in: [failed]))
   }
 
-  @Test(arguments: ["busy", "awaitingInput", "error", "idle"])
+  @Test(arguments: ["busy", "compacting", "awaitingInput", "error", "idle"])
   func aRestoredAgentIsIdleUntilItReports(saved: String) {
     var harness = Harness()
     harness.restoreFromLayouts([
@@ -282,6 +282,7 @@ struct AgentPresenceFeatureTests {
       ])
     ])
     #expect(harness.status == .idle)
+    #expect(!harness.state.hasActivity(in: [Harness.surfaceID]))
     // Nobody saw a turn end, so a first idle finishes nothing.
     harness.report(.idle, at: 10)
     #expect(harness.status == .idle)

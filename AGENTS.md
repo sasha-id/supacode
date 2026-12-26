@@ -16,8 +16,6 @@ Supacode is a macOS terminal emulator that for running multiple coding agents in
 - **GhosttyKit**: Terminal emulator (built from Zig source in ThirdParty/ghostty)
 - **Sparkle**: Auto-update framework
 - **swift-dependencies**: Dependency injection for TCA clients
-- **PostHog**: Analytics
-- **Sentry**: Error tracking
 
 ## Code Guidelines
 
@@ -43,7 +41,7 @@ Supacode is a macOS terminal emulator that for running multiple coding agents in
 - Buttons must have tooltips explaining the action and associated hotkey
 - Use Dynamic Type, avoid hardcoded font sizes
 - Components should be layout-agnostic (parents control layout, children control appearance)
-- Never use custom colors, always use system provided ones.
+- Screens take colors only from the design kit (`SupacodeSettingsShared/DesignKit`), which mixes system colors and the terminal theme; never use other custom colors.
 - We use `.monospaced()` modifier on fonts when appropriate
 
 ## Rules

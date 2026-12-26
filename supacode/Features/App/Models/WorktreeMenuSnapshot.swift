@@ -110,7 +110,7 @@ extension AppFeature.Action {
       case .notificationReceived, .tabCreated, .tabClosed, .focusChanged, .surfaceViewed,
         .taskStatusChanged, .blockingScriptCompleted, .commandPaletteToggleRequested,
         .setupScriptConsumed, .worktreeProjectionChanged, .surfaceCreated,
-        .tabRemoved, .tabRenamed, .worktreeStateTornDown,
+        .tabRemoved, .tabRenamed, .tabInputSent, .worktreeStateTornDown,
         .surfacesClosed, .agentHookEventReceived, .terminalHasAnySurfaceChanged,
         .surfaceCreationFailed, .initialTabCreationFailed, .remoteImagePasteStatusChanged:
         return false

@@ -160,7 +160,6 @@ private struct GitInspectorHeader: View {
   let pullRequest: ForgePullRequest
   let vocabulary: ForgeVocabulary
   @Environment(\.openURL) private var openURL
-  @Environment(\.analyticsClient) private var analyticsClient
 
   var body: some View {
     HStack {
@@ -169,7 +168,6 @@ private struct GitInspectorHeader: View {
       Spacer()
       if let url = URL(string: pullRequest.url) {
         Button {
-          analyticsClient.capture("github_pr_opened", nil)
           openURL(url)
         } label: {
           Text("Open in Browser \u{2197}")
@@ -408,14 +406,12 @@ private struct PullRequestActionRow: View {
 private struct CheckRow: View {
   let check: ForgePullRequestStatusCheck
   @Environment(\.openURL) private var openURL
-  @Environment(\.analyticsClient) private var analyticsClient
 
   var body: some View {
     let style = PullRequestCheckStatusStyle(state: check.checkState)
     let url = check.detailsUrl.flatMap(URL.init(string:))
     if let url {
       Button {
-        analyticsClient.capture("github_ci_check_opened", nil)
         openURL(url)
       } label: {
         CheckRowLabel(check: check, style: style)

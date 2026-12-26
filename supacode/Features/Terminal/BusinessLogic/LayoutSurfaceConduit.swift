@@ -43,6 +43,14 @@ struct LayoutSurfaceConduit {
       guard let view, isLive(view) else { return }
       host.updateReportedTitle(for: contentID, title: title)
     }
+    view.onSplitMenuSelection = { [weak view] direction in
+      guard let view, isLive(view) else { return }
+      host.sendLayoutAction(.contentRequestedSplit(content: contentID, direction: direction.newSplitDirection))
+    }
+    view.bridge.onPromptTitle = { [weak view] in
+      guard let view, isLive(view), let tabID = host.tabID(containing: surfaceID) else { return }
+      host.sendLayoutAction(.beginTabRename(id: tabID))
+    }
     // Layout topology belongs to the app's own chords, menus, and palette;
     // a Ghostty keybind for it is consumed and ignored so the terminal can
     // never drive the layout.
@@ -61,6 +69,10 @@ struct LayoutSurfaceConduit {
   private func wireLifecycleCallbacks(_ view: GhosttySurfaceView, contentID: ContentID, surfaceID: UUID) {
     let host = host
     let handleUnexpectedZmxClose = handleUnexpectedZmxClose
+    view.bridge.onWorkingDirectoryChange = { [weak view] in
+      guard let view, isLive(view) else { return }
+      host.onWorkingDirectoryChanged?()
+    }
     view.bridge.onProgressReport = { [weak view] _ in
       guard let view, isLive(view), let tabID = host.tabID(containing: surfaceID) else { return }
       host.updateRunningState(for: tabID)

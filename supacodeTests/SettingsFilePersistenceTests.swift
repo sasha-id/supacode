@@ -802,6 +802,32 @@ struct SettingsFilePersistenceTests {
     #expect(settings.showAgentsThatNeedYouAtTop)
   }
 
+  /// Settings files written while analytics and crash reporting existed still carry their switches.
+  @Test func ignoresRetiredTelemetrySwitches() throws {
+    var expected = SettingsFile.default
+    expected.global.appearanceMode = .light
+    expected.global.notificationSound = .never
+    expected.global.mergedWorktreeAction = .delete
+    expected.global.promptForWorktreeCreation = false
+    expected.global.terminalHibernationEnabled = false
+    expected.global.openFileScript = "open \"$SUPACODE_FILE_PATH\""
+    expected.repositoryRoots = ["/tmp/repo"]
+
+    var file = try #require(
+      JSONSerialization.jsonObject(with: JSONEncoder().encode(expected)) as? [String: Any]
+    )
+    var global = try #require(file["global"] as? [String: Any])
+    global["analyticsEnabled"] = false
+    global["crashReportsEnabled"] = false
+    file["global"] = global
+
+    let decoded = try JSONDecoder().decode(
+      SettingsFile.self, from: JSONSerialization.data(withJSONObject: file)
+    )
+
+    #expect(decoded == expected)
+  }
+
   @Test(.dependencies) func decodesMissingInAppNotificationsEnabled() throws {
     let legacy = LegacySettingsFile(
       global: LegacyGlobalSettings(
@@ -826,8 +852,6 @@ struct SettingsFilePersistenceTests {
     // Missing key (pre-feature file) decodes to the default sound.
     #expect(settings.global.notificationSound == .hero)
     #expect(settings.global.systemNotificationsEnabled == false)
-    #expect(settings.global.analyticsEnabled == true)
-    #expect(settings.global.crashReportsEnabled == true)
     #expect(settings.global.githubIntegrationEnabled == true)
     #expect(settings.global.deleteBranchOnDeleteWorktree == true)
     #expect(settings.global.mergedWorktreeAction == .ignore)

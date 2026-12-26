@@ -12,8 +12,8 @@ struct SidebarHighlightSection: View {
   let terminalManager: WorktreeTerminalManager
   let repositoryHighlightByID: [Repository.ID: SidebarHighlightRepoTag]
   /// Hint string to render in the row's trailing slot, keyed by `Worktree.ID`.
-  /// Empty when Cmd isn't pressed; the caller builds it once for the whole
-  /// composed hotkey order.
+  /// The row draws it only while Cmd is held; the caller builds it once for the
+  /// whole composed hotkey order.
   let shortcutHintByID: [Worktree.ID: String]
 
   var body: some View {

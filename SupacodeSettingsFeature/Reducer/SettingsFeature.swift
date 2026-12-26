@@ -54,8 +54,6 @@ public struct SettingsFeature {
     public var systemNotificationsEnabled: Bool
     public var muteNotificationsForActiveSurface: Bool
     public var notificationRetentionLimit: NotificationRetentionLimit
-    public var analyticsEnabled: Bool
-    public var crashReportsEnabled: Bool
     public var githubIntegrationEnabled: Bool
     public var gitlabIntegrationEnabled: Bool
     public var deleteBranchOnDeleteWorktree: Bool
@@ -146,8 +144,6 @@ public struct SettingsFeature {
       systemNotificationsEnabled = settings.systemNotificationsEnabled
       muteNotificationsForActiveSurface = settings.muteNotificationsForActiveSurface
       notificationRetentionLimit = settings.notificationRetentionLimit
-      analyticsEnabled = settings.analyticsEnabled
-      crashReportsEnabled = settings.crashReportsEnabled
       githubIntegrationEnabled = settings.githubIntegrationEnabled
       gitlabIntegrationEnabled = settings.forgeIntegrationEnabled(forID: "gitlab")
       deleteBranchOnDeleteWorktree = settings.deleteBranchOnDeleteWorktree
@@ -194,8 +190,6 @@ public struct SettingsFeature {
         systemNotificationsEnabled: systemNotificationsEnabled,
         muteNotificationsForActiveSurface: muteNotificationsForActiveSurface,
         notificationRetentionLimit: notificationRetentionLimit,
-        analyticsEnabled: analyticsEnabled,
-        crashReportsEnabled: crashReportsEnabled,
         githubIntegrationEnabled: githubIntegrationEnabled,
         forgeEnabledByID: gitlabIntegrationEnabled ? [:] : ["gitlab": false],
         deleteBranchOnDeleteWorktree: deleteBranchOnDeleteWorktree,
@@ -291,7 +285,6 @@ public struct SettingsFeature {
     case settingsChanged(GlobalSettings)
   }
 
-  @Dependency(AnalyticsClient.self) private var analyticsClient
   @Dependency(CLIInstallerClient.self) private var cliInstallerClient
   @Dependency(AgentIntegrationClient.self) private var agentIntegrationClient
   @Dependency(ArchivedWorktreeDatesClient.self) private var archivedWorktreeDatesClient
@@ -361,8 +354,6 @@ public struct SettingsFeature {
         state.systemNotificationsEnabled = normalizedSettings.systemNotificationsEnabled
         state.muteNotificationsForActiveSurface = normalizedSettings.muteNotificationsForActiveSurface
         state.notificationRetentionLimit = normalizedSettings.notificationRetentionLimit
-        state.analyticsEnabled = normalizedSettings.analyticsEnabled
-        state.crashReportsEnabled = normalizedSettings.crashReportsEnabled
         state.githubIntegrationEnabled = normalizedSettings.githubIntegrationEnabled
         state.gitlabIntegrationEnabled = normalizedSettings.forgeIntegrationEnabled(forID: "gitlab")
         state.deleteBranchOnDeleteWorktree = normalizedSettings.deleteBranchOnDeleteWorktree
@@ -840,9 +831,6 @@ public struct SettingsFeature {
 
   private func persist(_ state: State) -> Effect<Action> {
     let settings = persistGlobalSettings(state.globalSettings)
-    if settings.analyticsEnabled {
-      analyticsClient.capture("settings_changed", nil)
-    }
     return .send(.delegate(.settingsChanged(settings)))
   }
 

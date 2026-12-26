@@ -1,0 +1,28 @@
+/* Under the kit: the ground behind the drawings, the system font, the window buttons and the terminal text. */
+:root { color-scheme: light; --desktop: #d9dce0; --accent: #08f; }
+:root[data-theme=dark] { color-scheme: dark; --desktop: #101214; --accent: #0091ff; }
+
+.mac, .mac * { box-sizing: border-box; }
+.mac {
+  font: 13px/16px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  color: var(--text); -webkit-font-smoothing: antialiased; text-align: left;
+}
+.mac button, .mac input, .mac select, .mac textarea { font: inherit; color: inherit; }
+.mac .icon { width: 16px; height: 16px; flex: none; display: block; }
+.mac .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.mac .spacer { flex: 1; }
+
+.mac-lights { display: flex; gap: 9px; align-items: center; }
+.mac-lights i { width: 14px; height: 14px; border-radius: 50%; box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .15); }
+.mac-lights i:nth-child(1) { background: #ff5f57; }
+.mac-lights i:nth-child(2) { background: #febc2e; }
+.mac-lights i:nth-child(3) { background: #28c840; }
+
+.mac .t-red { color: var(--red-text); } .mac .t-green { color: var(--green-text); }
+.mac .t-yellow { color: var(--yellow-text); } .mac .t-blue { color: var(--blue-text); }
+.mac .t-dim { color: var(--text-2); } .mac .t-bold { font-weight: 600; }
+.mac-terminal {
+  flex: 1; min-height: 0; margin: 0; padding: 10px 12px; overflow: hidden; background: var(--terminal); color: var(--terminal-text);
+  font: 13px/18px ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap;
+}
+.mac :focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 50%, transparent); outline-offset: 1px; }

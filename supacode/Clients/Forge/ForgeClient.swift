@@ -49,6 +49,22 @@ nonisolated struct ForgePullRequestDetail: Equatable, Sendable {
 }
 
 extension ForgePullRequest {
+  /// The project in the proposal's own URL. A fresh lookup could name another
+  /// repository (fork vs upstream), where the same number is another proposal.
+  nonisolated var project: ForgeProjectRef {
+    get throws {
+      if let match = url.wholeMatch(of: #/https?://([^/]+)/([^/]+)/([^/]+)/pull/\d+/#) {
+        return ForgeProjectRef(
+          forgeID: .github, host: String(match.1), pathSegments: [String(match.2), String(match.3)])
+      }
+      if let match = url.wholeMatch(of: #/https?://([^/]+)/([^/]+/.+?)(?:/-)?/merge_requests/\d+/#) {
+        return ForgeProjectRef(
+          forgeID: .gitlab, host: String(match.1), pathSegments: match.2.split(separator: "/").map(String.init))
+      }
+      throw URLError(.unsupportedURL)
+    }
+  }
+
   /// The detail-tier fields, exactly the set `applying(_:)` replaces.
   nonisolated var detail: ForgePullRequestDetail {
     ForgePullRequestDetail(
@@ -122,6 +138,14 @@ struct ForgeClient: Sendable {
 }
 
 extension ForgeClient {
+  /// Without an explicit repository `gh` picks one itself.
+  nonisolated private static func requireGithubRemote(_ project: ForgeProjectRef?) throws -> GithubRemoteInfo {
+    guard let project, project.forgeID == .github, let remote = GithubRemoteInfo(project) else {
+      throw URLError(.unsupportedURL)
+    }
+    return remote
+  }
+
   /// GitHub adapter: dispatches to the gh-backed client resolved at call time,
   /// so dependency overrides in tests keep applying.
   nonisolated static var github: ForgeClient {
@@ -154,15 +178,15 @@ extension ForgeClient {
       },
       mergePullRequest: { worktreeRoot, project, number, strategy in
         @Dependency(GithubCLIClient.self) var githubCLI
-        try await githubCLI.mergePullRequest(worktreeRoot, project.flatMap(GithubRemoteInfo.init), number, strategy)
+        try await githubCLI.mergePullRequest(worktreeRoot, requireGithubRemote(project), number, strategy)
       },
       closePullRequest: { worktreeRoot, project, number in
         @Dependency(GithubCLIClient.self) var githubCLI
-        try await githubCLI.closePullRequest(worktreeRoot, project.flatMap(GithubRemoteInfo.init), number)
+        try await githubCLI.closePullRequest(worktreeRoot, requireGithubRemote(project), number)
       },
       markPullRequestReady: { worktreeRoot, project, number in
         @Dependency(GithubCLIClient.self) var githubCLI
-        try await githubCLI.markPullRequestReady(worktreeRoot, project.flatMap(GithubRemoteInfo.init), number)
+        try await githubCLI.markPullRequestReady(worktreeRoot, requireGithubRemote(project), number)
       },
       latestRun: { worktreeRoot, branch in
         @Dependency(GithubCLIClient.self) var githubCLI

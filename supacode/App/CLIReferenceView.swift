@@ -11,7 +11,7 @@ struct CLIReferenceView: View {
         )
         .foregroundStyle(.secondary)
         Text(
-          "Inside a Supacode terminal, flags default to the current session's IDs. Outside, pass explicit IDs from \(code("supacode worktree list")) or \(code("supacode repo list"))."
+          "Inside a Supacode terminal, \(code("worktree")) commands default to the calling worktree, except \(code("archive")) and \(code("delete")), which require \(code("-w")). Outside, pass explicit IDs from \(code("supacode worktree list")) or \(code("supacode repo list"))."
         )
         .foregroundStyle(.secondary)
         Text(
@@ -19,7 +19,7 @@ struct CLIReferenceView: View {
         )
         .foregroundStyle(.secondary)
         Text(
-          "Pane and tab commands resolve an omitted \(code("-w")) / \(code("-p")) / \(code("-t")) from the focused target. The \(code("$SUPACODE_*_ID")) environment variables and the \(code("surface")) commands are deprecated and will be removed in the next release."
+          "Pane and tab commands resolve an omitted \(code("-w")) / \(code("-p")) / \(code("-t")) from the focused target, but \(code("pane focus")) needs \(code("-p")) or \(code("-d")). The \(code("$SUPACODE_*_ID")) environment variables (still read by \(code("worktree")), \(code("repo")), \(code("settings repo")), and \(code("surface")) commands) and the \(code("surface")) commands are deprecated and will be removed in the next release."
         )
         .foregroundStyle(.secondary)
         // swiftlint:enable line_length
@@ -77,12 +77,12 @@ struct CLIReferenceView: View {
       description: "List configured scripts. Underlined rows are currently running."
     ),
     .init(
-      command: "supacode worktree archive [-w <id>]",
+      command: "supacode worktree archive -w <id>",
       description: "Archive the worktree. Targeting the current worktree closes its terminals."
     ),
     .init(command: "supacode worktree unarchive [-w <id>]", description: "Unarchive the worktree."),
     .init(
-      command: "supacode worktree delete [-w <id>]",
+      command: "supacode worktree delete -w <id>",
       description: "Delete the worktree. Targeting the current worktree closes its terminals."
     ),
     .init(command: "supacode worktree pin [-w <id>]", description: "Pin the worktree."),
@@ -123,6 +123,10 @@ struct CLIReferenceView: View {
       command: "supacode tab rename [-w <id>] [-t <id>] --title <title>",
       description:
         "Set the persistent title override; an empty title clears it. Script tabs are locked."
+    ),
+    .init(
+      command: "supacode tab send [-w <id>] -t <id> -i <text> [--background]",
+      description: "Type text into a tab's terminal and press Return."
     ),
     .init(
       command: "supacode tab move [-w <id>] [-t <id>] -d l|r|u|d",
@@ -176,9 +180,18 @@ struct CLIReferenceView: View {
   ]
 
   private static let flagRows: [CLIEntry] = [
-    .init(command: "-w, --worktree", description: "Worktree ID. Pane / tab commands default to the focused worktree."),
-    .init(command: "-p, --pane", description: "Pane, tab, or content UUID. Defaults to the focused pane."),
-    .init(command: "-t, --tab", description: "Tab UUID. Defaults to the focused tab."),
+    .init(
+      command: "-w, --worktree",
+      description:
+        "Worktree ID. Worktree commands default to the calling worktree (archive and delete require it); "
+        + "pane / tab commands to the focused one."
+    ),
+    .init(
+      command: "-p, --pane",
+      description: "Pane, tab, or content UUID. Defaults to the focused pane; pane focus needs -p or -d."),
+    .init(
+      command: "-t, --tab",
+      description: "Tab UUID. Tab commands default to the focused tab, surface commands to $SUPACODE_TAB_ID."),
     .init(command: "-c, --script", description: "Script UUID (for `worktree run`/`stop`)."),
     .init(
       command: "--title",

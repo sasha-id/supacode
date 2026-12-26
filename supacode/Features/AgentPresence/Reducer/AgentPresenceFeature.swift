@@ -453,7 +453,8 @@ struct AgentPresenceFeature {
     for (key, record) in records {
       if state.records[key] != nil { continue }
       // Restored records always have alive pids (pid-less OSC records are dropped in stageRestore).
-      // What happened while the app was closed is unknown: idle until it reports.
+      // A turn that ended while the app was closed reported to nobody, so nothing
+      // is assumed: the agent reads idle until its next event.
       state.records[key] = PresenceRecord(pids: record.alivePids)
       dirtySurfaces.insert(key.surfaceID)
     }

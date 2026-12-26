@@ -9,7 +9,6 @@ struct SidebarListView: View {
   @Bindable var store: StoreOf<RepositoriesFeature>
   let terminalManager: WorktreeTerminalManager
   @FocusState private var isSidebarFocused: Bool
-  @Environment(CommandKeyObserver.self) private var commandKeyObserver
   @Shared(.settingsFile) private var settingsFile
   /// Read here purely so SwiftUI re-runs the body (and fires the `.onChange`
   /// below) when the menu writes a new value. The structure compute itself
@@ -31,16 +30,11 @@ struct SidebarListView: View {
     let pendingSidebarReveal = state.pendingSidebarReveal
 
     // The only legal view-side computation: a trivial join from the
-    // reducer-derived `slotByID` against the Cmd state + shortcut overrides.
-    // Gated on `isPressed` so the dict is empty when no hints are visible.
-    let shortcutHintByID: [Worktree.ID: String]
-    if commandKeyObserver.isPressed {
-      let overrides = settingsFile.global.shortcutOverrides
-      shortcutHintByID = structure.slotByID.compactMapValues { index in
-        AppShortcuts.worktreeSelectionShortcutDisplay(atSlot: index, overrides: overrides)
-      }
-    } else {
-      shortcutHintByID = [:]
+    // reducer-derived `slotByID` against the shortcut overrides. The Cmd state
+    // is read by the row's trailing view, so a press doesn't re-run this body.
+    let overrides = settingsFile.global.shortcutOverrides
+    let shortcutHintByID: [Worktree.ID: String] = structure.slotByID.compactMapValues { index in
+      AppShortcuts.worktreeSelectionShortcutDisplay(atSlot: index, overrides: overrides)
     }
 
     return ScrollViewReader { scrollProxy in

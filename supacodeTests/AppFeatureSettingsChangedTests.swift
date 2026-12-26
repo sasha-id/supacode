@@ -133,7 +133,7 @@ struct AppFeatureSettingsChangedTests {
     } withDependencies: {
       $0.continuousClock = clock
       $0.sidebarStructureAutoRecompute = false
-      $0.terminalClient.saveLayoutsWithAgents = { _ in }
+      $0.terminalClient.markLayoutsDirty = { _ in }
       $0.terminalClient.send = { _ in }
     }
     let agent = AgentPresenceFeature.AgentInstance(agent: .claude, activity: .busy)
@@ -170,7 +170,7 @@ struct AppFeatureSettingsChangedTests {
     } withDependencies: {
       $0.continuousClock = clock
       $0.contentRuntime = runtime
-      $0.terminalClient.saveLayoutsWithAgents = { _ in }
+      $0.terminalClient.markLayoutsDirty = { _ in }
       $0.terminalClient.send = { _ in }
     }
 
@@ -200,7 +200,7 @@ struct AppFeatureSettingsChangedTests {
     } withDependencies: {
       $0.continuousClock = clock
       $0.contentRuntime = runtime
-      $0.terminalClient.saveLayoutsWithAgents = { _ in }
+      $0.terminalClient.markLayoutsDirty = { _ in }
       $0.terminalClient.send = { _ in }
     }
 
@@ -304,7 +304,7 @@ struct AppFeatureSettingsChangedTests {
       AppFeature()
     } withDependencies: {
       $0.continuousClock = ImmediateClock()
-      $0.terminalClient.saveLayoutsWithAgents = { _ in }
+      $0.terminalClient.markLayoutsDirty = { _ in }
     }
     store.exhaustivity = .off
 

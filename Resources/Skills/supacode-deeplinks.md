@@ -66,6 +66,7 @@ supacode://worktree/<worktree_id>/appearance?title=<title>&color=<value>
 supacode://worktree/<worktree_id>/tab/<tab_id>                     # Focus a tab.
 supacode://worktree/<worktree_id>/tab/new?input=<cmd>&id=<uuid>&title=<title>&pane=<pane_token>   # Create a tab; pane= anchors it in a pane (a pane, tab, or content id).
 supacode://worktree/<worktree_id>/tab/<tab_id>/rename?title=<title>             # Set the title override; empty clears.
+supacode://worktree/<worktree_id>/tab/<tab_id>/send?input=<text>                # Type text into the tab's terminal and press Return.
 supacode://worktree/<worktree_id>/tab/<tab_id>/move?direction=left|right|up|down   # Move a tab into a new split.
 supacode://worktree/<worktree_id>/tab/<tab_id>/destroy                          # Close a tab.
 ```

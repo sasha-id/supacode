@@ -58,7 +58,7 @@ struct AppFeatureAgentStatusTests {
     } withDependencies: {
       $0.continuousClock = ImmediateClock()
       $0.date = .constant(Date(timeIntervalSince1970: 100))
-      $0.terminalClient.saveLayoutsWithAgents = { _ in }
+      $0.terminalClient.markLayoutsDirty = { _ in }
       $0.terminalClient.send = { command in commands.withValue { $0.append(command) } }
       $0.terminalClient.tabID = { _, surfaceID in TabID(rawValue: surfaceID) }
       $0.terminalClient.selectedSurfaceID = { _ in selected.value }

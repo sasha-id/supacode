@@ -12,8 +12,6 @@ private nonisolated let notificationsLogger = SupaLogger("Notifications")
 
 private enum CancelID {
   static let periodicRefresh = "app.periodicRefresh"
-  static let backgroundPersist = "app.backgroundPersist"
-  static let agentPresencePersist = "app.agentPresencePersist"
   static let installedOpenActions = "app.installedOpenActions"
   /// Arrow-keying the sidebar re-reads the newly selected repo's settings, so a
   /// held-down key must not queue a read per row it passed through.
@@ -53,38 +51,6 @@ struct LoadedRepositoryScripts: Equatable, Sendable {
 
 @Reducer
 struct AppFeature {
-  private static let appLifecycleDebounceInterval: TimeInterval = 15 * 60
-
-  enum AppLifecycleEvent: String, Sendable {
-    case activatedDebounced = "app_activated_debounced"
-    case deactivatedDebounced = "app_deactivated_debounced"
-  }
-
-  struct AppLifecycleEventDebouncer: Equatable, Sendable {
-    var lastActivatedAt: Date?
-    var lastDeactivatedAt: Date?
-
-    mutating func shouldCapture(event: AppLifecycleEvent, now: Date) -> Bool {
-      switch event {
-      case .activatedDebounced:
-        return Self.shouldCapture(lastCapturedAt: &lastActivatedAt, now: now)
-      case .deactivatedDebounced:
-        return Self.shouldCapture(lastCapturedAt: &lastDeactivatedAt, now: now)
-      }
-    }
-
-    private static func canCapture(lastCapturedAt: Date?, now: Date) -> Bool {
-      guard let lastCapturedAt else { return true }
-      return now.timeIntervalSince(lastCapturedAt) >= AppFeature.appLifecycleDebounceInterval
-    }
-
-    private static func shouldCapture(lastCapturedAt: inout Date?, now: Date) -> Bool {
-      guard canCapture(lastCapturedAt: lastCapturedAt, now: now) else { return false }
-      lastCapturedAt = now
-      return true
-    }
-  }
-
   @ObservableState
   struct State: Equatable {
     /// Foreground state, mirrored from the app delegate's activation callbacks.
@@ -195,7 +161,6 @@ struct AppFeature {
     /// Monotonic generation stamped on each socket-backed confirmation so a stale
     /// timeout action can't fire against a dialog that recycled the same fd.
     var confirmationGeneration: Int = 0
-    var appLifecycleEventDebouncer = AppLifecycleEventDebouncer()
 
     init(
       repositories: RepositoriesFeature.State = .init(),
@@ -281,6 +246,7 @@ struct AppFeature {
     case tabRemoved(worktreeID: Worktree.ID, tabID: TabID)
     /// tab rename: resolves when the manager reports whether the title applied.
     case tabRenamed(worktreeID: Worktree.ID, tabID: TabID)
+    case tabInputSent(requestID: Int)
     /// surface close (scoped by worktree so a duplicate id elsewhere can't cross-resolve).
     case surfaceClosed(worktreeID: Worktree.ID, surfaceID: UUID)
     /// worktree delete (git worktree removed).
@@ -372,7 +338,6 @@ struct AppFeature {
     case confirmTerminateAllTerminalSessions
   }
 
-  @Dependency(AnalyticsClient.self) private var analyticsClient
   @Dependency(AppLifecycleClient.self) private var appLifecycleClient
   @Dependency(ContentRuntime.self) private var contentRuntime
   @Dependency(DeeplinkClient.self) private var deeplinkClient
@@ -383,14 +348,12 @@ struct AppFeature {
   @Dependency(SystemNotificationClient.self) private var systemNotificationClient
   @Dependency(TerminalClient.self) private var terminalClient
   @Dependency(WorktreeInfoWatcherClient.self) private var worktreeInfoWatcher
-  @Dependency(\.date.now) private var now
   @Dependency(\.continuousClock) private var clock
 
   var body: some Reducer<State, Action> {
     let core = Reduce<State, Action> { state, action in
       switch action {
       case .applicationDidBecomeActive:
-        captureAppLifecycleEvent(.activatedDebounced, state: &state)
         state.isApplicationActive = true
         return .merge(
           refreshInstalledOpenActionsEffect(current: state.installedOpenActions),
@@ -413,21 +376,12 @@ struct AppFeature {
         )
 
       case .applicationDidResignActive:
-        captureAppLifecycleEvent(.deactivatedDebounced, state: &state)
         state.isApplicationActive = false
-        // Snapshot on the way out so a force-quit / crash doesn't drop
-        // running-agent state before `applicationWillTerminate` fires.
-        // Coalesce so rapid Cmd+Tab churn writes once per 1s burst.
-        let agentsBySurface = state.agentPresence.agentsBySurface()
+        // Grids queue no save of their own and titles wait longer, so pick them
+        // up here for a force-quit / crash before `applicationWillTerminate` fires.
         return .merge(
           .run { _ in await worktreeInfoWatcher.send(.setActive(false)) },
-          .run { [clock] _ in
-            try await clock.sleep(for: .seconds(1))
-            await MainActor.run {
-              terminalClient.saveLayoutsWithAgents(agentsBySurface)
-            }
-          }
-          .cancellable(id: CancelID.backgroundPersist, cancelInFlight: true)
+          .run { _ in await terminalClient.markLayoutsDirty(nil) }
         )
 
       case .periodicRefreshTick:
@@ -507,21 +461,13 @@ struct AppFeature {
         )
 
       case .agentPresence(.delegate(.surfacesChanged(let surfaces))):
-        // Persist on every presence delta, debounced, so a crash mid-session
-        // doesn't lose the most recent agent state. The save only touches
-        // worktrees with a live content host, so it can't write
-        // rows the user hasn't selected yet.
-        let agentsBySurface = state.agentPresence.agentsBySurface()
+        // Persist on every presence delta so a crash mid-session doesn't lose
+        // the most recent agent state. The manager coalesces the writes and
+        // skips worktrees the user hasn't opened yet.
         return .merge(
           agentPresenceFanOutEffect(surfaces: surfaces, state: state),
           imagePasteAgentFanOutEffect(surfaces: surfaces, state: state),
-          .run { [clock] _ in
-            try await clock.sleep(for: .seconds(1))
-            await MainActor.run {
-              terminalClient.saveLayoutsWithAgents(agentsBySurface)
-            }
-          }
-          .cancellable(id: CancelID.agentPresencePersist, cancelInFlight: true)
+          .run { _ in await terminalClient.markLayoutsDirty(surfaces) }
         )
 
       case .agentPresence:
@@ -1039,10 +985,16 @@ struct AppFeature {
 
       case .alert(.presented(.confirmTerminateAllTerminalSessions)):
         state.alert = nil
-        analyticsClient.capture("terminal_sessions_terminated_via_menu", nil)
-        return .run { _ in
-          await terminalClient.terminateAllSessions()
+        // Close through the layouts, worktrees not opened since launch included:
+        // each close kills its own session, so the sweep only takes the orphans.
+        let layouts = state.terminals.layouts
+        let closing = Set(layouts.flatMap { $0.layout.allContentIDs.map(\.rawValue) })
+        let closes: [Effect<Action>] = layouts.flatMap { layout in
+          layout.layout.panes.ids.map { paneID in
+            .send(.terminals(.layouts(.element(id: layout.id, action: .closePane(id: paneID)))))
+          }
         }
+        return .merge(closes + [.run { _ in await terminalClient.reapOrphanSessions(closing) }])
 
       case .newTerminal:
         guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID),
@@ -1050,7 +1002,6 @@ struct AppFeature {
         else {
           return .none
         }
-        analyticsClient.capture("terminal_tab_created", nil)
         let shouldRunSetupScript =
           state.repositories.sidebarItems[id: worktree.id]?.lifecycle == .pending
         return .run { _ in
@@ -1059,7 +1010,6 @@ struct AppFeature {
 
       case .renameSelectedTerminalTab:
         guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID),
-          !worktree.isMissing,
           let tabID = terminalClient.selectedTabID(worktree.id)
         else {
           return .none
@@ -1072,9 +1022,7 @@ struct AppFeature {
         // Works regardless of first responder (menu key-equivalent), so ⌘-number
         // switches tabs even when the sidebar holds focus. The index is clamped to
         // the last tab inside the terminal state.
-        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID),
-          !worktree.isMissing
-        else {
+        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
           return .none
         }
         return .run { _ in
@@ -1082,9 +1030,7 @@ struct AppFeature {
         }
 
       case .selectNextTerminalTab:
-        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID),
-          !worktree.isMissing
-        else {
+        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
           return .none
         }
         return .run { _ in
@@ -1092,9 +1038,7 @@ struct AppFeature {
         }
 
       case .selectPreviousTerminalTab:
-        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID),
-          !worktree.isMissing
-        else {
+        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
           return .none
         }
         return .run { _ in
@@ -1112,9 +1056,7 @@ struct AppFeature {
         }
 
       case .toggleWindowModeForFocusedPane:
-        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID),
-          !worktree.isMissing
-        else {
+        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
           return .none
         }
         return .run { _ in
@@ -1122,9 +1064,7 @@ struct AppFeature {
         }
 
       case .toggleSplitZoom:
-        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID),
-          !worktree.isMissing
-        else {
+        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
           return .none
         }
         return .run { _ in
@@ -1132,9 +1072,7 @@ struct AppFeature {
         }
 
       case .equalizeSplits:
-        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID),
-          !worktree.isMissing
-        else {
+        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
           return .none
         }
         return .run { _ in
@@ -1142,9 +1080,7 @@ struct AppFeature {
         }
 
       case .focusSplit(let direction):
-        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID),
-          !worktree.isMissing
-        else {
+        guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
           return .none
         }
         return .run { _ in
@@ -1162,7 +1098,6 @@ struct AppFeature {
           )
           return .none
         }
-        analyticsClient.capture("notifications_jump_to_latest_unread", nil)
         // `.merge` is safe here: `focusSurface` carries the `Worktree`
         // explicitly, so it does not depend on `selectWorktree` landing
         // first. `.concatenate` would serialize unnecessarily.
@@ -1190,10 +1125,8 @@ struct AppFeature {
           jumpLogger.warning(
             "menuBarWorktreeSelected: worktree \(worktreeID) vanished between menu render and click."
           )
-          analyticsClient.capture("menu_bar_worktree_selected_stale", nil)
           return .run { @MainActor _ in _ = appLifecycleClient.surfaceMainWindow() }
         }
-        analyticsClient.capture("menu_bar_worktree_selected", nil)
         return .merge(
           .send(.repositories(.selectWorktree(worktreeID, focusTerminal: true))),
           .run { @MainActor _ in _ = appLifecycleClient.surfaceMainWindow() }
@@ -1203,7 +1136,6 @@ struct AppFeature {
         return agentStatusEffect(action, state: &state)
 
       case .markAllNotificationsRead:
-        analyticsClient.capture("notifications_mark_all_read", nil)
         return .run { _ in await terminalClient.markAllNotificationsRead() }
 
       case .runScript:
@@ -1253,7 +1185,6 @@ struct AppFeature {
           guard let section = state.selectedRepositoryScriptsSection else { return .none }
           return .send(.settings(.setSelection(section)))
         }
-        analyticsClient.capture("script_run", ["kind": definition.kind.rawValue])
         // The row's `runningScripts` reconciles from the terminal's projection
         // once the script tab is tracked; no optimistic mirror write (#573).
         return .run { _ in
@@ -1282,7 +1213,6 @@ struct AppFeature {
         guard let worktree = state.repositories.worktree(for: state.repositories.selectedWorktreeID) else {
           return .none
         }
-        analyticsClient.capture("terminal_tab_closed", nil)
         return .run { _ in
           await terminalClient.send(.closeFocusedTab(worktree))
         }
@@ -1550,7 +1480,7 @@ struct AppFeature {
         bindWorktreeNewAck(pendingID: pendingID, to: worktree.id, state: &state)
         return .none
 
-      case .repositories(.createRandomWorktreeFailed(_, let message, let pendingID, _, _, _, _)):
+      case .repositories(.createRandomWorktreeFailed(_, let message, let pendingID, _, _)):
         return resolveCommandAcks(ok: false, error: message, state: &state) { match in
           if case .worktreeNew(let ackPendingID, _) = match { return ackPendingID == pendingID }
           return false
@@ -1789,8 +1719,6 @@ struct AppFeature {
         // Ghostty void actions emit bare tag names; no colon.
         let command: TerminalClient.Command
         if action == "prompt_surface_title" || action == "prompt_tab_title" {
-          // Skip missing worktrees so the palette matches the rename shortcut's guard.
-          guard !worktree.isMissing else { return .none }
           // Capture the focused tab synchronously so a fast tab switch between dispatch
           // and effect execution can't redirect the rename to the wrong tab.
           let tabID = terminalClient.selectedTabID(worktree.id)
@@ -2052,6 +1980,11 @@ struct AppFeature {
           guard case .tabRenamed(let ackWorktree, let renamed) = match else { return false }
           return ackWorktree == worktreeID && renamed == tabID
         }
+
+      case .terminalEvent(.tabInputSent(let requestID, let delivery)):
+        return resolveCommandAcks(
+          ok: delivery == .delivered, error: delivery.failureMessage, state: &state
+        ) { $0 == .tabInputSent(requestID: requestID) }
 
       case .terminalEvent(.worktreeStateTornDown):
         // The manager already detached the layout; nothing app-level remains.
@@ -2410,17 +2343,12 @@ struct AppFeature {
         // surface why nothing opened instead of failing silently.
         return .send(.openWorktreeFailed(.remoteOpenUnsupported(action, host: host, remotePath: remotePath)))
       }
-      analyticsClient.capture(
-        "worktree_opened",
-        ["action": action.settingsID, "source": source.rawValue, "remote": "true"]
-      )
       return .run { send in
         await workspaceClient.open(action, worktree) { error in
           send(.openWorktreeFailed(error))
         }
       }
     }
-    analyticsClient.capture("worktree_opened", ["action": action.settingsID, "source": source.rawValue])
     guard action == .editor else {
       return .run { send in
         await workspaceClient.open(action, worktree) { error in
@@ -2697,7 +2625,7 @@ struct AppFeature {
     // user can actually clear the orphan.
     let spawnsShell: Bool
     switch action {
-    case .run, .runScript, .tabNew, .surfaceSplit, .paneSplit:
+    case .run, .runScript, .tabNew, .tabSend, .surfaceSplit, .paneSplit:
       spawnsShell = true
     case .surface(_, _, let input):
       spawnsShell = input?.isEmpty == false
@@ -2954,6 +2882,23 @@ struct AppFeature {
       return awaitingCompletion(
         effect, match: .tabRenamed(worktreeID: worktreeID, tabID: TabID(rawValue: tabID)),
         responseFD: responseFD, timeoutSeconds: timeoutSeconds, state: &state)
+    case .tabSend(let tabID, let input):
+      guard validateTab(worktreeID: worktreeID, tabID: tabID, state: &state) else { return .none }
+      if requiresInputConfirmation(state: state, bypassConfirmation: bypassConfirmation) {
+        return presentDeeplinkConfirmation(
+          worktreeID: worktreeID, responseFD: responseFD, timeoutSeconds: timeoutSeconds,
+          message: .command(input), action: action, state: &state, background: background)
+      }
+      // Its own id, so two sends to one tab settle separately.
+      state.commandAckGeneration += 1
+      let requestID = state.commandAckGeneration
+      let effect = sendTerminalCommand(worktreeID: worktreeID, state: &state) { worktree in
+        .sendInput(
+          worktree, tabID: TabID(rawValue: tabID), input: input, focusing: !background, requestID: requestID)
+      }
+      return awaitingCompletion(
+        effect, match: .tabInputSent(requestID: requestID),
+        responseFD: responseFD, timeoutSeconds: timeoutSeconds, state: &state)
     case .tabDestroy(let tabID):
       guard validateTab(worktreeID: worktreeID, tabID: tabID, state: &state) else { return .none }
       guard bypassConfirmation else {
@@ -3185,7 +3130,6 @@ struct AppFeature {
         background: background
       )
     }
-    analyticsClient.capture("script_run", ["kind": definition.kind.rawValue])
     let terminalClient = terminalClient
     // The row's `runningScripts` reconciles from the terminal's projection
     // once the script tab is tracked; no optimistic mirror write (#573).
@@ -3641,7 +3585,6 @@ struct AppFeature {
   /// `terminateAllSessions` before calling `appLifecycleClient.terminate()`
   /// so the zmx daemon teardown completes inside the process lifetime.
   private func quitEffect(state: inout State, terminateSessions: Bool) -> Effect<Action> {
-    analyticsClient.capture("app_quit", ["terminate_sessions": terminateSessions])
     let pendingFDEffect = drainPendingResponseFD(state: &state, error: "Supacode is quitting.")
     let pendingAcksEffect = drainAllCommandAcks(state: &state, error: "Supacode is quitting.")
     let terminateEffect: Effect<Action> = .run { @MainActor [terminalClient, appLifecycleClient] _ in
@@ -3651,11 +3594,6 @@ struct AppFeature {
       appLifecycleClient.terminate()
     }
     return .concatenate(pendingFDEffect, pendingAcksEffect, terminateEffect)
-  }
-
-  private func captureAppLifecycleEvent(_ event: AppLifecycleEvent, state: inout State) {
-    guard state.appLifecycleEventDebouncer.shouldCapture(event: event, now: now) else { return }
-    analyticsClient.capture(event.rawValue, nil)
   }
 
   /// Captures alerts raised by the current socket command and converts them into

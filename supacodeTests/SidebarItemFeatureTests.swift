@@ -248,62 +248,6 @@ struct SidebarItemFeatureTests {
     #expect(store.state.pullRequest == livePR)
   }
 
-  @Test func pullRequestChangedClearsWatermarkOnSuccessAndOnIdenticalReissue() async {
-    var state = makeState(name: "feature")
-    state.branchName = "feature"
-    let store = TestStore(initialState: state) {
-      SidebarItemFeature()
-    }
-    let pullRequest = ForgePullRequest(
-      number: 1,
-      title: "First",
-      state: .open,
-      additions: 1,
-      deletions: 0,
-      isDraft: false,
-      reviewDecision: nil,
-      mergeable: nil,
-      mergeStateStatus: nil,
-      updatedAt: nil,
-      mergedAt: nil,
-      url: "https://example.com/pull/1",
-      headRefName: "feature",
-      baseRefName: "main",
-      commitsCount: 1,
-      authorLogin: "tester",
-      statusCheckRollup: nil,
-      mergeQueueEntry: nil
-    )
-    await store.send(.pullRequestQueryStarted(branch: "feature")) {
-      $0.pullRequestBranchAtQueryTime = "feature"
-    }
-    // Success path: PR is written and watermark cleared.
-    await store.send(.pullRequestChanged(pullRequest, branchAtQueryTime: "feature")) {
-      $0.pullRequest = pullRequest
-      $0.pullRequestBranchAtQueryTime = nil
-    }
-    // Identical-payload reissue with a re-armed watermark: PR unchanged, watermark still cleared.
-    await store.send(.pullRequestQueryStarted(branch: "feature")) {
-      $0.pullRequestBranchAtQueryTime = "feature"
-    }
-    await store.send(.pullRequestChanged(pullRequest, branchAtQueryTime: "feature")) {
-      $0.pullRequestBranchAtQueryTime = nil
-    }
-  }
-
-  @Test func pullRequestQueryStartedEqualityGuardSkipsNoOps() async {
-    var state = makeState(name: "feature")
-    state.pullRequestBranchAtQueryTime = "feature"
-    let store = TestStore(initialState: state) {
-      SidebarItemFeature()
-    }
-    // Same branch: no-op.
-    await store.send(.pullRequestQueryStarted(branch: "feature"))
-    await store.send(.pullRequestQueryStarted(branch: "other")) {
-      $0.pullRequestBranchAtQueryTime = "other"
-    }
-  }
-
   // MARK: - UI-scalar guards.
 
   @Test func dragSessionGuardSkipsNoOps() async {
@@ -362,8 +306,6 @@ struct SidebarItemFeatureTests {
     #expect(store.state.pullRequest?.mergeable == "MERGEABLE")
     // A detail result for a different proposal is dropped.
     await store.send(.pullRequestDetailApplied(pullRequestNumber: 99, detail))
-    // Detail never touches the branch watermark.
-    #expect(store.state.pullRequestBranchAtQueryTime == nil)
   }
 
   @Test func thinSummaryPreservesEnrichmentOnlyWhileTheProposalIsUnchanged() async {

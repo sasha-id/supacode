@@ -93,10 +93,6 @@ struct SidebarItemFeature {
     var addedLines: Int?
     var removedLines: Int?
     var pullRequest: ForgePullRequest?
-    /// Branch name at PR-query start; on result land, mismatched results are dropped.
-    /// Cleared by the next row dispatch or reconcile; may linger after a refresh
-    /// that failed before dispatching rows.
-    var pullRequestBranchAtQueryTime: String?
 
     var runningScripts: IdentifiedArrayOf<RunningScript> = []
 
@@ -154,7 +150,6 @@ struct SidebarItemFeature {
   enum Action: Equatable, Sendable {
     case lifecycleChanged(State.Lifecycle)
     case diffStatsChanged(added: Int?, removed: Int?)
-    case pullRequestQueryStarted(branch: String)
     case pullRequestChanged(ForgePullRequest?, branchAtQueryTime: String)
     case pullRequestDetailApplied(pullRequestNumber: Int, ForgePullRequestDetail)
     case agentSnapshotChanged(AgentPresenceFeature.RowSnapshot)
@@ -178,28 +173,16 @@ struct SidebarItemFeature {
         state.removedLines = removed
         return .none
 
-      case .pullRequestQueryStarted(let branch):
-        guard state.pullRequestBranchAtQueryTime != branch else { return .none }
-        state.pullRequestBranchAtQueryTime = branch
-        return .none
-
       case .pullRequestChanged(let pullRequest, let branchAtQueryTime):
         // Drop late results for a branch the row no longer represents.
         guard branchAtQueryTime == state.branchName else { return .none }
         let incoming = Self.preservingEnrichment(of: pullRequest, over: state.pullRequest)
-        guard state.pullRequest != incoming else {
-          if state.pullRequestBranchAtQueryTime != nil {
-            state.pullRequestBranchAtQueryTime = nil
-          }
-          return .none
-        }
+        guard state.pullRequest != incoming else { return .none }
         state.pullRequest = incoming
-        state.pullRequestBranchAtQueryTime = nil
         return .none
 
       case .pullRequestDetailApplied(let pullRequestNumber, let detail):
-        // Detail enrichment never arms or clears the branch watermark, and its
-        // payload type carries no state or merge timestamp, so it can never
+        // The detail payload type carries no state or merge timestamp, so it can never
         // influence the merged-worktree transition.
         guard let pullRequest = state.pullRequest, pullRequest.number == pullRequestNumber else {
           return .none
