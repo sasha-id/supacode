@@ -11,6 +11,8 @@ import Foundation
 final class PaneRenderServices {
   private let worktreeID: Worktree.ID
   private weak var manager: WorktreeTerminalManager?
+  /// The worktree's tab drag, shared by its layout and its pane windows.
+  let dragModel = PaneTabDragModel()
 
   init(worktreeID: Worktree.ID, manager: WorktreeTerminalManager) {
     self.worktreeID = worktreeID
