@@ -209,26 +209,18 @@ private struct SidebarRowEnd: View {
 }
 
 private struct SidebarRowAge: View {
-  @Environment(\.kitTheme) private var theme
   @Environment(\.kitMetrics) private var metrics
   let since: Date?
 
   var body: some View {
     Group {
       if let since {
-        TimelineView(.everyMinute) { context in
-          Text(SidebarRowText.age(since: since, now: context.date))
-            .accessibilityLabel(SidebarRowText.spokenAge(since: since, now: context.date))
-        }
+        StateAge(since: since)
       } else {
         // Keeps the repositories of all rows below each other.
         Color.clear.frame(height: 0).accessibilityHidden(true)
       }
     }
-    .kitFont(.mono)
-    .foregroundStyle(theme.text2)
-    .lineLimit(1)
-    .fixedSize()
     .frame(minWidth: metrics.scaled(26), alignment: .trailing)
   }
 }

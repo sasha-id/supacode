@@ -9,6 +9,7 @@ import Testing
 @testable import supacode
 
 @MainActor
+@Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 0))))
 struct AppFeatureSettingsChangedTests {
   @Test(.dependencies) func settingsChangedPropagatesRepositorySettings() async {
     var settings = GlobalSettings.default

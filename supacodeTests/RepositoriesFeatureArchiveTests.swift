@@ -12,6 +12,7 @@ import Testing
 @testable import supacode
 
 @MainActor
+@Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 0))))
 struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
   @Test func requestArchiveWorktreeShowsConfirmation() async {
     let worktree = makeWorktree(id: "/tmp/wt", name: "owl")
@@ -178,6 +179,7 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     // concatenates the row change ahead of the delegate.
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .archiving
+      $0.sidebarItems[id: featureWorktree.id]?.stepSince = Date(timeIntervalSince1970: 0)
       $0.applyPostReduceCacheRecomputes()
     }
     await store.receive(\.delegate.runBlockingScript)
@@ -201,7 +203,6 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     }
 
-    store.dependencies.date = .constant(Date(timeIntervalSince1970: 0))
     await store.send(.archiveScriptCompleted(worktreeID: featureWorktree.id, exitCode: 1, tabId: tabId)) {
       $0.sidebarItems[id: featureWorktree.id]?.failure = RowFailure(
         title: "Archive script failed", tabID: tabId, since: Date(timeIntervalSince1970: 0),
@@ -271,7 +272,6 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     }
 
-    store.dependencies.date = .constant(Date(timeIntervalSince1970: 0))
     await store.send(.archiveScriptCompleted(worktreeID: featureWorktree.id, exitCode: 7, tabId: nil)) {
       $0.sidebarItems[id: featureWorktree.id]?.failure = RowFailure(
         title: "Archive script failed", tabID: nil, since: Date(timeIntervalSince1970: 0),
@@ -442,7 +442,6 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     )
     #expect(store.state.sidebarItems[id: featureWorktree.id]?.lifecycle == .archiving)
 
-    store.dependencies.date = .constant(Date(timeIntervalSince1970: 0))
     await store.send(.archiveScriptCompleted(worktreeID: featureWorktree.id, exitCode: 1, tabId: nil))
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
@@ -480,7 +479,6 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     }
 
-    store.dependencies.date = .constant(Date(timeIntervalSince1970: 0))
     await store.send(.archiveScriptCompleted(worktreeID: featureWorktree.id, exitCode: exitCode, tabId: nil)) {
       $0.sidebarItems[id: featureWorktree.id]?.failure = RowFailure(
         title: "Archive script failed", tabID: nil, since: Date(timeIntervalSince1970: 0),
@@ -621,7 +619,6 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     }
 
     // Exit code 1 must NOT trigger archiveWorktreeApply.
-    store.dependencies.date = .constant(Date(timeIntervalSince1970: 0))
     await store.send(.archiveScriptCompleted(worktreeID: featureWorktree.id, exitCode: 1, tabId: nil)) {
       $0.sidebarItems[id: featureWorktree.id]?.failure = RowFailure(
         title: "Archive script failed", tabID: nil, since: Date(timeIntervalSince1970: 0),
@@ -688,7 +685,6 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
       }
       store.exhaustivity = .off
 
-      store.dependencies.date = .constant(Date(timeIntervalSince1970: 0))
       await store.send(.archiveScriptCompleted(worktreeID: featureWorktree.id, exitCode: exitCode, tabId: nil))
       #expect(
         store.state.archivedWorktreeIDs.isEmpty,

@@ -72,6 +72,8 @@ struct SidebarItemFeature {
     var customTint: RepositoryColor?
 
     var lifecycle: Lifecycle = .idle
+    /// When the lifecycle's present step began; nil while idle.
+    var stepSince: Date?
 
     enum Lifecycle: Equatable, Sendable {
       case idle
@@ -110,10 +112,10 @@ struct SidebarItemFeature {
     var activity: ActivityState {
       switch lifecycle {
       case .pending:
-        guard isFailedCreation, let failure else { return ActivityState(.creating) }
+        guard isFailedCreation, let failure else { return ActivityState(.creating, since: stepSince) }
         return ActivityState(.failed, since: failure.since)
-      case .archiving: return ActivityState(.archiving)
-      case .deletingScript, .deleting: return ActivityState(.deleting)
+      case .archiving: return ActivityState(.archiving, since: stepSince)
+      case .deletingScript, .deleting: return ActivityState(.deleting, since: stepSince)
       case .idle: break
       }
       if isMissing { return ActivityState(.missing) }
@@ -185,6 +187,8 @@ struct SidebarItemFeature {
       case .lifecycleChanged(let next):
         guard state.lifecycle != next else { return .none }
         state.lifecycle = next
+        @Dependency(\.date) var date
+        state.stepSince = next == .idle ? nil : date.now
         // It runs again.
         if next.isTerminating { state.failure = nil }
         return .none

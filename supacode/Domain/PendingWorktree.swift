@@ -31,6 +31,7 @@ struct PendingWorktree: Identifiable, Equatable {
   var failure: RowFailure?
   /// What was typed, to open the prompt again with it. `nil` when no prompt was used.
   var draft: WorktreeCreationPromptFeature.State?
+  let startedAt: Date?
 
   init(
     id: Worktree.ID,
@@ -40,7 +41,8 @@ struct PendingWorktree: Identifiable, Equatable {
     background: Bool = false,
     pinned: Bool = false,
     reusesExistingBranch: Bool = false,
-    draft: WorktreeCreationPromptFeature.State? = nil
+    draft: WorktreeCreationPromptFeature.State? = nil,
+    startedAt: Date? = nil
   ) {
     self.id = id
     self.repositoryID = repositoryID
@@ -50,5 +52,6 @@ struct PendingWorktree: Identifiable, Equatable {
     self.pinned = pinned
     self.reusesExistingBranch = reusesExistingBranch
     self.draft = draft
+    self.startedAt = startedAt
   }
 }

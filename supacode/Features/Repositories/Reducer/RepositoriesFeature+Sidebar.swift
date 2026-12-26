@@ -154,6 +154,7 @@ extension RepositoriesFeature {
     item.customTint = pending.customization?.color
     // Stays `.pending` after a failure too: nothing exists yet that an action could work on.
     item.lifecycle = isDeleting ? .deleting : .pending
+    item.stepSince = pending.startedAt
     item.failure = pending.failure
     return item
   }

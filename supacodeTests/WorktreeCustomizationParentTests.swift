@@ -1,4 +1,5 @@
 import ComposableArchitecture
+import DependenciesTestSupport
 import Foundation
 import IdentifiedCollections
 import OrderedCollections
@@ -8,6 +9,7 @@ import Testing
 @testable import supacode
 
 @MainActor
+@Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 0))))
 struct WorktreeCustomizationParentTests {
   private let repoID: RepositoryID = "/tmp/customize-wt-repo"
   private let worktreeID: WorktreeID = "/tmp/customize-wt-repo/feature-x"
@@ -288,7 +290,6 @@ struct WorktreeCustomizationParentTests {
     initial.sidebarItems[id: worktreeID]?.lifecycle = .archiving
     let store = TestStore(initialState: initial) { RepositoriesFeature() }
     store.exhaustivity = .off
-    store.dependencies.date = .constant(Date(timeIntervalSince1970: 0))
 
     #expect(store.state.sidebarItems[id: worktreeID]?.step == "Running archive script")
     await store.send(.archiveScriptCompleted(worktreeID: worktreeID, exitCode: 1, tabId: nil))
@@ -313,6 +314,9 @@ struct WorktreeCustomizationParentTests {
     await store.send(.sidebarItems(.element(id: worktreeID, action: .lifecycleChanged(.deletingScript))))
     #expect(store.state.sidebarItems[id: worktreeID]?.failure == nil)
     #expect(store.state.sidebarItems[id: worktreeID]?.step == "Running delete script")
+    #expect(
+      store.state.sidebarItems[id: worktreeID]?.activity
+        == ActivityState(.deleting, since: Date(timeIntervalSince1970: 0)))
   }
 
   @Test func aFailureIsOneBoundedLine() {

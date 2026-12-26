@@ -12,6 +12,7 @@ import Testing
 @testable import supacode
 
 @MainActor
+@Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 0))))
 struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
   @Test func createRandomWorktreeWithoutRepositoriesShowsAlert() async {
     let store = TestStore(initialState: RepositoriesFeature.State()) {
@@ -731,7 +732,8 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
           progress: WorktreeCreationProgress(
             stage: .loadingLocalBranches,
             worktreeName: "feature/new-branch"
-          )
+          ),
+          startedAt: Date(timeIntervalSince1970: 0)
         )
       ]
       $0.selection = SidebarSelection.worktree(pendingID)

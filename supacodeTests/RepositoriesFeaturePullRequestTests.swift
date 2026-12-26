@@ -12,6 +12,7 @@ import Testing
 @testable import supacode
 
 @MainActor
+@Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 0))))
 struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
   @Test func repositoryPullRequestsLoadedAutoArchivesWhenEnabled() async {
     let repoRoot = "/tmp/repo"

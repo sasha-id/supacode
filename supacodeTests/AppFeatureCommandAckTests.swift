@@ -12,6 +12,7 @@ import Testing
 /// response open until the operation is observably complete (or the timeout
 /// watchdog fires), then drains the client fd.
 @MainActor
+@Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 0))))
 struct AppFeatureCommandAckTests {
   // MARK: - Transport.
 
@@ -1603,7 +1604,6 @@ struct AppFeatureCommandAckTests {
 
     // A non-zero archive script exit has no apply to follow, so the ack drains as
     // a failure now (nil would be a cancellation, also a failure).
-    store.store.dependencies.date = .constant(Date(timeIntervalSince1970: 0))
     await store.store.send(
       .repositories(.archiveScriptCompleted(worktreeID: "/tmp/repo/wt-1", exitCode: 1, tabId: nil)))
     await store.store.finish()
@@ -1935,7 +1935,6 @@ struct AppFeatureCommandAckTests {
     let store = TestStore(initialState: initial) { AppFeature() }
     store.exhaustivity = .off
 
-    store.dependencies.date = .constant(Date(timeIntervalSince1970: 0))
     await store.send(
       .repositories(.archiveScriptCompleted(worktreeID: worktree.id, exitCode: exitCode, tabId: nil)))
     await store.finish()

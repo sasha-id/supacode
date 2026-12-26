@@ -11,6 +11,7 @@ import Testing
 /// End to end against real git, the bundled `wt`, and the real filesystem: a failed creation
 /// must never destroy data it didn't create.
 @MainActor
+@Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 0))))
 struct RepositoriesFeatureCreationDataLossTests {
   private struct Sandbox {
     let root: URL

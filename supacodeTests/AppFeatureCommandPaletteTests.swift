@@ -10,6 +10,7 @@ import Testing
 @testable import supacode
 
 @MainActor
+@Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 0))))
 struct AppFeatureCommandPaletteTests {
   @Test(.dependencies) func openSettingsSetsSelection() async {
     var state = AppFeature.State()
