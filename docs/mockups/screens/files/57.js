@@ -7,8 +7,8 @@
       ['Run a script', 'supacode worktree run [-w <id>] [-c <script>]', 'supacode://worktree/<id>/run', 1],
       ['Stop a script', 'supacode worktree stop [-w <id>] [-c <script>]', 'supacode://worktree/<id>/stop'],
       ['Pin a worktree', 'supacode worktree pin [-w <id>]', 'supacode://worktree/<id>/pin'],
-      ['Archive a worktree', 'supacode worktree archive [-w <id>]', 'supacode://worktree/<id>/archive', 1],
-      ['Delete a worktree', 'supacode worktree delete [-w <id>]', 'supacode://worktree/<id>/delete', 1]]],
+      ['Archive a worktree', 'supacode worktree archive -w <id>', 'supacode://worktree/<id>/archive', 1],
+      ['Delete a worktree', 'supacode worktree delete -w <id>', 'supacode://worktree/<id>/delete', 1]]],
     ['Tabs', [
       ['Open a tab, with a command if you like', 'supacode tab new [-w <id>] [-i <command>] [--title <title>]', 'supacode://worktree/<id>/tab/new?input=<command>', 1],
       ['Rename a tab', 'supacode tab rename [-t <id>] --title <title>', 'supacode://worktree/<id>/tab/<tab>/rename?title=<title>'],
@@ -34,7 +34,7 @@
       .s57 .what .sub { margin-left: 8px; } .s57 code { font: 12px/16px ui-monospace, "SF Mono", Menlo, monospace; overflow-wrap: anywhere; } .s57 .hit { text-decoration: underline; text-underline-offset: 3px; } .s57 .ref.hover .tool { background: var(--on); color: var(--text); } .s57.drawing .ref:first-of-type { border-top: 0; } .s57 .settings-side .num { font-size: 11px; }
       .s57 .surface .ref:first-child { border-top: 0; }`,
     drawings: [
-      { label: 'Just opened: examples first, then every command by topic', width: 900, height: 640, render: () => window_({ body: K.scroller(hint('Commands use the worktree, tab and pane you are in. Parts in [brackets] can be left out.') + part('Examples', examples, { over: 0 }) + groups.map(([t, rows]) => part(t, rows)).join('')) }) },
+      { label: 'Just opened: examples first, then every command by topic', width: 900, height: 640, render: () => window_({ body: K.scroller(hint('Commands use the worktree, tab and pane you are in, except Archive and Delete. Parts in [brackets] can be left out.') + part('Examples', examples, { over: 0 }) + groups.map(([t, rows]) => part(t, rows)).join('')) }) },
       { label: 'Searching, shown as links', width: 900, height: 360, render: () => window_({ query: 'split', links: true, counts: { Tabs: 1, Panes: 2 }, body: K.scroller(part('Tabs', [groups[1][1][2]], { links: true, find: 'split' }) + part('Panes', groups[2][1], { links: true, find: 'split' })) }) },
       { label: 'Small states', width: 1048, height: 330, render: () => K.board([
         ['After a click on Copy', row(groups[0][1][5], { copied: true }), { surface: 'term', width: 488 }],
