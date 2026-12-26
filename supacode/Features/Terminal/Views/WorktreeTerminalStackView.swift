@@ -75,6 +75,13 @@ private struct WorktreeTerminalStackBridge: NSViewRepresentable {
   func updateNSView(_ nsView: WorktreeTerminalStackView, context: Context) {
     nsView.select(inputs, retaining: retainedWorktreeIDs)
   }
+
+  // It always fills its space; without this SwiftUI measures the tree with Auto Layout.
+  func sizeThatFits(
+    _ proposal: ProposedViewSize, nsView: WorktreeTerminalStackView, context: Context
+  ) -> CGSize? {
+    proposal.replacingUnspecifiedDimensions()
+  }
 }
 
 @MainActor
