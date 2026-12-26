@@ -80,6 +80,8 @@ cd "${zmx_dir}"
 zmx_zig_version="$(awk -F'"' '/\.minimum_zig_version[[:space:]]*=/ { print $2; exit }' build.zig.zon)"
 : "${zmx_zig_version:?missing minimum_zig_version in ${zmx_dir}/build.zig.zon}"
 zig_bin="$(mise which --tool "zig@${zmx_zig_version}" zig)"
+# `zig build` takes no --global-cache-dir since 0.17.
+export ZIG_GLOBAL_CACHE_DIR="${zmx_global_cache_dir}"
 
 slice_paths=()
 for target in "${zmx_targets[@]}"; do
@@ -90,8 +92,7 @@ for target in "${zmx_targets[@]}"; do
     -Doptimize=ReleaseSafe \
     -Dtarget="${target}" \
     --prefix "${slice_prefix}" \
-    --cache-dir "${slice_cache}" \
-    --global-cache-dir "${zmx_global_cache_dir}"
+    --cache-dir "${slice_cache}"
   if [ ! -x "${slice_binary}" ]; then
     echo "error: zmx build produced no binary at ${slice_binary} for target ${target}" >&2
     exit 1
