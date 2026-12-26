@@ -42,14 +42,6 @@ public struct WorktreeSettingsView: View {
       afterMerge
       cleaningUp
     }
-    .task { store.send(.readRepositorySettings) }
-    .sheet(item: question) { ArchivedDeletionQuestionView(store: store, question: $0) }
-  }
-
-  private var question: Binding<ArchivedDeletionQuestion?> {
-    Binding(
-      get: { store.archivedDeletionQuestion },
-      set: { if $0 == nil, store.archivedDeletionQuestion != nil { store.send(.archivedDeletionCancelled) } })
   }
 
   private var creating: some View {
@@ -139,39 +131,48 @@ extension MergedWorktreeAction {
   }
 }
 
-/// The folder is written when he is done with it, not with every key.
+/// The folder is entered when he is done with it, not with every key.
 private struct WorktreeFolderRow: View {
   @Environment(\.kitMetrics) private var metrics
-  @Bindable var store: StoreOf<SettingsFeature>
+  let store: StoreOf<SettingsFeature>
   @State private var typed = ""
+  /// Whether the folder in use still can be.
   @State private var isUsable = true
   @State private var isChoosing = false
   @FocusState private var isFocused: Bool
 
   var body: some View {
     let path = store.defaultWorktreeBaseDirectoryPath
+    let shown = store.refusedWorktreeFolder ?? path
+    let problem = problem
     SettingsRow(
-      "Folder for new worktrees", id: "defaultWorktreeBaseDirectoryPath", note: example,
-      error: isUsable ? nil : "This folder cannot be used. New worktrees fail until you choose another."
+      "Folder for new worktrees", id: "defaultWorktreeBaseDirectoryPath", note: example, error: problem
     ) {
-      KitTextField(
-        Self.shortened(SupacodePaths.reposDirectory.path(percentEncoded: false)), text: $typed, isWrong: !isUsable
-      )
-      .focused($isFocused)
-      .frame(width: metrics.scaled(210))
-      .accessibilityLabel("Folder for new worktrees")
-      .onSubmit(save)
+      KitTextField(Self.shortened(Self.builtIn), text: $typed, isWrong: problem != nil)
+        .focused($isFocused)
+        .frame(width: metrics.scaled(210))
+        .accessibilityLabel("Folder for new worktrees")
+        .onSubmit(enter)
       KitButton("Choose…", help: "Choose the folder for new worktrees") { isChoosing = true }
     }
-    .onChange(of: path, initial: true) { typed = Self.shortened(path) }
-    .onChange(of: isFocused) { if !isFocused { save() } }
-    .onDisappear(perform: save)
-    .task(id: path) { isUsable = await Self.isUsable(path) }
+    .onChange(of: shown, initial: true) { typed = Self.shortened(shown) }
+    .onChange(of: isFocused) { if !isFocused { enter() } }
+    .onDisappear(perform: enter)
+    .task(id: path) { isUsable = await SettingsFeature.isUsable(folder: path) }
     .fileImporter(isPresented: $isChoosing, allowedContentTypes: [.folder]) { result in
       guard case .success(let folder) = result else { return }
       typed = Self.shortened(folder.path(percentEncoded: false))
-      save()
+      enter()
     }
+  }
+
+  private var problem: String? {
+    let path = store.defaultWorktreeBaseDirectoryPath
+    if store.refusedWorktreeFolder != nil {
+      let current = Self.shortened(path.isEmpty ? Self.builtIn : path)
+      return "This folder cannot be used. New worktrees still go to \(current)."
+    }
+    return isUsable ? nil : "This folder cannot be used. New worktrees fail until you choose another."
   }
 
   private var example: String? {
@@ -182,68 +183,12 @@ private struct WorktreeFolderRow: View {
     return "For example \(Self.shortened(path))"
   }
 
-  private func save() {
-    guard typed != Self.shortened(store.defaultWorktreeBaseDirectoryPath) else { return }
-    let path = SupacodePaths.normalizedWorktreeBaseDirectoryPath(typed) ?? ""
-    $store.defaultWorktreeBaseDirectoryPath.wrappedValue = path
-    typed = Self.shortened(path)
-  }
+  private func enter() { store.send(.worktreeFolderEntered(typed)) }
+
+  private static var builtIn: String { SupacodePaths.reposDirectory.path(percentEncoded: false) }
 
   private static func shortened(_ path: String) -> String {
     let short = (path as NSString).abbreviatingWithTildeInPath
     return short.count > 1 && short.hasSuffix("/") ? String(short.dropLast()) : short
-  }
-
-  /// A missing folder is made with the first worktree, so only one that cannot be made is wrong.
-  @concurrent
-  private nonisolated static func isUsable(_ path: String) async -> Bool {
-    guard var folder = SupacodePaths.normalizedWorktreeBaseDirectoryPath(path).map({ URL(filePath: $0) })
-    else { return true }
-    var isDirectory: ObjCBool = false
-    while !FileManager.default.fileExists(atPath: folder.path(percentEncoded: false), isDirectory: &isDirectory) {
-      let parent = folder.deletingLastPathComponent()
-      guard parent.path != folder.path else { return false }
-      folder = parent
-    }
-    return isDirectory.boolValue && FileManager.default.isWritableFile(atPath: folder.path(percentEncoded: false))
-  }
-}
-
-/// A shorter period asks first and names what goes.
-private struct ArchivedDeletionQuestionView: View {
-  @Environment(\.kitTheme) private var theme
-  @Environment(\.kitMetrics) private var metrics
-  let store: StoreOf<SettingsFeature>
-  let question: ArchivedDeletionQuestion
-
-  var body: some View {
-    KitDialog(
-      question.title, text: question.text,
-      actions: [
-        .cancel { store.send(.archivedDeletionCancelled) },
-        .destructive(question.deleteTitle, hasKey: false, isDisabled: !question.canDelete) {
-          store.send(.archivedDeletionConfirmed)
-        },
-      ]
-    ) {
-      let row = metrics.scaled(26)
-      ScrollView {
-        VStack(spacing: 0) {
-          ForEach(question.worktrees) { worktree in
-            let loss = question.losses?[worktree.id] ?? "checking…"
-            KitRow(.name(worktree.name), mark: .stripe(worktree.color), height: row) {
-              Text("\(worktree.repositoryName), \(loss)")
-                .kitFont(.small)
-                .foregroundStyle(theme.text2)
-                .lineLimit(1)
-            }
-            .help("\(worktree.name)\n\(worktree.repositoryName), \(loss)")
-          }
-        }
-      }
-      .kitScrollLine()
-      .frame(height: row * CGFloat(min(question.worktrees.count, 10)))
-      .padding(.horizontal, -metrics.space2)
-    }
   }
 }

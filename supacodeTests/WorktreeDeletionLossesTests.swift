@@ -499,6 +499,69 @@ struct DeletionQuestionTests {
     await store.skipInFlightEffects(strict: false)
   }
 
+  // MARK: - A shorter period for archived worktrees
+
+  @Test(.dependencies) func shorterPeriodDeletesOnlyWhatItNamed() async {
+    let orders = LockIsolated<[DeletionOrder]>([])
+    let store = makeStore(
+      ["old", "new"], archivedDaysAgo: ["old": 10, "new": 1],
+      details: { worktree, _ in
+        DeletionDetails(changedFiles: .init(["a.swift"]), checkedOutBranch: worktree.name)
+      },
+      verdict: { order in
+        orders.withValue { $0.append(order) }
+        return .moreLosses
+      })
+    await store.send(.shorterArchivePeriodRequested(.sevenDays))
+    await store.receive(\.expiryQuestion.lossesChecked)
+    let question = store.state.expiryQuestion
+    #expect(question?.items.map(\.title) == ["old"])
+    #expect(question?.items.first?.repositoryName == "repo")
+    #expect(question?.items.first?.summary == "1 changed file")
+    #expect(question?.expiryTitle == "Delete 1 archived worktree now?")
+    #expect(
+      question?.expiryText == "It was archived more than 7 days ago. "
+        + "Uncommitted changes, ignored files such as .env and its local branch are lost.")
+
+    await store.send(.expiryQuestion(.presented(.deleteTapped)))
+    await store.receive(\.delegate.archivePeriodAccepted)
+    #expect(store.state.expiryQuestion == nil)
+    // Settings answers with the new period, and the one sweep takes what was approved.
+    await store.send(.setAutoDeleteArchivedWorktreesAfterDays(.sevenDays))
+    await store.receive(\.requestDeleteSidebarItems)
+    #expect(orders.value.map(\.worktree.name) == ["old"])
+    #expect(orders.value.first?.confirmed?.changedFiles == .init(["a.swift"]))
+    // Its delete script made more: it asks, and no later sweep takes it unasked.
+    #expect(store.state.sidebar.archivedWorktrees.allSatisfy { $0.archivedAt > Self.now - 7 * 86400 })
+    await store.skipInFlightEffects(strict: false)
+  }
+
+  @Test(.dependencies) func shorterPeriodSparesWhatItCouldNotName() async {
+    let store = makeStore(["new"], archivedDaysAgo: ["new": 1])
+    store.state.$sidebar.withLock { sidebar in
+      sidebar.insert(
+        worktree: "/tmp/unloaded/old", in: "/tmp/unloaded", bucket: .archived,
+        item: .init(archivedAt: Self.now - 10 * 86400))
+    }
+    await store.send(.shorterArchivePeriodRequested(.sevenDays))
+    await store.receive(\.delegate.archivePeriodAccepted)
+    #expect(store.state.expiryQuestion == nil)
+    #expect(
+      store.state.sidebar.sections["/tmp/unloaded"]?.buckets[.archived]?.items["/tmp/unloaded/old"]?.archivedAt
+        == Self.now)
+  }
+
+  @Test(.dependencies) func cancelKeepsThePeriod() async {
+    let store = makeStore(["old"], archivedDaysAgo: ["old": 10])
+    await store.send(.shorterArchivePeriodRequested(.sevenDays))
+    await store.receive(\.expiryQuestion.lossesChecked)
+    await store.send(.expiryQuestion(.presented(.cancelTapped)))
+    await store.receive(\.expiryQuestion.dismiss)
+    await store.finish()
+    #expect(store.state.autoDeleteArchivedWorktreesAfterDays == nil)
+    #expect(store.state.approvedExpiries.isEmpty)
+  }
+
   private func expectUnknown(_ question: DeletionQuestionFeature.State?) {
     #expect(
       question?.text == "Supacode could not check this worktree. "
@@ -513,6 +576,7 @@ struct DeletionQuestionTests {
   }
 
   private static let root = URL(filePath: "/tmp/losses-repo")
+  private static let now = Date(timeIntervalSince1970: 1_000_000)
 
   private func target(_ name: String) -> RepositoriesFeature.DeleteWorktreeTarget {
     .init(worktreeID: worktree(name).id, repositoryID: "/tmp/losses-repo")
@@ -540,6 +604,7 @@ struct DeletionQuestionTests {
   private func makeStore(
     _ names: [String],
     main: Worktree? = nil,
+    archivedDaysAgo: [String: Double] = [:],
     removals: LockIsolated<Int> = LockIsolated(0),
     details: @escaping @Sendable (Worktree, [String]) async throws -> DeletionDetails = { worktree, _ in
       DeletionDetails(checkedOutBranch: worktree.name)
@@ -552,6 +617,13 @@ struct DeletionQuestionTests {
         id: "/tmp/losses-repo", rootURL: Self.root, name: "repo",
         worktrees: IdentifiedArray(uniqueElements: (main.map { [$0] } ?? []) + names.map { worktree($0) }))
     ]
+    state.$sidebar.withLock { sidebar in
+      for (name, days) in archivedDaysAgo {
+        sidebar.insert(
+          worktree: worktree(name).id, in: "/tmp/losses-repo", bucket: .archived,
+          item: .init(archivedAt: Self.now - days * 86400))
+      }
+    }
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
@@ -559,7 +631,7 @@ struct DeletionQuestionTests {
       $0.continuousClock = clock
       $0.uuid = .incrementing
       if let verdict { $0.gitClient.deletionVerdict = verdict }
-      $0.date = .constant(Date(timeIntervalSince1970: 1_000_000))
+      $0.date = .constant(Self.now)
       $0.gitClient.deletionDetails = details
       $0.gitClient.removeWorktree = { worktree, _ in
         removals.withValue { $0 += 1 }

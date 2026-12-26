@@ -756,6 +756,12 @@ struct AppFeature {
           )
         }
 
+      case .settings(.delegate(.shorterArchivePeriodRequested(let period))):
+        return .send(.repositories(.shorterArchivePeriodRequested(period)))
+
+      case .repositories(.delegate(.archivePeriodAccepted(let period))):
+        return .send(.settings(.archivePeriodAccepted(period)))
+
       case .settings(.delegate(.settingsChanged(let settings))):
         let shouldCheckSystemNotificationPermission =
           settings.systemNotificationsEnabled && !state.lastKnownSystemNotificationsEnabled

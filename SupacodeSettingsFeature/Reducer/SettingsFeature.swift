@@ -109,9 +109,10 @@ public struct SettingsFeature {
     /// The row a search led to, marked until he goes to another page.
     public var markedSettingID: String?
     public var repositorySummaries: [SettingsRepositorySummary] = []
-    /// What each repository has saved, read when the window or one of its pages opens.
+    /// What each repository has saved, read when the window opens and kept up to date by its page.
     public var repositorySettingsByID: [String: RepositorySettings] = [:]
-    public var archivedDeletionQuestion: ArchivedDeletionQuestion?
+    /// The folder for new worktrees that he entered, but that cannot be used. The one before stays.
+    public var refusedWorktreeFolder: String?
     public var repositorySettings: RepositorySettingsFeature.State?
     @Presents public var alert: AlertState<Alert>?
 
@@ -249,11 +250,10 @@ public struct SettingsFeature {
     case toggleShortcutEnabled(id: AppShortcutID, enabled: Bool)
     case resetAllShortcuts
     case requestAutoDeleteDaysChange(AutoDeletePeriod?)
-    case archivedWorktreesLoaded(AutoDeletePeriod, [ArchivedWorktree])
-    case archivedLossesChecked([ArchivedWorktree], [ArchivedWorktree.ID: String])
-    case archivedDeletionConfirmed
-    case archivedDeletionCancelled
-    case readRepositorySettings
+    /// Every worktree that goes at once was approved.
+    case archivePeriodAccepted(AutoDeletePeriod)
+    case worktreeFolderEntered(String)
+    case worktreeFolderChecked(String, isUsable: Bool)
     case repositorySettingsRead([String: RepositorySettings])
     case cliInstallChecked(installed: Bool)
     case cliInstallTapped
@@ -291,14 +291,13 @@ public struct SettingsFeature {
   @CasePathable
   public enum Delegate: Equatable {
     case settingsChanged(GlobalSettings)
+    case shorterArchivePeriodRequested(AutoDeletePeriod)
   }
 
   @Dependency(CLIInstallerClient.self) private var cliInstallerClient
   @Dependency(AgentIntegrationClient.self) private var agentIntegrationClient
-  @Dependency(ArchivedWorktreesClient.self) private var archivedWorktreesClient
   @Dependency(SystemNotificationClient.self) private var systemNotificationClient
   @Dependency(NotificationSoundClient.self) private var notificationSoundClient
-  @Dependency(\.date.now) private var now
 
   public init() {}
 
@@ -727,50 +726,30 @@ public struct SettingsFeature {
           state.autoDeleteArchivedWorktreesAfterDays = newPeriod
           return persist(state)
         }
-        // Checked now, so that the next sweep deletes nothing he was not asked about.
-        return .run { [archivedWorktreesClient] send in
-          await send(.archivedWorktreesLoaded(newPeriod, archivedWorktreesClient.load()))
-        }
+        // Asks first when worktrees have been archived for longer than that.
+        return .send(.delegate(.shorterArchivePeriodRequested(newPeriod)))
 
-      case .archivedWorktreesLoaded(let period, let archived):
-        let expired = Self.expired(archived, after: period, now: now)
-        guard !expired.isEmpty else {
-          state.autoDeleteArchivedWorktreesAfterDays = period
-          return persist(state)
-        }
-        state.archivedDeletionQuestion = ArchivedDeletionQuestion(
-          period: period, worktrees: expired, deletesBranch: state.deleteBranchOnDeleteWorktree)
-        return .run { [archivedWorktreesClient] send in
-          await send(.archivedLossesChecked(expired, archivedWorktreesClient.losses(expired.map(\.id))))
-        }
-        .cancellable(id: ArchivedLossesID(), cancelInFlight: true)
+      case .archivePeriodAccepted(let period):
+        state.autoDeleteArchivedWorktreesAfterDays = period
+        return persist(state)
 
-      case .archivedDeletionConfirmed:
-        guard let question = state.archivedDeletionQuestion, question.canDelete else { return .none }
-        state.archivedDeletionQuestion?.isConfirming = true
-        return .run { [archivedWorktreesClient, now] send in
-          let expired = await Self.expired(archivedWorktreesClient.load(), after: question.period, now: now)
-          await send(.archivedLossesChecked(expired, archivedWorktreesClient.losses(expired.map(\.id))))
+      case .worktreeFolderEntered(let text):
+        let path = SupacodePaths.normalizedWorktreeBaseDirectoryPath(text) ?? ""
+        guard path != state.defaultWorktreeBaseDirectoryPath else {
+          state.refusedWorktreeFolder = nil
+          return .cancel(id: WorktreeFolderID())
         }
-        .cancellable(id: ArchivedLossesID(), cancelInFlight: true)
-
-      case .archivedLossesChecked(let worktrees, let losses):
-        guard var question = state.archivedDeletionQuestion else { return .none }
-        if question.isConfirming, question.covers(worktrees, losses: losses) {
-          state.archivedDeletionQuestion = nil
-          state.autoDeleteArchivedWorktreesAfterDays = question.period
-          return persist(state)
+        return .run { send in
+          await send(.worktreeFolderChecked(path, isUsable: Self.isUsable(folder: path)))
         }
-        question.hasChanged = question.isConfirming
-        question.isConfirming = false
-        question.worktrees = worktrees
-        question.losses = losses
-        state.archivedDeletionQuestion = question
-        return .none
+        .cancellable(id: WorktreeFolderID(), cancelInFlight: true)
 
-      case .archivedDeletionCancelled:
-        state.archivedDeletionQuestion = nil
-        return .cancel(id: ArchivedLossesID())
+      case .worktreeFolderChecked(let path, let isUsable):
+        state.refusedWorktreeFolder = isUsable ? nil : path
+        guard isUsable else { return .none }
+        state.defaultWorktreeBaseDirectoryPath = path
+        state.syncGlobalDefaults(from: state.globalSettings)
+        return persist(state)
 
       case .addGlobalScript:
         // Globals are always .custom; no kind picker needed.
@@ -806,17 +785,20 @@ public struct SettingsFeature {
           repositories
           .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         synchronizeRepositorySelection(for: &state)
-        return .none
+        return state.selection == nil ? .none : readRepositorySettings(state)
 
       case .setSelection(let selection):
+        let opens = state.selection == nil
         if selection == nil {
           state.lastSelection = state.selection ?? state.lastSelection
-          state.archivedDeletionQuestion = nil
+          state.refusedWorktreeFolder = nil
+          state.repositorySettingsByID = [:]
         }
         state.markedSettingID = nil
         state.selection = selection
         synchronizeRepositorySelection(for: &state)
-        return selection == nil ? .cancel(id: ArchivedLossesID()) : .none
+        guard selection != nil else { return .cancel(id: ReadRepositorySettingsID()) }
+        return opens ? readRepositorySettings(state) : .none
 
       case .openTapped:
         guard state.selection == nil else { return .none }
@@ -829,15 +811,9 @@ public struct SettingsFeature {
         synchronizeRepositorySelection(for: &state)
         return .none
 
-      case .readRepositorySettings:
-        let repositories = state.repositorySummaries
-        return .run { send in
-          await send(.repositorySettingsRead(Self.settings(of: repositories)))
-        }
-        .cancellable(id: ReadRepositorySettingsID(), cancelInFlight: true)
-
       case .repositorySettingsRead(let settings):
-        state.repositorySettingsByID = settings
+        state.repositorySettingsByID.merge(settings) { current, _ in current }
+        synchronizeRepositorySelection(for: &state)
         return .none
 
       case .alert(.dismiss):
@@ -853,6 +829,12 @@ public struct SettingsFeature {
       case .alert:
         return .none
 
+      case .repositorySettings(.delegate(.settingsChanged)):
+        if let id = state.selection?.repositoryID, let page = state.repositorySettings {
+          state.repositorySettingsByID[id] = page.savedSettings
+        }
+        return .none
+
       case .repositorySettings:
         return .none
 
@@ -865,11 +847,29 @@ public struct SettingsFeature {
     }
   }
 
-  private nonisolated static func expired(
-    _ worktrees: [ArchivedWorktree], after period: AutoDeletePeriod, now: Date
-  ) -> [ArchivedWorktree] {
-    let cutoff = now.addingTimeInterval(-Double(period.rawValue) * secondsPerDay)
-    return worktrees.filter { $0.archivedAt <= cutoff }
+  /// A missing folder is made with the first worktree, so only one that cannot be made is wrong.
+  @concurrent
+  nonisolated static func isUsable(folder path: String) async -> Bool {
+    guard !path.isEmpty else { return true }
+    var folder = URL(filePath: path)
+    var isDirectory: ObjCBool = false
+    // `path` has no slash at its end, with which a file in the way counts as missing.
+    while !FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory) {
+      let parent = folder.deletingLastPathComponent()
+      guard parent.path != folder.path else { return false }
+      folder = parent
+    }
+    return isDirectory.boolValue && FileManager.default.isWritableFile(atPath: folder.path)
+  }
+
+  /// Reads those that are not known yet.
+  private func readRepositorySettings(_ state: State) -> Effect<Action> {
+    let unknown = state.repositorySummaries.filter { state.repositorySettingsByID[$0.id] == nil }
+    guard !unknown.isEmpty else { return .none }
+    return .run { send in
+      await send(.repositorySettingsRead(Self.settings(of: unknown)))
+    }
+    .cancellable(id: ReadRepositorySettingsID(), cancelInFlight: true)
   }
 
   /// Reads a file for every repository, so off the main actor.
@@ -991,13 +991,11 @@ public struct SettingsFeature {
     if state.repositorySettings?.rootURL != summary.rootURL
       || state.repositorySettings?.host != summary.host
     {
-      state.repositorySettings = RepositorySettingsFeature.State(
-        rootURL: summary.rootURL,
-        host: summary.host,
-        isGitRepository: summary.isGitRepository,
-        // Not the shared reference: a live terminal keeps the value it was opened with.
-        settings: RepositorySettingsKey(rootURL: summary.rootURL, host: summary.host).currentSettings()
-      )
+      // Without them the page waits for `repositorySettingsRead`.
+      state.repositorySettings = state.repositorySettingsByID[repositoryID].map { settings in
+        RepositorySettingsFeature.State(
+          rootURL: summary.rootURL, host: summary.host, isGitRepository: summary.isGitRepository, settings: settings)
+      }
     } else {
       // Summary can flip kind at runtime (git → folder or vice versa)
       // without the selection changing — keep the feature state in
@@ -1026,7 +1024,7 @@ private nonisolated struct AgentIntegrationProbe: Sendable {
 /// activations supersede the prior one. See `.refreshAgentIntegrationStates`.
 private nonisolated struct RefreshAgentIntegrationStatesID: Hashable, Sendable {}
 
-private nonisolated struct ArchivedLossesID: Hashable, Sendable {}
+private nonisolated struct WorktreeFolderID: Hashable, Sendable {}
 private nonisolated struct ReadRepositorySettingsID: Hashable, Sendable {}
 
 extension SettingsFeature.State {

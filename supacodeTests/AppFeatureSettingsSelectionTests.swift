@@ -393,24 +393,4 @@ struct AppFeatureSettingsSelectionTests {
       #expect(store.state.settings.selection == section)
     }
   }
-
-  @Test func archivedWorktreesNameWhatIsNotLoaded() {
-    var state = RepositoriesFeature.State(reconciledRepositories: [])
-    let archivedAt = Date(timeIntervalSince1970: 1_000_000)
-    state.$sidebar.withLock { sidebar in
-      sidebar.sections["/tmp/ledger-api"] = .init(
-        buckets: [.archived: .init(items: ["/tmp/worktrees/rename-accounts": .init(archivedAt: archivedAt)])])
-    }
-    let archived = ArchivedWorktreesClient.archivedWorktrees(in: state)
-    #expect(archived.map(\.name) == ["rename-accounts"])
-    #expect(archived.map(\.repositoryName) == ["ledger-api"])
-  }
-
-  @Test func archivedLossesInWords() {
-    var details = DeletionDetails()
-    #expect(ArchivedWorktreesClient.words(for: details) == "all committed")
-    details.changedFiles = .init(["a.swift"])
-    details.unpushedCommits = .init(["1", "2"])
-    #expect(ArchivedWorktreesClient.words(for: details) == "1 changed file, 2 commits not pushed")
-  }
 }

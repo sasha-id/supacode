@@ -50,6 +50,8 @@ struct DeletionQuestionFeature {
     var hasChanged = false
     /// How long the archive keeps a worktree, `nil` for always.
     var archiveKeepsFor: AutoDeletePeriod?
+    /// Set where a shorter period for archived worktrees asks, which has its own words.
+    var archivePeriod: AutoDeletePeriod?
 
     var isChecking: Bool { items.contains { $0.check == .asking } }
     var canDelete: Bool { !items.isEmpty && !isChecking && !isConfirming }

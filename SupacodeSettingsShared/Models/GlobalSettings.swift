@@ -1,3 +1,5 @@
+import Foundation
+
 public nonisolated enum AutoDeletePeriod: Int, Codable, CaseIterable, Comparable, Sendable {
   #if DEBUG
     case immediately = 0
@@ -24,6 +26,9 @@ public nonisolated enum AutoDeletePeriod: Int, Codable, CaseIterable, Comparable
   public static func < (lhs: Self, rhs: Self) -> Bool {
     lhs.rawValue < rhs.rawValue
   }
+
+  /// What was archived up to then has been archived for longer than this.
+  public func cutoff(at now: Date) -> Date { now.addingTimeInterval(-Double(rawValue) * 86400) }
 }
 
 /// How Supacode combines the user's own Ghostty config with the optional

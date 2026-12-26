@@ -8,7 +8,6 @@ public enum SettingsSearch {
     case pages
     case page(SettingsSection)
     case repositories
-    case repository(SettingsRepositorySummary)
   }
 
   public struct Result: Equatable, Identifiable {
@@ -29,11 +28,9 @@ public enum SettingsSearch {
     public var id: Place { place }
   }
 
-  /// An entry with a `.repository` or `.repositoryScripts` section, whatever the ID in it, stands for that row in every
-  /// repository, and is found where the repository has a value of its own. Its `id` is the key in `supacode.json`.
   public static func groups(
     for query: String, entries: [SettingsSearchEntry], shortcutOverrides: [AppShortcutID: AppShortcutOverride],
-    repositories: [SettingsRepositorySummary], repositorySettings: [String: RepositorySettings]
+    repositories: [SettingsRepositorySummary]
   ) -> [Group] {
     let words = words(in: query)
     guard !words.isEmpty else { return [] }
@@ -50,16 +47,6 @@ public enum SettingsSearch {
     let named = repositories.filter { matches(words, in: [$0.name]) }
       .map { Result(title: $0.name, section: $0.section, settingID: nil) }
     groups.append(Group(place: .repositories, results: named))
-
-    let repositoryEntries = found.filter { $0.section.repositoryID != nil }
-    if !repositoryEntries.isEmpty {
-      for repository in repositories {
-        let own = repositorySettings[repository.id].map(ownKeys) ?? []
-        let results = repositoryEntries.filter { own.contains($0.id) }
-          .map { result(for: $0, in: $0.section.moved(to: repository)) }
-        groups.append(Group(place: .repository(repository), results: results))
-      }
-    }
     return groups.filter { !$0.results.isEmpty }
   }
 
@@ -85,21 +72,9 @@ public enum SettingsSearch {
       return Result(title: shortcut.displayName, section: .shortcuts, settingID: id, key: key)
     }
   }
-
-  private static func ownKeys(of settings: RepositorySettings) -> Set<String> {
-    let standard = RepositorySettings.default.storedFields
-    return Set(settings.storedFields.filter { $0.value != standard[$0.key] }.keys)
-  }
 }
 
 extension SettingsRepositorySummary {
   /// Its first page: a folder without git has only scripts.
   @MainActor public var section: SettingsSection { isGitRepository ? .repository(id) : .repositoryScripts(id) }
-}
-
-extension SettingsSection {
-  fileprivate func moved(to repository: SettingsRepositorySummary) -> SettingsSection {
-    if case .repository = self { return .repository(repository.id) }
-    return .repositoryScripts(repository.id)
-  }
 }
