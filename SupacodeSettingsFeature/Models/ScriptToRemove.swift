@@ -1,3 +1,4 @@
+import Foundation
 import SupacodeSettingsShared
 
 /// A script as he saw it when he was asked.
