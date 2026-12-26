@@ -4,13 +4,14 @@ window.MOCK = (() => {
     { id: 'atlas-web', name: 'atlas-web', color: 'blue', path: '~/Code/atlas-web' },
     { id: 'ledger-api', name: 'ledger-api', color: 'orange', path: '~/Code/ledger-api' },
     { id: 'field-notes', name: 'field-notes', color: null, path: '~/Code/field-notes' },
+    { id: 'ml-train', name: 'ml-train', color: null, path: '~/ml-train', host: 'dev@build-box' },
   ];
 
   // state: failed | waiting | unread | working | creating | archiving | missing | idle
   // pr.state: open | draft | merged; pr.checks: passing | failing | pending
   const wt = (id, repo, branch, state, rest = {}) => ({
     id, repo, branch, state,
-    agent: null, note: '', added: 0, removed: 0, pr: null, host: null,
+    agent: null, note: '', added: 0, removed: 0, pr: null,
     pinned: false, main: branch === 'main', age: '1d', ...rest,
   });
 
@@ -55,9 +56,6 @@ window.MOCK = (() => {
       pr: { number: 133, title: 'Remove the legacy export', state: 'merged', checks: 'passing' } }),
     wt('w16', 'ledger-api', 'feature/audit-trail', 'unread', {
       agent: 'codex', note: 'Finished: 3 files changed, ready to review', added: 151, removed: 27, age: '31m' }),
-    wt('w17', 'ledger-api', 'perf/batch-ledger-writes', 'idle', {
-      host: 'dev@build-box.example', added: 88, removed: 41, age: '5h',
-      pr: { number: 144, title: 'Write ledger entries in batches', state: 'open', checks: 'passing' } }),
     wt('w18', 'ledger-api', 'spike/event-sourcing', 'missing', {
       note: 'The folder is no longer at ~/Code/ledger-api.worktrees/event-sourcing', age: '6d' }),
 
@@ -74,6 +72,8 @@ window.MOCK = (() => {
       agent: 'opencode', note: 'Finished: guide rewritten', added: 122, removed: 80, age: '1h',
       pr: { number: 58, title: 'Rewrite the getting started guide', state: 'open', checks: 'passing' } }),
     wt('w24', 'field-notes', 'feature/tag-colours', 'idle', { added: 45, removed: 3, age: '3d' }),
+
+    wt('w17', 'ml-train', 'main', 'idle', { age: '5h' }),
   ];
 
   const states = {
@@ -206,7 +206,7 @@ window.MOCK = (() => {
       repository: { title: 'field-notes could not be loaded', message: 'The folder ~/Code/field-notes was moved or deleted.', action: 'Locate…' },
       git: { title: 'Git is not available', message: 'Install the command line tools, then try again.', action: 'Copy Install Command' },
       create: { title: 'The worktree was not created', message: 'A branch named feature/share-map-link already exists.', action: 'Choose Another Name' },
-      remote: { title: 'dev@build-box.example did not answer', message: 'The connection timed out after 10 seconds.', action: 'Try Again' },
+      remote: { title: 'dev@build-box did not answer', message: 'The connection timed out after 10 seconds.', action: 'Try Again' },
       checks: { title: 'Checks could not be loaded', message: 'You are signed out of the code host.', action: 'Sign In…' },
     },
   };

@@ -40,7 +40,7 @@ window.UI = (() => {
   const windowFrame = ({ sidebar: side = '', toolbar: bar = '', body = '' }) =>
     `<div class="mac mac-window" style="width:100%;height:100%">${side}<div class="mac-main">${bar}<div class="mac-body">${body}</div></div></div>`;
 
-  const section = (label, color) => `<div class="mac-section">${color === undefined ? '' : `<span class="mac-swatch"${color ? ` style="background:var(--${color})"` : ''}></span>`}${esc(label)}</div>`;
+  const section = (label, color, host) => `<div class="mac-section">${color === undefined ? '' : `<span class="mac-swatch"${color ? ` style="background:var(--${color})"` : ''}></span>`}${esc(label)}${host ? `<span class="spacer"></span><span role="img" title="${esc(host)}" aria-label="Remote host ${esc(host)}">${icon('remote')}</span>` : ''}</div>`;
   const row = ({ label, icon: name, leading = '', trailing = '', selected = false, title = '' }) =>
     `<div class="mac-row" aria-selected="${selected}" title="${esc(title || label)}">${leading || (name ? icon(name) : '')}<span class="label truncate">${esc(label)}</span>${trailing}</div>`;
 
@@ -62,8 +62,8 @@ window.UI = (() => {
     return `<span class="mac-stats ${tone}" title="Pull request ${pr.number}: ${label}">#${pr.number}</span>`;
   };
   const worktreeRow = (w) => row({
-    label: w.branch, icon: w.host ? 'remote' : w.main ? 'folder' : 'branch', selected: w.id === MOCK.selectedWorktree,
-    title: [w.branch, w.host, w.note].filter(Boolean).join('\n'), trailing: `${pullRequest(w.pr)}${status(w.state)}`,
+    label: w.branch, icon: w.main ? 'folder' : 'branch', selected: w.id === MOCK.selectedWorktree,
+    title: [w.branch, w.note].filter(Boolean).join('\n'), trailing: `${pullRequest(w.pr)}${status(w.state)}`,
   });
 
   const tabStrip = (tabs, trailing = '') => `<div class="mac-tabs" role="tablist">${tabs.map((t) =>

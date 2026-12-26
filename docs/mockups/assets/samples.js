@@ -5,7 +5,7 @@ window.SAMPLES = (() => {
 
   const sidebar = () => UI.sidebar({
     header: iconButton('plus', 'New Worktree (⌘N)', 'class="mac-button"'),
-    body: MOCK.repositories.map((r) => UI.section(r.name, r.color) + MOCK.worktrees.filter((w) => w.repo === r.id).map(UI.worktreeRow).join('')).join(''),
+    body: MOCK.repositories.map((r) => UI.section(r.name, r.color, r.host) + MOCK.worktrees.filter((w) => w.repo === r.id).map(UI.worktreeRow).join('')).join(''),
   });
 
   const mainWindow = () => UI.windowFrame({
@@ -38,7 +38,8 @@ window.SAMPLES = (() => {
       width: 220,
       body: [['General', 'gear'], ['Terminal', 'terminal'], ['Notifications', 'bell'], ['Worktrees', 'list'], ['Developer', 'hammer'], ['Git Forges', 'branch'], ['Shortcuts', 'keyboard'], ['Global Scripts', 'play']]
         .map(([label, name]) => UI.row({ label, icon: name, selected: label === 'General' })).join('')
-        + UI.section('Local') + MOCK.repositories.map((r) => UI.row({ label: r.name, icon: 'folder' })).join(''),
+        + [['Local', (r) => !r.host], ['Remote', (r) => r.host]].map(([label, matches]) => UI.section(label)
+          + MOCK.repositories.filter(matches).map((r) => UI.row({ label: r.name, icon: 'folder' })).join('')).join(''),
     }),
     toolbar: UI.toolbar({ title: 'General' }),
     body: `<div class="mac-form" style="flex:1;padding:12px 24px;overflow:auto">${
