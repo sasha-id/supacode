@@ -97,13 +97,16 @@ struct GitClientWorktreeDiscoveryTests {
     #expect(recorder.loginInvocations().isEmpty)
   }
 
-  @Test func worktreesUseDirectBundledWtExecution() async throws {
+  @Test func worktreesUseOneDirectGitProcess() async throws {
     let recorder = GitWorktreeDiscoveryRecorder()
     let output = """
-      [
-        {"branch":"main","path":"/tmp/repo","head":"abc","is_bare":false},
-        {"branch":"feature","path":"/tmp/repo/.worktrees/feature","head":"def","is_bare":false}
-      ]
+      worktree /tmp/repo
+      HEAD abc
+      branch refs/heads/main
+
+      worktree /tmp/repo/.worktrees/feature
+      HEAD def
+      branch refs/heads/feature
       """
     let shell = ShellClient(
       run: { executableURL, arguments, currentDirectoryURL in
@@ -133,10 +136,9 @@ struct GitClientWorktreeDiscoveryTests {
     let runs = recorder.runInvocations()
     #expect(runs.count == 1)
     if let invocation = runs.first {
-      #expect(invocation.arguments == ["ls", "--json"])
-      #expect(invocation.currentDirectoryPath == "/tmp/repo")
+      #expect(invocation.arguments == ["git", "-C", "/tmp/repo", "worktree", "list", "--porcelain"])
     } else {
-      Issue.record("Expected one direct bundled wt invocation for worktree discovery")
+      Issue.record("Expected one direct git invocation for worktree discovery")
     }
     #expect(recorder.loginInvocations().isEmpty)
   }
@@ -151,6 +153,9 @@ struct GitClientWorktreeDiscoveryTests {
       .appending(path: ".worktrees", directoryHint: .isDirectory)
       .appending(path: "live", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: liveURL, withIntermediateDirectories: true)
+    for url in [repoURL, liveURL] {
+      try "gitdir: elsewhere".write(to: url.appending(path: ".git"), atomically: true, encoding: .utf8)
+    }
     defer { try? FileManager.default.removeItem(at: tempRoot) }
 
     let repoPath = repoURL.path(percentEncoded: false)
@@ -158,11 +163,17 @@ struct GitClientWorktreeDiscoveryTests {
     let missingPath = tempRoot.appending(path: "vanished", directoryHint: .isDirectory)
       .path(percentEncoded: false)
     let output = """
-      [
-        {"branch":"main","path":"\(repoPath)","head":"abc","is_bare":false},
-        {"branch":"live","path":"\(livePath)","head":"def","is_bare":false},
-        {"branch":"phantom","path":"\(missingPath)","head":"ghi","is_bare":false}
-      ]
+      worktree \(repoPath)
+      HEAD abc
+      branch refs/heads/main
+
+      worktree \(livePath)
+      HEAD def
+      branch refs/heads/live
+
+      worktree \(missingPath)
+      HEAD ghi
+      branch refs/heads/phantom
       """
     let shell = ShellClient(
       run: { _, _, _ in ShellOutput(stdout: output, stderr: "", exitCode: 0) },
@@ -232,7 +243,7 @@ struct GitClientWorktreeDiscoveryTests {
           currentDirectoryURL: currentDirectoryURL
         )
         throw ShellClientError(
-          command: "wt ls --json",
+          command: "git worktree list --porcelain",
           stdout: "",
           stderr: "permission denied",
           exitCode: 1
