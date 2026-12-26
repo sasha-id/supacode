@@ -1,5 +1,6 @@
 import ComposableArchitecture
 import Foundation
+import OrderedCollections
 import SupacodeSettingsShared
 
 extension RepositoriesFeature {
@@ -23,7 +24,7 @@ extension RepositoriesFeature {
         guard let question = state.expiryQuestion, let period = question.archivePeriod else { return .none }
         state.expiryQuestion = nil
         let current = DeletionQuestionFeature.State(targets: state.expiredArchives(after: period, now: now), in: state)
-        guard current.items.map(\.target) == question.items.map(\.target), !current.stopsMore(than: question) else {
+        guard current.items.map(\.target) == question.items.map(\.target), !current.doesMore(than: question) else {
           return .send(.shorterArchivePeriodRequested(period, hasChanged: true))
         }
         for item in question.items {
