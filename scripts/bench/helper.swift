@@ -89,6 +89,21 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     self.stream = stream
   }
 
+  /// What the bench window looked like when a scenario failed.
+  static func picture(of pid: pid_t, to file: URL) async {
+    guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true),
+      let window = content.windows.filter({ $0.owningApplication?.processID == pid && $0.windowLayer == 0 })
+        .max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height })
+    else { return }
+    let configuration = SCStreamConfiguration()
+    configuration.width = Int(window.frame.width)
+    configuration.height = Int(window.frame.height)
+    guard let image = try? await SCScreenshotManager.captureImage(
+      contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: configuration)
+    else { return }
+    try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: file)
+  }
+
   func stop() async { try? await stream?.stopCapture() }
 
   func stream(_ stream: SCStream, didStopWithError error: any Error) {
@@ -173,7 +188,7 @@ final class Bench {
   func press(_ key: Key) throws -> Double {
     // Losing focus means a person is using the Mac; stop rather than fight them.
     guard Self.frontmostPID() == pid else {
-      throw Failure("the bench app is no longer frontmost; run stopped")
+      throw Failure("the bench app is no longer frontmost (now \(Self.frontmostPID() ?? -1)); run stopped")
     }
     let source = CGEventSource(stateID: .privateState)
     guard let down = CGEvent(keyboardEventSource: source, virtualKey: key.code, keyDown: true),
@@ -400,6 +415,9 @@ final class Bench {
       try setRole(noise: false)
       let number = paneCount
       try press(index < 9 ? selectWorktree(index) : Self.arrow(125, [.maskCommand, .maskControl]))
+      // An unvisited worktree opens empty.
+      Thread.sleep(forTimeInterval: 0.7)
+      try press(Self.newTab)
       let pane = try waitForPane(number)
       Thread.sleep(forTimeInterval: 0.5)
       return pane
@@ -487,10 +505,21 @@ struct Helper {
     else { throw Failure("the requested display is not connected") }
     var value: CFTypeRef?
     AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXWindowsAttribute as CFString, &value)
+    for _ in 0..<40 where (value as? [AXUIElement])?.isEmpty != false {
+      Thread.sleep(forTimeInterval: 0.25)
+      AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXWindowsAttribute as CFString, &value)
+    }
     guard let window = (value as? [AXUIElement])?.first else { throw Failure("no window to place") }
     let bounds = CGDisplayBounds(id)
-    var origin = CGPoint(x: bounds.minX + 60, y: bounds.minY + 60)
-    var size = CGSize(width: 1400, height: 900)
+    // About a 120x36 grid. Under the pointer, because with focus-follows-mouse any
+    // window next to it would take the keyboard back.
+    var size = CGSize(width: 1260, height: 650)
+    guard let pointer = CGEvent(source: nil)?.location, bounds.contains(pointer) else {
+      throw Failure("move the pointer to the display under test")
+    }
+    var origin = CGPoint(
+      x: min(max(pointer.x - size.width / 2, bounds.minX + 40), bounds.maxX - size.width - 40),
+      y: min(max(pointer.y - size.height / 2, bounds.minY + 40), bounds.maxY - size.height - 40))
     AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &origin)!)
     AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
     Thread.sleep(forTimeInterval: 0.5)
@@ -530,6 +559,11 @@ struct Helper {
         if scenario != "launch" {
           try await Task.sleep(for: .seconds(1))
           try place(pid: pid, builtIn: value("display") == "builtin")
+          // A tiling window manager may move focus once more while it lays out the new window.
+          for _ in 0..<10 where Bench.frontmostPID() != pid {
+            AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            try await Task.sleep(for: .milliseconds(300))
+          }
         }
         // Supacode opens without a terminal until a worktree is selected.
         if value("kind") == "supacode", bench.paneCount == 0, !["worktrees", "visit"].contains(scenario) {
@@ -562,6 +596,9 @@ struct Helper {
         result["misses"] = bench.misses
       }
     } catch { result["error"] = "\(error)" }
+    if result["error"] != nil, let pid = value("pid").flatMap(pid_t.init) {
+      await Capture.picture(of: pid, to: URL(filePath: output).deletingLastPathComponent().appending(path: "failure.png"))
+    }
     let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
     try? data?.write(to: URL(filePath: output))
   }

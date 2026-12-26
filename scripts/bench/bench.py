@@ -18,6 +18,8 @@ APPS = {
     "supacode": OUT / "SupacodeBench.app/Contents/MacOS/supacode",
     "ghostty": OUT / "GhosttyBench.app/Contents/MacOS/ghostty",
 }
+BUNDLES = {"supacode": "app.supabit.supacode.bench", "ghostty": "com.mitchellh.ghostty.bench"}
+COMMAND_SECONDS = 0.6  # one press and release in helper.swift, pauses included
 UID = os.getuid()
 USER = pwd.getpwuid(UID)
 HOME = pathlib.Path(USER.pw_dir)
@@ -105,6 +107,7 @@ class Install:
         # Short: zmx session sockets must fit in sun_path.
         self.dir = pathlib.Path(tempfile.mkdtemp(prefix="scb.", dir="/private/tmp"))
         self.pid = None
+        self.forget_preferences()
         for name in ("home", "config/ghostty", "config/supacode", "zdot", "tmp", "z", "state", "s"):
             (self.dir / name).mkdir(parents=True)
         (self.dir / "config/ghostty/config").write_text(GHOSTTY_CONFIG)
@@ -134,6 +137,10 @@ class Install:
 """)
         if kind == "supacode":
             self.seed(worktrees)
+
+    def forget_preferences(self):
+        """cfprefsd files these under the real home, whatever HOME says, but by bundle id."""
+        subprocess.run(["defaults", "delete", BUNDLES[self.kind]], capture_output=True)
 
     def seed(self, count):
         repo = self.dir / "demo"
@@ -182,12 +189,31 @@ class Install:
         with open(self.dir / "app.log", "ab") as log:
             wrapper = ["/usr/bin/sandbox-exec", "-f", str(self.dir / "sandbox.sb")] if self.sandboxed else []
             self.process = subprocess.Popen(
-                [*wrapper, str(APPS[self.kind])],
+                # macOS keeps window state by bundle id outside the scratch folder, and
+                # restoring "no window" starts the app without one. Ghostty has its own setting.
+                [*wrapper, str(APPS[self.kind]), *(["-ApplePersistenceIgnoreState", "YES"] if self.kind == "supacode" else [])],
                 env=self.environment, cwd=self.dir / "home", stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         self.pid = self.process.pid  # sandbox-exec execs in place
         return started
 
+    def float_window(self):
+        """A tiling window manager would undo the common window size, so take the bench
+        window, and only that one, out of its layout."""
+        yabai = shutil.which("yabai")
+        deadline = time.time() + 15
+        while yabai and time.time() < deadline:
+            windows = json.loads(output(yabai, "-m", "query", "--windows") or "[]")
+            own = [w for w in windows if w["pid"] == self.pid and w["role"] == "AXWindow"]
+            for window in own:
+                if not window["is-floating"]:
+                    subprocess.run([yabai, "-m", "window", str(window["id"]), "--toggle", "float"], capture_output=True)
+            if own:
+                return
+            time.sleep(0.3)
+
     def helper(self, scenario, **options):
+        if scenario != "launch":
+            self.float_window()
         result = self.dir / "result.json"
         result.unlink(missing_ok=True)
         arguments = ["--scenario", scenario, "--pid", str(self.pid), "--state", f"{self.dir}/state",
@@ -249,6 +275,7 @@ class Install:
             if left:
                 print(f"warning: kept {self.dir}, these bench sessions did not end: {left}")
                 return
+        self.forget_preferences()
         shutil.rmtree(self.dir)
 
     def __enter__(self):
@@ -345,8 +372,9 @@ class Results:
         time.sleep(2)
         self.busy[name] = install.signpost_values()["Main thread busy"][seen:]
 
-    def command_key(self, install, worktrees, count, **options):
-        """CPU per Command press; the one-press run cancels out what the helper itself causes."""
+    def command_key(self, install, worktrees, count, idle, **options):
+        """CPU per Command press; the one-press run cancels out what the helper itself
+        causes, and the idle use measured just before is taken off."""
         spent = []
         for presses in (1, count + 1):
             start, _ = usage(install.pid)
@@ -354,7 +382,7 @@ class Results:
                 return
             spent.append(usage(install.pid)[0] - start)
         self.commands.append({"worktrees": worktrees, "presses": count,
-                              "cpu ms": round((spent[1] - spent[0]) / count * 1000, 2)})
+                              "cpu ms": round((spent[1] - spent[0]) / count * 1000 - idle * COMMAND_SECONDS * 10, 2)})
 
     def collect_signposts(self, install, scenario):
         for name, values in install.signpost_values().items():
@@ -468,7 +496,8 @@ def run(options):
                     results.idle.append({"app": kind, "worktrees": count, "memory": round(memory),
                                          "cpu": round((end - start) / seconds * 100, 2)})
                     if kind == "supacode":
-                        results.command_key(install, count, 10 if options.quick else 100, **display)
+                        results.command_key(install, count, 10 if options.quick else 100,
+                                            idle=results.idle[-1]["cpu"], **display)
                         results.busy_during(install, f"agent status changes, {count} worktrees",
                                             lambda: install.agent_status_changes(4 if options.quick else 20))
     finally:
