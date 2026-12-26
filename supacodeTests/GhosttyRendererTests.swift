@@ -18,7 +18,7 @@ struct GhosttyRendererTests {
     for _ in 0..<10 {
       let frame = try #require(terminal.frame)
       let shown = RenderedTerminal.pixels(of: frame)
-      Thread.sleep(forTimeInterval: 0.1)
+      RenderedTerminal.holdMainThread()
       #expect(RenderedTerminal.pixels(of: frame) == shown)
       await terminal.settle()
     }
@@ -84,6 +84,8 @@ private final class RenderedTerminal {
     defer { frame.unlock(options: .readOnly, seed: nil) }
     return Data(bytes: frame.baseAddress, count: frame.allocationSize)
   }
+
+  static func holdMainThread() { Thread.sleep(forTimeInterval: 0.1) }
 
   func settle() async {
     await withCheckedContinuation { continuation in

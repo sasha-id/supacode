@@ -601,12 +601,10 @@ final class GhosttyRuntime {
     let themeSyncEnabled = settingsFile.global.terminalThemeSyncEnabled
     let translucencyEnabled = settingsFile.global.terminalTranslucencyEnabled
     let supacodeUserConfigURL = SupacodePaths.ghosttyUserConfigURL
-    let plan =
-      override
-      ?? ConfigResolution.plan(
-        mode: settingsFile.global.ghosttyUserConfigMode,
-        supacodeUserConfigExists: SupacodePaths.ghosttyUserConfigHasContent()
-      )
+    let plan = override ?? ConfigResolution.plan(
+      mode: settingsFile.global.ghosttyUserConfigMode,
+      supacodeUserConfigExists: SupacodePaths.ghosttyUserConfigHasContent()
+    )
     guard let config = ghostty_config_new() else {
       logger.error("ghostty_config_new returned nil; config load aborted.")
       return nil
