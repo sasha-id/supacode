@@ -452,8 +452,8 @@ struct RepositoriesFeatureCreationDataLossTests {
   }
 
   /// Somebody else takes the branch between the check and `wt`, which then succeeds with their worktree.
-  @Test(.dependencies, arguments: [true, false])
-  func aBranchTakenAfterTheCheckKeepsTheOtherWorktree(isCancelled: Bool) async throws {
+  @Test(.dependencies, arguments: [true, false], ["kept by hand \n", nil])
+  func aBranchTakenAfterTheCheckKeepsTheOtherWorktree(isCancelled: Bool, lockReason: String?) async throws {
     let sandbox = try await Sandbox()
     defer { sandbox.cleanup() }
     useSandboxBase(sandbox)
@@ -464,10 +464,14 @@ struct RepositoriesFeatureCreationDataLossTests {
     let pendingID = WorktreeID("\(WorktreeID.pendingPrefix)reuse-race")
     let (ready, readyContinuation) = AsyncStream.makeStream(of: Void.self)
     let repoPath = sandbox.repoURL.path(percentEncoded: false)
+    let lock = sandbox.repoURL.appending(path: ".git/worktrees/other/locked")
+    // Every reload locks unlocked worktrees; leave only the creation's own writes.
+    store.dependencies.gitClient.reconcileSupacodeLocks = { _ in }
     store.dependencies.gitClient.isBareRepository = { _ in
       for await _ in ready {}
       try await Sandbox.git(["-C", repoPath, "worktree", "add", other.path(percentEncoded: false), "existing"])
       try "precious".write(to: uncommitted, atomically: true, encoding: .utf8)
+      try lockReason?.write(to: lock, atomically: true, encoding: .utf8)
       return false
     }
 
@@ -481,6 +485,7 @@ struct RepositoriesFeatureCreationDataLossTests {
 
     #expect(store.state.alert?.title == (isCancelled ? nil : TextState("Branch already checked out")))
     #expect(FileManager.default.fileExists(atPath: uncommitted.path(percentEncoded: false)))
+    #expect((try? Data(contentsOf: lock)) == lockReason.map { Data($0.utf8) })
     try await expectUntouched(tip: tip, in: sandbox)
   }
 

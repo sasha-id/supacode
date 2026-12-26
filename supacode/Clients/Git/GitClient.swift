@@ -853,6 +853,9 @@ struct GitClient {
           // smudge filter; augment PATH so `git` can find `git-lfs` (#663).
           let invocation = Self.pathAugmentedInvocation(command: baseCommand)
           var pathLine: String?
+          // Without git's announcement, `wt` returned a worktree somebody else made.
+          var didAddWorktree = false
+          var reuseDestination: URL?
           do {
             for try await streamEvent in shell.runLoginStream(
               invocation.executable,
@@ -862,6 +865,10 @@ struct GitClient {
               switch streamEvent {
               case .line(let line):
                 continuation.yield(.outputLine(line))
+                didAddWorktree = didAddWorktree || line.text.hasPrefix("Preparing worktree (")
+                if ExistingBranchReuse.isCheckoutAnnouncement(line.text, branch: name) {
+                  reuseDestination = directoryOverride
+                }
                 if line.source == .stdout {
                   let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
                   if !trimmed.isEmpty {
@@ -875,7 +882,7 @@ struct GitClient {
                 guard let pathLine else {
                   throw GitClientError.commandFailed(command: command, message: "Empty output")
                 }
-                let worktreeURL = URL(fileURLWithPath: pathLine).standardizedFileURL
+                let worktreeURL = (reuseDestination ?? URL(fileURLWithPath: pathLine)).standardizedFileURL
                 let detail = Self.relativePath(from: repositoryRootURL, to: worktreeURL)
                 let resourceValues = try? worktreeURL.resourceValues(forKeys: [
                   .creationDateKey, .contentModificationDateKey,
@@ -888,7 +895,7 @@ struct GitClient {
                   detail: detail,
                   createdAt: createdAt
                 )
-                if let adminDir = Self.adminDirectory(forWorktreeAt: worktreeURL) {
+                if didAddWorktree, let adminDir = Self.adminDirectory(forWorktreeAt: worktreeURL) {
                   Self.writeSupacodeLock(at: adminDir)
                 }
                 continuation.yield(.finished(worktree))
