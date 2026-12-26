@@ -151,7 +151,7 @@ extension TabCommand {
     @Option(name: [.short, .long], help: "Worktree ID. Defaults to the focused worktree.")
     var worktree: String?
 
-    @Option(name: [.short, .long], help: "Tab ID. Defaults to the focused tab.")
+    @Option(name: [.short, .long], help: "Tab ID. Required.")
     var tab: String?
 
     @Option(name: [.short, .long], help: "Text to type: a shell command, or a prompt for a running agent.")
@@ -162,6 +162,10 @@ extension TabCommand {
     @OptionGroup var timeoutOption: TimeoutOption
 
     func validate() throws {
+      // No focused-tab default: it would type into the tab the user is looking at.
+      if tab?.isEmpty != false {
+        throw ValidationError("Name the tab to type into with -t <id> (see `supacode tab list`).")
+      }
       if input.isEmpty {
         throw ValidationError("--input cannot be empty.")
       }
@@ -169,7 +173,7 @@ extension TabCommand {
 
     func run() throws {
       let wID = try IDResolvers.resolveFocusedWorktreeID(worktree, timeoutSeconds: timeoutOption.timeout)
-      let tID = try IDResolvers.resolveFocusedTabID(tab, worktreeID: wID, timeoutSeconds: timeoutOption.timeout)
+      guard let tID = tab else { return }
       try Dispatcher.dispatch(
         deeplinkURL: backgroundOption.applied(
           to: DeeplinkURLBuilder.tabSend(worktreeID: wID, tabID: tID, input: input)),

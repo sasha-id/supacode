@@ -146,14 +146,14 @@ supacode pane window [-w <id>] [-p <token>]                         # Toggle a p
 
 ### Tab
 
-`-t` defaults to the focused tab.
+`-t` defaults to the focused tab, except for `tab send`, which requires it.
 
 ```
 supacode tab list [-w <id>] [-f]                                    # List tab UUIDs in worktree (-f = focused only).
 supacode tab focus [-w <id>] [-t <id>]                              # Focus tab.
 supacode tab new [-w <id>] [-i <cmd>] [-n <uuid>] [--title <title>] [-p <pane-token>] [--background]  # Create tab in a pane (prints UUID to stdout).
 supacode tab rename [-w <id>] [-t <id>] --title <title>             # Rename tab (empty title clears override; script tabs are locked).
-supacode tab send [-w <id>] [-t <id>] -i <text> [--background]      # Type text into a tab's terminal and press Return: a shell command, or a prompt for an agent already running there.
+supacode tab send [-w <id>] -t <id> -i <text> [--background]        # Type text into a tab's terminal and press Return: a shell command, or a prompt for an agent already running there.
 supacode tab move [-w <id>] [-t <id>] -d l|r|u|d [--background]     # Move a tab into a new split.
 supacode tab close [-w <id>] [-t <id>] [--background]               # Close tab.
 ```
@@ -242,7 +242,7 @@ For those two the flag governs only the script tab they may open.
 |------|-------|---------|-------------|
 | `--worktree` | `-w` | `worktree`/`surface`: `$SUPACODE_WORKTREE_ID`; pane/tab: focused worktree | Worktree ID. Required by `worktree archive` and `delete`. |
 | `--pane` | `-p` | focused pane | Pane token: a pane, tab, or content UUID. `pane focus` has no default: pass `-p` or `-d`. |
-| `--tab` | `-t` | `tab`: focused tab; `surface`: `$SUPACODE_TAB_ID` | Tab UUID. |
+| `--tab` | `-t` | `tab`: focused tab; `surface`: `$SUPACODE_TAB_ID` | Tab UUID. Required by `tab send`. |
 | `--script` | `-c` | - | Script UUID (for `worktree run`/`stop`). |
 | `--title` | - | - | Tab title for `tab new`/`rename`, or sidebar title for `worktree appearance`; an empty string clears it for `rename` and `appearance` (rejected by `tab new`). |
 | `--color` | - | - | Sidebar tint override; pass `none` to clear. |
