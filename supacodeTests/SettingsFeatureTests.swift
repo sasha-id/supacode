@@ -397,7 +397,10 @@ struct SettingsFeatureTests {
   @Test(.dependencies, arguments: [true, false]) func testAlertUsesChoice(isAllowed: Bool) async {
     let sent = LockIsolated<[String]>([])
     let played = LockIsolated<[NotificationSound]>([])
-    let store = TestStore(initialState: Self.deliveryState(system: true, sound: true)) {
+    var state = Self.deliveryState(system: true, sound: true)
+    // What the check found before is out of date.
+    state.areNotificationsBlocked = isAllowed
+    let store = TestStore(initialState: state) {
       SettingsFeature()
     } withDependencies: {
       $0[SystemNotificationClient.self].authorizationStatus = { isAllowed ? .authorized : .denied }

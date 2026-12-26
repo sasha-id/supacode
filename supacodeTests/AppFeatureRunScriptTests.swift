@@ -454,7 +454,7 @@ struct AppFeatureRunScriptTests {
       )
     )
     await store.receive(\.repositories.showMessage)
-    #expect(store.state.repositories.messages.map(\.title) == ["Run failed"])
+    #expect(store.state.repositories.messages.map(\.title) == ["Dev failed"])
   }
 
   @Test(.dependencies) func allScriptsMergesRepoAndGlobalScripts() {

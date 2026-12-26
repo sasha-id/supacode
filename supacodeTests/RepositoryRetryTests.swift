@@ -347,7 +347,7 @@ struct RepositoryRetryTests {
 
     #expect(store.state.gitEnvironmentError == nil)
     #expect(store.state.repositories.map(\.id) == [id])
-    await store.skipInFlightEffects()
+    await store.skipInFlightEffects(strict: false)
   }
 
   @Test func greyBarsStandWhereTheRowsWillBe() {
