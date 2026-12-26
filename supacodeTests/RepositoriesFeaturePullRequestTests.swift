@@ -373,6 +373,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     state.mergedWorktreeAction = .archive
     state.reconcileSidebarForTesting()
     state.sidebarItems[id: featureWorktree.id]?.lifecycle = .deleting
+    state.applyPostReduceCacheRecomputes()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     }
@@ -403,6 +404,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     state.mergedWorktreeAction = .delete
     state.reconcileSidebarForTesting()
     state.sidebarItems[id: featureWorktree.id]?.lifecycle = .deletingScript
+    state.applyPostReduceCacheRecomputes()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     }

@@ -197,7 +197,7 @@ struct SidebarStatusGroupsTests {
     var state = makeState(["a": (.idle, 0), "b": (.idle, 0)])
     let before = state.sidebarStructure
     set(.finished, since: 5, on: "a", in: &state)
-    state.applyPostReduceCacheRecomputes(.sidebarStructure)
+    state.applyPostReduceCacheRecomputes([.sidebarStructure, .agentOverview])
 
     #expect(state.sidebarStructure == before)
     #expect(state.statusCounts[.finished] == 1)

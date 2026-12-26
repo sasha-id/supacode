@@ -281,6 +281,18 @@ struct AgentPresenceFeatureTests {
     #expect(harness.status == Self.state(.waiting, 10))
   }
 
+  @Test func markingOneAgentReadLeavesTheOtherInItsTab() {
+    var harness = Harness()
+    harness.report(.awaitingInput, at: 10, pid: nil)
+    harness.send(
+      .hookEventReceived(
+        Self.event(
+          AgentHookEvent.EventName.error.rawValue, agent: .codex, surfaceID: Harness.surfaceID, pid: nil)))
+    harness.send(.markAgentRead(.init(agent: .claude, surfaceID: Harness.surfaceID)))
+    #expect(harness.status?.status == .idle)
+    #expect(harness.state.records[.init(agent: .codex, surfaceID: Harness.surfaceID)]?.state.status == .failed)
+  }
+
   @Test func markAllFinishedReadLeavesWhatNeedsTheUser() {
     var harness = Harness()
     let failed = UUID()
@@ -729,7 +741,8 @@ struct AgentPresenceFeatureTests {
 
   @Test func livenessSweepPartialPidEvictionPreservesActivity() {
     // When only some of a multi-pid record's pids die (a second process in the
-    // same surface, where SessionStart union-inserts its pid), the surviving record's activity must NOT be wiped to .idle.
+    // same surface, where SessionStart union-inserts its pid), the surviving record's
+    // activity must NOT be wiped to .idle.
     var harness = Harness()
     let surfaceID = UUID()
     let alivePid: pid_t = getpid()
