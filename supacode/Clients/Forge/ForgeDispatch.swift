@@ -46,18 +46,28 @@ nonisolated enum ForgeDispatch {
     let noFailingRunMessage: String
   }
 
-  /// Shared preamble for the CI actions: the latest failing run, nil after
+  /// The run a check's link names, if the link belongs to the pull request's own project.
+  static func runID(ofCheckAt link: String, project: ForgeProjectRef?) -> Int? {
+    guard let project, link.hasPrefix("https://\(project.host)/\(project.path)/") else { return nil }
+    return link.firstMatch(of: #//(?:actions/runs|pipelines)/(\d+)/#).flatMap { Int($0.1) }
+  }
+
+  /// Shared preamble for the CI actions: `knownRunID`, else the latest failing run, nil after
   /// presenting the relevant alert, or a thrown fetch error for the caller's
   /// own failure alert.
   @MainActor
   static func resolveFailingRun(
     forge: ForgeClient,
     worktreeRoot: URL,
-    branchName: String,
+    target: (branchName: String, knownRunID: Int?),
     copy: FailingRunCopy,
     send: Send<RepositoriesFeature.Action>
-  ) async throws -> ForgeWorkflowRun? {
-    guard !branchName.isEmpty else {
+  ) async throws -> Int? {
+    if let knownRunID = target.knownRunID {
+      await send(.showMessage(.progress(copy.inProgressToast)))
+      return knownRunID
+    }
+    guard !target.branchName.isEmpty else {
       await send(
         .presentAlert(
           title: "Branch name unavailable",
@@ -67,7 +77,7 @@ nonisolated enum ForgeDispatch {
       return nil
     }
     await send(.showMessage(.progress(copy.inProgressToast)))
-    guard let run = try await forge.latestRun(worktreeRoot, branchName) else {
+    guard let run = try await forge.latestRun(worktreeRoot, target.branchName) else {
       await send(.dismissMessage(SidebarMessage.operationID))
       await send(
         .presentAlert(
@@ -87,6 +97,6 @@ nonisolated enum ForgeDispatch {
       )
       return nil
     }
-    return run
+    return run.databaseId
   }
 }

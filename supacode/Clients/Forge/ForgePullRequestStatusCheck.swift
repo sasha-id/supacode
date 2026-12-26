@@ -6,19 +6,25 @@ nonisolated struct ForgePullRequestStatusCheck: Decodable, Equatable, Hashable {
   let status: String?
   let conclusion: String?
   let state: String?
+  let startedAt: Date?
+  let completedAt: Date?
 
   init(
     name: String? = nil,
     detailsUrl: String? = nil,
     status: String? = nil,
     conclusion: String? = nil,
-    state: String? = nil
+    state: String? = nil,
+    startedAt: Date? = nil,
+    completedAt: Date? = nil
   ) {
     self.name = name
     self.detailsUrl = detailsUrl
     self.status = status
     self.conclusion = conclusion
     self.state = state
+    self.startedAt = startedAt
+    self.completedAt = completedAt
   }
 
   enum CodingKeys: String, CodingKey {
@@ -29,6 +35,8 @@ nonisolated struct ForgePullRequestStatusCheck: Decodable, Equatable, Hashable {
     case status
     case conclusion
     case state
+    case startedAt
+    case completedAt
   }
 
   nonisolated init(from decoder: any Decoder) throws {
@@ -42,6 +50,9 @@ nonisolated struct ForgePullRequestStatusCheck: Decodable, Equatable, Hashable {
     self.status = try container.decodeIfPresent(String.self, forKey: .status)
     self.conclusion = try container.decodeIfPresent(String.self, forKey: .conclusion)
     self.state = try container.decodeIfPresent(String.self, forKey: .state)
+    // Only shown, so a date that cannot be read must not lose the pull request.
+    self.startedAt = try? container.decodeIfPresent(Date.self, forKey: .startedAt)
+    self.completedAt = try? container.decodeIfPresent(Date.self, forKey: .completedAt)
   }
 
   var checkState: ForgePullRequestCheckState {
@@ -77,6 +88,23 @@ nonisolated struct ForgePullRequestStatusCheck: Decodable, Equatable, Hashable {
 
   var displayName: String {
     name ?? "Check"
+  }
+
+  /// How long it ran, as in "4m 03s", or in whole minutes while it still runs.
+  /// Nil where the forge gives no times.
+  func duration(now: Date) -> String? {
+    guard let startedAt, checkState != .skipped else { return nil }
+    let end = checkState == .inProgress ? now : completedAt
+    guard let end, end >= startedAt else { return nil }
+    let seconds = Int(end.timeIntervalSince(startedAt))
+    let (hours, minutes) = (seconds / 3600, seconds / 60 % 60)
+    if hours > 0 { return "\(hours)h \(Self.twoDigits(minutes))m" }
+    if checkState == .inProgress { return minutes == 0 ? "<1m" : "\(minutes)m" }
+    return minutes == 0 ? "\(seconds)s" : "\(minutes)m \(Self.twoDigits(seconds % 60))s"
+  }
+
+  private static func twoDigits(_ number: Int) -> String {
+    number < 10 ? "0\(number)" : "\(number)"
   }
 }
 
@@ -123,6 +151,9 @@ nonisolated struct PullRequestCheckBreakdown: Equatable {
   var total: Int {
     passed + failed + inProgress + expected + skipped
   }
+
+  /// Running, or not reported yet.
+  var unfinished: Int { inProgress + expected }
 
   var summaryText: String {
     var parts: [String] = []

@@ -492,29 +492,15 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     let store = makePullRequestConfirmationStore(state, requests: requests)
     let pullRequest = makePullRequest(state: .open, headRefName: "feature", number: 1212)
 
-    await store.send(.pullRequestAction(featureID, .merge)) {
-      $0.alert = AlertState {
-        TextState(verbatim: "Merge #1212 'PR' into main?")
-      } actions: {
-        ButtonState(role: .destructive, action: .confirmPullRequestAction(featureID, .merge, pullRequest)) {
-          TextState("Merge Pull Request")
-        }
-        ButtonState(role: .cancel) {
-          TextState("Cancel")
-        }
+    for (action, kind) in [
+      (RepositoriesFeature.PullRequestAction.merge, PullRequestQuestionFeature.State.Kind.merge), (.close, .close),
+    ] {
+      await store.send(.pullRequestAction(featureID, action)) {
+        $0.pullRequestQuestion = PullRequestQuestionFeature.State(
+          kind: kind, worktreeID: featureID, repositoryID: "/tmp/repo", branch: "feature", pullRequest: pullRequest,
+          method: .merge)
       }
-    }
-    await store.send(.pullRequestAction(featureID, .close)) {
-      $0.alert = AlertState {
-        TextState(verbatim: "Close #1212 'PR'?")
-      } actions: {
-        ButtonState(role: .destructive, action: .confirmPullRequestAction(featureID, .close, pullRequest)) {
-          TextState("Close Pull Request")
-        }
-        ButtonState(role: .cancel) {
-          TextState("Cancel")
-        }
-      }
+      await store.receive(\.worktreeInfoEvent)
     }
     await store.finish()
     #expect(requests.value.isEmpty)
@@ -528,17 +514,18 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     store.exhaustivity = .off
 
     await store.send(.pullRequestAction(featureID, action))
-    #expect(store.state.alert != nil)
-    await store.send(.alert(.dismiss))
+    #expect(store.state.pullRequestQuestion != nil)
+    await store.send(.pullRequestQuestion(.presented(.cancelTapped)))
+    await store.receive(\.pullRequestQuestion.dismiss)
     await store.finish()
-    #expect(store.state.alert == nil)
+    #expect(store.state.pullRequestQuestion == nil)
     #expect(requests.value.isEmpty)
   }
 
   @Test(arguments: [RepositoriesFeature.PullRequestAction.merge, .close])
   func pullRequestConfirmationKeepsItsTargetAfterSwitchingWorktree(
     action: RepositoriesFeature.PullRequestAction
-  ) async throws {
+  ) async {
     let (state, featureID) = makePullRequestConfirmationState()
     let otherID: Worktree.ID = "/tmp/repo/other"
     let requests = LockIsolated<[String]>([])
@@ -546,16 +533,15 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     store.exhaustivity = .off
 
     await store.send(.pullRequestAction(featureID, action))
-    let confirm = try #require(store.state.alert?.buttons.first?.action.action)
     await store.send(.selectWorktree(otherID))
     #expect(store.state.selectedWorktreeID == otherID)
-    await store.send(.alert(.presented(confirm)))
+    await store.send(.pullRequestQuestion(.presented(.confirmTapped)))
     await store.receive(\.worktreeInfoEvent)
     await store.finish()
-    #expect(requests.value == [action == .merge ? "merge 1212" : "close 1212"])
+    #expect(requests.value == [action == .merge ? "merge 1212 a1" : "close 1212"])
   }
 
-  @Test func pullRequestConfirmationRefusesAPullRequestThatChanged() async throws {
+  @Test func pullRequestConfirmationRefusesAPullRequestThatChanged() async {
     let (state, featureID) = makePullRequestConfirmationState()
     let requests = LockIsolated<[String]>([])
     let replacements = [
@@ -567,17 +553,215 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
       let store = makePullRequestConfirmationStore(state, requests: requests)
       store.exhaustivity = .off
       await store.send(.pullRequestAction(featureID, .merge))
-      let confirm = try #require(store.state.alert?.buttons.first?.action.action)
       await store.send(
         .sidebarItems(
           .element(id: featureID, action: .pullRequestChanged(replacement, branchAtQueryTime: "feature"))))
       #expect(store.state.sidebarItems[id: featureID]?.pullRequest == replacement)
-      await store.send(.alert(.presented(confirm)))
+      await store.send(.pullRequestQuestion(.presented(.confirmTapped)))
       await store.receive(\.showMessage)
       #expect(store.state.messages == [.failure("#1212 has changed. Nothing was done.")])
       await store.finish()
     }
     #expect(requests.value.isEmpty)
+  }
+
+  /// Asks with `asked` in the row, puts `current` there, then confirms. Returns what reached the forge.
+  private func confirm(
+    _ action: RepositoriesFeature.PullRequestAction, asked: ForgePullRequest, current: ForgePullRequest
+  ) async -> [String] {
+    var (state, featureID) = makePullRequestConfirmationState()
+    state.setWorktreeInfoForTesting(id: featureID, addedLines: nil, removedLines: nil, pullRequest: asked)
+    let requests = LockIsolated<[String]>([])
+    let store = makePullRequestConfirmationStore(state, requests: requests)
+    store.exhaustivity = .off
+    await store.send(.pullRequestAction(featureID, action))
+    await store.send(
+      .sidebarItems(.element(id: featureID, action: .pullRequestChanged(current, branchAtQueryTime: "feature"))))
+    #expect(store.state.sidebarItems[id: featureID]?.pullRequest == current)
+    await store.send(.pullRequestQuestion(.presented(.confirmTapped)))
+    await store.finish()
+    await store.skipReceivedActions(strict: false)
+    if requests.value.isEmpty {
+      #expect(store.state.messages.first?.kind == .failure || store.state.alert != nil)
+    }
+    return requests.value
+  }
+
+  private func openPullRequest(
+    isDraft: Bool = false, review: String? = nil, checks: [String] = ["SUCCESS"], head: String? = "a1"
+  ) -> ForgePullRequest {
+    makePullRequest(
+      state: .open, headRefName: "feature", number: 1212, isDraft: isDraft, reviewDecision: review, checks: checks,
+      headCommitID: head)
+  }
+
+  @Test func mergeRefusesWhatGotWorse() async {
+    let worse = [
+      openPullRequest(head: "b2"), openPullRequest(isDraft: true), openPullRequest(review: "CHANGES_REQUESTED"),
+      openPullRequest(checks: ["SUCCESS", "RUNNING"]), openPullRequest(checks: ["FAILURE"]),
+    ]
+    for current in worse {
+      #expect(await confirm(.merge, asked: openPullRequest(), current: current).isEmpty)
+    }
+    let running = openPullRequest(checks: ["SUCCESS", "RUNNING"])
+    #expect(await confirm(.merge, asked: running, current: openPullRequest(checks: ["SUCCESS", "FAILURE"])).isEmpty)
+  }
+
+  @Test func mergeGoesOnWhenMoreChecksPassed() async {
+    let running = openPullRequest(checks: ["SUCCESS", "RUNNING"])
+    let passed = openPullRequest(checks: ["SUCCESS", "SUCCESS"])
+    #expect(await confirm(.merge, asked: running, current: passed) == ["merge 1212 a1"])
+    #expect(await confirm(.merge, asked: running, current: running) == ["merge 1212 a1"])
+    #expect(await confirm(.merge, asked: openPullRequest(), current: passed) == ["merge 1212 a1"])
+  }
+
+  @Test(.dependencies) func openingTheQuestionRefreshesItsWorktreeAndKeepsTheQuestion() async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.automaticRepositoryRefreshEnabled = false }
+    var (state, featureID) = makePullRequestConfirmationState()
+    state.githubIntegrationAvailability = .available
+    let rebased = makePullRequest(state: .open, headRefName: "feature", number: 1212, baseRefName: "release")
+    let requests = LockIsolated<[String]>([])
+    let branches = LockIsolated<[[String]]>([])
+    let store = makePullRequestConfirmationStore(state, requests: requests)
+    store.dependencies.githubCLI.resolveRemoteInfo = { _ in
+      GithubRemoteInfo(host: "github.com", owner: "upstream", repo: "project")
+    }
+    store.dependencies.githubCLI.batchPullRequests = { _, _, _, asked in
+      branches.withValue { $0.append(asked) }
+      return ["feature": rebased]
+    }
+    store.exhaustivity = .off
+
+    await store.send(.pullRequestAction(featureID, .merge))
+    let question = store.state.pullRequestQuestion
+    #expect(question != nil)
+    await store.receive(\.repositoryPullRequestRefreshCompleted)
+    #expect(store.state.pullRequestQuestion == question)
+    #expect(store.state.sidebarItems[id: featureID]?.pullRequest == rebased)
+    #expect(store.state.messages.isEmpty)
+    await store.send(.pullRequestQuestion(.presented(.confirmTapped)))
+    await store.finish()
+    await store.skipReceivedActions(strict: false)
+    #expect(store.state.messages.last?.title == "#1212 has changed. Nothing was done.")
+    #expect(branches.value == [["feature"]])
+    #expect(requests.value.isEmpty)
+  }
+
+  @Test func mergeWithoutAKnownCommitIsRefused() async {
+    let unknown = openPullRequest(head: nil)
+    #expect(await confirm(.merge, asked: unknown, current: unknown).isEmpty)
+    #expect(await confirm(.close, asked: unknown, current: unknown) == ["close 1212"])
+  }
+
+  @Test func closeDoesNotCareAboutNewCommits() async {
+    #expect(await confirm(.close, asked: openPullRequest(), current: openPullRequest(head: "b2")) == ["close 1212"])
+  }
+
+  @Test(arguments: [RepositoriesFeature.PullRequestAction.merge, .close])
+  func confirmingRefusesARowOfAnotherBranchOrRepository(action: RepositoriesFeature.PullRequestAction) async {
+    let (state, featureID) = makePullRequestConfirmationState()
+    let requests = LockIsolated<[String]>([])
+    for changesOwner in [false, true] {
+      let store = makePullRequestConfirmationStore(state, requests: requests)
+      store.exhaustivity = .off
+      await store.send(.pullRequestAction(featureID, action))
+      if changesOwner {
+        let moved = makeWorktree(id: "/tmp/repo/feature", name: "feature", repoRoot: "/tmp/elsewhere")
+        await store.send(
+          .repositoriesLoaded(
+            [makeRepository(id: "/tmp/elsewhere", worktrees: [moved])], failures: [],
+            roots: [URL(fileURLWithPath: "/tmp/elsewhere")], animated: false))
+      } else {
+        await store.send(.worktreeBranchNameLoaded(worktreeID: featureID, name: "renamed"))
+      }
+      await store.send(.pullRequestQuestion(.presented(.confirmTapped)))
+      await store.finish()
+      await store.skipReceivedActions(strict: false)
+      #expect(store.state.messages.last?.title == "#1212 has changed. Nothing was done.")
+    }
+    #expect(requests.value.isEmpty)
+  }
+
+  @Test(.dependencies) func lookupsBelongToTheWorktreesThatWereAsked() async {
+    @Shared(.pullRequestLookups) var lookups
+    var (state, featureID) = makePullRequestConfirmationState()
+    state.githubIntegrationAvailability = .available
+    $lookups.withLock { $0["/tmp/gone"] = PullRequestLookup(outcome: .loaded) }
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.githubCLI.resolveRemoteInfo = { _ in GithubRemoteInfo(host: "github.com", owner: "a", repo: "b") }
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in [:] }
+    }
+    store.exhaustivity = .off
+
+    await store.send(
+      .worktreeInfoEvent(
+        .repositoryPullRequestRefresh(
+          repositoryRootURL: URL(fileURLWithPath: "/tmp/repo"), worktreeIDs: [featureID], trigger: .manual)))
+    await store.receive(\.repositoryPullRequestRefreshCompleted)
+    await store.finish()
+    #expect(lookups.keys.map(\.self) == [featureID])
+  }
+
+  @Test(.dependencies) func mergeUsesTheMethodTheQuestionNamed() async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.pullRequestMergeStrategy = .squash }
+    let (state, featureID) = makePullRequestConfirmationState()
+    let methods = LockIsolated<[PullRequestMergeStrategy]>([])
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.githubCLI.mergePullRequest = { _, _, _, method, _ in methods.withValue { $0.append(method) } }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.pullRequestAction(featureID, .merge))
+    #expect(store.state.pullRequestQuestion?.methodTitle == "Squash and merge")
+    $settingsFile.withLock { $0.global.pullRequestMergeStrategy = .rebase }
+    await store.send(.pullRequestQuestion(.presented(.confirmTapped)))
+    await store.receive(\.worktreeInfoEvent)
+    await store.finish()
+    #expect(methods.value == [.squash])
+  }
+
+  @Test(.dependencies) func failedRefreshKeepsOldData() async throws {
+    @Shared(.pullRequestLookups) var lookups
+    let repoRoot = "/tmp/repo"
+    let feature = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [feature])
+    let pullRequest = makePullRequest(state: .open, headRefName: "feature", number: 12)
+    var state = makeState(repositories: [repository])
+    state.githubIntegrationAvailability = .available
+    state.reconcileSidebarForTesting()
+    let isSignedOut = LockIsolated(false)
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.githubCLI.resolveRemoteInfo = { _ in GithubRemoteInfo(host: "github.com", owner: "a", repo: "b") }
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in
+        guard !isSignedOut.value else { throw GithubCLIError.commandFailed("please run: gh auth login") }
+        return ["feature": pullRequest]
+      }
+    }
+    store.exhaustivity = .off
+    let refresh = RepositoriesFeature.Action.worktreeInfoEvent(
+      .repositoryPullRequestRefresh(repositoryRootURL: repository.rootURL, worktreeIDs: [feature.id], trigger: .manual))
+
+    await store.send(refresh)
+    await store.receive(\.repositoryPullRequestRefreshCompleted)
+    await store.finish()
+    let succeededAt = try #require(lookups[feature.id]?.succeededAt)
+    #expect(lookups[feature.id]?.outcome == .loaded)
+
+    isSignedOut.setValue(true)
+    await store.send(refresh)
+    await store.receive(\.repositoryPullRequestRefreshCompleted)
+    await store.finish()
+    #expect(store.state.sidebarItems[id: feature.id]?.pullRequest == pullRequest)
+    #expect(lookups[feature.id] == PullRequestLookup(outcome: .signedOut, succeededAt: succeededAt))
   }
 
   @Test func markingPullRequestReadyAsksNothing() async {
@@ -589,7 +773,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     await store.send(.pullRequestAction(featureID, .markReadyForReview))
     await store.receive(\.delayedPullRequestRefresh)
     await store.finish()
-    #expect(store.state.alert == nil)
+    #expect(store.state.pullRequestQuestion == nil)
     #expect(requests.value == ["ready 1212"])
   }
 
@@ -635,7 +819,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     } withDependencies: {
       $0.continuousClock = TestClock()
       $0.githubIntegration.isAvailable = { true }
-      $0.githubCLI.mergePullRequest = { _, _, number, _ in
+      $0.githubCLI.mergePullRequest = { _, _, number, _, _ in
         mergedNumbers.withValue { $0.append(number) }
       }
     }
@@ -847,19 +1031,19 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     state.reconcileSidebarForTesting()
     state.setWorktreeInfoForTesting(
       id: featureWorktree.id, addedLines: nil, removedLines: nil, pullRequest: openPullRequest)
-    let batchCalls = LockIsolated<[Int]>([])
+    let batchCalls = LockIsolated<[[String]]>([])
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
       $0.continuousClock = TestClock()
       $0.githubIntegration.isAvailable = { true }
-      $0.githubCLI.mergePullRequest = { _, _, _, _ in }
+      $0.githubCLI.mergePullRequest = { _, _, _, _, _ in }
       $0.githubCLI.resolveRemoteInfo = { _ in
         GithubRemoteInfo(host: "github.com", owner: "upstream", repo: "project")
       }
-      $0.githubCLI.batchPullRequests = { _, _, _, _ in
-        batchCalls.withValue { $0.append(1) }
-        return [:]
+      $0.githubCLI.batchPullRequests = { _, _, _, branches in
+        batchCalls.withValue { $0.append(branches) }
+        return ["feature": openPullRequest]
       }
     }
     store.exhaustivity = .off
@@ -869,7 +1053,8 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     await confirmPullRequestAction(.merge, for: featureWorktree.id, in: store)
     await store.receive(\.repositoryPullRequestRefreshCompleted)
     await store.finish()
-    #expect(!batchCalls.value.isEmpty)
+    // The question looks up its own branch; the merge refreshes the whole repository.
+    #expect(batchCalls.value.contains(["main", "feature"]))
   }
 
   @Test func worktreeInfoEventRepositoryPullRequestRefreshFallsBackToGitRemote() async {
@@ -973,7 +1158,7 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
       $0.githubCLI.resolveRemoteInfo = { _ in
         GithubRemoteInfo(host: "github.com", owner: "fork", repo: "project")
       }
-      $0.githubCLI.mergePullRequest = { _, remote, _, _ in
+      $0.githubCLI.mergePullRequest = { _, remote, _, _, _ in
         recordedRemote.withValue { $0 = remote }
       }
     }
@@ -2178,10 +2363,10 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
-      $0.continuousClock = TestClock()
+      $0.continuousClock = ImmediateClock()
       $0.githubIntegration.isAvailable = { true }
-      $0.githubCLI.mergePullRequest = { _, _, number, _ in
-        requests.withValue { $0.append("merge \(number)") }
+      $0.githubCLI.mergePullRequest = { _, _, number, _, head in
+        requests.withValue { $0.append("merge \(number) \(head)") }
       }
       $0.githubCLI.closePullRequest = { _, _, number in
         requests.withValue { $0.append("close \(number)") }
@@ -2198,10 +2383,8 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     in store: TestStoreOf<RepositoriesFeature>
   ) async {
     await store.send(.pullRequestAction(worktreeID, action))
-    guard let confirm = store.state.alert?.buttons.first?.action.action else {
-      Issue.record("Expected a confirmation")
-      return
-    }
-    await store.send(.alert(.presented(confirm)))
+    #expect(store.state.pullRequestQuestion != nil)
+    await store.send(.pullRequestQuestion(.presented(.confirmTapped)))
+    #expect(store.state.pullRequestQuestion == nil)
   }
 }
