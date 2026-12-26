@@ -290,7 +290,7 @@ struct AgentPresenceFeature {
   /// surface alone.
   ///
   /// Agents repeat `sessionStart` for the process we already know, so only a new
-  /// process clears an error. Compaction ends on any of them: that event is the
+  /// process clears an error, and one whose predecessor is dead starts afresh. Compaction ends on any of them: that event is the
   /// one Claude sends when it is done.
   private static func applySessionStart(
     event: AgentHookEvent, key: PresenceKey, into state: inout State
@@ -303,6 +303,11 @@ struct AgentPresenceFeature {
       return [event.surfaceID]
     }
     let isNewProcess = !pids.isSubset(of: record.pids)
+    // The liveness sweep has not seen the old process go yet.
+    if isNewProcess, !record.pids.isEmpty, !record.pids.contains(where: isAlive) {
+      state.records[key] = PresenceRecord(pids: pids, since: date.now)
+      return [event.surfaceID]
+    }
     let restarts = record.activity == .compacting || (record.activity == .error && isNewProcess)
     guard isNewProcess || restarts else { return [] }
     record.pids.formUnion(pids)

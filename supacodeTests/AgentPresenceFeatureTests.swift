@@ -259,6 +259,28 @@ struct AgentPresenceFeatureTests {
     #expect(harness.state == read)
   }
 
+  @Test(arguments: [AgentHookEvent.EventName.awaitingInput, .busy, .error])
+  func aNewProcessDoesNotInheritTheStatusOfADeadOne(event: AgentHookEvent.EventName) {
+    var harness = Harness()
+    let deadPid = makeDeadPid()
+    harness.report(.sessionStart, at: 0, pid: deadPid)
+    harness.report(event, at: 10, pid: deadPid)
+
+    harness.report(.sessionStart, at: 20)
+    #expect(harness.status == Self.state(.idle, 20))
+    let key = AgentPresenceFeature.PresenceKey(agent: .claude, surfaceID: Harness.surfaceID)
+    #expect(harness.state.records[key]?.pids == [getpid()])
+  }
+
+  @Test func aSecondProcessLeavesTheStatusOfALiveOne() {
+    var harness = Harness()
+    harness.report(.sessionStart, at: 0)
+    harness.report(.awaitingInput, at: 10)
+    // launchd: another process that is certainly alive.
+    harness.report(.sessionStart, at: 20, pid: 1)
+    #expect(harness.status == Self.state(.waiting, 10))
+  }
+
   @Test func markAllFinishedReadLeavesWhatNeedsTheUser() {
     var harness = Harness()
     let failed = UUID()
@@ -710,16 +732,15 @@ struct AgentPresenceFeatureTests {
   }
 
   @Test func livenessSweepPartialPidEvictionPreservesActivity() {
-    // When only some of a multi-pid record's pids die (e.g. Claude crash +
-    // reopen in the same surface, where SessionStart for the new pid
-    // union-inserts), the surviving record's activity must NOT be wiped to .idle.
+    // When only some of a multi-pid record's pids die (a second process in the
+    // same surface, where SessionStart union-inserts its pid), the surviving record's activity must NOT be wiped to .idle.
     var harness = Harness()
     let surfaceID = UUID()
     let alivePid: pid_t = getpid()
     let deadPid = makeDeadPid()
 
-    harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: deadPid)))
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: alivePid)))
+    harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: deadPid)))
     harness.send(.hookEventReceived(makeEvent(.awaitingInput, agent: .claude, surfaceID: surfaceID)))
 
     let beforeSweep = harness.state.agents(across: [surfaceID], badgesEnabled: true).first { $0.agent == .claude }
