@@ -48,12 +48,19 @@ extension RepositoriesFeature.State {
     }
   }
 
-  /// "in fox (supacode)".
-  func place(of worktreeID: Worktree.ID) -> String? {
+  /// With the repository when another one has a worktree of the same name.
+  func place(of worktreeID: Worktree.ID) -> SidebarMessage.Subject? {
     guard let worktree = worktree(for: worktreeID) else { return nil }
-    let repository = repositoryID(containing: worktreeID).flatMap { repositoryName(for: $0) }
-    guard let repository, repository != worktree.name else { return "in \(worktree.name)" }
-    return "in \(worktree.name) (\(repository))"
+    let name = rowName(of: worktree)
+    guard let own = repositoryID(containing: worktreeID),
+      repositories.contains(where: { $0.id != own && $0.worktrees.contains { rowName(of: $0) == name } })
+    else { return .init(name) }
+    return .init(name, in: repositoryName(for: own))
+  }
+
+  private func rowName(of worktree: Worktree) -> String {
+    SidebarDisplayName.resolved(custom: sidebarItems[id: worktree.id]?.customTitle, fallback: worktree.name)
+      ?? worktree.name
   }
 
   /// Why Show leads nowhere: what it names can be gone since.

@@ -9,8 +9,9 @@ struct ColorSwatchRow: View {
   let choose: (RepositoryColor) -> Void
 
   var body: some View {
+    let predefined = RepositoryColor.predefined
     HStack(spacing: metrics.space1) {
-      ForEach(RepositoryColor.predefined + (selected.isCustom ? [selected] : []), id: \.rawValue) { color in
+      ForEach(predefined + (predefined.contains(selected) ? [] : [selected]), id: \.rawValue) { color in
         Button {
           choose(color)
         } label: {

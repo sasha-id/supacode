@@ -11,6 +11,7 @@ struct NotificationsSidebarView: View {
   let store: StoreOf<RepositoriesFeature>
   let terminalManager: WorktreeTerminalManager
   @Shared(.settingsFile) private var settingsFile
+  @Environment(\.openWindow) private var openWindow
   /// Opened with the keyboard: then the keyboard works in the list, and goes back to the terminal after it.
   @State private var isOpenedByKey = false
   @FocusState private var isOffPageFocused: Bool
@@ -22,7 +23,11 @@ struct NotificationsSidebarView: View {
       NotificationsTitleRow(
         canClearEarlier: earlier.contains { !$0.isUnread },
         clearEarlier: { clearEarlier(earlier) },
-        openSettings: { terminalManager.appStore?.send(.settings(.setSelection(.notifications))) }
+        openSettings: {
+          terminalManager.appStore?.send(.settings(.setSelection(.notifications)))
+          // The page can be open already, behind this window.
+          openWindow(id: WindowID.settings)
+        }
       )
       if settingsFile.global.inAppNotificationsEnabled {
         AgentListView(

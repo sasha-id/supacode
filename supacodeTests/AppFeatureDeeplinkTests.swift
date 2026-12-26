@@ -1934,6 +1934,26 @@ struct AppFeatureDeeplinkTests {
     await store.receive(\.settings.setSelection)
   }
 
+  @Test(
+    .dependencies,
+    arguments: [
+      Deeplink.settings(section: nil), .settings(section: .worktrees), .settingsRepo(repositoryID: "/tmp/repo"),
+      .settingsRepoScripts(repositoryID: "/tmp/repo"),
+    ])
+  func settingsLinkBringsTheOpenWindowForward(link: Deeplink) async {
+    let store = makeStore(worktree: makeWorktree())
+    store.exhaustivity = .off
+
+    await store.send(.deeplink(link))
+    await store.receive(\.settings.setSelection)
+    #expect(store.state.commandPalette.settingsRequests == 0)
+
+    // The page is open already, maybe behind the main window.
+    await store.send(.deeplink(link))
+    #expect(store.state.commandPalette.settingsRequests == 1)
+    await store.skipInFlightEffects(strict: false)
+  }
+
   @Test(.dependencies) func settingsDeeplinkOpensSpecificSection() async {
     let worktree = makeWorktree()
     let store = makeStore(worktree: worktree)

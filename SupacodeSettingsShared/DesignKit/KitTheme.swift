@@ -185,7 +185,7 @@ public nonisolated final class KitTheme: Equatable, Sendable {
     case .teal: teal
     case .blue: blue
     case .purple: purple
-    case .custom: color?.color ?? gray
+    case .custom: color == .gray ? gray : color?.color ?? gray
     case nil: gray
     }
   }

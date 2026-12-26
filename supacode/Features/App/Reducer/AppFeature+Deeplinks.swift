@@ -212,7 +212,7 @@ extension AppFeature {
         responseFD: responseFD, timeoutSeconds: timeoutSeconds, state: &state,
         background: background, pin: pin, reuseExistingBranch: reuseExistingBranch, linkToAsk: asks ? deeplink : nil)
     case .settings(let section):
-      return handleSettingsDeeplink(section: section)
+      return handleSettingsDeeplink(section: section, state: &state)
     case .settingsRepo(let repositoryID):
       guard let repository = state.repositories.repositories[id: repositoryID] else {
         deeplinkLogger.warning("Repository not found for settings deeplink: \(repositoryID)")
@@ -223,14 +223,14 @@ extension AppFeature {
       // scripts page (the only settings surface that applies).
       let section: SettingsSection =
         repository.isGitRepository ? .repository(repositoryID.rawValue) : .repositoryScripts(repositoryID.rawValue)
-      return .send(.settings(.setSelection(section)))
+      return openSettings(section, state: &state)
     case .settingsRepoScripts(let repositoryID):
       guard state.repositories.repositories[id: repositoryID] != nil else {
         deeplinkLogger.warning("Repository not found for settings repo scripts deeplink: \(repositoryID)")
         state.repositories.show(repositoryNotFoundFailure())
         return .none
       }
-      return .send(.settings(.setSelection(.repositoryScripts(repositoryID.rawValue))))
+      return openSettings(.repositoryScripts(repositoryID.rawValue), state: &state)
     }
   }
 
@@ -1716,10 +1716,10 @@ extension AppFeature {
 
   // MARK: Settings deeplink.
 
-  private func handleSettingsDeeplink(section: Deeplink.DeeplinkSettingsSection?) -> Effect<Action> {
-    guard let section else {
-      return .send(.settings(.setSelection(.general)))
-    }
+  private func handleSettingsDeeplink(
+    section: Deeplink.DeeplinkSettingsSection?, state: inout State
+  ) -> Effect<Action> {
+    guard let section else { return openSettings(.general, state: &state) }
     let settingsSection: SettingsSection =
       switch section {
       case .general: .general
@@ -1732,7 +1732,7 @@ extension AppFeature {
       case .github: .forges
       case .forges: .forges
       }
-    return .send(.settings(.setSelection(settingsSection)))
+    return openSettings(settingsSection, state: &state)
   }
 
   /// Builds a `supacode://worktree/<id>/surface/<tabID>/<surfaceID>` URL for a

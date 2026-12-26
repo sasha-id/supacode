@@ -281,7 +281,7 @@ struct DeletionQuestionTests {
     await store.send(.deleteSidebarItemConfirmed(worktree("login-fix").id, "/tmp/losses-repo"))
     await store.receive(\.worktreeDeleted)
     await store.receive(\.showMessage)
-    #expect(store.state.messages.first?.subject == "login-fix")
+    #expect(store.state.messages.first?.subject == .init("login-fix"))
     #expect(store.state.messages.first?.detail?.hasPrefix("Its local branch stays") == true)
     await store.skipInFlightEffects(strict: false)
   }

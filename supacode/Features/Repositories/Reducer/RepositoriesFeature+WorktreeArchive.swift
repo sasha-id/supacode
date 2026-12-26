@@ -49,7 +49,9 @@ extension RepositoriesFeature {
           state.messages.remove(id: messageID)
           return .none
         }
-        let name = script.displayName.split(whereSeparator: \.isNewline).joined(separator: " ").prefix(60)
+        let isUnnamedTest = script.kind == .test && script.displayName == script.kind.defaultName
+        let name = (isUnnamedTest ? "Tests" : script.displayName)
+          .split(whereSeparator: \.isNewline).joined(separator: " ").prefix(60)
         let message = SidebarMessage.failure(
           "\(name) failed", id: messageID, subject: state.place(of: worktreeID), action: .showTab(worktreeID, tabId))
         // The open worktree shows it in its tab.

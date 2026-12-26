@@ -749,7 +749,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       $0.messages = [
         SidebarMessage(
           id: RepositoriesFeature.creationMessageID(pendingID), kind: .failure, title: "Worktree not created",
-          subject: "feature/new-branch", detail: expectedDetail)
+          subject: .init("feature/new-branch"), detail: expectedDetail)
       ]
       $0.reconcileSidebarForTesting()
     }
@@ -1864,7 +1864,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
       $0.messages = [
         SidebarMessage(
           id: RepositoriesFeature.creationMessageID(pendingID), kind: .failure, title: "Worktree not created",
-          subject: "swift-otter", detail: expectedDetail)
+          subject: .init("swift-otter"), detail: expectedDetail)
       ]
       $0.reconcileSidebarForTesting()
     }

@@ -195,7 +195,7 @@ extension AppFeature {
   }
 
   /// Selecting a page opens the window, but only when the selection changes.
-  private func openSettings(_ page: SettingsSection, state: inout State) -> Effect<Action> {
+  func openSettings(_ page: SettingsSection, state: inout State) -> Effect<Action> {
     if state.settings.selection == page { state.commandPalette.settingsRequests += 1 }
     return .send(.settings(.setSelection(page)))
   }

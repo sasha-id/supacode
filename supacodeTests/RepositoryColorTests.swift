@@ -13,8 +13,16 @@ struct RepositoryColorTests {
 
   @Test func predefinedOrderingIsStable() {
     #expect(
-      RepositoryColor.predefined == [.red, .orange, .yellow, .green, .teal, .blue, .purple]
+      RepositoryColor.predefined == [.red, .orange, .yellow, .green, .blue, .purple, .gray]
     )
+  }
+
+  @Test func grayIsOneOfTheListAndReadableByEarlierVersions() {
+    #expect(RepositoryColor.parse(RepositoryColor.gray.rawValue) == .gray)
+    #expect(RepositoryColor.gray.rawValue == "#8E8E93")
+    #expect(RepositoryColor.gray.displayName == "Gray")
+    #expect(!RepositoryColor.gray.isCustom)
+    #expect(RepositoryColor.custom("#A1B2C3").isCustom)
   }
 
   @Test func parseAcceptsHexAndNormalizesCase() {

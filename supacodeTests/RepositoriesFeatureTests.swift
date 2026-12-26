@@ -1220,7 +1220,7 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
       $0.applyPostReduceCacheRecomputes()
     }
     let message = SidebarMessage.failure(
-      "Run failed", id: .init("script \(definition.id.uuidString)", worktree.id), subject: "in feature (repo)",
+      "Run failed", id: .init("script \(definition.id.uuidString)", worktree.id), subject: .init("feature"),
       action: .showTab(worktree.id, nil))
     await store.receive(\.showMessage) { $0.messages = [message] }
   }
