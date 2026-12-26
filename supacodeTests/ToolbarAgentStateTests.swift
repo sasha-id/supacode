@@ -85,6 +85,17 @@ struct ToolbarAgentStateTests {
     #expect(state.others == [.init(status: .idle, count: 1)])
   }
 
+  @Test func olderScriptAtWorkDoesNotPointAtWorkingAgent() {
+    let codex = agent(.codex, .working, at: 60)
+    var row = row(codex)
+    row.isProgressBusy = true
+    row.programSince = start
+    #expect(ToolbarAgentState(row: row).showAction(in: row.id) == nil)
+
+    row.programSince = start.addingTimeInterval(120)
+    #expect(ToolbarAgentState(row: row).agent == codex)
+  }
+
   @Test func failedScriptDoesNotPointAtFailedAgent() {
     var row = row(agent(.claude, .failed))
     row.failure = RowFailure(title: "Tests", since: start)
@@ -147,6 +158,7 @@ struct ToolbarAgentStateTests {
     #expect(title.branchName == "feature/tiles")
     #expect(title.repositoryName == "Atlas")
     #expect(title.color == .teal)
+    #expect(title.tooltip == "feature/tiles\nAtlas")
     #expect(title.canRenameBranch)
     #expect(title.canOpen)
   }

@@ -27,6 +27,12 @@ struct WorktreeToolbarTitle: Equatable {
 
   var isFolder: Bool { branchName == nil }
 
+  /// The whole branch and its repository, for a name cut in the toolbar.
+  var tooltip: String {
+    guard let branchName, let repositoryName else { return name }
+    return "\(branchName)\n\(repositoryName)"
+  }
+
   @MainActor
   init(row: SelectedWorktreeSlice, worktree: Worktree?, repositories: RepositoriesFeature.State) {
     let section = repositories.sidebar.sections[row.repositoryID]
@@ -161,16 +167,32 @@ struct WorktreeToolbarTitleView: View {
   let store: StoreOf<AppFeature>
   let title: WorktreeToolbarTitle
 
+  /// What decides which menu items are on.
+  private struct MenuIdentity: Hashable {
+    let open: WorktreeDetailView.OpenMenuIdentity
+    let hasPath: Bool
+    let canOpen: Bool
+    let canRenameBranch: Bool
+    let canCustomize: Bool
+  }
+
   var body: some View {
+    let openState = WorktreeDetailView.OpenMenuState(
+      remoteOpenHost: title.host,
+      remoteOpenPath: title.path ?? "",
+      selection: store.openActionSelection,
+      installed: store.installedOpenActions
+    )
     Menu {
-      WorktreeToolbarTitleMenu(store: store, title: title)
+      WorktreeToolbarTitleMenu(store: store, title: title, openState: openState)
     } label: {
       HStack(spacing: metrics.scaled(7)) {
         KitStripe(title.color)
         if let repositoryName = title.repositoryName {
           Text("\(repositoryName) /").foregroundStyle(theme.text2).lineLimit(1)
         }
-        KitName(title.name, isLarge: true, weight: .medium)
+        // Its own tooltip would hide the one with the repository.
+        KitName(title.name, isLarge: true, weight: .medium).allowsHitTesting(false)
         if title.isFolder { Text("Folder").foregroundStyle(theme.text2).fixedSize() }
         if let host = title.host {
           Text("on \(host.displayAuthority)").foregroundStyle(theme.text2).lineLimit(1)
@@ -184,8 +206,15 @@ struct WorktreeToolbarTitleView: View {
     .menuStyle(.button)
     .menuIndicator(.hidden)
     .buttonStyle(.plain)
-    .help(title.branchName.map { "\($0): copy, rename, reveal" } ?? "\(title.name): copy path, reveal")
+    .help(title.tooltip)
     .accessibilityLabel(accessibilityLabel)
+    // AppKit keeps the menu, and with it items that are off, until the view is a new one.
+    .id(
+      MenuIdentity(
+        open: openState.menuIdentity, hasPath: title.path != nil, canOpen: title.canOpen,
+        canRenameBranch: title.canRenameBranch, canCustomize: title.canCustomize)
+    )
+    .transaction { $0.animation = nil }
   }
 
   private var accessibilityLabel: String {
@@ -196,10 +225,10 @@ struct WorktreeToolbarTitleView: View {
   }
 }
 
-/// Apart from the title, so that a new editor or its loading does not draw the title again.
 private struct WorktreeToolbarTitleMenu: View {
   let store: StoreOf<AppFeature>
   let title: WorktreeToolbarTitle
+  let openState: WorktreeDetailView.OpenMenuState
   @Shared(.settingsFile) private var settingsFile
   @FocusedValue(\.revealInSidebarAction) private var revealInSidebarAction
 
@@ -251,12 +280,7 @@ private struct WorktreeToolbarTitleMenu: View {
   }
 
   @ViewBuilder private var openItems: some View {
-    let state = WorktreeDetailView.OpenMenuState(
-      remoteOpenHost: title.host,
-      remoteOpenPath: title.path ?? "",
-      selection: store.openActionSelection,
-      installed: store.installedOpenActions
-    )
+    let state = openState
     let editors = state.installed.filter { $0 != .finder }
     let resolved = OpenWorktreeAction.availableSelection(state.selection, installed: state.installed)
     let overrides = settingsFile.global.shortcutOverrides

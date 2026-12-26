@@ -867,6 +867,22 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     }
   }
 
+  @Test func revealInSidebarLeavesNotifications() async {
+    let worktree = makeWorktree(id: "/tmp/repo/wt", name: "wt")
+    var initialState = makeState(repositories: [makeRepository(id: "/tmp/repo", worktrees: [worktree])])
+    initialState.selection = .worktree(worktree.id)
+    initialState.sidebarPane = .notifications
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    }
+    store.exhaustivity = .off
+
+    await store.send(.revealSelectedWorktreeInSidebar)
+
+    #expect(store.state.sidebarPane == .worktrees)
+    #expect(store.state.pendingSidebarReveal?.worktreeID == worktree.id)
+  }
+
   @Test func revealInSidebarWithNoSelectionIsNoOp() async {
     let worktree = makeWorktree(id: "/tmp/repo/wt", name: "wt")
     let repository = makeRepository(id: "/tmp/repo", worktrees: [worktree])

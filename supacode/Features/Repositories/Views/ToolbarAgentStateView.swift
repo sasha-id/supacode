@@ -19,7 +19,7 @@ struct ToolbarAgentState: Equatable {
   init(row: SidebarItemFeature.State) {
     let activity = row.activity
     let agents = row.lifecycle == .idle && !row.isMissing ? row.agentSnapshot.statuses : []
-    let shown = row.failure == nil ? agents.first { $0.state.status == activity.status } : nil
+    let shown = row.failure == nil ? agents.first { $0.state == activity } : nil
     self.activity = activity
     agent = shown
     // Only a waiting agent reads the notifications, so they do not redraw any other state.
