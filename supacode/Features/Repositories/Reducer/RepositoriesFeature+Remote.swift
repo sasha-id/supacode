@@ -321,7 +321,8 @@ extension RepositoriesFeature {
   }
 
   /// Whether a remote path is a plain directory, reachable but absent, or
-  /// indeterminate. `.git` is everything git does not clearly call no repository:
+  /// indeterminate. `.git` is everything git does not clearly call no repository,
+  /// and without git on the host what holds a `.git`:
   /// taking one for a folder drops its worktrees. `.missing` (host answered, path gone) is kept
   /// distinct from `.unknown` (host unreachable / probe ambiguous) so the caller
   /// can report an accurate failure instead of a blanket "can't reach".
@@ -347,7 +348,9 @@ extension RepositoriesFeature {
       + "elif said=$(LC_ALL=C git -C \(quoted) rev-parse --is-inside-work-tree 2>&1); then echo supacode-git; "
       // A broken link to a repository reads "not a git repository: <path>".
       + "else case \"$said\" in *'not a git repository (or any'*) echo supacode-folder ;; "
-      + "*) echo supacode-git ;; esac; fi"
+      // Without git on the host only the folder itself can tell.
+      + "*) if command -v git >/dev/null 2>&1 || [ -e \(quoted)/.git ]; then echo supacode-git; "
+      + "else echo supacode-folder; fi ;; esac; fi"
     guard let output = try? await shell.run(URL(fileURLWithPath: "/bin/sh"), ["-c", script], nil) else {
       return .unknown
     }

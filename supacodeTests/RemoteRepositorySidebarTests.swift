@@ -949,6 +949,16 @@ struct RemotePathClassificationTests {
 
     #expect(await RepositoriesFeature.classifyRemotePath(plain.path, shell: .live) == .folder)
     #expect(await RepositoriesFeature.classifyRemotePath(broken.path, shell: .live) == .git)
+
+    let withoutGit = ShellClient(
+      run: { executable, arguments, directory in
+        try await ShellClient.live.run(
+          URL(fileURLWithPath: "/usr/bin/env"), ["PATH=/nowhere", executable.path] + arguments, directory)
+      },
+      runLoginImpl: { _, _, _, _ in ShellOutput(stdout: "", stderr: "", exitCode: 0) }
+    )
+    #expect(await RepositoriesFeature.classifyRemotePath(plain.path, shell: withoutGit) == .folder)
+    #expect(await RepositoriesFeature.classifyRemotePath(broken.path, shell: withoutGit) == .git)
   }
 
   @Test func missingDirClassifiesAsMissingAndShellErrorAsUnknown() async {
