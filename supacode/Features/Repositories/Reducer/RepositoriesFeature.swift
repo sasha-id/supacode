@@ -1485,6 +1485,9 @@ struct RepositoriesFeature {
       case .sidebarItems:
         return .none
 
+      case .fileExplorer(.delegate(.openDiff(let worktree, let title, let input))):
+        return .send(.delegate(.openDiff(worktree, title: title, input: input)))
+
       case .fileExplorer:
         return .none
       }

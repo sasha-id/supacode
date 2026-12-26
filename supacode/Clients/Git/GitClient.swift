@@ -1291,7 +1291,7 @@ struct GitClient {
   nonisolated func fileStatus(at worktreeURL: URL) async -> GitStatusSnapshot? {
     let path = worktreeURL.path(percentEncoded: false)
     guard
-      let output = try? await runGit(
+      let output = try? await runGitData(
         operation: .fileStatus,
         arguments: [
           "-C", path, "--no-optional-locks", "status", "--porcelain=v2", "-z",
@@ -1340,7 +1340,7 @@ struct GitClient {
       tip = String(headers[0].dropFirst(oid.count))
       let branch = String(headers[1].dropFirst(head.count))
       details.checkedOutBranch = branch == "(detached)" ? nil : branch
-      let snapshot = GitStatusSnapshot.parse(porcelainV2: status)
+      let snapshot = GitStatusSnapshot.parse(porcelainV2: Data(status.utf8))
       details.changedFiles = .init(snapshot.statuses.keys.sorted())
       // Secrets are what nobody can build again, so they are named first.
       let ignored = snapshot.ignoredPrefixes.sorted()

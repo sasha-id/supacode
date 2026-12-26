@@ -68,6 +68,7 @@ struct RepositoriesFeatureFileExplorerTests {
         ]
       )
       $0.fileExplorer.recentWorktreeIDs = [worktree.id]
+      $0.fileExplorer.listWantsFocus = true
     }
     await store.receive(\.fileExplorer.listingLoaded) {
       $0.fileExplorer.trees[worktree.id]?.directories[""]?.status = .loaded(
@@ -112,6 +113,34 @@ struct RepositoriesFeatureFileExplorerTests {
 
     await store.send(.toggleInspectorPane(.files))
     await store.receive(\.fileExplorer.contextChanged)
+  }
+
+  /// What Return on a changed file sends has to leave as the parent's own delegate.
+  @Test func showingChangesReachesTheDelegate() async {
+    let worktree = Self.makeWorktree(path: "/tmp/repo-a")
+    var initialState = makeState(worktrees: [worktree])
+    initialState.selection = .worktree(worktree.id)
+    initialState.inspectorPresented = true
+    initialState.inspectorPane = .files
+    initialState.fileExplorer.isVisible = true
+    initialState.fileExplorer.context = FileExplorerFeature.Context(worktree: worktree)
+    initialState.fileExplorer.trees[worktree.id] = FileExplorerFeature.TreeState(
+      root: worktree.workingDirectory,
+      gitStatus: GitStatusSnapshot(statuses: ["src/a.ts": GitFileStatus(worktree: .modified)])
+    )
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.sidebarStructureAutoRecompute = false
+    }
+
+    await store.send(.fileExplorer(.showChangesRequested(path: "src/a.ts")))
+    await store.receive(\.fileExplorer.delegate.openDiff)
+    await store.receive(
+      \.delegate,
+      .openDiff(
+        worktree, title: "Diff: a.ts",
+        input: "git --literal-pathspecs -C '/tmp/repo-a/' diff HEAD -- 'src/a.ts'"))
   }
 
   @Test func paneClosedMeansNoForwardingAtAll() async {

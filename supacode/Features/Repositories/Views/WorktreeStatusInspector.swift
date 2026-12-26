@@ -42,12 +42,16 @@ struct WorktreeStatusInspectorContainer: View {
           fileOpenActions: fileOpenActions,
           resolvedOpenAction: resolvedOpenAction,
           onOpenFile: onOpenFile,
-          onActivateFile: onActivateFile
+          onActivateFile: onActivateFile,
+          onFocusTerminal: { [terminalManager, repositoriesStore] in
+            guard let selected = repositoriesStore.selectedWorktreeID else { return }
+            terminalManager.hostIfExists(for: selected)?.focusSelectedTab()
+          }
         )
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .kitPanel()
+    .kitPanel(isFocused: pane == .files && repositoriesStore.fileExplorer.listHasFocus)
     .padding([.trailing, .bottom], 6)
     // The files pane has labels without a font of their own; raise the base
     // font so they scale like the explicit chrome.

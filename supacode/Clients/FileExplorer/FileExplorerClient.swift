@@ -8,6 +8,8 @@ struct FileExplorerClient: Sendable {
   /// Lists `directory` non-recursively: dotfiles included, `.git` excluded,
   /// sorted directories-first then Finder-like, capped at `limit`.
   var list: @Sendable (_ directory: URL, _ limit: Int) async throws(FileExplorerListingError) -> FileExplorerListing
+  /// Every tracked and new file below the root of a git worktree, by relative path, without ignored ones.
+  var allFiles: @Sendable (_ root: URL) async -> [String]
   /// Content-modification dates of `directories`, skipping entries that fail
   /// to stat. Directory mtime moves on entry create/delete/rename, which is
   /// all the tree renders, so this drives the staleness sweep.
@@ -68,6 +70,22 @@ extension FileExplorerClient: DependencyKey {
           throw .unreadable
         }
         throw listingError
+      }
+    },
+    allFiles: { root in
+      do {
+        let arguments = [
+          "git", "-C", root.path(percentEncoded: false), "--no-optional-locks",
+          "ls-files", "--cached", "--others", "--exclude-standard", "--deduplicate", "-z",
+        ]
+        let output = try await ShellClient.live.runData(URL(filePath: "/usr/bin/env"), arguments, nil)
+        return output.split(separator: 0).compactMap { bytes in
+          // A nested repository ends in a slash. A name that is not UTF-8 is left out, never altered.
+          String(validating: bytes.last == UInt8(ascii: "/") ? bytes.dropLast() : bytes, as: UTF8.self)
+        }
+      } catch {
+        logger.warning("Listing all files failed: \(error.localizedDescription)")
+        return []
       }
     },
     modificationDates: { directories in
@@ -133,6 +151,7 @@ extension FileExplorerClient: DependencyKey {
   /// exercise listing override explicitly.
   static let testValue = FileExplorerClient(
     list: { _, _ in FileExplorerListing(entries: [], totalCount: 0, modificationDate: nil) },
+    allFiles: { _ in [] },
     modificationDates: { _ in [:] },
     existingNames: { _, _ in [] },
     mergeableNames: { _, _ in [] },
@@ -343,7 +362,7 @@ extension FileExplorerClient {
   /// A real directory, not a symlink to one: `fileExists(isDirectory:)` follows
   /// links, which would make a merge recurse into (and a move drain) whatever
   /// the link points at, so resolve the flags without traversing.
-  private nonisolated static func isDirectory(at url: URL) -> Bool {
+  nonisolated static func isDirectory(at url: URL) -> Bool {
     let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
     return (values?.isDirectory ?? false) && !(values?.isSymbolicLink ?? false)
   }
