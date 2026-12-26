@@ -241,6 +241,8 @@ struct ToolbarAgentStateTests {
     #expect(local.all == [.zed, .xcode])
     #expect(local.usual == .xcode)
     #expect(local.canOpen(.xcode))
+    // ⌘O opens Finder then, so the menu must not name an editor.
+    #expect(ToolbarEditors(selection: .finder, installed: installed, host: nil).usual == .finder)
 
     let remote = ToolbarEditors(selection: .zed, installed: installed, host: RemoteHost(alias: "build-box"))
     #expect(remote.canOpen(.zed))

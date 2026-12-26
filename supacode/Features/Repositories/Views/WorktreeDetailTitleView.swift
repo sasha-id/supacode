@@ -213,14 +213,13 @@ struct WorktreeToolbarLeadingView: View {
 /// The installed editors, and which of them can open the worktree.
 struct ToolbarEditors {
   let all: [OpenWorktreeAction]
-  /// The one ⌘O opens; Finder is an entry of its own.
-  let usual: OpenWorktreeAction?
+  /// What ⌘O opens; also Finder, which is not in `all`.
+  let usual: OpenWorktreeAction
   private let host: RemoteHost?
 
   init(selection: OpenWorktreeAction, installed: [OpenWorktreeAction], host: RemoteHost?) {
     all = installed.filter { $0 != .finder }
-    let resolved = OpenWorktreeAction.availableSelection(selection, installed: installed)
-    usual = resolved == .finder ? all.first : resolved
+    usual = OpenWorktreeAction.availableSelection(selection, installed: installed)
     self.host = host
   }
 
@@ -248,7 +247,7 @@ struct WorktreeToolbarTitleView: View {
   private struct MenuIdentity: Hashable {
     let repositoryID: Repository.ID
     let host: RemoteHost?
-    let usualEditor: OpenWorktreeAction?
+    let usualEditor: OpenWorktreeAction
     let editors: [OpenWorktreeAction]
     let hasPath: Bool
     let canOpen: Bool
@@ -372,16 +371,17 @@ private struct WorktreeToolbarTitleMenu: View {
   @ViewBuilder private var openItems: some View {
     let overrides = settingsFile.global.shortcutOverrides
     let openKey = AppShortcuts.openWorktree.effective(from: overrides)
-    if let editor = editors.usual {
-      Button {
-        store.send(.openWorktree(editor))
-      } label: {
-        Label("Open in \(editor.labelTitle)\(editors.isRemote ? " over SSH" : "")", kitIcon: .external)
-      }
-      .appKeyboardShortcut(openKey)
-      .disabled(!title.canOpen || !editors.canOpen(editor))
-      .help(editors.disabledReason(editor) ?? "Open in \(editor.labelTitle)")
+    let usual = editors.usual
+    Button {
+      store.send(.openWorktree(usual))
+    } label: {
+      Label(
+        "Open in \(usual.labelTitle)\(editors.isRemote && editors.canOpen(usual) ? " over SSH" : "")",
+        kitIcon: .external)
     }
+    .appKeyboardShortcut(openKey)
+    .disabled(!title.canOpen || !editors.canOpen(usual))
+    .help(editors.disabledReason(usual) ?? "Open in \(usual.labelTitle)")
     Menu {
       editorItems(openKey: openKey) { store.send(.openWorktree($0)) }
       Divider()
