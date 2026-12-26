@@ -78,6 +78,7 @@ public struct KitMenuRow<End: View>: View {
   @State private var isHovered = false
   private let title: String
   private let mark: KitMark?
+  private let number: Int?
   private let key: String?
   private let isDestructive: Bool
   private let isHighlighted: Bool
@@ -86,12 +87,13 @@ public struct KitMenuRow<End: View>: View {
 
   /// `isHighlighted` is the entry the arrow keys are on. Use `.icon(.check)` and `.blank` marks for choices.
   public init(
-    _ title: String, mark: KitMark? = nil, key: String? = nil, isDestructive: Bool = false,
+    _ title: String, mark: KitMark? = nil, number: Int? = nil, key: String? = nil, isDestructive: Bool = false,
     isHighlighted: Bool = false, action: @escaping () -> Void,
     @ViewBuilder end: () -> End = { EmptyView() }
   ) {
     self.title = title
     self.mark = mark
+    self.number = number
     self.key = key
     self.isDestructive = isDestructive
     self.isHighlighted = isHighlighted
@@ -105,6 +107,12 @@ public struct KitMenuRow<End: View>: View {
       HStack(spacing: metrics.space2) {
         if let mark {
           if isDestructive, case .icon(let name) = mark { KitIcon(name) } else { KitMarkView(mark) }
+        }
+        if let number {
+          Text(number, format: .number.grouping(.never))
+            .kitFont(.mono)
+            .foregroundStyle(isOver ? theme.text : theme.text2)
+            .frame(minWidth: metrics.scaled(16), alignment: .trailing)
         }
         Text(title).lineLimit(1)
         Spacer(minLength: metrics.scaled(12))

@@ -384,18 +384,20 @@ public struct KitTab<End: View>: View {
   private let status: ActivityStatus
   private let isSelected: Bool
   private let isPaneFocused: Bool
+  private let help: String?
   private let end: End
 
   /// Only the pane you type in fills its selected tab. `end` holds a close button or a hint.
   public init(
     _ title: String, number: Int, status: ActivityStatus, isSelected: Bool, isPaneFocused: Bool = true,
-    @ViewBuilder end: () -> End = { EmptyView() }
+    help: String? = nil, @ViewBuilder end: () -> End = { EmptyView() }
   ) {
     self.title = title
     self.number = number
     self.status = status
     self.isSelected = isSelected
     self.isPaneFocused = isPaneFocused
+    self.help = help
     self.end = end()
   }
 
@@ -415,7 +417,7 @@ public struct KitTab<End: View>: View {
     )
     .contentShape(.rect)
     .onHover { isHovered = $0 }
-    .help("\(title), tab \(number), \(status.title.lowercased())")
+    .help(help ?? "\(title), tab \(number), \(status.title.lowercased())")
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(isSelected ? .isSelected : [])
   }

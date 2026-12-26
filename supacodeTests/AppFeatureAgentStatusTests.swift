@@ -125,6 +125,16 @@ struct AppFeatureAgentStatusTests {
     #expect(status(Self.secondID, in: store) == .idle)
   }
 
+  @Test(.dependencies) func markAsReadInATabsMenuReachesTheRow() async {
+    let store = makeStore(.awaitingInput, .error)
+    await store.send(.terminalEvent(.tabMarkedRead(surfaceID: first)))
+    await store.finish()
+    await store.skipReceivedActions()
+
+    #expect(status(Self.firstID, in: store) == .idle)
+    #expect(status(Self.secondID, in: store) == .failed)
+  }
+
   @Test(.dependencies) func markAllFinishedReadEndsOnlyFinished() async throws {
     let store = makeStore(.busy, .awaitingInput)
     await store.send(.terminalEvent(.agentHookEventReceived(try event(.idle, on: first))))
