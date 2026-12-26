@@ -261,7 +261,8 @@ public struct KitFormNote: View {
 
   public var body: some View {
     GridRow {
-      Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+      // A cell that can grow would take half of the width from the fields.
+      Color.clear.frame(width: 0, height: 0)
       VStack(alignment: .leading, spacing: 0) {
         if let error { Text(error).foregroundStyle(theme.redText) }
         if let text {

@@ -144,7 +144,7 @@ private struct SidebarNameGroupLabel: View {
       if isCollapsed { KitStatusCounts(counts) }
     }
     .foregroundStyle(theme.text2)
-    .padding(.leading, metrics.scaled(21) + metrics.scaled(14) * CGFloat(depth))
+    .padding(.leading, metrics.rowIndent(level: depth + 1))
     .padding(.trailing, metrics.space2)
     .frame(height: metrics.row)
     .kitRowGround()

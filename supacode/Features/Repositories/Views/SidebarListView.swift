@@ -474,17 +474,7 @@ private struct SidebarRepositoryHeadingView: View {
     .overlay(alignment: .trailing) {
       // Hidden and not removed: the menu must outlive the pointer leaving the row while it is open.
       HStack(spacing: 0) {
-        Menu {
-          menuItems
-        } label: {
-          KitIcon(.more)
-        }
-        .menuStyle(.button)
-        .menuIndicator(.hidden)
-        .buttonStyle(KitChipButtonStyle())
-        .fixedSize()
-        .help("More")
-        .accessibilityLabel("More")
+        KitToolMenu(.more, label: "More") { menuItems }
         KitToolButton(.plus, label: "New Worktree", key: newWorktreeKey) {
           store.send(.createRandomWorktreeInRepository(repositoryID))
         }
