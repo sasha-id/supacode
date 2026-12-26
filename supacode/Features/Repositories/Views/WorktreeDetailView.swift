@@ -14,6 +14,7 @@ struct WorktreeDetailView: View {
   @Environment(GhosttyShortcutManager.self) private var ghosttyShortcuts
   @Environment(CommandKeyObserver.self) private var commandKeyObserver
   @State private var toolbarRoom = ToolbarRoom()
+  @Environment(\.kitTheme) private var theme
 
   var body: some View {
     detailBody(repositoriesStore: store.scope(state: \.repositories, action: \.repositories))
@@ -55,10 +56,7 @@ struct WorktreeDetailView: View {
     // instead; reading it here would re-render the body on every notification.
     let inspectorPane = repositories.inspectorPane
     let inspectorPresented = repositories.inspectorPresented
-    // Read the manager's stored color here (tracked body evaluation, not the
-    // deferred toolbar closure) so the toolbar scheme invalidates on change.
-    let toolbarScheme: ColorScheme =
-      terminalManager.focusedSurfaceBackground.isLightColor ? .light : .dark
+    let toolbarScheme: ColorScheme = theme.isDark ? .dark : .light
     let content = detailContent(
       repositoriesStore: repositoriesStore,
       loadingInfo: loadingInfo,
@@ -66,6 +64,10 @@ struct WorktreeDetailView: View {
       selectedSlice: selectedRow,
       selectedWorktreeSummaries: selectedWorktreeSummaries
     )
+    .background(alignment: .top) {
+      // Reaches up behind the toolbar, which would show the terminal's colour.
+      Color.clear.frame(height: 0).background(theme.frame, ignoresSafeAreaEdges: .top)
+    }
     .onGeometryChange(for: CGFloat.self, of: ToolbarRoom.width) { toolbarRoom.width = $0 }
     .toolbar(removing: .title)
     .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
@@ -251,6 +253,10 @@ struct WorktreeDetailView: View {
         },
         requestsFocus: shouldFocusTerminal
       )
+      .padding([.trailing, .bottom], 6)
+      // Only beside the panes: behind them, the ground would cover the blur of a translucent terminal.
+      .background(alignment: .trailing) { theme.frame.frame(width: 6) }
+      .background(alignment: .bottom) { theme.frame.frame(height: 6) }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .ignoresSafeArea(.container, edges: .bottom)
       .opacity(terminalWorktree == nil ? 0 : 1)

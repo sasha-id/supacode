@@ -614,6 +614,8 @@ final class GhosttyRuntime {
       logger.error("ghostty_config_new returned nil; config load aborted.")
       return nil
     }
+    // Before every tier, so that any config of the user can still dim.
+    load(undimmedPanesString, named: "supacode-undimmed-panes.conf", into: config)
     // Tier 1: the user's standard Ghostty config, unless exclusive mode suppresses it.
     if plan.loadUserDefaultFiles {
       ghostty_config_load_default_files(config)
@@ -696,6 +698,9 @@ final class GhosttyRuntime {
     window-padding-y = 12,0
     """
 
+  /// Panes without the keyboard are as bright as the one with it; Ghostty's own default dims them.
+  private static let undimmedPanesString = "unfocused-split-opacity = 1"
+
   /// Behavioral overrides that must survive the user's Supacode config, so they
   /// load last. Keeping Ghostty's close predicate enabled lets
   /// `confirmCloseSurface` decide whether Supacode prompts. Forcing
@@ -740,9 +745,13 @@ final class GhosttyRuntime {
   }
 
   private static func loadBundledOverrides(into config: ghostty_config_t) {
-    let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("supacode-defaults.conf")
+    load(bundledOverridesString, named: "supacode-defaults.conf", into: config)
+  }
+
+  private static func load(_ contents: String, named name: String, into config: ghostty_config_t) {
+    let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(name)
     do {
-      try bundledOverridesString.write(to: tempURL, atomically: true, encoding: .utf8)
+      try contents.write(to: tempURL, atomically: true, encoding: .utf8)
     } catch {
       logger.error(
         "Bundled overrides not delivered; the terminal loses its cosmetic defaults: \(error.localizedDescription)")

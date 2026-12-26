@@ -80,12 +80,12 @@ struct AppShortcutOverrideTests {
     let code = UInt16(kVK_ANSI_A)
     let override = AppShortcutOverride(keyCode: code, modifiers: [.command, .shift])
     let char = AppShortcutOverride.layoutCharacter(for: code)!.uppercased()
-    #expect(override.displayString == "⌘⇧\(char)")
+    #expect(override.displayString == "⇧⌘\(char)")
   }
 
   @Test func displayStringArrowKey() {
     let override = AppShortcutOverride(keyCode: UInt16(kVK_UpArrow), modifiers: [.command, .control])
-    #expect(override.displayString == "⌘⌃↑")
+    #expect(override.displayString == "⌃⌘↑")
   }
 
   @Test func keyboardShortcutConversion() {
@@ -301,7 +301,7 @@ struct AppShortcutOverrideTests {
     let code = UInt16(kVK_ANSI_A)
     let override = AppShortcutOverride(keyCode: code, modifiers: [.command, .shift, .option, .control])
     let char = AppShortcutOverride.displayCharacter(for: code)
-    #expect(override.displayString == "⌘⇧⌥⌃\(char)")
+    #expect(override.displayString == "⌃⌥⇧⌘\(char)")
   }
 
   // The key legend is the base cap character, not the option-transformed dead key
@@ -310,7 +310,7 @@ struct AppShortcutOverrideTests {
     let code = UInt16(kVK_ANSI_N)
     let base = AppShortcutOverride.layoutCharacter(for: code)!.uppercased()
     let override = AppShortcutOverride(keyCode: code, modifiers: [.command, .option])
-    #expect(override.displayString == "⌘⌥\(base)")
+    #expect(override.displayString == "⌥⌘\(base)")
   }
 
   @Test func ghosttyKeybindAllModifiers() {

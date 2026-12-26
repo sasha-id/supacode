@@ -1508,6 +1508,13 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     return state
   }
 
+  @Test(.dependencies) func worktreesAreAFlatListUntilTheUserGroupsThem() {
+    @Shared(.sidebarNestWorktreesByBranch) var isNested
+    #expect(!isNested)
+    $isNested.withLock { $0 = true }
+    #expect(RepositoriesFeature.State().sidebarNestWorktreesByBranch)
+  }
+
   @Test func orderedSidebarItemIDsAlphabetizesWhenNestingIsOn() {
     let state = makeAlphabeticNestingState()
     // Main first, then unpinned tail in alphabetical order (alpha, feature/a,
@@ -1693,7 +1700,8 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
           to: [worktree2.id, worktree3.id, worktree1.id]
         )
       }
-      RepositoriesFeature.syncSidebar(&$0)
+      // Also the caches: a flat list shows the new order at once.
+      $0.reconcileSidebarForTesting()
     }
   }
 

@@ -1129,6 +1129,7 @@ struct SidebarStructureTests {
       sidebar.sections[repository.id, default: .init()].buckets[.unpinned, default: .init()]
         .collapsedBranchPrefixes = prefixes
     }
+    state.$sidebarNestWorktreesByBranch.withLock { $0 = true }
     state.reconcileSidebarForTesting()
     return state
   }

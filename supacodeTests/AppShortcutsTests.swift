@@ -109,6 +109,11 @@ struct AppShortcutsTests {
     #expect(rebound?.matches(Self.keyEvent(keyCode: kVK_ANSI_P, modifiers: .command)) == false)
   }
 
+  @Test func displayFollowsTheOrderOfTheSystem() {
+    let shortcut = KeyboardShortcut("u", modifiers: [.command, .shift, .option, .control])
+    #expect(shortcut.displaySymbols.dropLast() == ["⌃", "⌥", "⇧", "⌘"])
+  }
+
   @Test func displaySymbolsMatchDisplay() {
     let shortcuts: [AppShortcut] = [
       AppShortcuts.openSettings,
@@ -280,7 +285,7 @@ struct AppShortcutsTests {
       modifiers: [.command, .shift]
     )
     let result = AppShortcuts.newWorktree.effective(from: [.newWorktree: override])
-    #expect(result?.display == "⌘⇧R")
+    #expect(result?.display == "⇧⌘R")
   }
 
   @Test func ghosttyKeybindConfigLinesWithOverrides() {
