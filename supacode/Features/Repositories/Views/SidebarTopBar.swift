@@ -17,6 +17,12 @@ enum SidebarSection: Equatable {
       self = state.isShowingArchivedWorktrees ? .archive : .worktrees
     }
   }
+
+  /// Where the way back from the archive leads. The saved focus survives a restart, the list of recent ones does not.
+  static func lastWorktreeID(in state: RepositoriesFeature.State) -> Worktree.ID? {
+    let candidates = [state.sidebar.focusedWorktreeID].compactMap(\.self) + state.worktreeMRU
+    return candidates.first { state.isSelectionValid($0) }
+  }
 }
 
 /// The bar above the sidebar's list, beside the window buttons. Toolbar items, because the title bar takes every
@@ -26,10 +32,12 @@ struct SidebarTopBar: ToolbarContent {
   let repositoriesStore: StoreOf<RepositoriesFeature>
   /// The system drops a toolbar item that does not fit as a whole, so a narrow sidebar gets a shorter one.
   let isNarrow: Bool
+  @Binding var visibility: NavigationSplitViewVisibility
 
   var body: some ToolbarContent {
     ToolbarItem {
-      SidebarSectionButtons(store: store, repositoriesStore: repositoriesStore, isNarrow: isNarrow)
+      SidebarSectionButtons(
+        store: store, repositoriesStore: repositoriesStore, isNarrow: isNarrow, visibility: $visibility)
     }
     .sharedBackgroundVisibility(.hidden)
     ToolbarSpacer(.flexible)
@@ -45,6 +53,7 @@ private struct SidebarSectionButtons: View {
   let store: StoreOf<AppFeature>
   let repositoriesStore: StoreOf<RepositoriesFeature>
   let isNarrow: Bool
+  @Binding var visibility: NavigationSplitViewVisibility
 
   var body: some View {
     let overrides = store.settings.shortcutOverrides
@@ -74,15 +83,17 @@ private struct SidebarSectionButtons: View {
   }
 
   private func showWorktrees() {
-    switch SidebarSection(repositoriesStore.state) {
-    case .worktrees:
-      break
-    case .notifications:
+    let state = repositoriesStore.state
+    guard SidebarSection(state) != .worktrees else {
+      withAnimation(.easeOut(duration: 0.2)) { visibility = .detailOnly }
+      return
+    }
+    if state.sidebarPane == .notifications {
       repositoriesStore.send(.toggleNotificationsPane)
-    case .archive:
-      let state = repositoriesStore.state
-      let last = state.worktreeMRU.first { !state.isWorktreeArchived($0) }
-      repositoriesStore.send(.selectWorktree(last, focusTerminal: true))
+    }
+    // The notifications can stand over the archive.
+    if state.isShowingArchivedWorktrees {
+      repositoriesStore.send(.selectWorktree(SidebarSection.lastWorktreeID(in: state), focusTerminal: true))
     }
   }
 

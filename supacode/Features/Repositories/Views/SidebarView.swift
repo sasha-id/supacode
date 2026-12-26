@@ -6,6 +6,7 @@ struct SidebarView: View {
   let appStore: StoreOf<AppFeature>
   @Bindable var store: StoreOf<RepositoriesFeature>
   let terminalManager: WorktreeTerminalManager
+  @Binding var visibility: NavigationSplitViewVisibility
   @Environment(\.kitMetrics) private var metrics
   @State private var isNarrow = false
 
@@ -34,16 +35,14 @@ struct SidebarView: View {
         isNarrow = $0
       }
       .toolbar {
-        SidebarTopBar(store: appStore, repositoriesStore: store, isNarrow: isNarrow)
+        SidebarTopBar(
+          store: appStore, repositoriesStore: store, isNarrow: isNarrow, visibility: $visibility)
       }
       .sheet(item: $store.scope(state: \.remoteConnectionForm, action: \.remoteConnectionForm)) { formStore in
         RemoteConnectionFormView(store: formStore)
       }
       .sheet(item: $store.scope(state: \.cloneRepositoryForm, action: \.cloneRepositoryForm)) { formStore in
         CloneRepositoryFormView(store: formStore)
-      }
-      .focusedSceneAction(\.toggleNotificationsPaneAction, enabled: true) {
-        store.send(.toggleNotificationsPane)
       }
       .focusedSceneAction(
         \.confirmWorktreeAction,

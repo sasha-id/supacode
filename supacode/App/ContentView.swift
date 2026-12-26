@@ -26,16 +26,18 @@ struct ContentView: View {
 
   var body: some View {
     return NavigationSplitView(columnVisibility: $leftSidebarVisibility) {
-      SidebarView(appStore: store, store: repositoriesStore, terminalManager: terminalManager)
-        .navigationSplitViewColumnWidth(min: 220, ideal: 344, max: 480)
-        // Only a hidden sidebar needs the system's button: the way back for the pointer.
-        .toolbar(removing: leftSidebarVisibility == .detailOnly ? nil : .sidebarToggle)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-          SidebarBottomCardView(store: store)
-        }
-        // Applied outside the safe-area inset so the bottom card sits on the
-        // same ground as the rows.
-        .background(theme.frame)
+      SidebarView(
+        appStore: store, store: repositoriesStore, terminalManager: terminalManager, visibility: $leftSidebarVisibility
+      )
+      .navigationSplitViewColumnWidth(min: 220, ideal: 344, max: 480)
+      // Only a hidden sidebar needs the system's button: the way back for the pointer.
+      .toolbar(removing: leftSidebarVisibility == .detailOnly ? nil : .sidebarToggle)
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        SidebarBottomCardView(store: store)
+      }
+      // Applied outside the safe-area inset so the bottom card sits on the
+      // same ground as the rows.
+      .background(theme.frame)
     } detail: {
       WorktreeDetailView(store: store, terminalManager: terminalManager)
     }
@@ -99,11 +101,8 @@ struct ContentView: View {
       RenameBranchView(store: renameStore)
     }
     .modifier(QuestionSheets(store: repositoriesStore))
-    .focusedSceneAction(\.toggleLeftSidebarAction, enabled: true) {
-      withAnimation(.easeOut(duration: 0.2)) {
-        leftSidebarVisibility = leftSidebarVisibility == .detailOnly ? .all : .detailOnly
-      }
-    }
+    .focusedSceneAction(\.toggleLeftSidebarAction, enabled: true) { toggleSidebar() }
+    .focusedSceneAction(\.toggleNotificationsPaneAction, enabled: true) { toggleNotifications() }
     .focusedSceneAction(
       \.terminateAllTerminalSessionsAction,
       enabled: store.hasAnyTerminalSurface
@@ -148,6 +147,20 @@ struct ContentView: View {
       )
     )
     .background(OpenActionIconWarmHost(store: store))
+  }
+
+  private func toggleSidebar() {
+    withAnimation(.easeOut(duration: 0.2)) {
+      leftSidebarVisibility = leftSidebarVisibility == .detailOnly ? .all : .detailOnly
+    }
+  }
+
+  /// In a hidden sidebar the notifications are not on screen, whatever its state says: it opens with them.
+  private func toggleNotifications() {
+    let isHidden = leftSidebarVisibility == .detailOnly
+    if isHidden { toggleSidebar() }
+    guard !isHidden || repositoriesStore.sidebarPane != .notifications else { return }
+    repositoriesStore.send(.toggleNotificationsPane)
   }
 }
 
