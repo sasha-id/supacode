@@ -95,6 +95,15 @@ struct GhosttyRuntimeBundledOverridesTests {
     #expect(overrides.contains("keybind = super+shift+f=unbind"))
   }
 
+  @Test func commandReturnIsNotFullScreenUnlessTheUserBindsIt() {
+    let line = "keybind = super+enter=unbind"
+    #expect(GhosttyRuntime.firstDefaultsString.split(separator: "\n").contains { $0 == line })
+    // The later tiers would undo a binding in the user's Ghostty config.
+    #expect(!GhosttyRuntime.bundledOverridesString.contains(line))
+    #expect(!GhosttyRuntime.appOwnedOverridesString.contains(line))
+    #expect(!AppShortcuts.ghosttyKeybindConfigLines(from: [:]).contains(line))
+  }
+
   @Test func configResolutionMergeLoadsBothTiers() {
     let plan = GhosttyRuntime.ConfigResolution.plan(mode: .mergeAfterDefault, supacodeUserConfigExists: true)
     #expect(plan.loadUserDefaultFiles)

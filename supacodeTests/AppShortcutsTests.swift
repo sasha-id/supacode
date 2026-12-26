@@ -246,7 +246,6 @@ struct AppShortcutsTests {
     #expect(AppShortcuts.toggleSplitZoom.ghosttyUnbindConfigLine == "keybind = shift+super+enter=unbind")
     let lines = AppShortcuts.ghosttyKeybindConfigLines(from: [:])
     #expect(lines.contains("keybind = shift+super+enter=unbind"))
-    #expect(!lines.contains("keybind = super+enter=unbind"))
   }
 
   @Test func everyShortcutKeyRoundTripsThroughTheDecodeMap() {

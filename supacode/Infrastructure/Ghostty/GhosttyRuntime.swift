@@ -614,8 +614,8 @@ final class GhosttyRuntime {
       logger.error("ghostty_config_new returned nil; config load aborted.")
       return nil
     }
-    // Before every tier, so that any config of the user can still dim.
-    load(undimmedPanesString, named: "supacode-undimmed-panes.conf", into: config)
+    // Before every tier, so that any config of the user still wins.
+    load(firstDefaultsString, named: "supacode-first-defaults.conf", into: config)
     // Tier 1: the user's standard Ghostty config, unless exclusive mode suppresses it.
     if plan.loadUserDefaultFiles {
       ghostty_config_load_default_files(config)
@@ -698,8 +698,12 @@ final class GhosttyRuntime {
     window-padding-y = 12,0
     """
 
-  /// Panes without the keyboard are as bright as the one with it; Ghostty's own default dims them.
-  private static let undimmedPanesString = "unfocused-split-opacity = 1"
+  /// Replaces defaults of Ghostty itself, so every config of the user overrides these. Panes without the keyboard
+  /// are as bright as the one with it. ⌘↩ confirms in the app's dialogs, so it must not switch to full screen.
+  internal static let firstDefaultsString = """
+    unfocused-split-opacity = 1
+    keybind = super+enter=unbind
+    """
 
   /// Behavioral overrides that must survive the user's Supacode config, so they
   /// load last. Keeping Ghostty's close predicate enabled lets
