@@ -114,7 +114,7 @@ private struct WorktreeAdvancedRows: View {
       }
       if let message = store.upstreamProblem { KitFormNote(error: message) }
       GridRow {
-        Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+        Color.clear.frame(width: 0, height: 0)
         Toggle("Fetch the branch first", isOn: $store.fetchOrigin)
           .toggleStyle(.kitCheckbox)
           .disabled(store.isFetchOriginDisabled)

@@ -87,18 +87,10 @@ private struct NotificationsTitleRow: View {
         .kitFont(.large, weight: .semibold)
         .accessibilityAddTraits(.isHeader)
       Spacer(minLength: 0)
-      Menu {
+      KitToolMenu(.more, label: "More", help: "Clear Earlier, Notification Settings") {
         Button("Clear Earlier", action: clearEarlier).disabled(!canClearEarlier)
         Button("Notification Settings", action: openSettings)
-      } label: {
-        KitIcon(.more)
       }
-      .menuStyle(.button)
-      .menuIndicator(.hidden)
-      .buttonStyle(KitChipButtonStyle())
-      .fixedSize()
-      .help("Clear Earlier, Notification Settings")
-      .accessibilityLabel("More")
     }
     .padding(.leading, metrics.space4)
     .padding(.trailing, metrics.space2)
