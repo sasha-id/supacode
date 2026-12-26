@@ -538,6 +538,28 @@ struct WorktreeTerminalManagerAckTests {
     #expect(kill?.1 == ZmxSessionID.make(surfaceID: contentID))
   }
 
+  @Test(.dependencies) func aClosedTabEndsItsHostSessionAlsoWhereTheRepositoryIsNotLoaded() async {
+    let killed = LockIsolated<[String]>([])
+    let harness = makeHarness(killRemoteSession: { host, session in killed.withValue { $0 += [host.alias, session] } })
+    let contentID = UUID()
+    let worktreeID = RepositoriesFeature.remoteWorktreeID(
+      host: RemoteHost(alias: "build-box"), worktreePath: "/srv/app")
+
+    await harness.manager.killSession(for: ContentID(rawValue: contentID), worktreeID: worktreeID)
+    #expect(killed.value == ["build-box", ZmxSessionID.make(surfaceID: contentID)])
+  }
+
+  @Test(.dependencies) func stoppingAllOnQuitEndsTabsNotOpenedSinceLaunchToo() async {
+    let killed = LockIsolated<[String]>([])
+    let harness = makeHarness(killRemoteSession: { host, session in killed.withValue { $0 += [host.alias, session] } })
+    let contentID = UUID()
+    let record = LayoutRecord(layout: singleTabLayout(contentID: contentID))
+    harness.store.send(.terminals(.layoutsHydrated(LayoutsFile(worktrees: ["build-box/srv/app": record]))))
+
+    await harness.manager.terminateAllSessions()
+    #expect(killed.value == ["build-box", ZmxSessionID.make(surfaceID: contentID)])
+  }
+
   @Test(.dependencies) func forgettingARemoteRepositoryEndsNothingOnItsHost() async {
     let (remoteKills, killSignal) = AsyncStream<String>.makeStream()
     let harness = makeHarness(killRemoteSession: { _, session in killSignal.yield(session) })

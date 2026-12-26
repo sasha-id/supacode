@@ -283,6 +283,7 @@ struct RepositoriesFeature {
     @Presents var renameBranchPrompt: RenameBranchFeature.State?
     @Presents var remoteConnectionForm: RemoteConnectionFormFeature.State?
     @Presents var cloneRepositoryForm: CloneRepositoryFormFeature.State?
+    var clones: IdentifiedArrayOf<RepositoryClone> = []
     @Presents var deletionQuestion: DeletionQuestionFeature.State?
     /// Deletions whose script is running.
     var deletionOrders: [Worktree.ID: DeletionOrder] = [:]
@@ -293,6 +294,7 @@ struct RepositoriesFeature {
     @Presents var archiveQuestion: ArchiveQuestionFeature.State?
     /// Archived by hand, kept while an archive script runs.
     var archivesToAnnounce: Set<Worktree.ID> = []
+    @Presents var removalQuestion: RemoveRepositoryQuestion?
     @Presents var pullRequestQuestion: PullRequestQuestionFeature.State?
     @Presents var alert: AlertState<Alert>?
 
@@ -326,7 +328,7 @@ struct RepositoriesFeature {
   // `ActiveRemovalBatch`, `FolderIncompatibleAction`, `BatchID`,
   // and the `folderRemovalEffect` / `signalFolderRemovalFailure`
   // / `folderIncompatibleAlert` / `consolidatedTrashFailureAlert`
-  // / `confirmationAlertForRepositoryRemoval` / `messageAlert`
+  // / `messageAlert`
   // helpers the reducer body below calls into.
 
   enum GithubIntegrationAvailability: Equatable {
@@ -374,6 +376,7 @@ struct RepositoriesFeature {
     case remoteConnectionForm(PresentationAction<RemoteConnectionFormFeature.Action>)
     case requestCloneRepository
     case cloneRepositoryForm(PresentationAction<CloneRepositoryFormFeature.Action>)
+    case clone(RepositoryClone.ID, RepositoryClone.Event)
     case removeRemoteRepository(Repository.ID)
     /// Kick off async SSH resolution of every persisted remote config; streams
     /// one `.remoteRepositoryResolved` per repo as each finishes.
@@ -402,6 +405,7 @@ struct RepositoriesFeature {
     case selectArchivedWorktrees
     case setSidebarSelectedWorktreeIDs(Set<Worktree.ID>)
     case openRepositories([URL])
+    case repositoryRootsResolved([URL], invalidRoots: [String])
     case openRepositoriesFinished(
       [Repository],
       failures: [LoadFailure],
@@ -524,6 +528,9 @@ struct RepositoriesFeature {
     case deleteWorktreeFailed(String, worktreeID: Worktree.ID)
     case requestDeleteRepository(Repository.ID)
     case requestRemoveFailedRepository(Repository.ID)
+    /// Confirmed in `removalQuestion`.
+    case confirmDeleteSidebarItems([DeleteWorktreeTarget], disposition: DeleteDisposition)
+    case confirmDeleteRepository(Repository.ID)
     case removeFailedRepository(Repository.ID)
     /// Per-target signal feeding the batch aggregator. Every
     /// repo-level removal path (folder via delete pipeline,
@@ -631,6 +638,7 @@ struct RepositoriesFeature {
     case deletionQuestion(PresentationAction<DeletionQuestionFeature.Action>)
     case expiryQuestion(PresentationAction<DeletionQuestionFeature.Action>)
     case archiveQuestion(PresentationAction<ArchiveQuestionFeature.Action>)
+    case removalQuestion(PresentationAction<RemoveRepositoryQuestion.Answer>)
     case pullRequestQuestion(PresentationAction<PullRequestQuestionFeature.Action>)
     case alert(PresentationAction<Alert>)
     case delegate(Delegate)
@@ -686,9 +694,6 @@ struct RepositoriesFeature {
   }
 
   enum Alert: Hashable {
-    case confirmDeleteSidebarItems([DeleteWorktreeTarget], disposition: DeleteDisposition)
-    case confirmDeleteRepository(Repository.ID)
-    case confirmRemoveFailedRepository(Repository.ID)
     case viewTerminalTab(Worktree.ID, tabId: TabID)
   }
 
@@ -862,7 +867,7 @@ struct RepositoriesFeature {
         // runs before the delegate handler nils the presented state.
         return .none
 
-      case .requestCloneRepository, .cloneRepositoryForm:
+      case .requestCloneRepository, .cloneRepositoryForm, .clone:
         // Handled by `cloneRepositoryFormReducer` so the form's child reducer
         // runs before the delegate handler nils the presented state.
         return .none
@@ -1072,11 +1077,7 @@ struct RepositoriesFeature {
         return .merge(resolvedEffects)
 
       case .openRepositories(let urls):
-        state.alert = nil
-        let stopRetries = stopLocalRetries(&state)
-        let load = Effect<Action>.run { send in
-          let loadedPaths = await repositoryPersistence.loadRoots()
-          let existingRootPaths = RepositoryPathNormalizer.normalize(loadedPaths)
+        return .run { send in
           var resolvedRoots: [URL] = []
           var invalidRoots: [String] = []
           for url in urls {
@@ -1102,11 +1103,22 @@ struct RepositoriesFeature {
               }
             }
           }
-          let resolvedRootPaths = RepositoryPathNormalizer.normalize(
-            resolvedRoots.map { $0.path(percentEncoded: false) }
-          )
-          let mergedPaths = RepositoryPathNormalizer.normalize(existingRootPaths + resolvedRootPaths)
+          await send(.repositoryRootsResolved(resolvedRoots, invalidRoots: invalidRoots))
+        }
+
+      case .repositoryRootsResolved(let roots, let invalidRoots):
+        // In the list at once: whatever ends the loading below, and a removal meanwhile, goes on from there.
+        let paths = RepositoryPathNormalizer.normalize(
+          (state.repositoryRoots + roots).map { $0.path(percentEncoded: false) })
+        state.repositoryRoots = paths.map { URL(fileURLWithPath: $0) }
+        let isListLoaded = state.isInitialLoadComplete
+        let stopRetries = stopLocalRetries(&state)
+        let load = Effect<Action>.run { send in
+          // The saved list may still hold one that was just removed, so it is asked only before the first load.
+          let savedPaths = await isListLoaded ? [] : repositoryPersistence.loadRoots()
+          let mergedPaths = RepositoryPathNormalizer.normalize(savedPaths + paths)
           let mergedRoots = mergedPaths.map { URL(fileURLWithPath: $0) }
+          // Also runs when it is already cancelled.
           await repositoryPersistence.saveRoots(mergedPaths)
           let loadResult = await loadRepositoriesData(mergedRoots)
           await send(.gitEnvironmentChanged(loadResult.environmentError))
@@ -1327,17 +1339,15 @@ struct RepositoriesFeature {
         .archiveScriptCompleted, .archiveWorktreeApply, .archiveWorktreeCommit, .archiveWorktreeApplied,
         .archiveWorktreeApplyFailed, .unarchiveWorktree, .requestDeleteSidebarItems, .deletionRefused:
         // Real handling lives in `worktreeRemovalReducer` (combined below) so `body` stays under the
-        // type-checker's complexity limit; the `.alert(.presented(.confirm…))` arms there are matched
-        // here by the trailing `.alert` catch-all returning `.none`.
+        // type-checker's complexity limit.
         return .none
 
       case .deleteSidebarItemConfirmed, .deleteScriptCompleted, .deleteWorktreeApply, .worktreeDeleted,
         .repositoriesMoved, .pinnedWorktreesMoved, .unpinnedWorktreesMoved, .deleteWorktreeFailed,
-        .requestDeleteRepository, .requestRemoveFailedRepository, .removeFailedRepository,
-        .repositoryRemovalCompleted, .repositoriesRemoved:
+        .requestDeleteRepository, .requestRemoveFailedRepository, .removeFailedRepository, .removalQuestion,
+        .confirmDeleteSidebarItems, .confirmDeleteRepository, .repositoryRemovalCompleted, .repositoriesRemoved:
         // Real handling lives in `worktreeRemovalReducer` (combined below) so `body` stays under
-        // the type-checker's complexity limit. The two `.alert(.presented(.confirm…))` arms in that
-        // reducer are matched here by the trailing `.alert` catch-all returning `.none`.
+        // the type-checker's complexity limit.
         return .none
 
       case .pinWorktree, .unpinWorktree, .setWorktreesPinned, .presentAlert, .delayedPullRequestRefresh,
@@ -1495,7 +1505,7 @@ struct RepositoriesFeature {
       .ifLet(\.$remoteConnectionForm, action: \.remoteConnectionForm) {
         RemoteConnectionFormFeature()
       }
-    Self.cloneRepositoryFormReducer
+    cloneRepositoryFormReducer
       .ifLet(\.$cloneRepositoryForm, action: \.cloneRepositoryForm) {
         CloneRepositoryFormFeature()
       }
@@ -1506,6 +1516,10 @@ struct RepositoriesFeature {
     worktreeRemovalReducer
       .ifLet(\.$deletionQuestion, action: \.deletionQuestion) {
         DeletionQuestionFeature()
+      }
+    removalQuestionReducer
+      .ifLet(\.$removalQuestion, action: \.removalQuestion) {
+        EmptyReducer<RemoveRepositoryQuestion, RemoveRepositoryQuestion.Answer>()
       }
     archiveExpiryReducer
       .ifLet(\.$expiryQuestion, action: \.expiryQuestion) {
@@ -2627,19 +2641,6 @@ extension RepositoriesFeature.State {
     ordered.append(contentsOf: orderedPinnedWorktrees(in: repository))
     ordered.append(contentsOf: orderedUnpinnedWorktrees(in: repository))
     return ordered
-  }
-
-  var confirmWorktreeAlert: RepositoriesFeature.Alert? {
-    guard let alert else { return nil }
-    for button in alert.buttons {
-      if case .confirmDeleteSidebarItems(let targets, let disposition)? = button.action.action {
-        return .confirmDeleteSidebarItems(targets, disposition: disposition)
-      }
-      if case .confirmRemoveFailedRepository(let repositoryID)? = button.action.action {
-        return .confirmRemoveFailedRepository(repositoryID)
-      }
-    }
-    return nil
   }
 
   /// Folder row id for removal cleanup: the live repo's row when still in the

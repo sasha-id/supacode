@@ -77,8 +77,10 @@ extension AppFeature {
         // Nobody waits for the answer to its question any more; one already given counts.
         let question = state.repositories.deletionQuestion
         let isAsking = question?.origin?.ackToken == token && question?.isConfirming == false
+        let isAskingToRemove = state.repositories.removalQuestion?.origin?.ackToken == token
         return .merge(
           isAsking ? .send(.repositories(.deletionQuestion(.dismiss))) : .none,
+          isAskingToRemove ? .send(.repositories(.removalQuestion(.dismiss))) : .none,
           sendSocketResponse(
             clientFD: ack.responseFD, ok: false,
             error: "Timed out waiting for the operation to complete."))
@@ -1242,12 +1244,11 @@ extension AppFeature {
     let origin = DeletionOrigin(
       background: background, ackToken: responseFD == nil ? nil : state.commandAckGeneration + 1)
     if isFolder {
-      // A folder already removing / not idle, or one whose shared alert slot is
-      // occupied (a second confirmation would displace the first, stranding its
-      // ack), has no usable completion signal, so reject it now.
+      // A folder already removing / not idle, or one whose question would wait
+      // unseen behind another dialog, has no usable completion signal, so reject it now.
       let folderEligible =
         state.repositories.removingRepositoryIDs[repositoryID] == nil
-        && state.repositories.alert == nil
+        && !state.repositories.isShowingDialog
         && (state.repositories.sidebarItems[id: worktreeID]?.lifecycle ?? .idle) == .idle
       guard folderEligible else {
         let folderName = state.repositories.repositoryName(for: repositoryID) ?? "This folder"

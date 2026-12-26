@@ -281,65 +281,57 @@ extension RepositoriesFeature {
     }
   }
 
-  // Failed repos never make it into `state.repositories`, so the shared
-  // helper can't resolve them. Build the alert from the id + custom title.
-  func confirmationAlertForFailedRepositoryRemoval(
-    repositoryID: Repository.ID,
-    state: State
-  ) -> AlertState<Alert> {
-    let fallback = Repository.name(for: URL(fileURLWithPath: repositoryID.rawValue).standardizedFileURL)
-    let name = Repository.sidebarDisplayName(
-      custom: state.sidebar.customTitleForUnloadedRepository(repositoryID),
-      fallback: fallback
-    )
-    let host = Self.parseRemoteRoot(repositoryID.rawValue)?.host.alias
-    let consequence =
-      host.map { "Nothing on \($0) is deleted, and programs there keep running." }
-      ?? "Nothing on this Mac is deleted."
-    return AlertState {
-      TextState("Remove \(name) from Supacode?")
-    } actions: {
-      ButtonState(role: .destructive, action: .confirmRemoveFailedRepository(repositoryID)) {
-        TextState("Remove Repository")
+  /// Every way to take a repository or folder out of Supacode asks here, and is checked again on the answer.
+  var removalQuestionReducer: some Reducer<State, Action> {
+    Reduce { state, action in
+      switch action {
+      case .requestDeleteRepository(let repositoryID):
+        ask(.repository(repositoryID), state: &state)
+        return .none
+
+      case .requestRemoveFailedRepository(let repositoryID):
+        ask(.unloaded(repositoryID), state: &state)
+        return .none
+
+      case .removalQuestion(.presented(let answer)):
+        guard let question = state.removalQuestion else { return .none }
+        state.removalQuestion = nil
+        var subject = question.subject
+        switch subject {
+        // It has loaded meanwhile, so now it is known what runs there.
+        case .unloaded(let id) where state.repositories[id: id] != nil && !state.isUnavailable(id):
+          subject = .repository(id)
+        // The other way round: on a host that does not answer nothing ends.
+        case .repository(let id) where state.isUnavailable(id):
+          subject = .unloaded(id)
+        default: break
+        }
+        guard var now = RemoveRepositoryQuestion(subject, origin: question.origin, in: state) else {
+          return question.origin.map { .send(.deletionRefused($0)) } ?? .none
+        }
+        guard subject == question.subject, !now.goesBeyond(question) else {
+          now.hasChanged = true
+          state.removalQuestion = now
+          return .none
+        }
+        switch question.subject {
+        case .repository(let id): return .send(.confirmDeleteRepository(id))
+        case .unloaded(let id): return .send(.removeFailedRepository(id))
+        case .folders(let targets):
+          let disposition: DeleteDisposition = answer == .trash ? .folderTrash : .folderUnlink
+          return .send(.confirmDeleteSidebarItems(targets, disposition: disposition))
+        }
+
+      default:
+        return .none
       }
-      ButtonState(role: .cancel) {
-        TextState("Cancel")
-      }
-    } message: {
-      TextState("It leaves the sidebar, with its color, name and pins. \(consequence)")
     }
   }
 
-  func confirmationAlertForRepositoryRemoval(
-    repositoryID: Repository.ID,
-    state: State
-  ) -> AlertState<Alert>? {
-    guard let repository = state.repositories[id: repositoryID] else {
-      return nil
-    }
-    let isGitRepository = repository.isGitRepository
-    let kind = isGitRepository ? "repository" : "folder"
-    let remoteMessage =
-      "This removes the \(kind) from Supacode, with its name, color and pins. The files on the server stay."
-    return AlertState {
-      TextState(isGitRepository ? "Remove repository?" : "Remove folder?")
-    } actions: {
-      ButtonState(role: .destructive, action: .confirmDeleteRepository(repository.id)) {
-        TextState(isGitRepository ? "Remove repository" : "Remove folder")
-      }
-      ButtonState(role: .cancel) {
-        TextState("Cancel")
-      }
-    } message: {
-      TextState(
-        repository.host != nil
-          ? remoteMessage
-          : isGitRepository
-            ? "This removes the repository from Supacode. "
-              + "The repository and its worktrees stay on disk."
-            : "This removes the folder from Supacode. The folder stays on disk."
-      )
-    }
+  private func ask(_ subject: RemoveRepositoryQuestion.Subject, state: inout State) {
+    // A second question would wait unseen behind the first.
+    guard !state.isShowingDialog else { return }
+    state.removalQuestion = RemoveRepositoryQuestion(subject, in: state)
   }
 
   /// Narrow generic message alert used by every dispatched alert
@@ -361,9 +353,16 @@ extension RepositoriesFeature {
 }
 
 extension RepositoriesFeature.State {
+  /// A remote one that failed or is still being connected keeps an entry in `repositories`, without worktrees.
+  func isUnavailable(_ id: Repository.ID) -> Bool {
+    loadFailuresByID[id] != nil
+      || (repositories[id: id]?.worktrees.isEmpty == true && resolvingRemoteRepositoryIDs.contains(id))
+  }
+
   /// The window shows one at a time, so a question would wait unseen behind it.
   var isShowingDialog: Bool {
-    alert != nil || deletionQuestion != nil || archiveQuestion != nil || pullRequestQuestion != nil
+    alert != nil || deletionQuestion != nil || archiveQuestion != nil || removalQuestion != nil
+      || pullRequestQuestion != nil
       || worktreeCreationPrompt != nil || renameBranchPrompt != nil || remoteConnectionForm != nil
       || cloneRepositoryForm != nil
   }

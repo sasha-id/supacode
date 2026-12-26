@@ -11,9 +11,6 @@ struct SidebarView: View {
   @State private var isNarrow = false
 
   var body: some View {
-    let state = store.state
-    let confirmAlert = state.confirmWorktreeAlert
-
     // Not a safe area inset: the list would reach up under it as soon as no heading stands above the list, and the
     // room it then keeps free at its top showed as a gap.
     return VStack(spacing: 0) {
@@ -42,15 +39,6 @@ struct SidebarView: View {
     }
     .sheet(item: $store.scope(state: \.cloneRepositoryForm, action: \.cloneRepositoryForm)) { formStore in
       CloneRepositoryFormView(store: formStore)
-    }
-    .focusedSceneAction(
-      \.confirmWorktreeAction,
-      enabled: confirmAlert != nil,
-      token: confirmAlert
-    ) {
-      if let alert = confirmAlert {
-        store.send(.alert(.presented(alert)))
-      }
     }
   }
 }

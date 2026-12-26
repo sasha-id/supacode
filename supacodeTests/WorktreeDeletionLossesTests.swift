@@ -477,23 +477,16 @@ struct DeletionQuestionTests {
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
-    await store.send(.requestDeleteRepository(repository.id)) {
-      $0.alert = AlertState {
-        TextState("Remove repository?")
-      } actions: {
-        ButtonState(role: .destructive, action: .confirmDeleteRepository(repository.id)) {
-          TextState("Remove repository")
-        }
-        ButtonState(role: .cancel) { TextState("Cancel") }
-      } message: {
-        TextState(
-          "This removes the repository from Supacode, with its name, color and pins. "
-            + "The files on the server stay.")
-      }
-    }
+    await store.send(.requestDeleteRepository(repository.id))
+    #expect(store.state.removalQuestion?.title == "Remove app from Supacode?")
+    #expect(
+      store.state.removalQuestion?.text
+        == "All files stay on the server. Its name, color and pins in Supacode do not. "
+        + "What runs in its terminals on \(host.alias) will be stopped. No agent is running in it.")
     #expect(remoteRepositoryRoots == [repository.id.rawValue])
 
-    await store.send(.alert(.presented(.confirmDeleteRepository(repository.id)))) { $0.alert = nil }
+    await store.send(.removalQuestion(.presented(.remove)))
+    #expect(store.state.removalQuestion == nil)
     await store.receive(\.removeRemoteRepository)
     #expect(remoteRepositoryRoots.isEmpty)
     await store.receive(\.repositoriesLoaded)

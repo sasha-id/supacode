@@ -69,6 +69,12 @@ enum GitCloneEvent: Equatable, Sendable {
   case finished(directory: URL)
 }
 
+/// A running clone. `events` ends only once git has ended, also after `terminate`, and what it left is deleted.
+nonisolated struct GitClone: Sendable {
+  let events: AsyncThrowingStream<GitCloneEvent, Error>
+  let terminate: @Sendable () -> Void
+}
+
 nonisolated struct WorktreeAdminEntry: Sendable {
   let adminDirectory: URL
   let worktreeDirectory: URL
@@ -991,20 +997,27 @@ struct GitClient {
     }
   }
 
-  /// Stream a `git clone` into `destination`, yielding progress lines then the
+  /// Start a `git clone` into `destination`, yielding progress lines then the
   /// resolved directory. Env vars fail fast on credential / host-key prompts (no
   /// tty to answer). A cancelled or failed clone removes a directory it created.
-  nonisolated func cloneStream(
+  nonisolated func clone(
     repositoryURL: String,
     into destination: URL,
     branch: String?,
     depth: Int?
-  ) -> AsyncThrowingStream<GitCloneEvent, Error> {
-    AsyncThrowingStream { continuation in
+  ) -> GitClone {
+    let cancelRequested = LockIsolated(false)
+    let terminateProcess = LockIsolated<@Sendable () -> Void>({})
+    let terminate: @Sendable () -> Void = {
+      cancelRequested.setValue(true)
+      // Kill git; the drain finishes after it exits, then cleans up.
+      terminateProcess.value()
+    }
+    let events = AsyncThrowingStream<GitCloneEvent, Error> { continuation in
       let destinationURL = destination.standardizedFileURL
-      // Only a dir the clone created (absent or empty before) is ours to remove on
-      // failure; a pre-existing file, symlink, or non-empty dir is the user's.
-      let destinationHadContent = Self.destinationHasContent(at: destinationURL)
+      // Only what the clone created is ours to remove on failure; what was there
+      // before, an empty folder too, is the user's.
+      let destinationExisted = FileManager.default.fileExists(atPath: destinationURL.path(percentEncoded: false))
       let arguments = Self.cloneArguments(
         repositoryURL: repositoryURL, destination: destinationURL, branch: branch, depth: depth)
       // `GIT_TERMINAL_PROMPT=0` suppresses git's own HTTPS prompt; the ssh command
@@ -1031,7 +1044,7 @@ struct GitClient {
       // `log: false` keeps the clone command (and any embedded token) out of the
       // shell debug log.
       let process = shell.runLoginProcess(invocation.executable, invocation.arguments, nil, log: false)
-      let cancelRequested = LockIsolated(false)
+      terminateProcess.setValue(process.terminate)
       // Drain to completion even after the consumer cancels so partial-clone
       // cleanup runs after git exits rather than racing its teardown.
       Task.detached {
@@ -1043,8 +1056,7 @@ struct GitClient {
                 source: line.source, text: Self.redacting(line.text, credentials: credentials))
               continuation.yield(.outputLine(redacted))
             case .finished:
-              // A cancel that races this success leaves a complete clone on disk
-              // (harmless: a valid repo, just not added) rather than a partial one.
+              // A cancel that comes too late: the clone is complete, so it counts.
               continuation.yield(.finished(directory: destinationURL))
               continuation.finish()
               return
@@ -1052,14 +1064,14 @@ struct GitClient {
           }
           // Events ended without `.finished`: the process exited from a
           // terminate() (cancel) or genuinely empty output. Drop a dir we created.
-          Self.removePartialClone(at: destinationURL, ifCreated: !destinationHadContent)
+          Self.removePartialClone(at: destinationURL, ifCreated: !destinationExisted)
           if cancelRequested.value {
             continuation.finish(throwing: CancellationError())
           } else {
             continuation.finish(throwing: GitClientError.commandFailed(command: command, message: "Empty output"))
           }
         } catch {
-          Self.removePartialClone(at: destinationURL, ifCreated: !destinationHadContent)
+          Self.removePartialClone(at: destinationURL, ifCreated: !destinationExisted)
           if cancelRequested.value {
             continuation.finish(throwing: CancellationError())
           } else if let gitError = error as? GitClientError {
@@ -1073,11 +1085,10 @@ struct GitClient {
       }
       continuation.onTermination = { reason in
         guard case .cancelled = reason else { return }
-        cancelRequested.setValue(true)
-        // Kill git; the drain finishes after it exits, then cleans up.
-        process.terminate()
+        terminate()
       }
     }
+    return GitClone(events: events, terminate: terminate)
   }
 
   /// Well-known fixed directories where `git-lfs` and similar PATH-based git
@@ -1130,17 +1141,6 @@ struct GitClient {
     arguments.append(repositoryURL)
     arguments.append(destination.path(percentEncoded: false))
     return arguments
-  }
-
-  /// Whether `destination` holds content the clone did not create (a pre-existing
-  /// file, symlink, or non-empty dir), so a failed clone must not remove it. An
-  /// absent path or an empty dir returns false: that is the clone's to clean up.
-  nonisolated static func destinationHasContent(at destination: URL) -> Bool {
-    let path = destination.path(percentEncoded: false)
-    var isDirectory: ObjCBool = false
-    guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else { return false }
-    guard isDirectory.boolValue else { return true }
-    return (try? FileManager.default.contentsOfDirectory(atPath: path))?.isEmpty != true
   }
 
   /// Remove a clone directory Supacode created, logging a cleanup failure. Never

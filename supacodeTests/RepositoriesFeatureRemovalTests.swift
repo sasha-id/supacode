@@ -567,29 +567,26 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
 
   // MARK: - Failed-repo removal.
 
-  @Test func requestRemoveFailedRepositoryShowsConfirmationAlert() async {
-    let repoID = "/tmp/missing-repo"
+  @Test func aRepositoryThatFailedToLoadIsRemovedAfterAQuestion() async {
+    let repoID = RepositoryID("/tmp/missing-repo")
     var state = RepositoriesFeature.State()
-    state.repositoryRoots = [URL(fileURLWithPath: repoID)]
-    state.loadFailuresByID = [RepositoryID(repoID): "Not found"]
+    state.repositoryRoots = [URL(fileURLWithPath: repoID.rawValue)]
+    state.loadFailuresByID = [repoID: "Not found"]
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
+    } withDependencies: {
+      $0.repositoryPersistence.loadRoots = { [] }
+      $0.repositoryPersistence.saveRoots = { _ in }
+      $0.repositoryPersistence.pruneRepositoryConfigs = { _ in }
     }
-    let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Remove missing-repo from Supacode?")
-    } actions: {
-      ButtonState(role: .destructive, action: .confirmRemoveFailedRepository(RepositoryID(repoID))) {
-        TextState("Remove Repository")
-      }
-      ButtonState(role: .cancel) {
-        TextState("Cancel")
-      }
-    } message: {
-      TextState("It leaves the sidebar, with its color, name and pins. Nothing on this Mac is deleted.")
-    }
-    await store.send(.requestRemoveFailedRepository(RepositoryID(repoID))) {
-      $0.alert = expectedAlert
-    }
+    store.exhaustivity = .off
+    await store.send(.requestRemoveFailedRepository(repoID))
+    #expect(store.state.removalQuestion?.title == "Remove missing-repo from Supacode?")
+    #expect(store.state.removalQuestion?.text.contains("Whatever still runs in its terminals") == true)
+    await store.send(.removalQuestion(.presented(.remove)))
+    await store.receive(\.removeFailedRepository)
+    #expect(store.state.repositoryRoots.isEmpty)
+    await store.skipInFlightEffects(strict: false)
   }
 
   @Test func blockedRepoIsRemovable() async {
@@ -658,33 +655,13 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature.DeleteWorktreeTarget(worktreeID: localWorktree.id, repositoryID: localFolder.id),
       RepositoriesFeature.DeleteWorktreeTarget(worktreeID: remoteRowID, repositoryID: remoteFolder.id),
     ]
-    await store.send(.requestDeleteSidebarItems(targets)) {
-      $0.alert = AlertState {
-        TextState("Remove 2 folders?")
-      } actions: {
-        ButtonState(
-          action: .confirmDeleteSidebarItems(targets, disposition: .folderUnlink)
-        ) {
-          TextState("Remove from Supacode")
-        }
-        ButtonState(
-          role: .destructive,
-          action: .confirmDeleteSidebarItems(targets, disposition: .folderTrash)
-        ) {
-          TextState("Delete from disk")
-        }
-        ButtonState(role: .cancel) {
-          TextState("Cancel")
-        }
-      } message: {
-        TextState(
-          "Remove mixed-alert-local, notes? Choose \"Remove from Supacode\" to stop "
-            + "managing the folders (they stay on disk)"
-            + ", or \"Delete from disk\" to move the local folder to the Trash "
-            + "(remote folders are only removed from Supacode)."
-        )
-      }
-    }
+    store.exhaustivity = .off
+    await store.send(.requestDeleteSidebarItems(targets))
+    let question = store.state.removalQuestion
+    #expect(question?.title == "Remove 2 folders?")
+    #expect(question?.text.contains("mixed-alert-local") == true)
+    #expect(question?.text.contains("Only what is on this Mac can be moved to the Trash.") == true)
+    #expect(question?.actions(cancel: {}, send: { _ in }).first?.title == "Move to Trash")
   }
 
   @Test func remoteOnlyFolderDeleteAlertOmitsTheTrashOption() async throws {
@@ -703,22 +680,11 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     }
 
     let target = RepositoriesFeature.DeleteWorktreeTarget(worktreeID: remoteRowID, repositoryID: remoteFolder.id)
-    await store.send(.requestDeleteSidebarItems([target])) {
-      $0.alert = AlertState {
-        TextState("Remove folder?")
-      } actions: {
-        ButtonState(
-          action: .confirmDeleteSidebarItems([target], disposition: .folderUnlink)
-        ) {
-          TextState("Remove from Supacode")
-        }
-        ButtonState(role: .cancel) {
-          TextState("Cancel")
-        }
-      } message: {
-        TextState("Remove notes? This stops managing the folder (it stays on disk).")
-      }
-    }
+    store.exhaustivity = .off
+    await store.send(.requestDeleteSidebarItems([target]))
+    let question = store.state.removalQuestion
+    #expect(question?.title == "Remove the folder notes?")
+    #expect(question?.actions(cancel: {}, send: { _ in }).map(\.title) == ["Cancel", "Remove Folder"])
   }
 
   @Test func requestDeleteSidebarItemForFolderSkipsMainWorktreeLockAndRoutesToRepositoryRemoved() async {
@@ -766,37 +732,10 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
 
     let folderTarget = RepositoriesFeature.DeleteWorktreeTarget(
       worktreeID: folderWorktree.id, repositoryID: folderRepo.id)
-    await store.send(.requestDeleteSidebarItems([folderTarget])) {
-      $0.alert = AlertState {
-        TextState("Remove folder?")
-      } actions: {
-        ButtonState(
-          action: .confirmDeleteSidebarItems([folderTarget], disposition: .folderUnlink)
-        ) {
-          TextState("Remove from Supacode")
-        }
-        ButtonState(
-          role: .destructive,
-          action: .confirmDeleteSidebarItems([folderTarget], disposition: .folderTrash)
-        ) {
-          TextState("Delete from disk")
-        }
-        ButtonState(role: .cancel) {
-          TextState("Cancel")
-        }
-      } message: {
-        TextState(
-          "Remove \(folderWorktree.name)? Choose \"Remove from Supacode\" to stop "
-            + "managing the folder (it stays on disk)"
-            + ", or \"Delete from disk\" to move the folder to the Trash."
-        )
-      }
-    }
-
     store.exhaustivity = .off(showSkippedAssertions: false)
-    await store.send(
-      .alert(.presented(.confirmDeleteSidebarItems([folderTarget], disposition: .folderUnlink)))
-    )
+    await store.send(.requestDeleteSidebarItems([folderTarget]))
+    #expect(store.state.removalQuestion?.title == "Remove the folder \(folderWorktree.name)?")
+    await store.send(.removalQuestion(.presented(.remove)))
     // The plural confirm handler sets up the batch, fans into
     // `.deleteSidebarItemConfirmed`, the per-target completion
     // drains into `.repositoryRemovalCompleted`, and the batch
@@ -851,8 +790,8 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     store.exhaustivity = .off(showSkippedAssertions: false)
 
     await store.send(.requestDeleteRepository(folderRepo.id))
-    #expect(store.state.alert != nil)
-    await store.send(.alert(.presented(.confirmDeleteRepository(folderRepo.id))))
+    #expect(store.state.removalQuestion != nil)
+    await store.send(.removalQuestion(.presented(.remove)))
     // Section-level remove flows through batch-of-1:
     // .confirmDeleteRepository → .repositoryRemovalCompleted (success)
     // → .repositoriesRemoved([id]) → reconciliation. Assert the
@@ -1167,27 +1106,6 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     state.isInitialLoadComplete = true
     let folderTarget = RepositoriesFeature.DeleteWorktreeTarget(
       worktreeID: folderWorktree.id, repositoryID: folderRepo.id)
-    state.alert = AlertState {
-      TextState("Remove folder?")
-    } actions: {
-      ButtonState(
-        action: .confirmDeleteSidebarItems([folderTarget], disposition: .folderUnlink)
-      ) {
-        TextState("Remove from Supacode")
-      }
-      ButtonState(
-        role: .destructive,
-        action: .confirmDeleteSidebarItems([folderTarget], disposition: .folderTrash)
-      ) {
-        TextState("Delete from disk")
-      }
-      ButtonState(role: .cancel) {
-        TextState("Cancel")
-      }
-    } message: {
-      TextState("Remove \(folderWorktree.name)?")
-    }
-
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
@@ -1201,7 +1119,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     store.exhaustivity = .off(showSkippedAssertions: false)
 
     await store.send(
-      .alert(.presented(.confirmDeleteSidebarItems([folderTarget], disposition: .folderTrash)))
+      .confirmDeleteSidebarItems([folderTarget], disposition: .folderTrash)
     )
     await store.skipReceivedActions()
 
@@ -1253,7 +1171,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     store.exhaustivity = .off(showSkippedAssertions: false)
 
     await store.send(
-      .alert(.presented(.confirmDeleteSidebarItems([folderTarget], disposition: .folderTrash)))
+      .confirmDeleteSidebarItems([folderTarget], disposition: .folderTrash)
     )
     await store.skipReceivedActions()
 
@@ -1332,7 +1250,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature.DeleteWorktreeTarget(worktreeID: worktreeB.id, repositoryID: folderB.id),
     ]
     await store.send(
-      .alert(.presented(.confirmDeleteSidebarItems(targets, disposition: .folderTrash)))
+      .confirmDeleteSidebarItems(targets, disposition: .folderTrash)
     )
     await store.skipReceivedActions()
 
@@ -1550,7 +1468,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature.DeleteWorktreeTarget(worktreeID: worktreeC.id, repositoryID: folderC.id),
     ]
     await store.send(
-      .alert(.presented(.confirmDeleteSidebarItems(targets, disposition: .folderUnlink)))
+      .confirmDeleteSidebarItems(targets, disposition: .folderUnlink)
     )
     await store.skipReceivedActions()
 
@@ -1622,7 +1540,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     let targetA = RepositoriesFeature.DeleteWorktreeTarget(
       worktreeID: worktreeA.id, repositoryID: folderA.id)
     await store.send(
-      .alert(.presented(.confirmDeleteSidebarItems([targetA], disposition: .folderUnlink)))
+      .confirmDeleteSidebarItems([targetA], disposition: .folderUnlink)
     )
     await store.skipReceivedActions()
 
@@ -1702,11 +1620,11 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     ]
 
     await store.send(.requestDeleteSidebarItems(targets)) {
-      #expect($0.alert != nil)
+      #expect($0.removalQuestion != nil)
     }
 
     await store.send(
-      .alert(.presented(.confirmDeleteSidebarItems(targets, disposition: .folderUnlink)))
+      .confirmDeleteSidebarItems(targets, disposition: .folderUnlink)
     )
     // `.confirmDeleteSidebarItems` fans into the per-target
     // `.confirmDeleteSidebarItem(target, action:)` which maps the
@@ -1781,7 +1699,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
         RepositoriesFeature.DeleteWorktreeTarget(
           worktreeID: folderMain.id, repositoryID: folderRepo.id),
       ]))
-    #expect(store.state.alert == nil)
+    #expect(store.state.removalQuestion == nil)
   }
 
   @Test func deleteScriptCompletedDoesNotMisrouteWhenGitRepoIsRemovingConcurrently() async {
@@ -1939,7 +1857,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     // User confirms the git-section remove while the folder batch is
     // still pending. The section-remove must mint its own batch id
     // and leave the folder batch untouched.
-    await store.send(.alert(.presented(.confirmDeleteRepository(gitRepo.id))))
+    await store.send(.confirmDeleteRepository(gitRepo.id))
     #expect(store.state.activeRemovalBatches[folderBatchID] != nil)
     #expect(store.state.activeRemovalBatches.count == 2)
 

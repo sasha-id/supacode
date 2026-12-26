@@ -26,11 +26,6 @@ struct WorktreeMenuSnapshot: Equatable {
   var canCopyPath: Bool = false
 }
 
-extension RepositoriesFeature.State {
-  /// The first line of the File menu while a question is open; nil when none is.
-  var questionMenuTitle: String? { confirmWorktreeAlert == nil ? nil : "Confirm Action" }
-}
-
 extension AppFeature.State {
   /// Compose the current snapshot from substate fields. Called from the
   /// post-reduce hook on the root reducer; Equatable diff suppresses no-op
@@ -157,7 +152,7 @@ extension AppFeature.Action {
       .systemNotificationsPermissionFailed, .agentAlertDue, .agentMessageDue, .deeplinkReceived,
       .deeplink, .commandAckTimedOut, .deeplinkConfirmationTimedOut,
       .deeplinkReferenceOpened, .settingsRelocationDidNotFinish, .settingsStoreUnreadable,
-      .alert, .deeplinkInputConfirmation:
+      .alert, .quitQuestion, .quitAlertAnswered, .quitNow, .quitDidNotHappen, .deeplinkInputConfirmation:
       return false
     }
   }

@@ -131,7 +131,7 @@ public struct TerminalSettingsView: View {
       }
       SettingsRow("When quitting", id: "terminateSessionsOnQuit") {
         KitPicker("When quitting", selection: $store.terminateSessionsOnQuit, options: [false, true]) {
-          $0 ? "Stop everything" : "Keep agents running"
+          $0 ? "Stop all terminals" : "Keep agents running"
         }
       }
       SettingsRow(

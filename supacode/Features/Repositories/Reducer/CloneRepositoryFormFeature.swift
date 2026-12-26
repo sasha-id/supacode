@@ -2,44 +2,93 @@ import ComposableArchitecture
 import Foundation
 import SupacodeSettingsShared
 
-/// Add form for cloning a remote repository into a local folder. Clones in-feature
-/// so progress streams into the sheet and failures keep it open; on success it
-/// delegates the resolved directory for the parent to register.
+/// A clone. Until the server answers only its sheet shows it, then it goes on as a row in the sidebar.
+struct RepositoryClone: Equatable, Identifiable {
+  struct Request: Equatable, Sendable {
+    let url: String
+    let destination: URL
+    var branch: String?
+    var depth: Int?
+  }
+
+  enum Event: Equatable {
+    case progress(String)
+    /// The new repository.
+    case finished(URL)
+    case failed(String)
+    /// Git ended after a cancel, and what it left is deleted.
+    case cancelled
+    /// Also takes a failed one off the list.
+    case cancelTapped
+    case retryTapped
+  }
+
+  let id: UUID
+  let request: Request
+  var progress: String?
+  var failure: String?
+  /// Keeps the folder taken until git has ended and what it left is deleted.
+  var isCancelling = false
+
+  var name: String { request.destination.lastPathComponent }
+  var isRunning: Bool { failure == nil }
+  var isInSidebar: Bool { progress != nil || failure != nil || isCancelling }
+  var subtitle: String? { isCancelling ? "Cancelling…" : failure ?? progress }
+
+  /// "Cloning, 45 %" while it downloads, else Git's own word for the step; `nil` for a line without a percentage.
+  nonisolated static func progressText(_ line: String) -> String? {
+    guard let match = line.firstMatch(of: /([A-Z][A-Za-z ]+):\s+(\d+)%/) else { return nil }
+    let step = match.1 == "Receiving objects" ? "Cloning" : String(match.1)
+    return "\(step), \(match.2) %"
+  }
+
+  /// What went wrong, in a sentence. `progress` is how far it came.
+  static func failureText(_ error: any Error, progress: String?) -> String {
+    let output = error.localizedDescription
+    func says(_ phrases: String...) -> Bool { phrases.contains { output.contains($0) } }
+    let isLost = says(
+      "early EOF", "unexpected disconnect", "hung up", "RPC failed", "Connection reset", "Connection closed",
+      "timed out", "Could not resolve host")
+    if let progress, isLost {
+      let download = "Cloning, "
+      let place = progress.hasPrefix(download) ? " at \(progress.dropFirst(download.count))" : ""
+      return "The connection was lost\(place)"
+    }
+    if says("Could not resolve host") { return "There is no server at this address, or you are offline." }
+    if says("Host key verification failed") {
+      return "The server does not have the key this Mac knows it by. Connect to it with ssh to see more."
+    }
+    if says("timed out", "Connection refused") { return "The server did not answer." }
+    if says(
+      "Repository not found", "' not found", "could not read Username", "Authentication failed", "Permission denied (",
+      "Could not read from remote repository", "returned error: 40")
+    {
+      return "There is no repository at this address, or you have no access to it."
+    }
+    let reason = output.split(whereSeparator: \.isNewline).first { $0.hasPrefix("fatal: ") || $0.hasPrefix("error: ") }
+    return reason.map { DeeplinkQuestion.oneLine(String($0.dropFirst("fatal: ".count)), limit: 200) }
+      ?? "Git could not clone it."
+  }
+}
+
+/// The sheet that asks what to clone. The parent clones, so that it goes on once the sheet is closed.
 @Reducer
 struct CloneRepositoryFormFeature {
   @ObservableState
   struct State: Equatable {
-    var repositoryURL: String
-    var cloneLocationPath: String
+    var repositoryURL = ""
+    var cloneLocationPath = ""
     /// Optional override for the destination leaf; empty means use the name
     /// derived from the url so the field's placeholder is the live default.
-    var folderName: String
-    var branch: String
-    var depth: String
-    var showAdvancedOptions: Bool
-    // `progressLine` / `isCloning` / `cloneFailureMessage` are one editing ->
-    // cloning -> failed state machine kept consistent by the handlers below.
-    var progressLine: String?
-    var isCloning: Bool
+    var folderName = ""
+    var branch = ""
+    var depth = ""
+    var showAdvancedOptions = false
+    /// The clone whose server has not answered yet.
+    var cloneID: UUID?
     var cloneFailureMessage: String?
 
-    init(
-      repositoryURL: String = "",
-      cloneLocationPath: String = "",
-      folderName: String = "",
-      branch: String = "",
-      depth: String = ""
-    ) {
-      self.repositoryURL = repositoryURL
-      self.cloneLocationPath = cloneLocationPath
-      self.folderName = folderName
-      self.branch = branch
-      self.depth = depth
-      self.showAdvancedOptions = false
-      self.progressLine = nil
-      self.isCloning = false
-      self.cloneFailureMessage = nil
-    }
+    var isCloning: Bool { cloneID != nil }
 
     var trimmedURL: String { repositoryURL.trimmingCharacters(in: .whitespacesAndNewlines) }
     var trimmedLocation: String { cloneLocationPath.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -66,41 +115,31 @@ struct CloneRepositoryFormFeature {
         .standardizedFileURL
     }
 
-    /// Phase plus percentage from the latest progress line for the cramped status
-    /// bar (git appends a verbose count / size / speed tail that just truncates);
-    /// the full line is shown on hover. Falls back to the whole line with no `%`.
-    var compactProgressLine: String? {
-      guard let progressLine, !progressLine.isEmpty else { return nil }
-      guard let percent = progressLine.firstRange(of: /\d+%/) else { return progressLine }
-      return String(progressLine[..<percent.upperBound])
-    }
-
-    /// The error shown in the footer: a clone failure takes priority over the
-    /// live depth hint.
-    var footerMessage: String? { cloneFailureMessage ?? depthValidationMessage }
     var canSubmit: Bool { !trimmedURL.isEmpty && destinationURL != nil && isDepthValid && !isCloning }
+
+    /// `text` when it can only be meant as the address of a repository.
+    static func address(in text: String) -> String? {
+      let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard text.count <= 500, !text.contains(where: \.isWhitespace) else { return nil }
+      let isWebAddress = text.hasPrefix("https://") && text.hasSuffix(".git")
+      return isWebAddress || text.hasPrefix("ssh://") || text.hasPrefix("git@") ? text : nil
+    }
   }
 
   enum Action: BindableAction {
     case binding(BindingAction<State>)
+    case opened(clipboard: String?)
     case locationSelected(URL)
     case submitButtonTapped
     case cancelButtonTapped
-    case cloneProgress(String)
-    case cloneSucceeded(URL)
-    case cloneFailed(String)
     case delegate(Delegate)
 
+    @CasePathable
     enum Delegate: Equatable {
-      /// The resolved clone directory; the parent registers and dismisses.
-      case cloned(URL)
+      case clone(RepositoryClone.Request)
       case cancel
     }
   }
-
-  private nonisolated enum CancelID: Hashable, Sendable { case clone }
-
-  @Dependency(GitClientDependency.self) private var gitClient
 
   var body: some Reducer<State, Action> {
     BindingReducer()
@@ -109,6 +148,10 @@ struct CloneRepositoryFormFeature {
       case .binding:
         // Any edit clears the last clone failure so a stale message doesn't linger.
         state.cloneFailureMessage = nil
+        return .none
+
+      case .opened(let clipboard):
+        if state.repositoryURL.isEmpty { state.repositoryURL = clipboard.flatMap(State.address) ?? "" }
         return .none
 
       case .locationSelected(let url):
@@ -121,56 +164,12 @@ struct CloneRepositoryFormFeature {
 
       case .submitButtonTapped:
         guard state.canSubmit, let destination = state.destinationURL else { return .none }
-        let url = state.trimmedURL
-        let branch = state.trimmedBranch.isEmpty ? nil : state.trimmedBranch
-        let depth = state.parsedDepth
-        state.isCloning = true
         state.cloneFailureMessage = nil
-        state.progressLine = nil
-        let cloneStream = gitClient.cloneStream
-        return .run { send in
-          var throttle = WorktreeCreationProgressUpdateThrottle(stride: 4)
-          var lastProgress: String?
-          do {
-            for try await event in cloneStream(url, destination, branch, depth) {
-              switch event {
-              case .outputLine(let line):
-                let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { continue }
-                lastProgress = text
-                if throttle.recordLine() {
-                  await send(.cloneProgress(text))
-                }
-              case .finished(let directory):
-                // Surface the final throttled line so the last percentage isn't dropped.
-                if let lastProgress, throttle.flush() {
-                  await send(.cloneProgress(lastProgress))
-                }
-                await send(.cloneSucceeded(directory))
-                return
-              }
-            }
-            await send(.cloneFailed("Clone produced no output."))
-          } catch is CancellationError {
-            // The sheet was dismissed; the effect is being torn down, no message.
-          } catch {
-            await send(.cloneFailed(error.localizedDescription))
-          }
-        }
-        .cancellable(id: CancelID.clone, cancelInFlight: true)
-
-      case .cloneProgress(let line):
-        state.progressLine = line
-        return .none
-
-      case .cloneSucceeded(let directory):
-        return .send(.delegate(.cloned(directory)))
-
-      case .cloneFailed(let message):
-        state.isCloning = false
-        state.progressLine = nil
-        state.cloneFailureMessage = message
-        return .none
+        let branch = state.trimmedBranch.isEmpty ? nil : state.trimmedBranch
+        return .send(
+          .delegate(
+            .clone(
+              .init(url: state.trimmedURL, destination: destination, branch: branch, depth: state.parsedDepth))))
 
       case .delegate:
         return .none

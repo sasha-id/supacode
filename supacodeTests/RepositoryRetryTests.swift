@@ -262,13 +262,14 @@ struct RepositoryRetryTests {
       store.exhaustivity = .off
 
       await store.send(.requestRemoveFailedRepository(remote.id))
-      #expect(store.state.alert?.title == TextState("Remove Tiles from Supacode?"))
+      #expect(store.state.removalQuestion?.title == "Remove Tiles from Supacode?")
       #expect(
-        store.state.alert?.message
-          == TextState(
-            "It leaves the sidebar, with its color, name and pins. "
-              + "Nothing on gpu-lab is deleted, and programs there keep running."))
-      await store.send(.alert(.presented(.confirmRemoveFailedRepository(remote.id))))
+        store.state.removalQuestion?.text == "It leaves the sidebar, with its color, name and pins. "
+          + "Nothing on gpu-lab is deleted, and programs there keep running.")
+      // Its entry without worktrees is not one that has loaded.
+      await store.send(.removalQuestion(.presented(.remove)))
+      #expect(store.state.removalQuestion == nil)
+      await store.receive(\.removeFailedRepository)
       await store.receive(\.repositoriesLoaded)
       await store.finish()
 

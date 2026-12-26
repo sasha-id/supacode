@@ -264,6 +264,14 @@ extension SidebarItemFeature.State {
 extension RepositoriesFeature.State {
   /// What archiving `worktree` ends and starts now.
   func archiveSubject(of worktree: Worktree) -> DeeplinkQuestion.Subject {
+    var subject = stoppedSubject(of: worktree)
+    subject.archiveScript = worktree.currentScript(\.archiveScript)
+    subject.keptFor = autoDeleteArchivedWorktreesAfterDays
+    return subject
+  }
+
+  /// What runs in `worktree` now. Reads no settings file.
+  func stoppedSubject(of worktree: Worktree) -> DeeplinkQuestion.Subject {
     let row = sidebarItems[id: worktree.id]
     var subject = DeeplinkQuestion.Subject(
       // A HEAD detached while the app runs renames the row to "HEAD".
@@ -271,8 +279,6 @@ extension RepositoriesFeature.State {
     subject.surfaces = Set(row?.surfaceIDs ?? [])
     subject.agents = (row?.agentSnapshot.statuses ?? []).compactMap(\.interrupted)
     subject.stoppedScripts = row?.startedScripts ?? []
-    subject.archiveScript = worktree.currentScript(\.archiveScript)
-    subject.keptFor = autoDeleteArchivedWorktreesAfterDays
     return subject
   }
 

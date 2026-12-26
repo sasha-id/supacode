@@ -74,13 +74,13 @@ struct GitClientDependency: Sendable {
       _ baseRef: String,
       _ directoryOverride: URL?
     ) -> AsyncThrowingStream<GitWorktreeCreateEvent, Error>
-  var cloneStream:
+  var clone:
     @Sendable (
       _ repositoryURL: String,
       _ destination: URL,
       _ branch: String?,
       _ depth: Int?
-    ) -> AsyncThrowingStream<GitCloneEvent, Error>
+    ) -> GitClone
   var removeWorktree: @Sendable (_ worktree: Worktree, _ deleteBranch: Bool) async throws -> URL
   /// The last look before `removeWorktree`; throws when nothing may be deleted.
   var deletionVerdict: @Sendable (_ order: DeletionOrder) async throws -> DeletionVerdict
@@ -270,8 +270,8 @@ extension GitClientDependency: DependencyKey {
           directoryOverride: directoryOverride
         )
       },
-      cloneStream: { repositoryURL, destination, branch, depth in
-        GitClient(shell: shell).cloneStream(
+      clone: { repositoryURL, destination, branch, depth in
+        GitClient(shell: shell).clone(
           repositoryURL: repositoryURL,
           into: destination,
           branch: branch,
@@ -336,8 +336,8 @@ extension GitClientDependency: DependencyKey {
     value.deletionDetails = { worktree, _ in DeletionDetails(checkedOutBranch: worktree.name) }
     // `liveValue` shells out to real `git clone`; a no-op default keeps an
     // unstubbed test from cloning over the network. Clone tests override this.
-    value.cloneStream = { _, _, _, _ in
-      AsyncThrowingStream { $0.finish() }
+    value.clone = { _, _, _, _ in
+      GitClone(events: AsyncThrowingStream { $0.finish() }, terminate: {})
     }
     return value
   }

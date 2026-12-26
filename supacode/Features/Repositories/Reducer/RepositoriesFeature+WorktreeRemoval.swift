@@ -49,8 +49,6 @@ extension RepositoriesFeature {
           return .none
         }
         // NOTE: we do NOT clear `state.alert` here.
-        //   - Alert-confirmed path: `.confirmDeleteSidebarItems`
-        //     already cleared its own confirm alert at entry.
         //   - Auto-delete / merged-sweep path: this action fires
         //     programmatically; an unconditional clear here would
         //     wipe unrelated alerts, specifically the consolidated
@@ -354,16 +352,6 @@ extension RepositoriesFeature {
         guard state.sidebarItems[id: worktreeID]?.lifecycle == .deleting else { return .none }
         return state.setRowLifecycleEffect(worktreeID, .idle)
 
-      case .requestDeleteRepository(let repositoryID):
-        state.alert = confirmationAlertForRepositoryRemoval(repositoryID: repositoryID, state: state)
-        return .none
-
-      case .requestRemoveFailedRepository(let repositoryID):
-        state.alert = confirmationAlertForFailedRepositoryRemoval(
-          repositoryID: repositoryID, state: state
-        )
-        return .none
-
       case .removeFailedRepository(let repositoryID):
         // Its root is saved elsewhere: left there it would come back, without its name, colour and pins.
         if Self.parseRemoteRoot(repositoryID.rawValue) != nil {
@@ -383,12 +371,11 @@ extension RepositoriesFeature {
           _ = sidebar.sections.removeValue(forKey: repositoryID)
         }
         state.dropStaleFailedRepositorySelection()
+        // Not the saved list: one just added may not be in it yet.
+        let remaining = RepositoryPathNormalizer.normalize(
+          state.repositoryRoots.map { $0.path(percentEncoded: false) })
         let stopRetries = stopLocalRetries(&state)
         let load = Effect<Action>.run { send in
-          let loadedPaths = await repositoryPersistence.loadRoots()
-          var seen: Set<String> = []
-          let rootPaths = loadedPaths.filter { seen.insert($0).inserted }
-          let remaining = rootPaths.filter { $0 != repositoryID.rawValue }
           await repositoryPersistence.saveRoots(remaining)
           await repositoryPersistence.pruneRepositoryConfigs([repositoryID.rawValue])
           let roots = remaining.map { URL(fileURLWithPath: $0) }
@@ -406,18 +393,13 @@ extension RepositoriesFeature {
         .cancellable(id: CancelID.load, cancelInFlight: true)
         return .merge(stopRetries, load)
 
-      case .alert(.presented(.confirmRemoveFailedRepository(let repositoryID))):
-        state.alert = nil
-        return .send(.removeFailedRepository(repositoryID))
-
-      case .alert(.presented(.confirmDeleteRepository(let repositoryID))):
+      case .confirmDeleteRepository(let repositoryID):
         guard let repository = state.repositories[id: repositoryID] else {
           return .none
         }
         if state.removingRepositoryIDs[repository.id] != nil {
           return .none
         }
-        state.alert = nil
         // Remote repos aren't on disk locally, so removing one just drops its
         // persisted config + reloads; the remote files are untouched.
         if repository.host != nil {

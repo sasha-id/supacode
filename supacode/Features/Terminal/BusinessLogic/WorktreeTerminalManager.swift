@@ -927,14 +927,20 @@ final class WorktreeTerminalManager {
     let remoteHost =
       localOnly
       ? nil
-      : hosts[worktreeID]?.worktree.host
-        ?? appStore?.withState { $0.repositories.worktree(for: worktreeID)?.host }
+      : self.remoteHost(of: worktreeID)
     guard killLocal || remoteHost != nil else { return }
     await zmxClient.killSurfaceSessions(
       sessionID: ZmxSessionID.make(surfaceID: contentID.rawValue),
       remoteHost: remoteHost,
       killLocal: killLocal
     )
+  }
+
+  private func remoteHost(of worktreeID: Worktree.ID) -> RemoteHost? {
+    hosts[worktreeID]?.worktree.host
+      ?? appStore?.withState { $0.repositories.worktree(for: worktreeID)?.host }
+      // Its repository is not loaded.
+      ?? RepositoriesFeature.parseRemoteRoot(worktreeID.rawValue)?.host
   }
 
   /// Hands the content's live state (working directory, grid) and last reported
@@ -1856,14 +1862,23 @@ final class WorktreeTerminalManager {
 
   /// Tear down every tracked surface AND reap any orphans the daemon still
   /// hosts. zmx is a long-lived per-user daemon that outlives our app quit,
-  /// so "Quit and Terminate" must explicitly sweep orphan sessions or they
+  /// so "Quit and Stop All" must explicitly sweep orphan sessions or they
   /// would survive forever.
   func terminateAllSessions(killBudget: Duration = WorktreeTerminalManager.quitKillBudget) async {
-    let trackedSurfaceIDs = hosts.values.flatMap(\.allSurfaceIDs)
+    // Tabs of a worktree that was not opened since launch have no host, only a layout.
+    let unopened = (appStore?.withState { Array($0.terminals.layouts) } ?? []).filter { hosts[$0.id] == nil }
+    let unopenedSurfaceIDs = unopened.flatMap { $0.layout.allContentIDs.map(\.rawValue) }
+    let trackedSurfaceIDs = hosts.values.flatMap(\.allSurfaceIDs) + unopenedSurfaceIDs
     let trackedSessionIDs = Set(trackedSurfaceIDs.map(ZmxSessionID.make(surfaceID:)))
-    // "Quit and Terminate" promises nothing keeps running, so the host-side
+    // "Quit and Stop All" promises nothing keeps running, so the host-side
     // sessions of remote worktrees are swept too (best-effort over SSH).
-    let trackedRemoteSessions = Self.remoteSessions(in: Array(hosts.values))
+    var trackedRemoteSessions = Self.remoteSessions(in: Array(hosts.values))
+    for layout in unopened {
+      guard let remoteHost = self.remoteHost(of: layout.id) else { continue }
+      trackedRemoteSessions += layout.layout.allContentIDs.map {
+        (host: remoteHost, sessionID: ZmxSessionID.make(surfaceID: $0.rawValue))
+      }
+    }
     for host in hosts.values {
       host.tearDown()
     }

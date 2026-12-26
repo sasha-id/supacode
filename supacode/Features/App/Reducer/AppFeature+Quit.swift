@@ -5,10 +5,20 @@ import SupacodeSettingsFeature
 import SupacodeSettingsShared
 
 extension AppFeature {
+  struct Quit: Equatable {
+    let stopsTerminals: Bool
+    /// For the running clones to end.
+    var isWaiting = true
+  }
+
   /// Quitting and stopping every terminal session, with their questions.
   var quitReducer: some Reducer<State, Action> {
     Reduce { state, action in
       switch action {
+      // Once it was decided nothing asks or quits a second time.
+      case .requestQuit where state.quit != nil, .requestTerminateAllTerminalSessions where state.quit != nil:
+        return .none
+
       case .requestQuit:
         let mode = state.settings.confirmQuitMode
         let needsConfirmation: Bool =
@@ -18,53 +28,42 @@ extension AppFeature {
           case .auto: hasActiveWorkBlockingQuit(state: state)
           }
         guard needsConfirmation else {
-          return quitEffect(state: &state, terminateSessions: state.settings.terminateSessionsOnQuit)
+          return quitEffect(state: &state, stopsTerminals: state.settings.terminateSessionsOnQuit)
         }
-        state.alert = quitConfirmationAlert(
-          terminateOnQuit: state.settings.terminateSessionsOnQuit,
-          hasBlockingScripts: terminalClient.hasInflightBlockingScripts()
-        )
-        // Without surfacing the main window, an alert raised from Cmd+Q
-        // when no window is up has no scene to anchor to and `terminate()`
-        // sits behind an invisible dialog.
-        return .run { @MainActor _ in NSApplication.shared.surfaceMainWindow() }
-
-      case .alert(.presented(.confirmQuit)):
-        state.alert = nil
-        return quitEffect(state: &state, terminateSessions: state.settings.terminateSessionsOnQuit)
-
-      case .alert(.presented(.confirmQuitAndTerminate)):
-        state.alert = nil
-        return quitEffect(state: &state, terminateSessions: true)
+        return ask(.quit, state: &state)
 
       case .requestTerminateAllTerminalSessions:
-        state.alert = AlertState {
-          TextState("Terminate All Terminal Sessions?")
-        } actions: {
-          ButtonState(role: .cancel, action: .dismiss) { TextState("Cancel") }
-          ButtonState(role: .destructive, action: .confirmTerminateAllTerminalSessions) {
-            TextState("Terminate Sessions")
-          }
-        } message: {
-          TextState(
-            "Every terminal tab will be closed and every background shell stopped. "
-              + "Running scripts will be lost."
-          )
-        }
-        return .run { @MainActor _ in NSApplication.shared.surfaceMainWindow() }
+        return ask(.stopAll, state: &state)
 
-      case .alert(.presented(.confirmTerminateAllTerminalSessions)):
-        state.alert = nil
-        // Close through the layouts, worktrees not opened since launch included:
-        // each close kills its own session, so the sweep only takes the orphans.
-        let layouts = state.terminals.layouts
-        let closing = Set(layouts.flatMap { $0.layout.allContentIDs.map(\.rawValue) })
-        let closes: [Effect<Action>] = layouts.flatMap { layout in
-          layout.layout.panes.ids.map { paneID in
-            .send(.terminals(.layouts(.element(id: layout.id, action: .closePane(id: paneID)))))
-          }
+      case .quitQuestion(.presented(let answer)):
+        guard let question = state.quitQuestion else { return .none }
+        state.quitQuestion = nil
+        return accept(answer, to: question, isAlert: false, state: &state)
+
+      case .quitAlertAnswered(let answer):
+        guard let question = state.quitAlert else { return .none }
+        state.quitAlert = nil
+        guard let answer else { return .none }
+        return accept(answer, to: question, isAlert: true, state: &state)
+
+      case .repositories(.clone(let id, .cancelled)), .repositories(.clone(let id, .failed)):
+        let isLast = !state.repositories.clones.contains { $0.isRunning && $0.id != id }
+        return state.quit != nil && isLast ? .send(.quitNow) : .none
+
+      case .quitNow:
+        guard let quit = state.quit, quit.isWaiting else { return .none }
+        state.quit?.isWaiting = false
+        return .run { @MainActor [terminalClient, appLifecycleClient] send in
+          // Awaited, so that the teardown completes inside the process lifetime.
+          if quit.stopsTerminals { await terminalClient.terminateAllSessions() }
+          appLifecycleClient.terminate()
+          // Reached only when something held it up.
+          send(.quitDidNotHappen)
         }
-        return .merge(closes + [.run { _ in await terminalClient.reapOrphanSessions(closing) }])
+
+      case .quitDidNotHappen:
+        state.quit = nil
+        return .none
 
       default:
         return .none
@@ -80,89 +79,93 @@ extension AppFeature {
   /// scripts also block because their stdout history dies with the shell.
   private func hasActiveWorkBlockingQuit(state: State) -> Bool {
     if terminalClient.hasInflightBlockingScripts() { return true }
+    if state.repositories.clones.contains(where: \.isRunning) { return true }
     return state.repositories.sidebarItems.contains { item in
-      if item.lifecycle.isTerminating || (item.lifecycle == .pending && !item.isFailedCreation) { return true }
+      if item.isUnfinished { return true }
       if !item.runningScripts.isEmpty { return true }
       return item.agentSnapshot.statuses.contains { $0.interrupted != nil }
     }
   }
 
-  /// Single source of truth for the `(terminateOnQuit, hasBlockingScripts)`
-  /// matrix that drives the quit alert. Nested for namespacing (single-use).
-  struct QuitConfirmationContext: Equatable {
-    let terminateOnQuit: Bool
-    let hasBlockingScripts: Bool
+  private func question(_ kind: QuitQuestion.Kind, state: State) -> QuitQuestion {
+    @Dependency(\.zmxClient) var zmxClient
+    return QuitQuestion(
+      kind, in: state, hasScripts: terminalClient.hasInflightBlockingScripts(),
+      hasZmx: zmxClient.executableURL() != nil)
+  }
 
-    var primaryLabel: String {
-      switch (terminateOnQuit, hasBlockingScripts) {
-      case (false, false): "Quit"
-      case (false, true): "Quit and Stop Scripts"
-      case (true, false): "Quit and Terminate Sessions"
-      case (true, true): "Quit and Stop Everything"
-      }
+  private func ask(_ kind: QuitQuestion.Kind, state: inout State) -> Effect<Action> {
+    // Cmd-Q again leaves the question he is reading alone.
+    guard state.quitAlert == nil else { return .none }
+    if state.quitQuestion?.kind != kind {
+      let isAlert = state.quitQuestion == nil && appLifecycleClient.hasOpenDialog()
+      return show(question(kind, state: state), isAlert: isAlert, state: &state)
     }
+    return .run { @MainActor _ in NSApplication.shared.surfaceMainWindow() }
+  }
 
-    /// `nil` when the user opted into terminate-on-quit globally; the primary
-    /// button already runs the destructive path so a duplicate would be noise.
-    var destructiveLabel: String? {
-      guard !terminateOnQuit else { return nil }
-      return hasBlockingScripts ? "Quit and Stop Everything" : "Quit and Terminate Sessions"
+  private func show(_ question: QuitQuestion, isAlert: Bool, state: inout State) -> Effect<Action> {
+    guard isAlert else {
+      state.quitQuestion = question
+      // Without the main window the question has nowhere to appear and quitting
+      // would wait for an answer to it unseen.
+      return .run { @MainActor _ in NSApplication.shared.surfaceMainWindow() }
     }
-
-    var message: String {
-      switch (terminateOnQuit, hasBlockingScripts) {
-      case (false, false):
-        return "Terminal sessions keep running in the background after you quit. "
-          + "Choose Quit and Terminate Sessions to also close every tab and stop their shells."
-      case (false, true):
-        return "Running scripts will be stopped and lost. Terminal sessions keep running in the background. "
-          + "Choose Quit and Stop Everything to also close every tab and stop their shells."
-      case (true, false):
-        return "All terminal tabs will be closed and background shells stopped."
-      case (true, true):
-        return "Running scripts will be stopped and lost. "
-          + "All terminal tabs will be closed and background shells stopped."
-      }
+    state.quitAlert = question
+    return .run { [appLifecycleClient] send in
+      await send(.quitAlertAnswered(appLifecycleClient.askToQuit(question)))
     }
   }
 
-  /// Builds the quit confirmation. Cancel is the default so a user mashing
-  /// Enter never accidentally quits. Labels + message route through
-  /// `QuitConfirmationContext` so adding a future axis (e.g. mid-archive)
-  /// only edits one matrix instead of three dispatch points.
-  private func quitConfirmationAlert(
-    terminateOnQuit: Bool,
-    hasBlockingScripts: Bool
-  ) -> AlertState<Alert> {
-    let context = QuitConfirmationContext(
-      terminateOnQuit: terminateOnQuit,
-      hasBlockingScripts: hasBlockingScripts
-    )
-    return AlertState {
-      TextState("Quit Supacode?")
-    } actions: {
-      ButtonState(role: .cancel, action: .dismiss) { TextState("Cancel") }
-      ButtonState(action: .confirmQuit) { TextState(context.primaryLabel) }
-      if let destructive = context.destructiveLabel {
-        ButtonState(role: .destructive, action: .confirmQuitAndTerminate) { TextState(destructive) }
-      }
-    } message: {
-      TextState(context.message)
+  private func accept(
+    _ answer: QuitQuestion.Answer, to shown: QuitQuestion, isAlert: Bool, state: inout State
+  ) -> Effect<Action> {
+    var now = question(shown.kind, state: state)
+    // Plain Quit stops nothing, unless the question said so.
+    guard answer == .quit && !shown.endsTerminals || !now.goesBeyond(shown) else {
+      now.hasChanged = true
+      return show(now, isAlert: isAlert, state: &state)
+    }
+    return switch answer {
+    case .quit: quitEffect(state: &state, stopsTerminals: false)
+    case .quitAndStopAll: quitEffect(state: &state, stopsTerminals: true)
+    case .stopAll: stopAllEffect(state: state)
     }
   }
 
-  /// Performs the actual quit. When `terminateSessions` is true we await
-  /// `terminateAllSessions` before calling `appLifecycleClient.terminate()`
-  /// so the zmx daemon teardown completes inside the process lifetime.
-  private func quitEffect(state: inout State, terminateSessions: Bool) -> Effect<Action> {
+  /// Closes through the layouts, worktrees not opened since launch included:
+  /// each close kills its own session, so the sweep only takes the orphans.
+  private func stopAllEffect(state: State) -> Effect<Action> {
+    let layouts = state.terminals.layouts
+    let closing = Set(layouts.flatMap { $0.layout.allContentIDs.map(\.rawValue) })
+    let closes: [Effect<Action>] = layouts.flatMap { layout in
+      layout.layout.panes.ids.map { paneID in
+        .send(.terminals(.layouts(.element(id: layout.id, action: .closePane(id: paneID)))))
+      }
+    }
+    return .merge(closes + [.run { _ in await terminalClient.reapOrphanSessions(closing) }])
+  }
+
+  /// Quits once every running clone has ended and cleaned up, or after three seconds.
+  private func quitEffect(state: inout State, stopsTerminals: Bool) -> Effect<Action> {
+    state.quit = Quit(stopsTerminals: stopsTerminals)
     let pendingFDEffect = drainPendingResponseFD(state: &state, error: "Supacode is quitting.")
     let pendingAcksEffect = drainAllCommandAcks(state: &state, error: "Supacode is quitting.")
-    let terminateEffect: Effect<Action> = .run { @MainActor [terminalClient, appLifecycleClient] _ in
-      if terminateSessions {
-        await terminalClient.terminateAllSessions()
-      }
-      appLifecycleClient.terminate()
+    let clones = state.repositories.clones.filter(\.isRunning).map(\.id)
+    guard !clones.isEmpty else {
+      return .concatenate(pendingFDEffect, pendingAcksEffect, .send(.quitNow))
     }
-    return .concatenate(pendingFDEffect, pendingAcksEffect, terminateEffect)
+    return .merge(
+      .concatenate(pendingFDEffect, pendingAcksEffect),
+      .merge(clones.map { .send(.repositories(.clone($0, .cancelTapped))) }),
+      .run { [clock] send in
+        try await clock.sleep(for: .seconds(3))
+        await send(.quitNow)
+      })
   }
+}
+
+extension SidebarItemFeature.State {
+  /// Being made, archived or deleted.
+  var isUnfinished: Bool { lifecycle.isTerminating || (lifecycle == .pending && !isFailedCreation) }
 }

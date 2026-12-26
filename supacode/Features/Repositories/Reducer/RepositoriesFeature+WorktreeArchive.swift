@@ -300,71 +300,11 @@ extension RepositoriesFeature {
           }
           return refusal
         }
-        let count = validTargets.count
         if validKinds == [.folder] {
-          let folders = validTargets.compactMap { state.repositories[id: $0.repositoryID] }
-          let namesList = folders.map(\.name)
-            .sorted(by: { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending })
-            .joined(separator: ", ")
-          let title = count == 1 ? "Remove folder?" : "Remove \(count) folders?"
-          let messageSubject = count == 1 ? folders.first?.name ?? "this folder" : namesList
-          let stayOnDiskCopy =
-            count == 1
-            ? "managing the folder (it stays on disk)"
-            : "managing the folders (they stay on disk)"
-          // The trash only ever touches local folders (`localRootURL`); remote
-          // ones downgrade to remove-only, so offer it whenever any target is
-          // local and spell out the split for mixed selections.
-          let localCount = folders.count(where: { $0.host == nil })
-          let trashCopy: String =
-            if count == 1 {
-              "move the folder to the Trash"
-            } else if localCount == count {
-              "move them to the Trash"
-            } else if localCount == 1 {
-              "move the local folder to the Trash (remote folders are only removed from Supacode)"
-            } else {
-              "move the local folders to the Trash (remote folders are only removed from Supacode)"
-            }
-          let scripts = validTargets.compactMap { state.worktree(for: $0.worktreeID)?.currentScript(\.deleteScript) }
-          let scriptCopy =
-            switch scripts.count {
-            case 0: ""
-            case 1: "\n\nThis delete script runs first:\n\(DeeplinkQuestion.visible(scripts[0]))"
-            default: "\n\nThe delete scripts of \(scripts.count) folders run first."
-            }
-          let place = validTargets.first.flatMap { state.distinctRepositoryName(for: $0.repositoryID) } ?? ""
-          let asker = origin?.ackToken == nil ? "A link opened outside Supacode" : "A supacode command"
-          let originCopy = origin == nil ? "" : "\(asker) asks for this, for \(place).\n\n"
-          let removalCopy =
-            localCount > 0
-            ? "Remove \(messageSubject)? Choose \"Remove from Supacode\" to stop \(stayOnDiskCopy), "
-              + "or \"Delete from disk\" to \(trashCopy)."
-            : "Remove \(messageSubject)? This stops \(stayOnDiskCopy)."
-          state.alert = AlertState {
-            TextState(title)
-          } actions: {
-            ButtonState(
-              // Return picks the first button that is not destructive, so from outside there is none.
-              role: origin == nil ? nil : .destructive,
-              action: .confirmDeleteSidebarItems(validTargets, disposition: .folderUnlink)
-            ) {
-              TextState("Remove from Supacode")
-            }
-            if localCount > 0 {
-              ButtonState(
-                role: .destructive,
-                action: .confirmDeleteSidebarItems(validTargets, disposition: .folderTrash)
-              ) {
-                TextState("Delete from disk")
-              }
-            }
-            ButtonState(role: .cancel) {
-              TextState("Cancel")
-            }
-          } message: {
-            TextState(originCopy + removalCopy + scriptCopy)
-          }
+          guard !state.isShowingDialog,
+            let question = RemoveRepositoryQuestion(.folders(validTargets), origin: origin, in: state)
+          else { return refusal }
+          state.removalQuestion = question
           return .none
         }
         // The open question may already be this one: don't ask a second time.
@@ -378,13 +318,12 @@ extension RepositoriesFeature {
         state.deletionQuestion = question
         return .send(.deletionQuestion(.presented(.checkLosses)))
 
-      case .alert(.presented(.confirmDeleteSidebarItems(let targets, let disposition))):
-        // Only folders are confirmed by an alert. They carry the
+      case .confirmDeleteSidebarItems(let targets, let disposition):
+        // Only folders come this way. They carry the
         // disposition into `removingRepositoryIDs` so
         // `.deleteScriptCompleted` can route by stored choice later.
         // Anything else is a bug in the caller, so flag it via
         // `reportIssue` instead of dropping silently.
-        state.alert = nil
         var validTargets: [DeleteWorktreeTarget] = []
         var folderBatchIDs: Set<Repository.ID> = []
         for target in targets {
@@ -407,7 +346,7 @@ extension RepositoriesFeature {
         guard !validTargets.isEmpty else { return .none }
         if !folderBatchIDs.isEmpty {
           // All folder targets in this batch share the same
-          // disposition (the alert only ever produces one), so one
+          // disposition (the question only ever produces one), so one
           // record shape per repo keeps disposition + batch id in
           // lockstep.
           let batchID = uuid()
