@@ -257,6 +257,13 @@ struct RepositoriesFeatureCreationDataLossTests {
       worktrees: [makeWorktree(at: sandbox.repoURL, branch: "main", sandbox: sandbox)]
     )
     let pendingID = WorktreeID("\(WorktreeID.pendingPrefix)creation-adopted")
+    // Hold the name check until the cancel is in, so the creation can't settle first.
+    let (cancelled, cancelledContinuation) = AsyncStream.makeStream(of: Void.self)
+    let localBranchNames = store.dependencies.gitClient.localBranchNames
+    store.dependencies.gitClient.localBranchNames = { root in
+      for await _ in cancelled {}
+      return try await localBranchNames(root)
+    }
 
     await store.send(
       .createWorktreeInRepository(
@@ -268,6 +275,7 @@ struct RepositoriesFeatureCreationDataLossTests {
       )
     )
     await store.send(.cancelPendingWorktree(pendingID))
+    cancelledContinuation.finish()
     await store.receive(\.createRandomWorktreeFailed, timeout: .seconds(60))
     await store.finish(timeout: .seconds(60))
 
@@ -305,6 +313,7 @@ struct RepositoriesFeatureCreationDataLossTests {
         baseRefSource: .repositorySetting, fetchOrigin: false, pendingID: retryID))
     continuation.finish(throwing: GitClientError.commandFailed(command: "wt sw", message: "boom"))
     await store.finish(timeout: .seconds(60))
+    await store.skipReceivedActions()
 
     #expect(started.value == ["feature"])
     #expect(store.state.cancelledPendingWorktrees.isEmpty)
