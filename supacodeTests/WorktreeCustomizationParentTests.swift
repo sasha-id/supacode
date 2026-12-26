@@ -103,7 +103,9 @@ struct WorktreeCustomizationParentTests {
   }
 
   @Test func whatHasNoTitleIsNotRenamed() async {
-    let store = TestStore(initialState: makeInitialState()) { RepositoriesFeature() }
+    // Made first, as the store counts every shared change from its own start.
+    let initial = makeInitialState()
+    let store = TestStore(initialState: initial) { RepositoriesFeature() }
 
     // A main worktree is called after its branch, and a row can go before the name is typed.
     await store.send(.beginRename(.worktree(WorktreeID("\(repoID)/main"), repoID)))

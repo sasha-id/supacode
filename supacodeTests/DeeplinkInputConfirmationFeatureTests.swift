@@ -62,14 +62,12 @@ struct DeeplinkInputConfirmationFeatureTests {
   }
 
   @Test(arguments: [false, true]) func noDefaultKeyAndNoAlwaysAllow(isDestructive: Bool) {
-    var state = state
-    state.question.isDestructive = isDestructive
-    let actions = DeeplinkInputConfirmationView.actions(
-      Store(initialState: state) { DeeplinkInputConfirmationFeature() })
+    var question = state.question
+    question.isDestructive = isDestructive
+    let actions = DeeplinkInputConfirmationView.actions(question) { _ in }
     #expect(actions.map(\.title) == ["Link Settings…", "Cancel", "Run"])
     #expect(actions.flatMap(\.shortcuts) == [KeyboardShortcut(.escape, modifiers: [])])
-    let unread = DeeplinkInputConfirmationView.actions(
-      Store(initialState: state) { DeeplinkInputConfirmationFeature() }, isRead: false)
+    let unread = DeeplinkInputConfirmationView.actions(question, isRead: false) { _ in }
     #expect(unread.filter(\.isDisabled).map(\.title) == ["Run"])
   }
 

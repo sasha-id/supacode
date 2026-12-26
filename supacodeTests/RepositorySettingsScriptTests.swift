@@ -316,6 +316,9 @@ struct RepositorySettingsScriptTests {
   ) -> TestStore<RepositorySettingsFeature.State, RepositorySettingsFeature.Action> {
     var settings = RepositorySettings.default
     settings.scripts = scripts
+    // The page was read from here, and a script that is gone from here stays gone.
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.repositories[RepositorySettingsKey(rootURL: Self.rootURL).repositoryID] = settings }
     return TestStore(
       initialState: RepositorySettingsFeature.State(
         rootURL: Self.rootURL,
