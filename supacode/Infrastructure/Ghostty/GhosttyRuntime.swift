@@ -66,11 +66,14 @@ final class GhosttyRuntime {
       action_cb: { @Sendable app, target, action in
         GhosttyRuntime.actionCallback(app, target, action)
       },
-      read_clipboard_cb: { @Sendable userdata, location, state in
-        GhosttyRuntime.readClipboardCallback(userdata, location, state)
+      read_clipboard_cb: { @Sendable userdata, location, state, mimes, mimeCount, list in
+        let wantsText = (0..<mimeCount).contains { index in
+          mimes?[index].map { String(cString: $0) } == GhosttyRuntime.textMime
+        }
+        return GhosttyRuntime.readClipboardCallback(userdata, location, state, wantsText: wantsText, list: list)
       },
-      confirm_read_clipboard_cb: { @Sendable userdata, string, state, request in
-        GhosttyRuntime.confirmReadClipboardCallback(userdata, string, state, request)
+      confirm_read_clipboard_cb: { @Sendable userdata, confirm, state, request in
+        GhosttyRuntime.confirmReadClipboardCallback(userdata, confirm, state, request)
       },
       write_clipboard_cb: { @Sendable userdata, location, content, len, confirm in
         GhosttyRuntime.writeClipboardCallback(userdata, location, content, len, confirm)
@@ -330,54 +333,56 @@ final class GhosttyRuntime {
     return false
   }
 
+  private nonisolated static let textMime = "text/plain"
+
+  private nonisolated static func clipboardData(_ content: ghostty_clipboard_content_s) -> Data {
+    content.data.map { Data(bytes: $0, count: content.len) } ?? Data()
+  }
+
   private nonisolated static func readClipboardCallback(
     _ userdata: UnsafeMutableRawPointer?,
     _ location: ghostty_clipboard_e,
-    _ state: UnsafeMutableRawPointer?
-  ) -> Bool {
+    _ state: UnsafeMutableRawPointer?,
+    wantsText: Bool,
+    list: Bool
+  ) -> ghostty_clipboard_read_result_e {
     let userdataBits = userdata.map { UInt(bitPattern: $0) }
     let stateBits = state.map { UInt(bitPattern: $0) }
     if Thread.isMainThread {
       return MainActor.assumeIsolated {
-        readClipboard(userdataBits: userdataBits, location: location, stateBits: stateBits)
+        readClipboard(
+          userdataBits: userdataBits, location: location, stateBits: stateBits, wantsText: wantsText, list: list)
       }
     }
     return DispatchQueue.main.sync {
       MainActor.assumeIsolated {
-        readClipboard(userdataBits: userdataBits, location: location, stateBits: stateBits)
+        readClipboard(
+          userdataBits: userdataBits, location: location, stateBits: stateBits, wantsText: wantsText, list: list)
       }
     }
   }
 
   private nonisolated static func confirmReadClipboardCallback(
     _ userdata: UnsafeMutableRawPointer?,
-    _ string: UnsafePointer<CChar>?,
+    _ confirm: UnsafePointer<ghostty_clipboard_confirm_s>?,
     _ state: UnsafeMutableRawPointer?,
     _ request: ghostty_clipboard_request_e
   ) {
-    guard let string else { return }
-    let value = String(cString: string)
+    // Supacode has no prompt, so a program's own clipboard access (OSC 5522) is denied.
+    let isDenied = request == GHOSTTY_CLIPBOARD_REQUEST_KITTY_READ || request == GHOSTTY_CLIPBOARD_REQUEST_KITTY_WRITE
+    let content = isDenied || confirm?.pointee.contents_len == 0 ? nil : confirm?.pointee.contents?.pointee
+    let value = content.flatMap { String(data: clipboardData($0), encoding: .utf8) }
     let userdataBits = userdata.map { UInt(bitPattern: $0) }
     let stateBits = state.map { UInt(bitPattern: $0) }
     if Thread.isMainThread {
       MainActor.assumeIsolated {
-        confirmReadClipboard(
-          userdataBits: userdataBits,
-          value: value,
-          stateBits: stateBits,
-          request: request
-        )
+        confirmReadClipboard(userdataBits: userdataBits, value: value, stateBits: stateBits)
       }
       return
     }
     DispatchQueue.main.async {
       MainActor.assumeIsolated {
-        confirmReadClipboard(
-          userdataBits: userdataBits,
-          value: value,
-          stateBits: stateBits,
-          request: request
-        )
+        confirmReadClipboard(userdataBits: userdataBits, value: value, stateBits: stateBits)
       }
     }
   }
@@ -391,10 +396,10 @@ final class GhosttyRuntime {
   ) {
     _ = userdata
     guard let content, len > 0 else { return }
-    let items: [(mime: String, data: String)] = (0..<len).compactMap { index in
+    let items: [(mime: String, data: Data)] = (0..<len).compactMap { index in
       let item = content.advanced(by: index).pointee
-      guard let mimePtr = item.mime, let dataPtr = item.data else { return nil }
-      return (mime: String(cString: mimePtr), data: String(cString: dataPtr))
+      guard let mimePtr = item.mime else { return nil }
+      return (mime: String(cString: mimePtr), data: clipboardData(item))
     }
     guard !items.isEmpty else { return }
     if Thread.isMainThread {
@@ -477,42 +482,63 @@ final class GhosttyRuntime {
   private static func readClipboard(
     userdataBits: UInt?,
     location: ghostty_clipboard_e,
-    stateBits: UInt?
-  ) -> Bool {
+    stateBits: UInt?,
+    wantsText: Bool,
+    list: Bool
+  ) -> ghostty_clipboard_read_result_e {
     let userdata = userdataBits.flatMap { UnsafeMutableRawPointer(bitPattern: $0) }
     let state = stateBits.flatMap { UnsafeMutableRawPointer(bitPattern: $0) }
     guard let bridge = surfaceBridge(fromUserdata: userdata), let surface = bridge.surface else {
-      return false
+      return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE
     }
-    guard let value = NSPasteboard.ghostty(location)?.getOpinionatedStringContents() else {
-      return false
+    guard let pasteboard = NSPasteboard.ghostty(location) else { return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED }
+    guard wantsText || list, let value = pasteboard.getOpinionatedStringContents() else {
+      return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE
     }
-    value.withCString { ptr in
-      ghostty_surface_complete_clipboard_request(surface, ptr, state, false)
+    completeClipboardRequest(surface, state: state, text: wantsText ? value : nil, list: list, confirmed: false)
+    return GHOSTTY_CLIPBOARD_READ_STARTED
+  }
+
+  /// Text is the only type served; `RemoteImagePaste` handles images.
+  private static func completeClipboardRequest(
+    _ surface: ghostty_surface_t, state: UnsafeMutableRawPointer?, text: String?, list: Bool, confirmed: Bool
+  ) {
+    textMime.withCString { mime in
+      (text ?? "").withCString { data in
+        let content = ghostty_clipboard_content_s(mime: mime, data: data, len: text?.utf8.count ?? 0)
+        withUnsafePointer(to: content) { contents in
+          withUnsafePointer(to: Optional(mime)) { available in
+            var completion = ghostty_clipboard_complete_s(
+              contents: contents, contents_len: text == nil ? 0 : 1,
+              available: available, available_len: list ? 1 : 0,
+              confirmed: confirmed, remember: false)
+            ghostty_surface_complete_clipboard_request(surface, &completion, state)
+          }
+        }
+      }
     }
-    return true
   }
 
   private static func confirmReadClipboard(
     userdataBits: UInt?,
-    value: String,
-    stateBits: UInt?,
-    request: ghostty_clipboard_request_e
+    value: String?,
+    stateBits: UInt?
   ) {
-    _ = request
     let userdata = userdataBits.flatMap { UnsafeMutableRawPointer(bitPattern: $0) }
     let state = stateBits.flatMap { UnsafeMutableRawPointer(bitPattern: $0) }
     guard let bridge = surfaceBridge(fromUserdata: userdata), let surface = bridge.surface else {
       return
     }
-    value.withCString { ptr in
-      ghostty_surface_complete_clipboard_request(surface, ptr, state, true)
+    guard let value else {
+      ghostty_surface_deny_clipboard_request(surface, state)
+      return
     }
+    completeClipboardRequest(surface, state: state, text: value, list: false, confirmed: true)
   }
 
   private static func writeClipboard(
     location: ghostty_clipboard_e,
-    items: [(mime: String, data: String)],
+    items: [(mime: String, data: Data)],
     confirm: Bool
   ) {
     _ = confirm
@@ -522,7 +548,13 @@ final class GhosttyRuntime {
     pasteboard.declareTypes(types, owner: nil)
     for item in items {
       guard let type = NSPasteboard.PasteboardType(mimeType: item.mime) else { continue }
-      pasteboard.setString(item.data, forType: type)
+      if type == .string {
+        // Repairs invalid UTF-8, which would otherwise read back as an empty clipboard.
+        // swiftlint:disable:next optional_data_string_conversion
+        pasteboard.setString(String(decoding: item.data, as: UTF8.self), forType: type)
+      } else {
+        pasteboard.setData(item.data, forType: type)
+      }
     }
   }
 
@@ -569,10 +601,12 @@ final class GhosttyRuntime {
     let themeSyncEnabled = settingsFile.global.terminalThemeSyncEnabled
     let translucencyEnabled = settingsFile.global.terminalTranslucencyEnabled
     let supacodeUserConfigURL = SupacodePaths.ghosttyUserConfigURL
-    let plan = override ?? ConfigResolution.plan(
-      mode: settingsFile.global.ghosttyUserConfigMode,
-      supacodeUserConfigExists: SupacodePaths.ghosttyUserConfigHasContent()
-    )
+    let plan =
+      override
+      ?? ConfigResolution.plan(
+        mode: settingsFile.global.ghosttyUserConfigMode,
+        supacodeUserConfigExists: SupacodePaths.ghosttyUserConfigHasContent()
+      )
     guard let config = ghostty_config_new() else {
       logger.error("ghostty_config_new returned nil; config load aborted.")
       return nil

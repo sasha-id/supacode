@@ -1,7 +1,8 @@
 diff --git a/include/ghostty.h b/include/ghostty.h
+index 42c705b5..70499be7 100644
 --- a/include/ghostty.h
 +++ b/include/ghostty.h
-@@ -458,6 +458,8 @@
+@@ -521,6 +521,8 @@ typedef struct {
    const char* const* command_wrapper;
    size_t command_wrapper_count;
    bool disable_shell_integration;
@@ -11,9 +12,10 @@ diff --git a/include/ghostty.h b/include/ghostty.h
  
  typedef struct {
 diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
+index d6a39ce8..266ad463 100644
 --- a/src/apprt/embedded.zig
 +++ b/src/apprt/embedded.zig
-@@ -473,6 +473,20 @@
+@@ -512,6 +512,20 @@ pub const Surface = struct {
          /// (e.g. a script runner that emits its own OSC sequences) and must not
          /// have Ghostty's integration injected into the shell.
          disable_shell_integration: bool = false,
@@ -34,7 +36,7 @@ diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
      };
  
      pub fn init(self: *Surface, app: *App, opts: Options) !void {
-@@ -485,7 +499,10 @@
+@@ -524,7 +538,10 @@ pub const Surface = struct {
                  .x = @floatCast(opts.scale_factor),
                  .y = @floatCast(opts.scale_factor),
              },

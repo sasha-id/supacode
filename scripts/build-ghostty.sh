@@ -6,10 +6,11 @@ script_path="${script_dir}/$(basename "${BASH_SOURCE[0]}")"
 srcroot="${SRCROOT:-$(cd "${script_dir}/.." && pwd)}"
 repo_root="${srcroot}"
 
-# Pin a Zig-linkable Xcode for `zig build`'s SDK lookups (see select-developer-dir.sh).
+# Pin an Xcode for `zig build`'s SDK lookups (see select-developer-dir.sh). Zig 0.17
+# links every SDK, so take the selector's already-has-the-fix path.
 # Always delegate so an inherited DEVELOPER_DIR is validated, not trusted blindly.
 # Plain assignment, separate export, so a selector failure aborts under set -e.
-DEVELOPER_DIR="$("${script_dir}/select-developer-dir.sh")"
+DEVELOPER_DIR="$(SUPACODE_ZIG_HAS_TBD_FIX=1 "${script_dir}/select-developer-dir.sh")"
 export DEVELOPER_DIR
 ghostty_dir="${srcroot}/ThirdParty/ghostty"
 ghostty_submodule_path="${ghostty_dir#"${repo_root}/"}"
@@ -282,7 +283,12 @@ if [ -x "${srcroot}/scripts/local/libtool" ]; then
 fi
 
 cd "${ghostty_dir}"
-mise exec -- zig build -Doptimize=ReleaseFast -Demit-xcframework=true -Demit-macos-app="${ghostty_emit_macos_app}" -Dsentry=false --prefix "${ghostty_build_root}" --cache-dir "${ghostty_local_cache_dir}" --global-cache-dir "${ghostty_global_cache_dir}"
+# zmx and ghostty need different Zig versions, so ask for the one ghostty declares.
+# Resolve the binary instead of `mise exec`, which can run another Zig on PATH.
+zig_version="$(awk -F'"' '/\.minimum_zig_version[[:space:]]*=/ { print $2; exit }' build.zig.zon)"
+: "${zig_version:?missing minimum_zig_version in ${ghostty_dir}/build.zig.zon}"
+zig_bin="$(mise which --tool "zig@${zig_version}" zig)"
+"${zig_bin}" build -Doptimize=ReleaseFast -Demit-xcframework=true -Demit-macos-app="${ghostty_emit_macos_app}" -Dsentry=false --prefix "${ghostty_build_root}" --cache-dir "${ghostty_local_cache_dir}" --global-cache-dir "${ghostty_global_cache_dir}"
 rsync -a --delete "${ghostty_dir}/macos/GhosttyKit.xcframework/" "${xcframework_path}/"
 repair_xcframework_macos_slice
 prepare_xcframework
