@@ -551,19 +551,6 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     #expect(requests.value.isEmpty)
   }
 
-  @Test func confirmingWithoutAQuestionDoesNothing() async {
-    let (state, _) = makePullRequestConfirmationState()
-    let requests = LockIsolated<[String]>([])
-    let store = makePullRequestConfirmationStore(state, requests: requests)
-    store.exhaustivity = .off
-
-    await store.send(
-      .alert(.presented(.confirmPullRequestAction("/tmp/repo/feature", .merge, makePullRequest(state: .open)))))
-    await store.finish()
-    #expect(store.state.messages.isEmpty)
-    #expect(requests.value.isEmpty)
-  }
-
   @Test(.dependencies) func mergeUsesTheMethodTheQuestionNamed() async {
     @Shared(.settingsFile) var settingsFile
     $settingsFile.withLock { $0.global.pullRequestMergeStrategy = .squash }

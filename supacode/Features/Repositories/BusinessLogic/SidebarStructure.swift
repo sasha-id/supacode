@@ -620,7 +620,6 @@ extension RepositoriesFeature.Action {
       .alert(.presented(.confirmArchiveWorktrees)),
       .alert(.presented(.confirmRemoveFailedRepository)),
       .alert(.presented(.viewTerminalTab)),
-      .alert(.presented(.confirmPullRequestAction)),
       .alert(.dismiss):
       return []
 

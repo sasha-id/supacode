@@ -563,9 +563,8 @@ struct RepositoriesFeature {
     case setStatusFilter(StatusFilter)
     /// Handled by `AppFeature`, which owns the agents and the terminals.
     case agentStatus(AgentStatusAction)
-    /// Merge and close only run with `confirmed`, the pull request named in the
-    /// confirmation; without it they present that confirmation.
-    case pullRequestAction(Worktree.ID, PullRequestAction, confirmed: ForgePullRequest? = nil)
+    /// Merge and close only open `pullRequestQuestion`.
+    case pullRequestAction(Worktree.ID, PullRequestAction)
     /// Open the selected worktree's PR, re-fetching first when none is known.
     case openSelectedWorktreePullRequest
     case pullRequestOpenFetchLoaded(
@@ -655,7 +654,6 @@ struct RepositoriesFeature {
     case confirmDeleteRepository(Repository.ID)
     case confirmRemoveFailedRepository(Repository.ID)
     case viewTerminalTab(Worktree.ID, tabId: TabID)
-    case confirmPullRequestAction(Worktree.ID, PullRequestAction, ForgePullRequest)
   }
 
   enum PullRequestAction: Equatable {

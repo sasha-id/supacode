@@ -371,7 +371,7 @@ extension RepositoriesFeature {
         }
         return mergeOrCloseEffect(question, worktree: worktree, worktreeIDs: repository.worktrees.map(\.id))
 
-      case .pullRequestAction(let worktreeID, let action, _):
+      case .pullRequestAction(let worktreeID, let action):
         guard let worktree = state.worktree(for: worktreeID),
           let repositoryID = state.repositoryID(containing: worktreeID),
           let repository = state.repositories[id: repositoryID],
