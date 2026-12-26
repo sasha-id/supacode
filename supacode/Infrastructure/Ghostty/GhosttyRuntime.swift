@@ -499,15 +499,21 @@ final class GhosttyRuntime {
     stateBits: UInt?,
     request: ghostty_clipboard_request_e
   ) {
-    _ = request
     let userdata = userdataBits.flatMap { UnsafeMutableRawPointer(bitPattern: $0) }
     let state = stateBits.flatMap { UnsafeMutableRawPointer(bitPattern: $0) }
     guard let bridge = surfaceBridge(fromUserdata: userdata), let surface = bridge.surface else {
       return
     }
-    value.withCString { ptr in
+    confirmedClipboardText(value, for: request).withCString { ptr in
+      // Stays `true` for a refused read too: `false` makes Ghostty ask again, forever.
       ghostty_surface_complete_clipboard_request(surface, ptr, state, true)
     }
+  }
+
+  /// Ghostty asks before an unsafe paste and, under `clipboard-read = ask`, before a program reads
+  /// the clipboard (OSC 52). There is no prompt, so the program's read is answered with nothing.
+  static func confirmedClipboardText(_ text: String, for request: ghostty_clipboard_request_e) -> String {
+    request == GHOSTTY_CLIPBOARD_REQUEST_OSC_52_READ ? "" : text
   }
 
   private static func writeClipboard(
