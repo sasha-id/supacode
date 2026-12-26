@@ -2016,7 +2016,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
   }
 
   @Test func pinnedPendingWorktreeTransfersPinWhenRosterDiscoversWorktree() async {
-    // The roster-reload fallback prunes a named pending row when the fresh
+    // The roster-reload fallback prunes a failed row when the fresh
     // roster already lists its worktree; the pin must ride the transfer.
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
@@ -2032,6 +2032,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
         pinned: true
       )
     ]
+    state.pendingWorktrees[0].failure = RowFailure(title: "Hook failed", since: .distantPast)
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
@@ -2340,6 +2341,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
         pinned: true
       )
     ]
+    state.pendingWorktrees[0].failure = RowFailure(title: "Hook failed", since: .distantPast)
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
@@ -2637,6 +2639,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
         progress: WorktreeCreationProgress(stage: .creatingWorktree, worktreeName: "swift-otter")
       )
     ]
+    state.pendingWorktrees[0].failure = RowFailure(title: "Hook failed", since: .distantPast)
     state.reconcileSidebarForTesting()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
@@ -2760,6 +2763,61 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
 
     await store.send(.repositoriesLoaded([], failures: [], roots: [], animated: false))
     #expect(store.state.pendingWorktrees.isEmpty)
+  }
+
+  /// Git lists the worktree while a checkout hook still runs.
+  @Test(.dependencies, arguments: [true, false])
+  func aRunningCreationStaysCreatingUntilItEnds(succeeds: Bool) async {
+    let repoRoot = "/tmp/repo"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
+    let made = makeWorktree(id: "/tmp/repo/swift-otter", name: "swift-otter", repoRoot: repoRoot)
+    let sibling = makeWorktree(id: "/tmp/repo/sibling", name: "sibling", repoRoot: repoRoot)
+    let pendingID: Worktree.ID = "pending:test"
+    var state = makeState(repositories: [repository])
+    state.pendingWorktrees = [
+      PendingWorktree(
+        id: pendingID,
+        repositoryID: repository.id,
+        progress: WorktreeCreationProgress(stage: .creatingWorktree, worktreeName: "swift-otter"),
+        background: true,
+        pinned: true
+      )
+    ]
+    state.reconcileSidebarForTesting()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.date.now = .distantPast
+      $0.gitClient.isBareRepository = { _ in false }
+      $0.gitClient.worktrees = { _ in [mainWorktree, made, sibling] }
+    }
+    store.exhaustivity = .off
+    let reload = RepositoriesFeature.Action.repositoriesLoaded(
+      [makeRepository(id: repoRoot, worktrees: [mainWorktree, made, sibling])], failures: [],
+      roots: [repository.rootURL], animated: false)
+
+    for _ in 1...2 {
+      await store.send(reload)
+      #expect(store.state.sidebarItems[id: pendingID]?.activity.status == .creating)
+      #expect(store.state.sidebarItems[id: made.id] == nil)
+      #expect(store.state.sidebarItems[id: sibling.id] != nil)
+    }
+
+    if succeeds {
+      await store.send(.createRandomWorktreeSucceeded(made, repositoryID: repository.id, pendingID: pendingID))
+      #expect(store.state.sidebarItems[id: made.id]?.isPinned == true)
+      #expect(store.state.sidebarItems[id: made.id]?.shouldFocusTerminal == false)
+    } else {
+      await store.send(
+        .createRandomWorktreeFailed(
+          title: "Unable to create worktree", message: "Hook failed", pendingID: pendingID, previousSelection: nil,
+          repositoryID: repository.id))
+      await store.send(reload)
+      #expect(store.state.sidebarItems[id: made.id] != nil)
+    }
+    #expect(store.state.sidebarItems[id: pendingID] == nil)
+    await store.finish()
   }
 
   @Test func unnamedPendingsSurviveSiblingDiscovery() async {
