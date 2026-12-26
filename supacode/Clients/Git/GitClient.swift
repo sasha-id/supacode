@@ -12,6 +12,7 @@ enum GitOperation: String {
   case gitCommonDir = "git_common_dir"
   case repoIsBare = "repo_is_bare"
   case branchNames = "branch_names"
+  case branchAvailability = "branch_availability"
   case branchNameValidation = "branch_name_validation"
   case branchRefs = "branch_refs"
   case defaultRemoteBranchRef = "default_remote_branch_ref"
@@ -523,6 +524,20 @@ struct GitClient {
       .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
       .filter { !$0.isEmpty }
     return Set(names)
+  }
+
+  /// Matches the exact, case-sensitive ref. The checkout comes from the worktree listing because
+  /// `%(worktreepath)` also names a bare repository, whose HEAD is no checkout.
+  nonisolated func branchAvailability(_ branch: String, for repoRoot: URL) async throws -> GitBranchAvailability {
+    let ref = "refs/heads/\(branch)"
+    let output = try await runGit(
+      operation: .branchAvailability,
+      arguments: ["-C", repoRoot.path(percentEncoded: false), "for-each-ref", "--format=%(refname)", ref]
+    )
+    guard output.split(whereSeparator: \.isNewline).contains(where: { $0 == ref }) else { return .absent }
+    guard let checkout = try await gitWorktrees(for: repoRoot).first(where: { $0.isAttached && $0.name == branch })
+    else { return .reusable }
+    return .checkedOut(worktreePath: checkout.workingDirectory.path(percentEncoded: false))
   }
 
   // Failures (collision, invalid ref, missing source) surface as

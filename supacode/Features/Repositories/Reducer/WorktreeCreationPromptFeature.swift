@@ -11,6 +11,8 @@ struct WorktreeCreationPromptFeature {
     /// preview the same way the reducer does (not reconstructed from the ID).
     let repositoryRootURL: URL
     let repositoryName: String
+    /// An existing branch can be reused only in a local repository.
+    var isRemote = false
     /// The resolved auto base ref (e.g. `origin/main`), kept as the default.
     let automaticBaseRef: String
     /// Local branch matching the default ref (e.g. `main`), surfaced as a quick
@@ -37,6 +39,10 @@ struct WorktreeCreationPromptFeature {
     var showAppearanceOptions: Bool = false
     var validationMessage: String?
     var isValidating = false
+    /// Where the current branch name stands, checked as it is typed; `nil` while unknown.
+    var branchAvailability: GitBranchAvailability?
+    /// Check out the existing branch instead of creating one.
+    var reuseExistingBranch = false
     /// Optional sidebar customization captured by the new Title / Color
     /// section; transferred to `PendingWorktree.customization` on submit.
     var title: String = ""
@@ -108,10 +114,34 @@ struct WorktreeCreationPromptFeature {
       guard !ref.isEmpty else { return true }
       return GitReferenceQueries.localBranchName(fromRemoteRef: ref, remoteNames: remoteNames) == nil
     }
+
+    var canReuseExistingBranch: Bool {
+      branchAvailability == .reusable
+    }
+
+    /// A reused branch has nothing to fetch, like a local base ref.
+    var isFetchOriginDisabled: Bool {
+      isSelectedBaseRefLocal || reuseExistingBranch
+    }
+
+    /// Records a check of `branch`, unless the field holds another name by now.
+    mutating func setBranchAvailability(_ availability: GitBranchAvailability?, for branch: String) {
+      guard branchName.trimmingCharacters(in: .whitespacesAndNewlines) == branch else { return }
+      branchAvailability = availability
+      if !canReuseExistingBranch {
+        reuseExistingBranch = false
+      }
+    }
+
+    fileprivate mutating func resetBranchAvailability() {
+      branchAvailability = nil
+      reuseExistingBranch = false
+    }
   }
 
   enum Action: BindableAction, Equatable {
     case binding(BindingAction<State>)
+    case branchAvailabilityLoaded(branch: String, GitBranchAvailability?)
     case baseRefSelected(String?)
     case upstreamSelected(WorktreeUpstreamPreference)
     case cancelButtonTapped
@@ -132,16 +162,32 @@ struct WorktreeCreationPromptFeature {
       fetchOrigin: Bool,
       placement: WorktreePlacementOverride,
       title: String?,
-      color: RepositoryColor?
+      color: RepositoryColor?,
+      reuseExistingBranch: Bool = false
     )
   }
 
+  private nonisolated enum CancelID: Hashable, Sendable { case branchCheck }
+
+  @Dependency(GitClientDependency.self) private var gitClient
+  @Dependency(\.continuousClock) private var clock
+
   var body: some Reducer<State, Action> {
     BindingReducer()
+      .onChange(of: \.branchName) { _, _ in
+        Reduce { state, _ in
+          state.resetBranchAvailability()
+          return checkBranch(state)
+        }
+      }
     Reduce { state, action in
       switch action {
       case .binding:
         state.validationMessage = nil
+        return .none
+
+      case .branchAvailabilityLoaded(let branch, let availability):
+        state.setBranchAvailability(availability, for: branch)
         return .none
 
       case .baseRefSelected(let ref):
@@ -180,7 +226,8 @@ struct WorktreeCreationPromptFeature {
         // on the value surviving.
         let trimmedTitle = state.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedTitle = trimmedTitle.isEmpty ? nil : trimmedTitle
-        return .send(
+        // The parent checks the submitted name again.
+        let submit: Effect<Action> = .send(
           .delegate(
             .submit(
               repositoryID: state.repositoryID,
@@ -188,16 +235,18 @@ struct WorktreeCreationPromptFeature {
               baseRef: state.selectedBaseRef,
               upstream: state.selectedUpstream,
               // Match the disabled toggle: a local base ref has nothing to fetch.
-              fetchOrigin: state.isSelectedBaseRefLocal ? false : state.fetchOrigin,
+              fetchOrigin: state.isFetchOriginDisabled ? false : state.fetchOrigin,
               placement: WorktreePlacementOverride(
                 name: nameOverride.isEmpty ? nil : nameOverride,
                 path: pathOverride.isEmpty ? nil : pathOverride
               ),
               title: resolvedTitle,
-              color: state.color
+              color: state.color,
+              reuseExistingBranch: state.reuseExistingBranch
             )
           )
         )
+        return .merge(.cancel(id: CancelID.branchCheck), submit)
 
       case .setValidationMessage(let message):
         state.validationMessage = message
@@ -211,5 +260,20 @@ struct WorktreeCreationPromptFeature {
         return .none
       }
     }
+  }
+
+  /// Looks the typed name up once typing pauses, so reuse is offered only for an unused branch.
+  private func checkBranch(_ state: State) -> Effect<Action> {
+    let branch = state.branchName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !state.isRemote, !branch.isEmpty, !branch.contains(where: \.isWhitespace) else {
+      return .cancel(id: CancelID.branchCheck)
+    }
+    let rootURL = state.repositoryRootURL
+    return .run { [clock, gitClient] send in
+      try await clock.sleep(for: .milliseconds(250))
+      let availability = try? await gitClient.branchAvailability(branch, rootURL)
+      await send(.branchAvailabilityLoaded(branch: branch, availability))
+    }
+    .cancellable(id: CancelID.branchCheck, cancelInFlight: true)
   }
 }

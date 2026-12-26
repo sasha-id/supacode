@@ -2684,6 +2684,70 @@ struct AppFeatureDeeplinkTests {
     await store.finish()
   }
 
+  @Test(.dependencies) func repoWorktreeNewThreadsReuseExistingBranch() async {
+    let checkedBranch = LockIsolated<String?>(nil)
+    let store = TestStore(
+      initialState: AppFeature.State(
+        repositories: makeRepositoriesState(worktree: makeWorktree()),
+        settings: SettingsFeature.State()
+      )
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.uuid = .incrementing
+      $0.gitClient.localBranchNames = { _ in ["feature-x"] }
+      $0.gitClient.isValidBranchName = { _, _ in true }
+      $0.gitClient.branchAvailability = { branch, _ in
+        checkedBranch.setValue(branch)
+        return .checkedOut(worktreePath: "/tmp/elsewhere/feature-x")
+      }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.deeplink(reuseDeeplink(branch: "feature-x")))
+    await store.receive(\.repositories.createRandomWorktreeFailed)
+    await store.finish()
+
+    #expect(checkedBranch.value == "feature-x")
+    #expect(store.state.repositories.alert?.title == TextState("Branch already checked out"))
+  }
+
+  @Test(.dependencies, arguments: [nil, "", "  "])
+  func reuseWithoutABranchIsRefused(_ branch: String?) async {
+    let store = makeStore(worktree: makeWorktree())
+
+    await store.send(.deeplink(reuseDeeplink(branch: branch)))
+    await store.finish()
+
+    #expect(store.state.alert?.title == TextState("Branch name required"))
+    #expect(store.state.repositories.pendingWorktrees.isEmpty)
+  }
+
+  @Test(.dependencies) func reuseInARemoteRepositoryIsRefused() async {
+    var repositories = makeRepositoriesState(worktree: makeWorktree())
+    let repository = Repository(
+      id: "/tmp/repo", rootURL: URL(fileURLWithPath: "/tmp/repo"), name: "repo", worktrees: [],
+      host: RemoteHost(alias: "devbox"))
+    repositories.repositories = [repository]
+    let store = TestStore(
+      initialState: AppFeature.State(repositories: repositories, settings: SettingsFeature.State())
+    ) {
+      AppFeature()
+    }
+    store.exhaustivity = .off
+
+    await store.send(.deeplink(reuseDeeplink(branch: "feature-x", in: repository.id)))
+    await store.finish()
+
+    #expect(store.state.alert?.title == TextState("Unable to reuse branch"))
+  }
+
+  private func reuseDeeplink(branch: String?, in repositoryID: Repository.ID = "/tmp/repo") -> Deeplink {
+    .repoWorktreeNew(
+      repositoryID: repositoryID, branch: branch, baseRef: nil, fetchOrigin: false,
+      worktreeName: nil, worktreePath: nil, reuseExistingBranch: true)
+  }
+
   @Test(.dependencies) func repoWorktreeNewForwardsNameAndLocationToStream() async {
     let worktree = makeWorktree()
     let createdWorktree = makeWorktree()

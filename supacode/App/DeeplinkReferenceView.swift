@@ -163,8 +163,11 @@ struct DeeplinkReferenceView: View {
       url: "supacode://repo/<repo_id>/worktree/new",
       description:
         "Create a worktree. upstream=<ref> sets the new branch's tracking branch, an empty upstream= clears it. "
-        + "pin=true applies to local repositories only.",
-      params: "?branch=<name>&base=<ref>&upstream=<ref>&fetch=true&name=<folder>&location=<dir>&pin=true"
+        + "reuse-existing-branch=true checks out an existing local branch that no worktree has checked out. "
+        + "pin and reuse-existing-branch apply to local repositories only.",
+      params:
+        "?branch=<name>&base=<ref>&upstream=<ref>&fetch=true&name=<folder>&location=<dir>&pin=true"
+        + "&reuse-existing-branch=true"
     ),
   ]
 
