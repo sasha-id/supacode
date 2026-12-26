@@ -169,6 +169,7 @@ final class GhosttySurfaceView: NSView, Identifiable {
   /// reference back to this view forms.
   private var ownedScrollWrapper: GhosttySurfaceScrollView?
   var onFocusChange: ((Bool) -> Void)?
+  var onSplitMenuSelection: ((TerminalSplitMenuDirection) -> Void)?
   /// Asks the owning state to re-derive activity because user input reached an
   /// occluded surface, passing the window's fresh key/visibility readings so
   /// input alone never stamps unproven visibility into the state.
@@ -1652,36 +1653,23 @@ final class GhosttySurfaceView: NSView, Identifiable {
       return nil
     }
 
+    return makeContextMenu(hasSelection: ghostty_surface_has_selection(surface))
+  }
+
+  func makeContextMenu(hasSelection: Bool) -> NSMenu {
     let menu = NSMenu()
-    if ghostty_surface_has_selection(surface) {
+    if hasSelection {
       menu.addItem(NSMenuItem(title: "Copy", action: #selector(copy(_:)), keyEquivalent: ""))
     }
     menu.addItem(NSMenuItem(title: "Paste", action: #selector(paste(_:)), keyEquivalent: ""))
     menu.addItem(.separator())
-    menu.addItem(
-      menuItem(
-        title: "Split Right",
-        action: #selector(splitRight(_:)),
-        symbol: "rectangle.righthalf.inset.filled"
-      ))
-    menu.addItem(
-      menuItem(
-        title: "Split Left",
-        action: #selector(splitLeft(_:)),
-        symbol: "rectangle.leadinghalf.inset.filled"
-      ))
-    menu.addItem(
-      menuItem(
-        title: "Split Down",
-        action: #selector(splitDown(_:)),
-        symbol: "rectangle.bottomhalf.inset.filled"
-      ))
-    menu.addItem(
-      menuItem(
-        title: "Split Up",
-        action: #selector(splitUp(_:)),
-        symbol: "rectangle.tophalf.inset.filled"
-      ))
+    for direction in TerminalSplitMenuDirection.allCases {
+      let item = menuItem(title: direction.title, action: #selector(splitPane(_:)), symbol: direction.systemImage)
+      // The clicked terminal, not whichever one is first responder.
+      item.target = self
+      item.representedObject = direction
+      menu.addItem(item)
+    }
     menu.addItem(.separator())
     menu.addItem(
       menuItem(
@@ -1690,12 +1678,9 @@ final class GhosttySurfaceView: NSView, Identifiable {
         symbol: "arrow.trianglehead.2.clockwise"
       ))
     menu.addItem(.separator())
-    menu.addItem(
-      menuItem(
-        title: "Change Title...",
-        action: #selector(changeTitle(_:)),
-        symbol: "pencil.line"
-      ))
+    let changeTitle = menuItem(title: "Change Title...", action: #selector(changeTitle(_:)), symbol: "pencil.line")
+    changeTitle.target = self
+    menu.addItem(changeTitle)
     return menu
   }
 
@@ -1705,20 +1690,9 @@ final class GhosttySurfaceView: NSView, Identifiable {
     return item
   }
 
-  @IBAction func splitRight(_ sender: Any?) {
-    _ = bridge.onSplitAction?(.newSplit(direction: .right))
-  }
-
-  @IBAction func splitLeft(_ sender: Any?) {
-    _ = bridge.onSplitAction?(.newSplit(direction: .left))
-  }
-
-  @IBAction func splitDown(_ sender: Any?) {
-    _ = bridge.onSplitAction?(.newSplit(direction: .down))
-  }
-
-  @IBAction func splitUp(_ sender: Any?) {
-    _ = bridge.onSplitAction?(.newSplit(direction: .top))
+  @objc private func splitPane(_ sender: NSMenuItem) {
+    guard let direction = sender.representedObject as? TerminalSplitMenuDirection else { return }
+    onSplitMenuSelection?(direction)
   }
 
   @IBAction func resetTerminal(_ sender: Any?) {
@@ -1890,8 +1864,9 @@ final class GhosttySurfaceView: NSView, Identifiable {
   }
 
   #if DEBUG
-    /// Records every `performBindingAction` call so tests can assert the
-    /// binding was actually invoked (the C surface is nil under xctest).
+    /// Records every `performBindingAction` call, and each `sendText` as
+    /// `paste:<text>`, so tests can assert what was invoked and in which order
+    /// (the C surface is nil under xctest).
     var recordedBindingActions: [String] = []
 
     /// Read-only responder-focus seam for the #757 activity tests.
@@ -2324,6 +2299,9 @@ extension GhosttySurfaceView: NSServicesMenuRequestor {
 
   /// Sends raw text directly to the terminal PTY, bypassing the text input system.
   func sendText(_ text: String) {
+    #if DEBUG
+      recordedBindingActions.append("paste:\(text)")
+    #endif
     guard let surface else {
       surfaceLogger.warning("sendText: surface not available, dropping \(text.count) chars.")
       return
@@ -2333,6 +2311,13 @@ extension GhosttySurfaceView: NSServicesMenuRequestor {
     text.withCString { ptr in
       ghostty_surface_text(surface, ptr, UInt(len - 1))
     }
+  }
+
+  /// Pastes text, then presses Return outside the paste: a program using
+  /// bracketed paste takes a Return inside it as content, not as submit.
+  func submitText(_ text: String) {
+    sendText(text)
+    performBindingAction("text:\\r")
   }
 
   func readSelection(from pboard: NSPasteboard) -> Bool {

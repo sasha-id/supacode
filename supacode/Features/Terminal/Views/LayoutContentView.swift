@@ -13,17 +13,14 @@ struct LayoutContentView: View {
   var dividerColor: Color = Color(nsColor: .separatorColor)
   /// The `unfocused-split-fill` dim painted over visible unfocused panes.
   var unfocusedOverlay = UnfocusedSplitOverlay()
-  /// Worktree-scoped lookups the pane tree needs; nil renders a tree with no
-  /// notification badges and no way back to a windowed pane.
-  var services: PaneRenderServices?
+  /// Worktree-scoped lookups the pane tree needs.
+  let services: PaneRenderServices
   /// Workspace lifecycle work, represented on the focused pane's selected tab.
   var isLifecycleBusy = false
   // Captured here, in the outer SwiftUI world, and re-injected past the
   // NSHostingView boundary, which environment objects do not cross.
   @Environment(GhosttyShortcutManager.self) private var ghosttyShortcuts
   @Environment(CommandKeyObserver.self) private var commandKeyObserver
-  /// One drag source per worktree layout, stable across rebuilds.
-  @State private var dragModel = PaneTabDragModel()
 
   var body: some View {
     // Body reads register the observation; the AppKit container below only
@@ -37,7 +34,7 @@ struct LayoutContentView: View {
         unfocusedOverlay: unfocusedOverlay,
         services: services,
         isLifecycleBusy: isLifecycleBusy,
-        dragModel: dragModel
+        dragModel: services.dragModel
       ),
       ghosttyShortcuts: ghosttyShortcuts,
       commandKeyObserver: commandKeyObserver,
@@ -70,7 +67,8 @@ struct PaneRenderContext: Equatable {
   var unfocusedOverlay = UnfocusedSplitOverlay()
   var services: PaneRenderServices?
   var isLifecycleBusy = false
-  /// Shared tab-drag source, so a pane's split zones can gray out invalid drops.
+  /// Shared tab-drag source: a pane's split zones mount only while it is set,
+  /// and gray out invalid drops.
   var dragModel = PaneTabDragModel()
 }
 
@@ -349,7 +347,7 @@ struct PaneStripView: View {
   var services: PaneRenderServices?
   var isLifecycleBusy = false
   var context: Context = .embedded
-  /// Shared tab-drag source; nil in a pane window, where there are no drop zones.
+  /// Shared tab-drag source; a pane window sets it but has no drop zones.
   var dragModel: PaneTabDragModel?
 
   @Shared(.settingsFile) private var settingsFile
@@ -409,7 +407,9 @@ struct PaneStripView: View {
       // On the whole content region, so a dormant pane still takes drops.
       .overlay {
         if context == .embedded, let dragModel {
-          PaneSplitDropZones(pane: pane, store: store, dragModel: dragModel)
+          PaneTabDragOverlay(dragModel: dragModel) {
+            PaneSplitDropZones(pane: pane, store: store, dragModel: dragModel)
+          }
         }
       }
       // Focus-follows-mouse. Click-through sensor over the content region only,
@@ -565,10 +565,23 @@ private struct WindowedPanePlaceholderView: View {
   }
 }
 
+/// Mounts drop zones only while a tab drag is running: SwiftUI registers each
+/// zone's AppKit view for `public.item`, so an idle zone would take a file drop
+/// from the terminal beneath. A leaf of its own, so a drag starting or ending
+/// re-evaluates this and not the pane.
+struct PaneTabDragOverlay<Zones: View>: View {
+  let dragModel: PaneTabDragModel
+  @ViewBuilder let zones: () -> Zones
+
+  var body: some View {
+    if dragModel.sourceTabID != nil {
+      zones()
+    }
+  }
+}
+
 /// Edge drop zones over a pane's content: dropping a dragged tab on an edge
 /// splits the pane toward it, previewing the half the new pane will occupy.
-/// The zones register only the private tab-drag payload, so file drags still
-/// reach the terminal beneath.
 private struct PaneSplitDropZones: View {
   let pane: Pane
   let store: StoreOf<LayoutFeature>

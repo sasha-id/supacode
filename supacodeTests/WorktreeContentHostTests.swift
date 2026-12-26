@@ -2,6 +2,7 @@ import AppKit
 import Dependencies
 import DependenciesTestSupport
 import Foundation
+import GhosttyKit
 import IdentifiedCollections
 import Sharing
 import SupacodeSettingsShared
@@ -65,6 +66,145 @@ struct WorktreeContentHostTests {
         host.appendNotification(title: title, body: "body", surfaceID: surfaceID)
       }
     }
+  }
+
+  private func makeSurfaceView(id: UUID) -> GhosttySurfaceView {
+    GhosttySurfaceView(
+      id: id,
+      runtime: GhosttyRuntime(),
+      workingDirectory: nil,
+      initialGeometry: .fallback,
+      context: GHOSTTY_SURFACE_CONTEXT_TAB
+    )
+  }
+
+  private func makeContent(_ view: GhosttySurfaceView) -> TerminalContent {
+    TerminalContent(
+      id: ContentID(rawValue: view.id),
+      makeSurface: { _, _, _ in .init(view: view, usesZmx: false) },
+      initialState: TerminalContentState(workingDirectory: nil)
+    )
+  }
+
+  @Test func contextMenuSplitsTheClickedTerminalAndIgnoresTerminalBindings() throws {
+    let view = makeSurfaceView(id: UUID())
+    let content = makeContent(view)
+    let runtime = ContentRuntime()
+    // Another terminal holds the focus; the menu must still act on its own.
+    let host = makeHost(layout: singleTabLayout(contentID: UUID()), runtime: runtime)
+    #expect(runtime.provision(content, at: .fallback))
+    defer { runtime.remove(content.id, tombstone: false) }
+    LayoutSurfaceConduit(host: host, runtime: runtime, handleUnexpectedZmxClose: { _ in })
+      .wire(view, contentID: content.id)
+    var actions: [LayoutFeature.Action] = []
+    host.sendLayoutAction = { actions.append($0) }
+
+    var binding = ghostty_action_s(tag: GHOSTTY_ACTION_NEW_SPLIT, action: .init())
+    binding.action.new_split = GHOSTTY_SPLIT_DIRECTION_RIGHT
+    #expect(view.bridge.handleAction(target: ghostty_target_s(), action: binding))
+    #expect(actions.isEmpty)
+
+    let menu = view.makeContextMenu(hasSelection: false)
+    for title in ["Split Right", "Split Left", "Split Down", "Split Up"] {
+      menu.performActionForItem(at: try #require(menu.items.firstIndex { $0.title == title }))
+    }
+    #expect(
+      actions
+        == [.right, .left, .down, .top].map {
+          .contentRequestedSplit(content: content.id, direction: $0)
+        })
+  }
+
+  @Test func contextMenuChangeTitleRenamesTheClickedTerminalsTab() throws {
+    let view = makeSurfaceView(id: UUID())
+    let content = makeContent(view)
+    let runtime = ContentRuntime()
+    let host = makeHost(layout: singleTabLayout(contentID: view.id), runtime: runtime)
+    #expect(runtime.provision(content, at: .fallback))
+    defer { runtime.remove(content.id, tombstone: false) }
+    LayoutSurfaceConduit(host: host, runtime: runtime, handleUnexpectedZmxClose: { _ in })
+      .wire(view, contentID: content.id)
+    var actions: [LayoutFeature.Action] = []
+    host.sendLayoutAction = { actions.append($0) }
+
+    let item = try #require(view.makeContextMenu(hasSelection: false).items.last)
+    #expect(item.title == "Change Title...")
+    #expect(item.target === view)
+    // Ghostty answers the item's binding with this action.
+    var prompt = ghostty_action_s(tag: GHOSTTY_ACTION_PROMPT_TITLE, action: .init())
+    prompt.action.prompt_title = GHOSTTY_PROMPT_TITLE_SURFACE
+    _ = view.bridge.handleAction(target: ghostty_target_s(), action: prompt)
+    #expect(actions == [.beginTabRename(id: TabID(rawValue: view.id))])
+  }
+
+  @Test func submittedInputIsPastedThenReturnIsPressedOutsideThePaste() {
+    let view = makeSurfaceView(id: UUID())
+    let content = makeContent(view)
+    let runtime = ContentRuntime()
+    let host = makeHost(layout: singleTabLayout(contentID: view.id), runtime: runtime)
+    #expect(runtime.provision(content, at: .fallback))
+    defer { runtime.remove(content.id, tombstone: false) }
+
+    host.focusAndInsertText("typed")
+    host.focusAndInsertText("run the tests", submit: true)
+
+    #expect(view.recordedBindingActions == ["paste:typed", "paste:run the tests", "text:\\r"])
+  }
+
+  @Test func inputLatchedDuringAWakeKeepsItsOrderAndSubmits() {
+    let view = makeSurfaceView(id: UUID())
+    let content = makeContent(view)
+    let runtime = ContentRuntime()
+    let host = makeHost(layout: singleTabLayout(contentID: view.id), runtime: runtime)
+    host.setWorktreeSelected(true)
+    host.focusAndInsertText("a")
+    host.focusAndInsertText("b", submit: true)
+    host.focusAndInsertText("c")
+    host.focusAndInsertText("d")
+
+    // The wake lands: the surface exists, in a key window.
+    #expect(runtime.provision(content, at: .fallback))
+    let window = AlwaysKeyWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+      styleMask: .borderless, backing: .buffered, defer: true)
+    window.contentView = view
+    defer {
+      window.contentView = nil
+      runtime.remove(content.id, tombstone: false)
+    }
+    host.applySurfaceActivity()
+
+    #expect(view.recordedBindingActions == ["paste:ab", "text:\\r", "paste:cd"])
+  }
+
+  @Test func laterInputNeverOvertakesInputLatchedDuringAWake() {
+    let view = makeSurfaceView(id: UUID())
+    let content = makeContent(view)
+    let runtime = ContentRuntime()
+    let host = makeHost(layout: singleTabLayout(contentID: view.id), runtime: runtime)
+    host.setWorktreeSelected(true)
+    host.focusAndInsertText("first", submit: true)
+    // The wake lands before its window is key, so the focus claim still waits.
+    #expect(runtime.provision(content, at: .fallback))
+    host.applySurfaceActivity()
+    host.focusAndInsertText("second", submit: true)
+
+    let window = AlwaysKeyWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+      styleMask: .borderless, backing: .buffered, defer: true)
+    window.contentView = view
+    defer {
+      window.contentView = nil
+      runtime.remove(content.id, tombstone: false)
+    }
+    host.applySurfaceActivity()
+
+    #expect(view.recordedBindingActions == ["paste:first", "text:\\r", "paste:second", "text:\\r"])
+  }
+
+  /// Key without being ordered in, so a focus claim resolves off screen.
+  private final class AlwaysKeyWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
   }
 
   @Test(.dependencies) func retentionTrimKeepsTheNewestUnread() {

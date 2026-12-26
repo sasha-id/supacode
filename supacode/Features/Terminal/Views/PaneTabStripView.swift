@@ -20,7 +20,7 @@ nonisolated struct PaneTabDragPayload: Codable, Sendable, Transferable {
   }
 }
 
-/// Per-worktree drag state shared across sibling panes: the source tab
+/// Per-worktree drag state shared across sibling panes and pane windows: the source tab
 /// (captured at drag start, since `.dropDestination`'s `isTargeted` has no
 /// payload access) and the full-span target the parent split paints across both
 /// its sides.
@@ -64,7 +64,7 @@ struct PaneTabStrip: View {
   let store: StoreOf<LayoutFeature>
   let runtime: ContentRuntime
   let services: PaneRenderServices?
-  /// Shared drag source, nil in a pane window; drives the split-zone graying.
+  /// Shared drag source; mounts the split zones and drives their graying.
   var dragModel: PaneTabDragModel?
 
   @Environment(\.controlActiveState) private var controlActiveState
@@ -315,7 +315,7 @@ enum PaneTabDrag {
 
   /// Whether a split drop of the dragged tab onto `pane`'s edge would take.
   /// A pane's only tab dropped on its own edge is refused; an unknown source
-  /// (another window) can't be proven invalid, so it stays highlightable.
+  /// can't be proven invalid, so it stays highlightable.
   @MainActor
   static func canSplitDrop(
     sourceTabID: TabID?,
@@ -465,12 +465,19 @@ private struct PaneTabView: View {
       .accessibilityValue(progressDisplay?.accessibilityValue ?? "")
       .allowsHitTesting(!isEditing)
       .draggable(PaneTabDragPayload(tabID: tab.id.rawValue)) {
-        // The preview lives for the drag's duration: capture the source on
-        // appear so the split zones can gray out drops this tab can't take, and
-        // reset on disappear so a cancelled drag leaves no stale highlight.
+        // The preview appears when the drag starts: capture the source so the
+        // split zones mount and gray out drops this tab can't take.
         PaneTabDragPreview(title: displayTitle)
           .onAppear { dragModel?.startDrag(from: tab.id) }
-          .onDisappear { dragModel?.reset() }
+          .onDisappear { endDragIfSource() }
+      }
+      // Catches a cancel the preview misses; a stale source would leave the
+      // zones over the terminal.
+      .onDragSessionUpdated { session in
+        switch session.phase {
+        case .ended, .dataTransferCompleted: endDragIfSource()
+        default: break
+        }
       }
     }
     .overlay {
@@ -539,6 +546,8 @@ private struct PaneTabView: View {
       isFieldFocused = true
     }
     .onDisappear {
+      // A tab torn down mid-drag never sees its session end.
+      endDragIfSource()
       guard isEditing else { return }
       defer { store.send(.endTabRename) }
       guard !cancelOnExit, editingTitle != initialEditingTitle else { return }
@@ -571,6 +580,13 @@ private struct PaneTabView: View {
 
   private var displayTitle: String {
     TabTitle.resolved(for: tab, runtime: runtime)
+  }
+
+  /// Only the tab that started the drag ends it, so a late teardown cannot
+  /// cancel a newer one.
+  private func endDragIfSource() {
+    guard dragModel?.sourceTabID == tab.id else { return }
+    dragModel?.reset()
   }
 
   private var contentOpacity: Double {
