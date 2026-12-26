@@ -122,6 +122,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
+      $0.uuid = .incrementing
       $0.gitClient.removeWorktree = { worktree, _ in await MainActor.run { worktree.workingDirectory } }
       $0.gitClient.worktrees = { _ in [mainWorktree] }
     }
@@ -247,6 +248,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
+      $0.uuid = .incrementing
       $0.gitClient.removeWorktree = { worktree, _ in await MainActor.run { worktree.workingDirectory } }
       $0.gitClient.worktrees = { _ in [mainWorktree] }
     }
@@ -1391,6 +1393,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
+      $0.uuid = .incrementing
       $0.repositoryPersistence.loadRoots = { [gitRoot] }
       $0.repositoryPersistence.saveRoots = { _ in }
       $0.repositoryPersistence.pruneRepositoryConfigs = { _ in }
@@ -1804,6 +1807,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
+      $0.uuid = .incrementing
       $0.gitClient.removeWorktree = { worktree, _ in
         removeCalled.setValue(true)
         return await MainActor.run { worktree.workingDirectory }
