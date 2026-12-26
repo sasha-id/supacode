@@ -163,12 +163,13 @@ private struct ToolbarMoreMenu: View {
   var body: some View {
     let scripts = ToolbarScripts(store: store, tools: tools)
     let overrides = settingsFile.global.shortcutOverrides
+    let number = tools.pullRequestNumber.map { " \(tools.numberSigil)\($0)" } ?? ""
     KitToolMenu(.more, label: "Run, Files and pull request") {
       if tools.showsChanges {
         Button {
           repositoriesStore.send(.toggleInspectorPane(.git))
         } label: {
-          Label(tools.pullRequestNumber.map { "Pull Request \(tools.numberSigil)\($0)" } ?? "Pull Request", kitIcon: .pull)
+          Label("Pull Request\(number)", kitIcon: .pull)
         }
         .appKeyboardShortcut(AppShortcuts.togglePullRequestInspector.effective(from: overrides))
       }
