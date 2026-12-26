@@ -1446,6 +1446,7 @@ struct RepositoriesFeatureTests {
     }
     await store.receive(\.promptedWorktreeCreationChecked) {
       $0.worktreeCreationPrompt?.validationMessage = "Branch name already exists."
+      $0.worktreeCreationPrompt?.branchAvailability = .absent
       $0.worktreeCreationPrompt?.isValidating = false
     }
   }
@@ -3453,6 +3454,7 @@ struct RepositoriesFeatureTests {
       RepositoriesFeature()
     } withDependencies: {
       $0.uuid = .incrementing
+      $0.continuousClock = TestClock()
       $0.gitClient.automaticWorktreeBaseRef = { _ in "origin/main" }
       $0.gitClient.remoteNames = { _ in ["origin"] }
       $0.gitClient.branchInventory = { _, _ in GitBranchInventory() }
@@ -3502,6 +3504,7 @@ struct RepositoriesFeatureTests {
       RepositoriesFeature()
     } withDependencies: {
       $0.uuid = .incrementing
+      $0.continuousClock = TestClock()
       $0.gitClient.automaticWorktreeBaseRef = { _ in "origin/main" }
       $0.gitClient.remoteNames = { _ in ["origin"] }
       $0.gitClient.branchInventory = { _, _ in GitBranchInventory() }

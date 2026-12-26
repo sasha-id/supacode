@@ -192,6 +192,38 @@ struct GitClientCreateWorktreeStreamTests {
     #expect(finishedWorktree?.workingDirectory == URL(fileURLWithPath: "/tmp/repo/new-wt"))
   }
 
+  @Test func reusedBranchLandsAtTheRequestedFolderWhateverIsPrintedLast() async throws {
+    let shell = ShellClient(
+      run: { _, _, _ in ShellOutput(stdout: "", stderr: "", exitCode: 0) },
+      runLoginImpl: { _, _, _, _ in ShellOutput(stdout: "", stderr: "", exitCode: 0) },
+      runLoginStreamImpl: { _, _, _, _ in
+        AsyncThrowingStream { continuation in
+          continuation.yield(
+            .line(ShellStreamLine(source: .stderr, text: "Preparing worktree (checking out 'existing')")))
+          continuation.yield(.line(ShellStreamLine(source: .stdout, text: "/tmp/elsewhere/existing")))
+          continuation.yield(.line(ShellStreamLine(source: .stdout, text: "/tmp/unrelated")))
+          continuation.yield(.finished(ShellOutput(stdout: "", stderr: "", exitCode: 0)))
+          continuation.finish()
+        }
+      }
+    )
+    var finishedWorktree: Worktree?
+    for try await event in GitClient(shell: shell).createWorktreeStream(
+      named: "existing",
+      in: URL(fileURLWithPath: "/tmp/repo"),
+      baseDirectory: URL(fileURLWithPath: "/tmp/repo/.worktrees"),
+      copyFiles: (ignored: false, untracked: false),
+      baseRef: "refs/heads/existing",
+      directoryOverride: URL(fileURLWithPath: "/tmp/elsewhere/existing")
+    ) {
+      if case .finished(let worktree) = event {
+        finishedWorktree = worktree
+      }
+    }
+
+    #expect(finishedWorktree?.id == "/tmp/elsewhere/existing")
+  }
+
   @Test func createWorktreeStreamUsesFinishedOutputWhenNoLineEventsAreEmitted() async throws {
     let shell = ShellClient(
       run: { _, _, _ in ShellOutput(stdout: "", stderr: "", exitCode: 0) },
