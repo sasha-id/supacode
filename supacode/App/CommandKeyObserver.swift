@@ -3,18 +3,24 @@ import Sharing
 import SupacodeSettingsShared
 import SwiftUI
 
-/// Tracks whether the user is currently holding ⌘ or ⌃ so the UI can surface shortcut hints.
+/// Tracks whether the user is holding ⌘ or ⌃ for a moment, so the UI can surface shortcut hints. A quick ⌘V or ⌃C
+/// never shows them.
 @MainActor
 @Observable
 final class CommandKeyObserver {
   var isPressed: Bool
+  /// ⌃ is among the held keys: it alone brings out the hints that need it.
+  private(set) var isControlPressed = false
   /// Slot-aligned Select Tab N chords, resolved here so no tab-bar view body observes the settings file.
   private var tabSelectionHints: [String?]
+  private let clock: any Clock<Duration>
+  private var showing: Task<Void, Never>?
   private var monitor: Any?
   private var didBecomeActiveObserver: NSObjectProtocol?
   private var didResignActiveObserver: NSObjectProtocol?
 
-  init() {
+  init(clock: any Clock<Duration> = ContinuousClock()) {
+    self.clock = clock
     isPressed = false
     tabSelectionHints = Self.resolvedTabSelectionHints()
     monitor = nil
@@ -28,17 +34,21 @@ final class CommandKeyObserver {
     return tabSelectionHints[index]
   }
 
-  /// The hint to draw right now. Reads `isPressed` only when there is a hint, so a view
+  /// The hint to draw right now. Reads the keys only when there is a hint, so a view
   /// without one is left alone by a modifier press.
   func visibleHint(_ hint: String?) -> String? {
-    guard let hint, isPressed else { return nil }
-    return hint
+    guard let hint else { return nil }
+    return (hint.contains("⌃") ? isControlPressed : isPressed) ? hint : nil
   }
 
   private func configureObservers() {
-    monitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+    monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { [weak self] event in
       MainActor.assumeIsolated {
-        self?.handleCommandKeyChange(isDown: Self.shouldShowShortcuts(for: event.modifierFlags))
+        if event.type == .keyDown {
+          self?.keyPressed()
+        } else {
+          self?.modifiersChanged(to: event.modifierFlags)
+        }
       }
       return event
     }
@@ -49,7 +59,7 @@ final class CommandKeyObserver {
       queue: .main
     ) { [weak self] _ in
       MainActor.assumeIsolated {
-        self?.handleCommandKeyChange(isDown: Self.shouldShowShortcuts(for: NSEvent.modifierFlags))
+        self?.modifiersChanged(to: NSEvent.modifierFlags)
       }
     }
     didResignActiveObserver = center.addObserver(
@@ -58,7 +68,7 @@ final class CommandKeyObserver {
       queue: .main
     ) { [weak self] _ in
       MainActor.assumeIsolated {
-        self?.handleCommandKeyChange(isDown: false)
+        self?.modifiersChanged(to: [])
       }
     }
   }
@@ -67,17 +77,37 @@ final class CommandKeyObserver {
     modifierFlags.contains(.command) || modifierFlags.contains(.control)
   }
 
-  private func handleCommandKeyChange(isDown: Bool) {
-    // Re-resolve on the way in only: the hints must survive the release so consumers can fade them out.
+  func modifiersChanged(to flags: NSEvent.ModifierFlags) {
+    showing?.cancel()
+    showing = nil
+    let isDown = Self.shouldShowShortcuts(for: flags)
     if isDown {
+      // Re-resolve on the way in only: the hints must survive the release so consumers can fade them out.
       let hints = Self.resolvedTabSelectionHints()
       if hints != tabSelectionHints {
         tabSelectionHints = hints
       }
     }
-    // Flip immediately; consumers fade the visual change in/out themselves.
-    guard isPressed != isDown else { return }
-    isPressed = isDown
+    let isControlDown = flags.contains(.control)
+    guard isDown, !isPressed else {
+      show(isPressed: isDown, isControlPressed: isDown && isControlDown)
+      return
+    }
+    showing = Task { [weak self, clock] in
+      do { try await clock.sleep(for: .milliseconds(300)) } catch { return }
+      self?.show(isPressed: true, isControlPressed: isControlDown)
+    }
+  }
+
+  /// The modifier belongs to this key, so nobody asks for the hints.
+  func keyPressed() {
+    showing?.cancel()
+    showing = nil
+  }
+
+  private func show(isPressed: Bool, isControlPressed: Bool) {
+    if self.isPressed != isPressed { self.isPressed = isPressed }
+    if self.isControlPressed != isControlPressed { self.isControlPressed = isControlPressed }
   }
 
   private static func resolvedTabSelectionHints() -> [String?] {

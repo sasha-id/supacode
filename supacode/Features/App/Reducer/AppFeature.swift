@@ -632,13 +632,15 @@ struct AppFeature {
         }
         return .merge(effects)
 
-      // A "Customize Appearance" save writes the shared sidebar state without
-      // firing `repositoriesChanged`, so re-send the settings summaries here.
-      // `core` runs before the child reducer applies the save, hence the
-      // explicit title override.
-      case .repositories(
-        .repositoryCustomization(.presented(.delegate(.save(let repositoryID, let title, _))))
-      ):
+      // A new name writes the shared sidebar state without firing
+      // `repositoriesChanged`, so re-send the settings summaries here. `core`
+      // runs before the child reducer applies it, hence the explicit title.
+      case .repositories(.commitRename(let text, let target)):
+        guard let (repositoryID, title) = state.repositories.title(typed: text, for: target) else { return .none }
+        // Settings do not show the names of worktrees.
+        if case .worktree = target, state.repositories.repositories[id: repositoryID]?.isGitRepository != false {
+          return .none
+        }
         return .send(
           .settings(
             .repositoriesChanged(
@@ -655,10 +657,7 @@ struct AppFeature {
       // path: their title lives on the synthetic folder-worktree item. Same
       // re-send as above, gated to folders so git worktree renames (never
       // shown in settings) stay cheap.
-      case .repositories(
-        .worktreeCustomization(.presented(.delegate(.save(_, let repositoryID, let title, _))))
-      ),
-        .repositories(.setWorktreeAppearance(_, let repositoryID, let title, _)):
+      case .repositories(.setWorktreeAppearance(_, let repositoryID, let title, _)):
         guard state.repositories.repositories[id: repositoryID]?.isGitRepository == false
         else { return .none }
         return .send(
@@ -679,6 +678,9 @@ struct AppFeature {
           return .none
         }
         return openWorktreeEffect(worktree: worktree, action: action, source: .contextMenu, state: state)
+
+      case .repositories(.delegate(.runScript(let worktreeID))):
+        return runPrimaryScriptEffect(worktreeID: worktreeID, state: state)
 
       case .repositories(.delegate(.openRepositorySettings(let repositoryID))):
         guard let repository = state.repositories.repositories[id: repositoryID] else {

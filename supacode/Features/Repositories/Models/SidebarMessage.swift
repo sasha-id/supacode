@@ -55,14 +55,40 @@ struct SidebarMessage: Equatable, Identifiable {
 
 /// Why a row is marked failed, until it is opened or runs again.
 struct RowFailure: Equatable, Sendable {
+  /// What failed, when it can be asked for again.
+  enum Retry: Equatable, Sendable {
+    case archive, delete
+  }
+
   var title: String
   var tabID: TabID?
   var since: Date
+  var retry: Retry?
+
+  /// Git can answer with a page; a row has room for a line.
+  var firstLine: String {
+    let line = title.split(whereSeparator: \.isNewline).first { !$0.allSatisfy(\.isWhitespace) }
+    return String((line ?? "").prefix(200))
+  }
 }
 
 enum SidebarRenameTarget: Hashable {
   case worktree(Worktree.ID, Repository.ID)
   case repository(Repository.ID)
+}
+
+/// A name being edited in place, as it was when the editing began.
+struct SidebarRenaming: Equatable {
+  let target: SidebarRenameTarget
+  /// The row that shows the field; nil for a repository with a heading.
+  let rowID: Worktree.ID?
+  let name: String
+  /// What a blank field gives back.
+  let placeholder: String
+
+  func ofHeading(_ repositoryID: Repository.ID) -> Self? {
+    rowID == nil && target == .repository(repositoryID) ? self : nil
+  }
 }
 
 /// Which list the sidebar shows.

@@ -161,7 +161,7 @@ struct ToolbarNotificationGroupingTests {
   }
 
   @Test func usesResolvedSidebarTitleWhenCustomTitleIsSet() {
-    // A user-set custom title (from `WorktreeCustomizationFeature.save`)
+    // A user-set custom title (from renaming in the sidebar)
     // flows into `SidebarItemFeature.State.customTitle` via the reconcile
     // pass; the notification popover must show that resolved title, not
     // the raw branch name.

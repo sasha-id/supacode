@@ -85,6 +85,7 @@ extension RepositoriesFeature {
         {
           item.runningScripts.removeAll()
         }
+        if sidebar.isArchived(id, in: repository.id) { item.failure = nil }
         rebuilt.append(item)
       }
       for pending in state.pendingWorktrees where pending.repositoryID == repository.id {
@@ -127,7 +128,7 @@ extension RepositoriesFeature {
     existing: SidebarItemFeature.State?,
     isDeleting: Bool
   ) -> SidebarItemFeature.State {
-    let pendingName = pending.progress.worktreeName ?? "Creating…"
+    let pendingName = pending.progress.worktreeName ?? "New worktree"
     var item =
       existing
       ?? SidebarItemFeature.State(
@@ -160,7 +161,7 @@ extension RepositoriesFeature {
   /// User-set title / color for `worktreeID`, read through whichever bucket
   /// currently owns the row so the lookup survives pin / unpin / archive moves.
   /// Both fields are `nil` when the row isn't bucketed yet.
-  private static func storedCustomization(
+  static func storedCustomization(
     for worktreeID: Worktree.ID,
     in repositoryID: Repository.ID,
     sidebar: SidebarState

@@ -1,77 +1,146 @@
 import ComposableArchitecture
 import Foundation
-import OrderedCollections
 import SupacodeSettingsShared
 
 extension RepositoriesFeature {
-  /// Dedicated reducer for the per-worktree customization flow. Lives in its own file so the main
-  /// `body` switch stays under the Swift type-checker's complexity limit.
-  static var worktreeCustomizationReducer: some Reducer<State, Action> {
+  /// Titles, colours and the failures a row keeps until they are dismissed.
+  var customizationReducer: some Reducer<State, Action> {
     Reduce { state, action in
       switch action {
-      case .requestCustomizeWorktree(let worktreeID, let repositoryID):
-        guard let repository = state.repositories[id: repositoryID],
-          let worktree = repository.worktrees.first(where: { $0.id == worktreeID })
-        else {
-          repositoriesLogger.warning(
-            "requestCustomizeWorktree dropped: unknown wt=\(worktreeID) repo=\(repositoryID)"
-          )
-          return .none
-        }
-        // Git main worktree is repository-level (use requestCustomizeRepository instead). The
-        // folder synthetic worktree IS the row, so we allow it through.
-        if repository.isGitRepository, state.isMainWorktree(worktree) {
-          repositoriesLogger.warning(
-            "requestCustomizeWorktree dropped: git main worktree is repository-level wt=\(worktreeID)"
-          )
-          return .none
-        }
-        let bucket = state.sidebar.currentBucket(of: worktreeID, in: repositoryID)
-        let storedItem = bucket.flatMap {
-          state.sidebar.sections[repositoryID]?.buckets[$0]?.items[worktreeID]
-        }
-        // For folder synthetic worktrees, default name = repository name (what the row shows when
-        // no override). For git worktrees, default name = branch name.
-        let defaultName = repository.isGitRepository ? worktree.name : repository.name
-        state.worktreeCustomization = WorktreeCustomizationFeature.State(
-          worktreeID: worktreeID,
-          repositoryID: repositoryID,
-          defaultName: defaultName,
-          title: storedItem?.title ?? "",
-          color: storedItem?.color
-        )
+      case .beginRename(let target):
+        guard let renaming = state.renaming(of: target) else { return .none }
+        state.showForRenaming(renaming)
+        state.renaming = renaming
         return .none
 
-      case .worktreeCustomization(.presented(.delegate(.cancel))):
-        state.worktreeCustomization = nil
+      case .commitRename(let text, let target):
+        if state.renaming?.target == target { state.renaming = nil }
+        guard let title = state.title(typed: text, for: target) else { return .none }
+        switch target {
+        case .repository(let repositoryID):
+          state.$sidebar.withLock { $0.sections[repositoryID, default: .init()].title = title.value }
+        case .worktree(let worktreeID, let repositoryID):
+          let color = Self.storedCustomization(for: worktreeID, in: repositoryID, sidebar: state.sidebar).color
+          state.$sidebar.withLock {
+            $0.setCustomization(title: title.value, color: color, worktree: worktreeID, in: repositoryID)
+          }
+        }
+        Self.syncSidebar(&state)
         return .none
 
-      case .worktreeCustomization(
-        .presented(.delegate(.save(let worktreeID, let repositoryID, let title, let color)))
-      ):
-        // Always overwrite (user save intent); falls back to `.unpinned` when the row hasn't been
-        // seeded into a bucket yet (folder synthetic before first reconcile, deeplink/palette).
+      case .cancelRename:
+        state.renaming = nil
+        return .none
+
+      case .setColor(let color, let worktrees, let repositoryID):
+        if let repositoryID, state.repositories[id: repositoryID] != nil {
+          state.$sidebar.withLock { $0.sections[repositoryID, default: .init()].color = color }
+        }
+        let stored = worktrees.filter { state.sidebarItems[id: $0.worktreeID] != nil }.map {
+          ($0, Self.storedCustomization(for: $0.worktreeID, in: $0.repositoryID, sidebar: state.sidebar).title)
+        }
         state.$sidebar.withLock { sidebar in
-          sidebar.setCustomization(title: title, color: color, worktree: worktreeID, in: repositoryID)
+          for (target, title) in stored {
+            sidebar.setCustomization(
+              title: title, color: color, worktree: target.worktreeID, in: target.repositoryID)
+          }
         }
-        syncSidebar(&state)
-        state.worktreeCustomization = nil
-        return .none
-
-      case .worktreeCustomization(.dismiss):
-        state.worktreeCustomization = nil
+        Self.syncSidebar(&state)
         return .none
 
       case .setWorktreeAppearance(let worktreeID, let repositoryID, let title, let color):
         state.$sidebar.withLock { sidebar in
           sidebar.setCustomization(title: title, color: color, worktree: worktreeID, in: repositoryID)
         }
-        syncSidebar(&state)
+        Self.syncSidebar(&state)
+        return .none
+
+      case .collapseOtherRepositories(let repositoryID):
+        let others = state.repositories.ids.filter { $0 != repositoryID }
+        state.$sidebar.withLock { sidebar in
+          for id in others { sidebar.sections[id, default: .init()].collapsed = true }
+        }
+        return .none
+
+      case .archiveScriptCompleted(let worktreeID, let exitCode?, let tabID) where exitCode != 0:
+        guard state.sidebarItems[id: worktreeID]?.lifecycle == .archiving else { return .none }
+        state.sidebarItems[id: worktreeID]?.failure = RowFailure(
+          title: "Archive script failed", tabID: tabID, since: now, retry: .archive)
+        return .none
+
+      case .deleteScriptCompleted(let worktreeID, let exitCode?, let tabID) where exitCode != 0:
+        guard state.sidebarItems[id: worktreeID]?.lifecycle == .deletingScript else { return .none }
+        state.sidebarItems[id: worktreeID]?.failure = RowFailure(
+          title: "Delete script failed", tabID: tabID, since: now, retry: .delete)
+        return .none
+
+      case .agentStatus(.markWorktreesRead(let worktreeIDs)):
+        for id in worktreeIDs where state.sidebarItems[id: id]?.isFailedCreation == false {
+          state.sidebarItems[id: id]?.failure = nil
+        }
         return .none
 
       default:
         return .none
       }
     }
+  }
+}
+
+extension RepositoriesFeature.State {
+  /// Nil for what has no title of its own: a main worktree is called after its branch.
+  fileprivate func renaming(of target: SidebarRenameTarget) -> SidebarRenaming? {
+    switch target {
+    case .repository(let id):
+      guard let repository = repositories[id: id], repository.isGitRepository, removingRepositoryIDs[id] == nil
+      else { return nil }
+      let rows = listedSidebarItems().filter { $0.repositoryID == id }
+      return SidebarRenaming(
+        target: target,
+        rowID: rows.count == 1 ? rows.first?.id : nil,
+        name: Repository.sidebarDisplayName(custom: sidebar.sections[id]?.title, fallback: repository.name),
+        placeholder: repository.name
+      )
+    case .worktree(let id, let repositoryID):
+      guard let row = sidebarItems[id: id], row.lifecycle == .idle, row.isFolder || !row.isMainWorktree,
+        !sidebar.isArchived(id, in: repositoryID), let repository = repositories[id: repositoryID]
+      else { return nil }
+      return SidebarRenaming(
+        target: target, rowID: id, name: row.customTitle ?? "",
+        placeholder: row.isFolder ? repository.name : row.branchName)
+    }
+  }
+
+  /// The palette can ask while the row is in a closed group or filtered out.
+  fileprivate mutating func showForRenaming(_ renaming: SidebarRenaming) {
+    sidebarPane = .worktrees
+    guard let rowID = renaming.rowID else {
+      statusFilter = .all
+      return
+    }
+    if isHiddenByFilter(rowID) { statusFilter = .all }
+    @Shared(.sidebarPinnedClosed) var isPinnedClosed
+    if isPinnedClosed, sidebarStructure.isPinned(rowID) { $isPinnedClosed.withLock { $0 = false } }
+    if !sidebarStructure.hoistedRowIDs.contains(rowID), let row = sidebarItems[id: rowID] {
+      expandGroups(around: rowID, in: row.repositoryID)
+    }
+  }
+
+  /// The title these words make; nil when there is nothing left to name.
+  func title(typed text: String, for target: SidebarRenameTarget) -> (repositoryID: Repository.ID, value: String?)? {
+    let words = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+      .trimmingCharacters(in: .whitespaces)
+    let repositoryID: Repository.ID
+    let name: String?
+    switch target {
+    case .repository(let id):
+      repositoryID = id
+      name = repositories[id: id]?.name
+    case .worktree(let id, let owner):
+      repositoryID = owner
+      name = sidebarItems[id: id].flatMap { $0.isFolder ? repositories[id: owner]?.name : $0.branchName }
+    }
+    guard let name else { return nil }
+    return (repositoryID, words.isEmpty || words == name ? nil : words)
   }
 }

@@ -56,72 +56,55 @@ struct WorktreeCustomizationParentTests {
     return state
   }
 
-  @Test func requestCustomizeWorktreeSeedsPromptFromStoredItem() async {
+  @Test func blankRenameRestoresBranch() async {
     var initial = makeInitialState()
-    initial.$sidebar.withLock { sidebar in
-      sidebar.sections[self.repoID]?.buckets[.unpinned]?.items[self.worktreeID]?.title = "Spicy"
-      sidebar.sections[self.repoID]?.buckets[.unpinned]?.items[self.worktreeID]?.color = .blue
-    }
-    let store = TestStore(initialState: initial) {
-      RepositoriesFeature()
-    }
+    initial.$sidebar.withLock { $0.setCustomization(title: "Old", color: .blue, worktree: worktreeID, in: repoID) }
+    initial.reconcileSidebarForTesting()
+    let store = TestStore(initialState: initial) { RepositoriesFeature() }
+    store.exhaustivity = .off
 
-    await store.send(.requestCustomizeWorktree(worktreeID, repoID)) {
-      $0.worktreeCustomization = WorktreeCustomizationFeature.State(
-        worktreeID: self.worktreeID,
-        repositoryID: self.repoID,
-        defaultName: "feature/x",
-        title: "Spicy",
-        color: .blue,
-      )
-    }
+    await store.send(.beginRename(.worktree(worktreeID, repoID)))
+    #expect(
+      store.state.renaming
+        == SidebarRenaming(
+          target: .worktree(worktreeID, repoID), rowID: worktreeID, name: "Old", placeholder: "feature/x"))
+    await store.send(.commitRename("  ", for: .worktree(worktreeID, repoID)))
+    #expect(store.state.renaming == nil)
+    #expect(store.state.sidebarItems[id: worktreeID]?.customTitle == nil)
+    #expect(store.state.sidebarItems[id: worktreeID]?.customTint == .blue)
   }
 
-  @Test func requestCustomizeWorktreeSeedsEmptyPromptWhenNoStoredItem() async {
-    let store = TestStore(initialState: makeInitialState(seedSidebarBucket: false)) {
-      RepositoriesFeature()
-    }
+  @Test func escapeKeepsTitle() async {
+    var initial = makeInitialState()
+    initial.$sidebar.withLock { $0.setCustomization(title: "Old", color: nil, worktree: worktreeID, in: repoID) }
+    initial.reconcileSidebarForTesting()
+    let store = TestStore(initialState: initial) { RepositoriesFeature() }
+    store.exhaustivity = .off
 
-    await store.send(.requestCustomizeWorktree(worktreeID, repoID)) {
-      $0.worktreeCustomization = WorktreeCustomizationFeature.State(
-        worktreeID: self.worktreeID,
-        repositoryID: self.repoID,
-        defaultName: "feature/x",
-        title: "",
-        color: nil,
-      )
-    }
+    await store.send(.beginRename(.worktree(worktreeID, repoID)))
+    await store.send(.cancelRename)
+    #expect(store.state.renaming == nil)
+    #expect(store.state.sidebarItems[id: worktreeID]?.customTitle == "Old")
   }
 
-  @Test func requestCustomizeWorktreeOpensSheetForFolderSyntheticRow() async {
-    // Folder synthetic rows ARE the row the user customizes; they share the worktree path so the
-    // per-row title / color the picker writes lands on the visible folder row.
-    let store = TestStore(
-      initialState: makeInitialState(isGitRepository: false, seedSidebarBucket: false)
-    ) {
-      RepositoriesFeature()
-    }
+  @Test func renamingShowsAFilteredRow() async {
+    var initial = makeInitialState()
+    initial.statusFilter = .failed
+    initial.reconcileSidebarForTesting()
+    let store = TestStore(initialState: initial) { RepositoriesFeature() }
+    store.exhaustivity = .off
 
-    await store.send(.requestCustomizeWorktree(worktreeID, repoID)) {
-      $0.worktreeCustomization = WorktreeCustomizationFeature.State(
-        worktreeID: self.worktreeID,
-        repositoryID: self.repoID,
-        defaultName: "customize-wt-repo",
-        title: "",
-        color: nil,
-      )
-    }
+    await store.send(.beginRename(.worktree(worktreeID, repoID)))
+    #expect(store.state.statusFilter == .all)
+    #expect(store.state.renaming?.rowID == worktreeID)
   }
 
-  @Test func requestCustomizeWorktreeNoOpsForMainWorktrees() async {
-    // The context menu hides the entry for the main worktree row, but a future palette /
-    // deeplink could still route here. The reducer guard is the backstop.
-    let store = TestStore(initialState: makeInitialState(seedSidebarBucket: false)) {
-      RepositoriesFeature()
-    }
+  @Test func whatHasNoTitleIsNotRenamed() async {
+    let store = TestStore(initialState: makeInitialState()) { RepositoriesFeature() }
 
-    await store.send(.requestCustomizeWorktree(WorktreeID("\(repoID)/main"), repoID))
-    #expect(store.state.worktreeCustomization == nil)
+    // A main worktree is called after its branch, and a row can go before the name is typed.
+    await store.send(.beginRename(.worktree(WorktreeID("\(repoID)/main"), repoID)))
+    await store.send(.commitRename("Late", for: .worktree("/tmp/gone", repoID)))
   }
 
   @Test func mainWorktreeAppearanceSurvivesSidebarReconcile() {
@@ -163,84 +146,22 @@ struct WorktreeCustomizationParentTests {
     #expect(state.sidebar.sections[repoID]?.buckets[.pinned]?.items[mainID] == nil)
   }
 
-  @Test func saveDelegatePersistsTitleAndColorToBucketedItem() async {
-    var initial = makeInitialState()
-    initial.worktreeCustomization = WorktreeCustomizationFeature.State(
-      worktreeID: worktreeID,
-      repositoryID: repoID,
-      defaultName: "feature/x",
-      title: "",
-      color: nil,
-    )
-    let store = TestStore(initialState: initial) {
-      RepositoriesFeature()
-    }
-
-    await store.send(
-      .worktreeCustomization(
-        .presented(
-          .delegate(
-            .save(
-              worktreeID: worktreeID,
-              repositoryID: repoID,
-              title: "Renamed",
-              color: .red,
-            )
-          )))
-    ) {
-      $0.worktreeCustomization = nil
-      $0.$sidebar.withLock { sidebar in
-        sidebar.sections[self.repoID]?.buckets[.unpinned]?.items[self.worktreeID]?.title =
-          "Renamed"
-        sidebar.sections[self.repoID]?.buckets[.unpinned]?.items[self.worktreeID]?.color = .red
-      }
-      // syncSidebar fans the bucketed Item write into the per-row mirror.
-      $0.sidebarItems[id: self.worktreeID]?.customTitle = "Renamed"
-      $0.sidebarItems[id: self.worktreeID]?.customTint = .red
-      // The save action invalidates every cache; mirror the post-reduce hook
-      // so the test diff only contains intentional state changes.
-      $0.applyPostReduceCacheRecomputes()
-    }
-  }
-
-  @Test func saveDelegateRefreshesSelectedWorktreeSlice() async {
+  @Test func aNewTitleKeepsTheColourAndReachesTheToolbar() async {
     var initial = makeInitialState()
     initial.setSingleWorktreeSelection(worktreeID)
-    initial.applyPostReduceCacheRecomputes([.selectedWorktreeSlice, .sidebarSelectionSlice])
-    initial.worktreeCustomization = WorktreeCustomizationFeature.State(
-      worktreeID: worktreeID,
-      repositoryID: repoID,
-      defaultName: "feature/x",
-      title: "",
-      color: nil,
-    )
-    let store = TestStore(initialState: initial) {
-      RepositoriesFeature()
-    }
+    initial.$sidebar.withLock { $0.setCustomization(title: nil, color: .red, worktree: worktreeID, in: repoID) }
+    initial.reconcileSidebarForTesting()
+    let store = TestStore(initialState: initial) { RepositoriesFeature() }
 
-    await store.send(
-      .worktreeCustomization(
-        .presented(
-          .delegate(
-            .save(
-              worktreeID: worktreeID,
-              repositoryID: repoID,
-              title: "Renamed",
-              color: .red,
-            )
-          )))
-    ) {
-      $0.worktreeCustomization = nil
-      $0.$sidebar.withLock { sidebar in
-        sidebar.sections[self.repoID]?.buckets[.unpinned]?.items[self.worktreeID]?.title =
-          "Renamed"
-        sidebar.sections[self.repoID]?.buckets[.unpinned]?.items[self.worktreeID]?.color = .red
+    // Pasted lines become one.
+    await store.send(.commitRename(" Who changed\nwhat ", for: .worktree(worktreeID, repoID))) {
+      $0.$sidebar.withLock {
+        $0.setCustomization(title: "Who changed what", color: .red, worktree: self.worktreeID, in: self.repoID)
       }
-      $0.sidebarItems[id: self.worktreeID]?.customTitle = "Renamed"
-      $0.sidebarItems[id: self.worktreeID]?.customTint = .red
+      $0.sidebarItems[id: self.worktreeID]?.customTitle = "Who changed what"
       $0.applyPostReduceCacheRecomputes()
     }
-    #expect(store.state.selectedWorktreeSlice?.resolvedSidebarTitle == "Renamed")
+    #expect(store.state.selectedWorktreeSlice?.resolvedSidebarTitle == "Who changed what")
     #expect(store.state.selectedWorktreeSlice?.customTint == .red)
   }
 
@@ -360,23 +281,44 @@ struct WorktreeCustomizationParentTests {
     #expect(store.state.sidebar.sections[repoID]?.buckets[.pinned]?.items[worktreeID]?.color == .red)
   }
 
-  @Test func cancelDelegateClearsPresentedState() async {
-    var initial = makeInitialState()
-    initial.worktreeCustomization = WorktreeCustomizationFeature.State(
-      worktreeID: worktreeID,
-      repositoryID: repoID,
-      defaultName: "feature/x",
-      title: "",
-      color: nil,
-    )
-    let store = TestStore(initialState: initial) {
-      RepositoriesFeature()
-    }
+  // MARK: - Failed scripts.
 
-    await store.send(
-      .worktreeCustomization(.presented(.delegate(.cancel)))
-    ) {
-      $0.worktreeCustomization = nil
-    }
+  @Test func aFailedScriptStaysOnTheRowUntilDismissed() async {
+    var initial = makeInitialState()
+    initial.sidebarItems[id: worktreeID]?.lifecycle = .archiving
+    let store = TestStore(initialState: initial) { RepositoriesFeature() }
+    store.exhaustivity = .off
+    store.dependencies.date = .constant(Date(timeIntervalSince1970: 0))
+
+    #expect(store.state.sidebarItems[id: worktreeID]?.step == "Running archive script")
+    await store.send(.archiveScriptCompleted(worktreeID: worktreeID, exitCode: 1, tabId: nil))
+    await store.receive(\.sidebarItems)
+    let row = store.state.sidebarItems[id: worktreeID]
+    #expect(row?.step == "Archive script failed")
+    #expect(row?.failure?.retry == .archive)
+    #expect(row?.activity.status == .failed)
+
+    await store.send(.agentStatus(.markWorktreesRead([worktreeID])))
+    #expect(store.state.sidebarItems[id: worktreeID]?.step == nil)
+    #expect(store.state.sidebarItems[id: worktreeID]?.activity.status == .idle)
+  }
+
+  @Test func runningAgainEndsTheFailure() async {
+    var initial = makeInitialState()
+    initial.sidebarItems[id: worktreeID]?.failure = RowFailure(
+      title: "Delete script failed", tabID: nil, since: Date(timeIntervalSince1970: 0), retry: .delete)
+    let store = TestStore(initialState: initial) { RepositoriesFeature() }
+    store.exhaustivity = .off
+
+    await store.send(.sidebarItems(.element(id: worktreeID, action: .lifecycleChanged(.deletingScript))))
+    #expect(store.state.sidebarItems[id: worktreeID]?.failure == nil)
+    #expect(store.state.sidebarItems[id: worktreeID]?.step == "Running delete script")
+  }
+
+  @Test func aFailureIsOneBoundedLine() {
+    let failure = RowFailure(
+      title: "\n  \nfatal: \(String(repeating: "x", count: 300))\nmore", tabID: nil, since: .distantPast)
+    #expect(failure.firstLine.count == 200)
+    #expect(failure.firstLine.hasPrefix("fatal: x"))
   }
 }

@@ -20,6 +20,7 @@ struct SidebarRowContext: Equatable {
   var isSelected = false
   /// Selected while the list has the keyboard.
   var isFocused = false
+  var renaming: SidebarRenaming?
 }
 
 /// The same for all rows. Reduced to each section, so that a new selection evaluates only the sections it touches.
@@ -28,11 +29,13 @@ struct SidebarListContext: Equatable {
   let shortcutHintByID: [Worktree.ID: String]
   private(set) var selectedRowIDs: Set<Worktree.ID>
   private(set) var isFocused: Bool
+  var renaming: SidebarRenaming?
 
   func restricted(to rowIDs: [Worktree.ID]) -> Self {
     var context = self
     context.selectedRowIDs = selectedRowIDs.isEmpty ? [] : Set(rowIDs.filter(selectedRowIDs.contains))
     context.isFocused = isFocused && !context.selectedRowIDs.isEmpty
+    if !rowIDs.contains(where: { $0 == renaming?.rowID }) { context.renaming = nil }
     return context
   }
 
@@ -40,7 +43,8 @@ struct SidebarListContext: Equatable {
     let isSelected = selectedRowIDs.contains(rowID)
     return SidebarRowContext(
       nameTail: nameTailByID[rowID], shortcutHint: shortcutHintByID[rowID],
-      isSelected: isSelected, isFocused: isSelected && isFocused)
+      isSelected: isSelected, isFocused: isSelected && isFocused,
+      renaming: renaming?.rowID == rowID ? renaming : nil)
   }
 }
 
@@ -54,13 +58,44 @@ enum SidebarRowStyle: Equatable {
 }
 
 struct SidebarItemView: View {
+  @Environment(\.kitMetrics) private var metrics
   let store: StoreOf<SidebarItemFeature>
+  let parentStore: StoreOf<RepositoriesFeature>
   let style: SidebarRowStyle
   var context = SidebarRowContext()
   /// The part of the branch below its name groups.
   var nestedName: String?
 
   var body: some View {
+    content
+      .overlay(alignment: .leading) {
+        if let hint = context.shortcutHint { SidebarRowNumber(hint: hint) }
+      }
+      .help(store.branchName)
+  }
+
+  @ViewBuilder private var content: some View {
+    if let renaming = context.renaming {
+      HStack(spacing: metrics.scaled(7)) {
+        KitMarkView(.status(store.activity.status))
+        SidebarRenameField(renaming: renaming, store: parentStore)
+        SidebarRowAge(since: store.activity.since)
+      }
+      .padding(.leading, metrics.rowIndent(level: level))
+      .padding(.trailing, metrics.space2)
+      .frame(height: metrics.row)
+      .kitRowGround(isSelected: context.isSelected)
+    } else {
+      row.overlay(alignment: .leading) {
+        // Between mark and name, so that the names of all rows stay below each other.
+        if let color = ownColor {
+          KitStripe(color).padding(.leading, metrics.rowIndent(level: level) + metrics.icon + metrics.scaled(2))
+        }
+      }
+    }
+  }
+
+  private var row: some View {
     KitRow(
       title,
       mark: .status(store.activity.status),
@@ -74,9 +109,13 @@ struct SidebarItemView: View {
       if case .repository(let repository) = style, let host = repository.hostInfo {
         SidebarHostLabel(host: host)
       }
-      SidebarRowEnd(since: store.activity.since, shortcutHint: context.shortcutHint)
+      SidebarRowEnd(row: store, store: parentStore)
     }
-    .help(store.branchName)
+  }
+
+  /// In the one row of a repository its colour stands there already.
+  private var ownColor: RepositoryColor? {
+    if case .repository = style { nil } else { store.customTint }
   }
 
   private var title: KitRowTitle {
@@ -101,25 +140,82 @@ struct SidebarItemView: View {
   }
 
   private var subtitle: String? {
-    if case .group(let repository, _, true) = style { repository } else { nil }
+    let repository: String? = if case .group(let repository, _, true) = style { repository } else { nil }
+    let lines = [store.step, repository].compactMap(\.self)
+    return lines.isEmpty ? nil : lines.joined(separator: " · ")
   }
 }
 
-/// How long the state lasts, or the row's key while a modifier is held. Its own view: the clock and the modifier keys
-/// evaluate nothing else of the row.
-private struct SidebarRowEnd: View {
+/// The number of a pinned worktree while ⌃ is held. Its own view: the modifier keys evaluate nothing else of the row.
+private struct SidebarRowNumber: View {
   @Environment(\.kitTheme) private var theme
   @Environment(\.kitMetrics) private var metrics
   @Environment(CommandKeyObserver.self) private var commandKeyObserver: CommandKeyObserver?
-  let since: Date?
-  let shortcutHint: String?
+  let hint: String
 
   var body: some View {
-    let hint = shortcutHint.flatMap { commandKeyObserver?.visibleHint($0) }
+    if let hint = commandKeyObserver?.visibleHint(hint) {
+      // Beside the mark there is room for the key alone.
+      Text(hint.suffix(1))
+        .kitFont(.mono)
+        .foregroundStyle(theme.text)
+        .fixedSize()
+        .frame(width: metrics.scaled(7))
+        .offset(x: -metrics.space1)
+        .help(hint)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+  }
+}
+
+/// What can be done about the row's step, else how long its state lasts. Its own view: hover evaluates nothing else.
+private struct SidebarRowEnd: View {
+  let row: StoreOf<SidebarItemFeature>
+  let store: StoreOf<RepositoriesFeature>
+
+  var body: some View {
+    let id = row.state.id
+    if row.isFailedCreation {
+      KitButton("Edit…", help: "Open the New Worktree sheet with what was typed") {
+        store.send(.reopenFailedCreation(id))
+      }
+      KitToolButton(.close, label: "Discard") { store.send(.dismissFailedCreation(id)) }
+    } else if row.lifecycle == .idle, !row.isMissing, let retry = row.failure?.retry {
+      KitButton("Retry") { send(retry, for: id) }
+      KitToolButton(.close, label: "Dismiss") {
+        store.send(.sidebarItems(.element(id: id, action: .failureChanged(nil))))
+      }
+    } else if id.isPending, row.lifecycle == .pending, isHovered(id) {
+      KitButton("Cancel", help: "Stop creating this worktree") { store.send(.cancelPendingWorktree(id)) }
+    } else if row.isMissing, row.lifecycle == .idle, isHovered(id) {
+      KitButton("Delete…") {
+        store.send(.requestDeleteSidebarItems([.init(worktreeID: id, repositoryID: row.repositoryID)]))
+      }
+    } else {
+      SidebarRowAge(since: row.activity.since)
+    }
+  }
+
+  private func isHovered(_ id: Worktree.ID) -> Bool { SidebarViewState.shared.hoveredRowID == id }
+
+  private func send(_ retry: RowFailure.Retry, for id: Worktree.ID) {
+    switch retry {
+    case .archive: store.send(.archiveWorktreeConfirmed(id, row.repositoryID))
+    // Asks again: what would be lost can have changed since.
+    case .delete: store.send(.requestDeleteSidebarItems([.init(worktreeID: id, repositoryID: row.repositoryID)]))
+    }
+  }
+}
+
+private struct SidebarRowAge: View {
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+  let since: Date?
+
+  var body: some View {
     Group {
-      if let hint {
-        Text(hint)
-      } else if let since {
+      if let since {
         TimelineView(.everyMinute) { context in
           Text(SidebarRowText.age(since: since, now: context.date))
             .accessibilityLabel(SidebarRowText.spokenAge(since: since, now: context.date))

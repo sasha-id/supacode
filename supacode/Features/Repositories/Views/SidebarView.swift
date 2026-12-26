@@ -17,6 +17,8 @@ struct SidebarView: View {
     // observation-track every row and fan per-leaf ticks out to the whole List.
     let archiveTargets = state.sidebarSelectionSlice.archiveTargets
     let deleteTargets = state.sidebarSelectionSlice.deleteTargets
+    // In the field ⌘⌫ deletes text.
+    let isRenaming = state.renaming != nil
 
     return SidebarPaneContent(store: store, terminalManager: terminalManager)
       .safeAreaInset(edge: .top, spacing: 0) {
@@ -55,7 +57,7 @@ struct SidebarView: View {
       }
       .focusedAction(
         \.archiveWorktreeAction,
-        enabled: !archiveTargets.isEmpty,
+        enabled: !archiveTargets.isEmpty && !isRenaming,
         token: archiveTargets
       ) {
         if archiveTargets.count == 1, let target = archiveTargets.first {
@@ -66,7 +68,7 @@ struct SidebarView: View {
       }
       .focusedAction(
         \.deleteWorktreeAction,
-        enabled: !deleteTargets.isEmpty,
+        enabled: !deleteTargets.isEmpty && !isRenaming,
         token: deleteTargets
       ) {
         store.send(.requestDeleteSidebarItems(deleteTargets))

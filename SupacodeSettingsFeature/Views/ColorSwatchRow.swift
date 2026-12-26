@@ -2,7 +2,7 @@ import AppKit
 import SupacodeSettingsShared
 import SwiftUI
 
-/// Predefined palette + Default + Custom hex picker, shared between repo customization and per-script overrides.
+/// Predefined palette + Default + Custom hex picker, for per-script overrides.
 public struct ColorSwatchRow: View {
   @Binding var color: RepositoryColor?
 
@@ -144,7 +144,6 @@ private struct SwatchSelectionRing: ViewModifier {
 
 extension View {
   // Closes the shared color panel so the singleton doesn't outlive this view.
-  // `public` is required: `supacode` (RepositoryCustomizationView) consumes this across module boundaries.
   public func dismissSystemColorPanelOnDisappear() -> some View {
     onDisappear { NSColorPanel.shared.orderOut(nil) }
   }

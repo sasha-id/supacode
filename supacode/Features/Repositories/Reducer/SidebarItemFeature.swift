@@ -130,6 +130,16 @@ struct SidebarItemFeature {
 
     /// What went wrong outside an agent, such as a script. Wins over the agents while set.
     var failure: RowFailure?
+    /// What is happening to the worktree itself, or why it cannot be worked in: the second line of its row.
+    var step: String? {
+      switch lifecycle {
+      case .pending: isFailedCreation ? failure?.firstLine : "Creating"
+      case .archiving: "Running archive script"
+      case .deletingScript: "Running delete script"
+      case .deleting: "Deleting"
+      case .idle: isMissing ? "Folder missing" : failure?.firstLine
+      }
+    }
     /// There is no worktree behind this row, only what was typed for it.
     var isFailedCreation: Bool { id.isPending && failure != nil }
 
@@ -175,6 +185,8 @@ struct SidebarItemFeature {
       case .lifecycleChanged(let next):
         guard state.lifecycle != next else { return .none }
         state.lifecycle = next
+        // It runs again.
+        if next.isTerminating { state.failure = nil }
         return .none
 
       case .diffStatsChanged(let added, let removed):
@@ -420,6 +432,7 @@ struct SidebarContextRow: Equatable, Sendable, Identifiable {
   let isPinned: Bool
   let isMainWorktree: Bool
   let name: String
+  let customTint: RepositoryColor?
   let isMissing: Bool
   let isAttached: Bool
   let host: RemoteHost?
@@ -434,6 +447,7 @@ struct SidebarContextRow: Equatable, Sendable, Identifiable {
     self.isPinned = row.isPinned
     self.isMainWorktree = row.isMainWorktree
     self.name = row.name
+    self.customTint = row.customTint
     self.isMissing = row.isMissing
     self.isAttached = row.isAttached
     self.host = row.host
@@ -441,6 +455,12 @@ struct SidebarContextRow: Equatable, Sendable, Identifiable {
   }
 
   var isFolder: Bool { kind == .folder }
+  var archiveTarget: RepositoriesFeature.ArchiveWorktreeTarget {
+    .init(worktreeID: id, repositoryID: repositoryID)
+  }
+  var deleteTarget: RepositoriesFeature.DeleteWorktreeTarget {
+    .init(worktreeID: id, repositoryID: repositoryID)
+  }
 }
 
 /// Cached projection of the sidebar's effective selection (the multi-selection
@@ -451,14 +471,28 @@ struct SidebarContextRow: Equatable, Sendable, Identifiable {
 /// whole List.
 struct SidebarSelectionSlice: Equatable, Sendable {
   var rows: [SidebarContextRow] = []
-  /// Rows a bulk archive can act on: idle, non-main.
   var archiveTargets: [RepositoriesFeature.ArchiveWorktreeTarget] = []
   var deleteTargets: [RepositoriesFeature.DeleteWorktreeTarget] = []
-  /// Mixed-kind bulk selections surface no context menu; per-kind actions don't compose.
-  var hasMixedKindSelection: Bool = false
-  var isAllFoldersBulk: Bool = false
 
   static let empty = SidebarSelectionSlice()
+
+  init(
+    rows: [SidebarContextRow] = [],
+    archiveTargets: [RepositoriesFeature.ArchiveWorktreeTarget] = [],
+    deleteTargets: [RepositoriesFeature.DeleteWorktreeTarget] = []
+  ) {
+    self.rows = rows
+    self.archiveTargets = archiveTargets
+    self.deleteTargets = deleteTargets
+  }
+
+  init(selected rows: [SidebarContextRow]) {
+    let actions = SidebarRowActions(rows: rows)
+    // Main worktrees alone are asked for too: the question then says why they stay.
+    let deletes = actions.deletes.isEmpty ? rows.filter { $0.lifecycle == .idle } : actions.deletes
+    self.init(
+      rows: rows, archiveTargets: actions.archives.map(\.archiveTarget), deleteTargets: deletes.map(\.deleteTarget))
+  }
 
   /// Rows the row context menu acts on: the whole selection when the
   /// right-clicked row is part of a multi-selection, else that row alone.
@@ -466,6 +500,27 @@ struct SidebarSelectionSlice: Equatable, Sendable {
     guard rows.count > 1, rows.contains(where: { $0.id == row.id }) else { return [row] }
     return rows
   }
+}
+
+/// What can be done with these rows together. A folder never keeps the worktrees beside it from being archived or
+/// deleted: only when nothing but folders is chosen are they the ones to remove.
+struct SidebarRowActions: Equatable {
+  let pins: [SidebarContextRow]
+  let colours: [SidebarContextRow]
+  let archives: [SidebarContextRow]
+  let deletes: [SidebarContextRow]
+
+  init(rows: [SidebarContextRow]) {
+    let idle = rows.filter { $0.lifecycle == .idle }
+    let worktrees = idle.filter { !$0.isFolder && !$0.isMainWorktree }
+    pins = rows.filter { !$0.lifecycle.isTerminating && !$0.isFailedCreation }
+    colours = idle.filter { $0.isFolder || !$0.isMainWorktree }
+    archives = worktrees
+    deletes = worktrees.isEmpty ? idle.filter(\.isFolder) : worktrees
+  }
+
+  var areAllPinned: Bool { pins.allSatisfy(\.isPinned) }
+  var removesFolders: Bool { deletes.first?.isFolder == true }
 }
 
 extension SidebarItemFeature {

@@ -31,19 +31,21 @@ struct SidebarListView: View {
     )
     let pendingSidebarReveal = state.pendingSidebarReveal
 
-    // The only legal view-side computation: a trivial join from the
-    // reducer-derived `slotByID` against the shortcut overrides. The Cmd state
-    // is read by the row's trailing view, so a press doesn't re-run this body.
+    // The only legal view-side computation: a trivial join of the pinned rows
+    // with the shortcut overrides. The modifier keys are read by the row's
+    // number, so a press doesn't re-run this body.
     let overrides = settingsFile.global.shortcutOverrides
-    let shortcutHintByID: [Worktree.ID: String] = structure.slotByID.compactMapValues { index in
-      AppShortcuts.worktreeSelectionShortcutDisplay(atSlot: index, overrides: overrides)
+    var shortcutHintByID: [Worktree.ID: String] = [:]
+    for (index, rowID) in structure.numberedRowIDs.enumerated() {
+      shortcutHintByID[rowID] = AppShortcuts.worktreeSelectionShortcutDisplay(atSlot: index, overrides: overrides)
     }
 
     let context = SidebarListContext(
       nameTailByID: structure.nameTailByID,
       shortcutHintByID: shortcutHintByID,
       selectedRowIDs: Set(currentSelections.compactMap(\.worktreeID)),
-      isFocused: isSidebarFocused
+      isFocused: isSidebarFocused,
+      renaming: state.renaming
     )
     let raisedSectionIDs = structure.raisedSectionIDs
     let groupAboveDivider = structure.groupAboveDivider
@@ -78,6 +80,8 @@ struct SidebarListView: View {
               isFailureSelected: section.repositoryID.map {
                 currentSelections.contains(.failedRepository($0))
               } ?? false,
+              missingRowIDs: section.repositoryID.flatMap { structure.missingRowIDs[$0] } ?? [],
+              headingRenaming: section.repositoryID.flatMap { state.renaming?.ofHeading($0) },
               store: store
             )
           }
@@ -123,6 +127,8 @@ struct SidebarListView: View {
           return true
         }
         .onKeyPress { keyPress in
+          // What is typed for a name is for the field alone.
+          guard store.renaming == nil else { return .ignored }
           if keyPress.key == .escape {
             // Never forwarded below: in a terminal it interrupts the agent.
             if isFiltered { store.send(.setStatusFilter(.all)) }
@@ -147,7 +153,7 @@ struct SidebarListView: View {
         .background(
           // NSOutlineView consumes arrow keys before SwiftUI `onKeyPress` runs.
           SidebarRightArrowMonitor(isSidebarFocused: isSidebarFocused) {
-            guard let worktreeID = store.selectedWorktreeID,
+            guard store.renaming == nil, let worktreeID = store.selectedWorktreeID,
               state.sidebarSelectedWorktreeIDs.count == 1,
               state.sidebarSelectedWorktreeIDs.contains(worktreeID),
               let host = terminalManager.hostIfExists(for: worktreeID)
@@ -172,6 +178,17 @@ struct SidebarListView: View {
       }
       .task(id: pendingSidebarReveal?.id) {
         await revealPendingSidebarWorktree(pendingSidebarReveal, with: scrollProxy)
+      }
+      .task(id: state.renaming) {
+        guard let renaming = store.renaming else { return }
+        // The row may be in a group that has just been opened.
+        await Task.yield()
+        await Task.yield()
+        if let rowID = renaming.rowID {
+          scrollProxy.scrollTo(rowID)
+        } else if case .repository(let id) = renaming.target {
+          scrollProxy.scrollTo(SidebarStructure.Section.SectionID.repository(id))
+        }
       }
     }
   }
@@ -237,15 +254,7 @@ struct SidebarListView: View {
   ) async {
     guard let pendingSidebarReveal else { return }
     if store.state.isHiddenByFilter(pendingSidebarReveal.worktreeID) { store.send(.setStatusFilter(.all)) }
-    if store.sidebarStructure.isPinnedClosed,
-      store.sidebarStructure.sections.contains(where: { section in
-        if case .highlight(.pinned, let rowIDs) = section {
-          rowIDs.contains(pendingSidebarReveal.worktreeID)
-        } else {
-          false
-        }
-      })
-    {
+    if store.sidebarStructure.isPinnedClosed, store.sidebarStructure.isPinned(pendingSidebarReveal.worktreeID) {
       $isPinnedClosed.withLock { $0 = false }
       // Now, not in the next update: the rows must be there before the scrolling.
       store.send(.sidebarNestByBranchChanged)
@@ -313,6 +322,8 @@ private struct SidebarSectionDispatcher: View {
   let isNarrow: Bool
   let newWorktreeKey: String?
   let isFailureSelected: Bool
+  let missingRowIDs: [Worktree.ID]
+  let headingRenaming: SidebarRenaming?
   let store: StoreOf<RepositoriesFeature>
 
   var body: some View {
@@ -379,6 +390,7 @@ private struct SidebarSectionDispatcher: View {
             isRemoving: isRemoving,
             isRaised: isRaised,
             newWorktreeKey: newWorktreeKey,
+            renaming: headingRenaming,
             store: store
           )
           if heading.isExpanded {
@@ -389,12 +401,32 @@ private struct SidebarSectionDispatcher: View {
               isRepositoryRemoving: isRemoving,
               store: store
             )
+            if !missingRowIDs.isEmpty, !isRemoving {
+              SidebarMissingFoldersMessage(repositoryID: repositoryID, rowIDs: missingRowIDs, store: store)
+            }
           }
         } header: {
           EmptyView()
         }
       }
     }
+  }
+}
+
+/// One question for all of a repository's worktrees whose folder is gone.
+private struct SidebarMissingFoldersMessage: View {
+  let repositoryID: Repository.ID
+  let rowIDs: [Worktree.ID]
+  let store: StoreOf<RepositoriesFeature>
+
+  var body: some View {
+    KitMessage("\(rowIDs.count) folders are missing", mark: .status(.missing), isInline: true) {
+      KitButton("Delete All…") {
+        store.send(.requestDeleteSidebarItems(rowIDs.map { .init(worktreeID: $0, repositoryID: repositoryID) }))
+      }
+    }
+    .sidebarListRow()
+    .moveDisabled(true)
   }
 }
 
@@ -405,19 +437,51 @@ private struct SidebarRepositoryHeadingRow: View {
   let isRemoving: Bool
   let isRaised: Bool
   let newWorktreeKey: String?
+  let renaming: SidebarRenaming?
   let store: StoreOf<RepositoriesFeature>
 
   var body: some View {
-    SidebarRepositoryHeadingView(
-      repositoryID: repositoryID,
-      heading: heading,
-      counts: store.statusCountsByRepositoryID[repositoryID]?.all ?? StatusCounts(),
-      isRemoving: isRemoving,
-      isConnecting: store.resolvingRemoteRepositoryIDs.contains(repositoryID),
-      newWorktreeKey: newWorktreeKey,
-      store: store
-    )
+    let counts = store.statusCountsByRepositoryID[repositoryID]?.all ?? StatusCounts()
+    Group {
+      if let renaming {
+        SidebarRepositoryRenameHeading(renaming: renaming, heading: heading, count: counts[.all], store: store)
+      } else {
+        SidebarRepositoryHeadingView(
+          repositoryID: repositoryID,
+          heading: heading,
+          counts: counts,
+          isRemoving: isRemoving,
+          isConnecting: store.resolvingRemoteRepositoryIDs.contains(repositoryID),
+          newWorktreeKey: newWorktreeKey,
+          store: store
+        )
+      }
+    }
     .sidebarListRow(isRaised: isRaised)
+  }
+}
+
+/// Drawn as the kit's heading, with a field for the name.
+private struct SidebarRepositoryRenameHeading: View {
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+  let renaming: SidebarRenaming
+  let heading: SidebarRepositoryHeading
+  let count: Int
+  let store: StoreOf<RepositoriesFeature>
+
+  var body: some View {
+    HStack(spacing: metrics.scaled(6)) {
+      KitIcon(heading.isExpanded ? .down : .right, size: 12)
+      KitStripe(heading.color)
+      SidebarRenameField(renaming: renaming, store: store)
+      Text(count, format: .number.grouping(.never)).kitFont(.mono)
+    }
+    .foregroundStyle(theme.text2)
+    .padding(.leading, metrics.scaled(6))
+    .padding(.trailing, metrics.space2)
+    .frame(height: metrics.heading, alignment: .bottom)
+    .moveDisabled(true)
   }
 }
 
@@ -492,57 +556,6 @@ private struct SidebarRepositoryHeadingView: View {
   private var menuItems: some View {
     SidebarRepositoryMenuItems(
       repositoryID: repositoryID, isRemoving: isRemoving, isRemote: heading.hostInfo != nil, store: store)
-  }
-}
-
-/// The same for the three dots, the right-click menu, and the one row of a repository without a heading.
-struct SidebarRepositoryMenuItems: View {
-  let repositoryID: Repository.ID
-  let isRemoving: Bool
-  /// A remote repository has no settings here, and removing it leaves its files alone.
-  let isRemote: Bool
-  let store: StoreOf<RepositoriesFeature>
-
-  var body: some View {
-    Button {
-      store.send(.createRandomWorktreeInRepository(repositoryID))
-    } label: {
-      Label("New Worktree…", kitIcon: .plus)
-    }
-    .help("New Worktree")
-    .disabled(isRemoving)
-    Divider()
-    Button {
-      store.send(.requestCustomizeRepository(repositoryID))
-    } label: {
-      Label("Customize Appearance…", kitIcon: .edit)
-    }
-    .help("Set a custom title or color")
-    .disabled(isRemoving)
-    if isRemote {
-      Button {
-        store.send(.requestEditRemoteRepository(repositoryID))
-      } label: {
-        Label("Edit Connection…", kitIcon: .remote)
-      }
-      .help("Edit the SSH server, port, user, or path")
-      .disabled(isRemoving)
-    } else {
-      Button {
-        store.send(.openRepositorySettings(repositoryID))
-      } label: {
-        Label("Repository Settings…", kitIcon: .gear)
-      }
-      .help("Repository Settings")
-    }
-    Divider()
-    Button(role: .destructive) {
-      store.send(.requestDeleteRepository(repositoryID))
-    } label: {
-      Label(isRemote ? "Remove Remote Repository…" : "Remove Repository…", kitIcon: .trash)
-    }
-    .help(isRemote ? "Remove this remote repository (remote files are untouched)" : "Remove Repository")
-    .disabled(isRemoving)
   }
 }
 

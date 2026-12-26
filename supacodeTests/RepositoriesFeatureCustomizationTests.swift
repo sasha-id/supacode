@@ -39,67 +39,45 @@ struct RepositoriesFeatureCustomizationTests {
     return state
   }
 
-  @Test func requestCustomizeRepositorySeedsPromptFromStoredSidebarSection() async {
+  @Test func aRepositoryIsRenamedInPlace() async {
     var initial = makeInitialState()
-    initial.$sidebar.withLock { sidebar in
-      sidebar.sections[self.repoID] = .init(
-        title: "Pretty",
-        color: .blue,
-      )
-    }
-    let store = TestStore(initialState: initial) {
-      RepositoriesFeature()
-    }
+    initial.$sidebar.withLock { $0.sections[self.repoID] = .init(title: "Pretty", color: .blue) }
+    initial.reconcileSidebarForTesting()
+    let store = TestStore(initialState: initial) { RepositoriesFeature() }
+    store.exhaustivity = .off
 
-    await store.send(.requestCustomizeRepository(repoID)) {
-      $0.repositoryCustomization = RepositoryCustomizationFeature.State(
-        repositoryID: self.repoID,
-        defaultName: "customize-repo",
-        title: "Pretty",
-        color: .blue,
-      )
-    }
+    await store.send(.beginRename(.repository(repoID)))
+    #expect(store.state.renaming?.name == "Pretty")
+    #expect(store.state.renaming?.placeholder == "customize-repo")
+    // Its one row stands for the repository.
+    #expect(store.state.renaming?.rowID == WorktreeID("\(repoID)/main"))
+
+    await store.send(.commitRename("Renamed", for: .repository(repoID)))
+    #expect(store.state.renaming == nil)
+    #expect(store.state.sidebar.sections[repoID]?.title == "Renamed")
+    #expect(store.state.sidebar.sections[repoID]?.color == .blue)
+    #expect(store.state.sidebarStructure.headingByID[repoID]?.name == "Renamed")
+
+    // The name it has anyway is no title.
+    await store.send(.commitRename("customize-repo", for: .repository(repoID)))
+    #expect(store.state.sidebar.sections[repoID]?.title == nil)
   }
 
-  @Test func requestCustomizeRepositoryNoOpsForFolderRepos() async {
-    // Folder repos render through `SidebarFolderRow` and have no
-    // section header to tint. The reducer must reject the request
-    // even if a future deeplink or palette entry tries to invoke
-    // it.
-    let store = TestStore(initialState: makeInitialState(isGitRepository: false)) {
-      RepositoriesFeature()
-    }
+  @Test func aRepositoryGetsItsColour() async {
+    let store = TestStore(initialState: makeInitialState()) { RepositoriesFeature() }
+    store.exhaustivity = .off
 
-    await store.send(.requestCustomizeRepository(repoID))
-    // No state mutation expected — `repositoryCustomization` stays nil.
+    await store.send(.setColor(.red, worktrees: [], repositoryID: repoID))
+    #expect(store.state.sidebar.sections[repoID]?.color == .red)
+    await store.send(.setColor(nil, worktrees: [], repositoryID: repoID))
+    #expect(store.state.sidebar.sections[repoID]?.color == nil)
   }
 
-  @Test func saveDelegatePersistsTitleAndColorToSidebar() async {
-    var initial = makeInitialState()
-    initial.repositoryCustomization = RepositoryCustomizationFeature.State(
-      repositoryID: repoID,
-      defaultName: "customize-repo",
-      title: "",
-      color: nil,
-    )
-    let store = TestStore(initialState: initial) {
-      RepositoriesFeature()
-    }
+  @Test func aFolderIsRenamedAsItsRow() async {
+    // The section title of a folder is shown nowhere.
+    let store = TestStore(initialState: makeInitialState(isGitRepository: false)) { RepositoriesFeature() }
 
-    await store.send(
-      .repositoryCustomization(
-        .presented(
-          .delegate(
-            .save(repositoryID: repoID, title: "Renamed", color: .red),
-          ))),
-    ) {
-      $0.repositoryCustomization = nil
-      $0.$sidebar.withLock { sidebar in
-        sidebar.sections[self.repoID, default: .init()].title = "Renamed"
-        sidebar.sections[self.repoID, default: .init()].color = .red
-      }
-      $0.applyPostReduceCacheRecomputes()
-    }
+    await store.send(.beginRename(.repository(repoID)))
   }
 
   @Test func explicitRemovalDropsCustomizationFromSidebar() async {
@@ -129,22 +107,4 @@ struct RepositoriesFeatureCustomizationTests {
     #expect(store.state.sidebar.sections[repoID] == nil)
   }
 
-  @Test func cancelDelegateClearsPresentedState() async {
-    var initial = makeInitialState()
-    initial.repositoryCustomization = RepositoryCustomizationFeature.State(
-      repositoryID: repoID,
-      defaultName: "customize-repo",
-      title: "",
-      color: nil,
-    )
-    let store = TestStore(initialState: initial) {
-      RepositoriesFeature()
-    }
-
-    await store.send(
-      .repositoryCustomization(.presented(.delegate(.cancel))),
-    ) {
-      $0.repositoryCustomization = nil
-    }
-  }
 }

@@ -624,7 +624,7 @@ struct AppFeatureCommandPaletteTests {
     }
   }
 
-  @Test(.dependencies) func customizeRepositoryAppearanceDispatchesRequest() async {
+  @Test(.dependencies) func renameRepositoryStartsInItsHeading() async {
     let mainWorktree = makeWorktree(
       id: "/tmp/repo-appearance",
       name: "main",
@@ -644,18 +644,13 @@ struct AppFeatureCommandPaletteTests {
       AppFeature()
     }
 
+    store.exhaustivity = .off
     await store.send(.commandPalette(.delegate(.customizeRepositoryAppearance(repository.id))))
-    await store.receive(\.repositories.requestCustomizeRepository) {
-      $0.repositories.repositoryCustomization = RepositoryCustomizationFeature.State(
-        repositoryID: repository.id,
-        defaultName: "repo",
-        title: "",
-        color: nil
-      )
-    }
+    await store.receive(\.repositories.beginRename)
+    #expect(store.state.repositories.renaming?.target == .repository(repository.id))
   }
 
-  @Test(.dependencies) func customizeWorktreeAppearanceDispatchesRequest() async {
+  @Test(.dependencies) func renameWorktreeStartsInItsRow() async {
     let mainWorktree = makeWorktree(
       id: "/tmp/repo-appearance-wt",
       name: "main",
@@ -683,16 +678,10 @@ struct AppFeatureCommandPaletteTests {
       AppFeature()
     }
 
+    store.exhaustivity = .off
     await store.send(.commandPalette(.delegate(.customizeWorktreeAppearance(worktree.id, repository.id))))
-    await store.receive(\.repositories.requestCustomizeWorktree) {
-      $0.repositories.worktreeCustomization = WorktreeCustomizationFeature.State(
-        worktreeID: worktree.id,
-        repositoryID: repository.id,
-        defaultName: "feature/old",
-        title: "",
-        color: nil
-      )
-    }
+    await store.receive(\.repositories.beginRename)
+    #expect(store.state.repositories.renaming?.rowID == worktree.id)
   }
 
   @Test(.dependencies) func selectWorktreeDelegateSelectsAndFocusesTerminal() async {

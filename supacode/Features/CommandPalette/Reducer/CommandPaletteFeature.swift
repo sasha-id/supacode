@@ -355,7 +355,7 @@ struct CommandPaletteFeature {
     )
   }
 
-  /// The "Customize Appearance" actions for the current selection. A folder or
+  /// The "Rename in Sidebar" actions for the current selection. A folder or
   /// non-main worktree customizes its own row; a git selection also offers
   /// repository-level appearance (the sidebar exposes it on the section header,
   /// so from any worktree the palette is the way to reach it). Subtitles echo
@@ -376,7 +376,7 @@ struct CommandPaletteFeature {
     // also its repository's root. Pending rows have no stable target yet,
     // mirroring the sidebar's `!lifecycle.isPending` gate.
     if selectedRow.isFolder {
-      // A loaded folder row renders (and the customization sheet edits) its
+      // A loaded folder row renders (and renaming edits) its
       // per-row bucket, so prefer that; the section is a fallback for a remote
       // folder whose row hasn't loaded yet.
       let folderName = Repository.sidebarDisplayName(
@@ -386,7 +386,7 @@ struct CommandPaletteFeature {
       items.append(
         CommandPaletteItem(
           id: CommandPaletteItemID.customizeWorktreeAppearance(selectedWorktreeID),
-          title: "Customize Appearance",
+          title: "Rename in Sidebar",
           subtitle: folderName,
           kind: .customizeWorktreeAppearance(selectedWorktreeID, selectedRepositoryID),
           subtitleTint: selectedRow.customTint ?? section?.color
@@ -399,7 +399,7 @@ struct CommandPaletteFeature {
       items.append(
         CommandPaletteItem(
           id: CommandPaletteItemID.customizeWorktreeAppearance(selectedWorktreeID),
-          title: "Customize Appearance",
+          title: "Rename in Sidebar",
           subtitle: worktreeDisplayName,
           kind: .customizeWorktreeAppearance(selectedWorktreeID, selectedRepositoryID),
           subtitleTint: selectedRow.customTint
@@ -413,7 +413,7 @@ struct CommandPaletteFeature {
       items.append(
         CommandPaletteItem(
           id: CommandPaletteItemID.customizeRepositoryAppearance(selectedRepositoryID),
-          title: "Customize Repository Appearance",
+          title: "Rename Repository in Sidebar",
           subtitle: repositoryName,
           kind: .customizeRepositoryAppearance(selectedRepositoryID),
           subtitleTint: section?.color

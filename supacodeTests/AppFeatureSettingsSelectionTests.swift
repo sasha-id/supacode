@@ -76,7 +76,7 @@ struct AppFeatureSettingsSelectionTests {
     await store.receive(\.commandPalette.pruneRecency)
   }
 
-  /// A "Customize Appearance" title overrides the directory name in the
+  /// A title given in the sidebar overrides the directory name in the
   /// settings sidebar, otherwise identically-named repos are
   /// indistinguishable there.
   @Test func repositoriesChangedResolvesCustomSidebarTitle() async {
@@ -111,10 +111,10 @@ struct AppFeatureSettingsSelectionTests {
     await store.receive(\.commandPalette.pruneRecency)
   }
 
-  /// Saving a customization never fires `repositoriesChanged`, so the
-  /// summaries must be re-sent from the save itself, with the new title,
-  /// since the save's sidebar write lands after AppFeature's handler runs.
-  @Test func customizationSaveRefreshesSummariesWithNewTitle() async {
+  /// Renaming never fires `repositoriesChanged`, so the
+  /// summaries must be re-sent from the renaming itself, with the new title,
+  /// since the sidebar write lands after AppFeature's handler runs.
+  @Test func renamingRefreshesSummariesWithNewTitle() async {
     let repository = Repository(
       id: "/tmp/repo",
       rootURL: URL(fileURLWithPath: "/tmp/repo"),
@@ -122,12 +122,6 @@ struct AppFeatureSettingsSelectionTests {
       worktrees: []
     )
     var repositoriesState = RepositoriesFeature.State(reconciledRepositories: [repository])
-    repositoriesState.repositoryCustomization = RepositoryCustomizationFeature.State(
-      repositoryID: repository.id,
-      defaultName: repository.name,
-      title: "",
-      color: nil
-    )
     repositoriesState.applyPostReduceCacheRecomputes()
     var settingsState = SettingsFeature.State()
     settingsState.repositorySummaries = [
@@ -142,18 +136,9 @@ struct AppFeatureSettingsSelectionTests {
       AppFeature()
     }
 
-    await store.send(
-      .repositories(
-        .repositoryCustomization(
-          .presented(.delegate(.save(repositoryID: repository.id, title: "Backend", color: nil)))
-        )
-      )
-    ) {
-      $0.repositories.repositoryCustomization = nil
-      $0.repositories.$sidebar.withLock { sidebar in
-        sidebar.sections[repository.id, default: .init()].title = "Backend"
-      }
-      $0.repositories.applyPostReduceCacheRecomputes()
+    await store.send(.repositories(.commitRename("Backend", for: .repository(repository.id)))) {
+      $0.repositories.$sidebar.withLock { $0.sections[repository.id, default: .init()].title = "Backend" }
+      $0.repositories.reconcileSidebarForTesting()
     }
     await store.receive(\.settings.repositoriesChanged) {
       $0.settings.repositorySummaries = [
@@ -267,25 +252,21 @@ struct AppFeatureSettingsSelectionTests {
     }
   }
 
-  /// The customization sheet's save reaches the same re-send through a
-  /// different action shape than `setWorktreeAppearance`; pin the folder arm so
-  /// a reorder of the delegate's associated values can't silently mis-gate it.
-  @Test func folderCustomizationSaveRefreshesSummariesWithNewTitle() async {
+  /// A folder is renamed through its row; pin that arm, which has no
+  /// repository title of its own.
+  @Test func folderRenamingRefreshesSummariesWithNewTitle() async {
+    let rootURL = URL(fileURLWithPath: "/tmp/notes")
+    let rowID = Repository.folderWorktreeID(for: rootURL)
     let repository = Repository(
       id: "/tmp/notes",
-      rootURL: URL(fileURLWithPath: "/tmp/notes"),
+      rootURL: rootURL,
       name: "notes",
-      worktrees: [],
+      worktrees: [
+        Worktree(id: rowID, name: "notes", detail: "", workingDirectory: rootURL, repositoryRootURL: rootURL)
+      ],
       isGitRepository: false
     )
     var repositoriesState = RepositoriesFeature.State(reconciledRepositories: [repository])
-    repositoriesState.worktreeCustomization = WorktreeCustomizationFeature.State(
-      worktreeID: WorktreeID(repository.id.rawValue),
-      repositoryID: repository.id,
-      defaultName: repository.name,
-      title: "",
-      color: nil
-    )
     repositoriesState.applyPostReduceCacheRecomputes()
     var settingsState = SettingsFeature.State()
     settingsState.repositorySummaries = [
@@ -304,32 +285,11 @@ struct AppFeatureSettingsSelectionTests {
       AppFeature()
     }
 
-    await store.send(
-      .repositories(
-        .worktreeCustomization(
-          .presented(
-            .delegate(
-              .save(
-                worktreeID: WorktreeID(repository.id.rawValue),
-                repositoryID: repository.id,
-                title: "Files",
-                color: nil
-              )
-            )
-          )
-        )
-      )
-    ) {
-      $0.repositories.$sidebar.withLock { sidebar in
-        sidebar.setCustomization(
-          title: "Files",
-          color: nil,
-          worktree: WorktreeID(repository.id.rawValue),
-          in: repository.id
-        )
+    await store.send(.repositories(.commitRename("Files", for: .worktree(rowID, repository.id)))) {
+      $0.repositories.$sidebar.withLock {
+        $0.setCustomization(title: "Files", color: nil, worktree: rowID, in: repository.id)
       }
       $0.repositories.reconcileSidebarForTesting()
-      $0.repositories.worktreeCustomization = nil
     }
     await store.receive(\.settings.repositoriesChanged) {
       $0.settings.repositorySummaries = [

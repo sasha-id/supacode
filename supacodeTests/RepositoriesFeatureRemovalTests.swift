@@ -57,7 +57,11 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     }
 
+    store.dependencies.date = .constant(Date(timeIntervalSince1970: 0))
     await store.send(.deleteScriptCompleted(worktreeID: featureWorktree.id, exitCode: 1, tabId: tabId)) {
+      $0.sidebarItems[id: featureWorktree.id]?.failure = RowFailure(
+        title: "Delete script failed", tabID: tabId, since: Date(timeIntervalSince1970: 0),
+        retry: .delete)
       $0.alert = expectedScriptFailureAlert(
         kind: .delete,
         exitMessage: "Script failed (exit code 1).",
@@ -170,7 +174,11 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     }
 
+    store.dependencies.date = .constant(Date(timeIntervalSince1970: 0))
     await store.send(.deleteScriptCompleted(worktreeID: featureWorktree.id, exitCode: 7, tabId: nil)) {
+      $0.sidebarItems[id: featureWorktree.id]?.failure = RowFailure(
+        title: "Delete script failed", tabID: nil, since: Date(timeIntervalSince1970: 0),
+        retry: .delete)
       $0.alert = expectedScriptFailureAlert(
         kind: .delete,
         exitMessage: "Script exited with code 7.",
@@ -407,6 +415,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     )
     #expect(store.state.sidebarItems[id: featureWorktree.id]?.lifecycle == .deletingScript)
 
+    store.dependencies.date = .constant(Date(timeIntervalSince1970: 0))
     await store.send(.deleteScriptCompleted(worktreeID: featureWorktree.id, exitCode: 1, tabId: nil))
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
@@ -1010,6 +1019,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
+    store.dependencies.date = .constant(Date(timeIntervalSince1970: 0))
     await store.send(
       .deleteScriptCompleted(worktreeID: folderWorktree.id, exitCode: 2, tabId: nil)
     )

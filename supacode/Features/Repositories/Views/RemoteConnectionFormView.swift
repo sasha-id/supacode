@@ -6,7 +6,7 @@ import SwiftUI
 /// Worktree prompt: a grouped form with a title/subtitle header, a bottom
 /// button bar, and validation surfaced in the section footer (the sheet stays
 /// open on a failed connect rather than dismissing). Renaming is handled
-/// through Customize Appearance, so there is no display-name field.
+/// in the sidebar, so there is no display-name field.
 struct RemoteConnectionFormView: View {
   @Bindable var store: StoreOf<RemoteConnectionFormFeature>
 

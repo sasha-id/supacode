@@ -27,18 +27,12 @@ extension RepositoriesFeature {
           Self.syncSidebar(&state)
           return .none
         }
-        // Git main worktrees render in the main slot, never the pinned list, so pinning is a no-op.
-        // Scope the skip to git repos: folder synthetics are `isMainWorktree` by geometry but ARE pinnable.
-        guard let worktree = state.worktree(for: worktreeID),
-          let repositoryID = state.repositoryID(containing: worktreeID),
-          let repository = state.repositories[id: repositoryID]
+        guard let repositoryID = state.repositoryID(containing: worktreeID),
+          state.repositories[id: repositoryID] != nil
         else {
           // Reachable when a menu snapshot outlives its row (e.g. a pending id
           // whose creation just materialized under a new id).
           repositoriesLogger.warning("Ignoring pin for unresolvable worktree \(worktreeID).")
-          return .none
-        }
-        if repository.isGitRepository, state.isMainWorktree(worktree) {
           return .none
         }
         // Pin / unpin are unarchive-adjacent (the new bucket flow drops

@@ -179,7 +179,7 @@ struct CommandPaletteFeatureTests {
       return false
     }
     #expect(worktreeCustomize?.id == "worktree.\(feature.id).customize-appearance")
-    #expect(worktreeCustomize?.title == "Customize Appearance")
+    #expect(worktreeCustomize?.title == "Rename in Sidebar")
     #expect(worktreeCustomize?.subtitle == "Cool Branch")
     #expect(worktreeCustomize?.subtitleTint == .purple)
     // A worktree selection also offers repository-level customization.
@@ -188,7 +188,7 @@ struct CommandPaletteFeatureTests {
       return false
     }
     #expect(repositoryCustomize?.id == "repository.\(repository.id).customize-appearance")
-    #expect(repositoryCustomize?.title == "Customize Repository Appearance")
+    #expect(repositoryCustomize?.title == "Rename Repository in Sidebar")
     #expect(repositoryCustomize?.subtitle == "Pretty Repo")
     #expect(repositoryCustomize?.subtitleTint == .teal)
   }
@@ -207,7 +207,7 @@ struct CommandPaletteFeatureTests {
       return false
     }
     #expect(repositoryCustomize?.id == "repository.\(repository.id).customize-appearance")
-    #expect(repositoryCustomize?.title == "Customize Repository Appearance")
+    #expect(repositoryCustomize?.title == "Rename Repository in Sidebar")
     #expect(repositoryCustomize?.subtitle == "Repo")
     // A main-worktree selection never offers per-row customization.
     #expect(
@@ -252,7 +252,7 @@ struct CommandPaletteFeatureTests {
       return false
     }
     #expect(customize?.id == "worktree.\(folderID).customize-appearance")
-    #expect(customize?.title == "Customize Appearance")
+    #expect(customize?.title == "Rename in Sidebar")
     #expect(customize?.subtitle == "Design Docs")
     #expect(customize?.subtitleTint == .orange)
     // Folder repos have no section header, so never a repository-level entry.

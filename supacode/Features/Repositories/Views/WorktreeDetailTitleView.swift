@@ -290,15 +290,16 @@ private struct WorktreeToolbarTitleMenu: View {
       }
       .disabled(!title.canRenameBranch)
     }
-    Button {
+    SidebarColourMenu(current: colour) { color in
       guard let selected else { return }
-      if selected.isMainWorktree, !selected.isFolder {
-        store.send(.repositories(.requestCustomizeRepository(selected.repositoryID)))
-      } else {
-        store.send(.repositories(.requestCustomizeWorktree(selected.worktreeID, selected.repositoryID)))
-      }
-    } label: {
-      Label("Colour…", kitIcon: .palette)
+      let isRepository = selected.isMainWorktree && !selected.isFolder
+      let target = RepositoriesFeature.DeleteWorktreeTarget(
+        worktreeID: selected.worktreeID, repositoryID: selected.repositoryID)
+      store.send(
+        .repositories(
+          .setColor(
+            color, worktrees: isRepository ? [] : [target],
+            repositoryID: isRepository ? selected.repositoryID : nil)))
     }
     .disabled(!title.canCustomize)
   }
@@ -345,6 +346,13 @@ private struct WorktreeToolbarTitleMenu: View {
   /// What an action works on. AppKit can keep the menu of the worktree before, so never use `title` in an action; the
   /// open and reveal actions take the selected worktree in the reducer.
   private var selected: WorktreeToolbarTitle? { .selected(in: store.repositories) }
+
+  /// The repository's for its main worktree, which has none of its own.
+  private var colour: RepositoryColor? {
+    guard let row = store.repositories.selectedWorktreeSlice else { return nil }
+    guard row.isMainWorktree, !row.isFolder else { return row.customTint }
+    return store.repositories.sidebar.sections[row.repositoryID]?.color
+  }
 
   private func copy(_ text: String?) {
     guard let text else { return }

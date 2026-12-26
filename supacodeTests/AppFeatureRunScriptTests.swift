@@ -170,6 +170,35 @@ struct AppFeatureRunScriptTests {
     #expect(sent.value.isEmpty)
   }
 
+  @Test(.dependencies) func aRowsMenuRunsTheScriptInItsOwnWorktree() async {
+    let worktree = makeWorktree()
+    let definition = ScriptDefinition(kind: .run, name: "Dev", command: "npm run dev")
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.globalScripts = [definition] }
+    var repositories = makeRepositoriesState(worktree: worktree)
+    repositories.selection = nil
+    repositories.reconcileSidebarForTesting()
+    let sent = LockIsolated<[TerminalClient.Command]>([])
+    let store = TestStore(
+      initialState: AppFeature.State(repositories: repositories, settings: SettingsFeature.State())
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.terminalClient.send = { command in sent.withValue { $0.append(command) } }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.repositories(.contextMenuRunScript(worktree.id)))
+    await store.receive(\.repositories.delegate.runScript)
+    await store.finish()
+    guard case .runBlockingScript(let target, _, let script, _)? = sent.value.first else {
+      Issue.record("Expected the script to run, got \(sent.value)")
+      return
+    }
+    #expect(target.id == worktree.id)
+    #expect(script == "npm run dev")
+  }
+
   @Test(.dependencies) func scriptCompletedLeavesTrackingToProjection() async {
     // Completion does not mutate `runningScripts`; the terminal's row
     // projection is the single writer and reconciles the removal itself.
