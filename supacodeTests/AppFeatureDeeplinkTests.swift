@@ -1164,7 +1164,8 @@ struct AppFeatureDeeplinkTests {
     #expect(question?.text.hasPrefix("A link opened outside Supacode asks for this.") == true)
     // Nothing that a link opened answers to a key that removes.
     let actions = question?.actions(cancel: {}, send: { _ in }) ?? []
-    #expect(actions.filter { $0.title != "Cancel" }.allSatisfy(\.shortcuts.isEmpty))
+    let onlyCancelHasKeys = actions.filter { $0.title != "Cancel" }.allSatisfy(\.shortcuts.isEmpty)
+    #expect(onlyCancelHasKeys)
   }
 
   @Test(.dependencies) func deleteWorktreeDeeplinkWithUnknownIDShowsAlert() async {

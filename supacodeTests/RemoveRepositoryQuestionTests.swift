@@ -111,7 +111,8 @@ struct RemoveRepositoryQuestionTests: RepositoriesFeatureTestSupport {
     var answers: [RemoveRepositoryQuestion.Answer] = []
     let actions = store.state.removalQuestion?.actions(cancel: {}, send: { answers.append($0) }) ?? []
     #expect(actions.map(\.title) == ["Move to Trash", "Cancel", "Remove from Supacode"])
-    #expect(actions.filter { $0.title != "Cancel" }.allSatisfy(\.shortcuts.isEmpty))
+    let onlyCancelHasKeys = actions.filter { $0.title != "Cancel" }.allSatisfy(\.shortcuts.isEmpty)
+    #expect(onlyCancelHasKeys)
     for action in actions { action.action() }
     #expect(answers == [.trash, .remove])
     #expect(

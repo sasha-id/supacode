@@ -401,7 +401,8 @@ struct RepositorySettingsScriptTests {
   @Test func setupScriptDoesNotRunOnAnotherMachine() {
     let remote = ScriptHook.all(isGitRepository: true, isRemote: true)
     #expect(remote.filter { !$0.runs } == [.afterCreatingRemotely])
-    #expect(ScriptHook.all(isGitRepository: true, isRemote: false).allSatisfy(\.runs))
+    let areAllRun = ScriptHook.all(isGitRepository: true, isRemote: false).allSatisfy(\.runs)
+    #expect(areAllRun)
   }
 
   @Test func scriptOfAnyKindKeepsItsOwnNameAndColour() {
