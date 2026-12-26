@@ -225,3 +225,23 @@ nonisolated enum AgentIntegrationFactory {
     )
   }
 }
+
+nonisolated extension SkillAgent {
+  /// The file the integration writes its hooks to.
+  public var hookFileURL: URL {
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    return switch self {
+    case .antigravity: AntigravitySettingsInstaller.settingsURL(homeDirectoryURL: home)
+    case .claude: ClaudeSettingsInstaller.settingsURL(homeDirectoryURL: home)
+    case .codex: CodexSettingsInstaller.settingsURL(homeDirectoryURL: home)
+    case .copilot: CopilotHooksInstaller(homeDirectoryURL: home).hookFileURL
+    case .grok: GrokSettingsInstaller.settingsURL(homeDirectoryURL: home)
+    case .hermes: HermesPluginInstaller(homeDirectoryURL: home).moduleFileURL
+    case .kimi: KimiSettingsInstaller.settingsURL(homeDirectoryURL: home)
+    case .kiro: KiroSettingsInstaller.settingsURL(homeDirectoryURL: home)
+    case .omp: OmpSettingsInstaller.extensionDirectoryURL(homeDirectoryURL: home).appending(path: "index.ts")
+    case .opencode: OpenCodePluginInstaller(homeDirectoryURL: home).pluginFileURL
+    case .pi: PiSettingsInstaller.extensionDirectoryURL(homeDirectoryURL: home).appending(path: "index.ts")
+    }
+  }
+}

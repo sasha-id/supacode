@@ -8,7 +8,7 @@ public nonisolated enum AgentIntegrationRowState: Equatable, Sendable {
   case uninstalling
   /// A persistent failure (uninstall / update of an already-present
   /// integration): stays as a main-list row so the user can see and retry it.
-  case failed(String)
+  case failed(String, uninstalling: Bool = false)
   /// A transient failure from installing a not-yet-present agent: shown only
   /// inside the modal and cleared when the modal is dismissed.
   case failedTransient(String)
@@ -17,10 +17,26 @@ public nonisolated enum AgentIntegrationRowState: Equatable, Sendable {
   /// that the check failed. Never sticky: it re-probes and self-heals.
   case undetermined(lastKnown: AgentIntegrationState?, reason: String)
 
+  /// The state in words, as the row shows it.
+  public var words: String {
+    switch self {
+    case .checking: "Checking…"
+    case .ready(.installed): "Ready"
+    case .ready(.outdated): "Needs update"
+    case .ready(.notInstalled): "Not installed"
+    case .installing: "Installing…"
+    case .uninstalling: "Uninstalling…"
+    case .failed(_, uninstalling: false): "Update failed"
+    case .failed(_, uninstalling: true): "Uninstall failed"
+    case .failedTransient: "Install failed"
+    case .undetermined: "Cannot read file"
+    }
+  }
+
   /// Surfaced under the row when present.
   public var errorMessage: String? {
     switch self {
-    case .failed(let message), .failedTransient(let message), .undetermined(_, let message): message
+    case .failed(let message, _), .failedTransient(let message), .undetermined(_, let message): message
     case .checking, .ready, .installing, .uninstalling: nil
     }
   }
@@ -33,6 +49,14 @@ public nonisolated enum AgentIntegrationRowState: Equatable, Sendable {
     case .ready(let state): state
     case .undetermined(let lastKnown, _): lastKnown
     case .checking, .installing, .uninstalling, .failed, .failedTransient: nil
+    }
+  }
+
+  /// Nothing is running, so the row can offer more than its state.
+  public var isSettled: Bool {
+    switch self {
+    case .checking, .installing, .uninstalling: false
+    case .ready, .failed, .failedTransient, .undetermined: true
     }
   }
 
@@ -65,18 +89,6 @@ public nonisolated enum AgentIntegrationRowState: Equatable, Sendable {
       .undetermined:
       true
     case .ready(.notInstalled), .failedTransient: false
-    }
-  }
-
-  /// Belongs in the install modal: not installed, mid-install, transiently
-  /// errored, or outdated, so a non-converged install stays visible instead of
-  /// reading as a silent success. An undetermined row is excluded: its Install
-  /// button would be a guess against a file Supacode could not read.
-  /// Exhaustive so a new state forces a decision.
-  public var isInstallSheetCandidate: Bool {
-    switch self {
-    case .ready(.notInstalled), .installing, .failedTransient, .ready(.outdated): true
-    case .checking, .uninstalling, .failed, .ready(.installed), .undetermined: false
     }
   }
 }

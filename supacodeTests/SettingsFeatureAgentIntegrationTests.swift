@@ -92,25 +92,6 @@ struct SettingsFeatureAgentIntegrationTests {
     #expect(store.state.agentIntegrationStates[.grok] == .ready(.notInstalled))
   }
 
-  @Test(.dependencies) func persistentFailureOfLastModalCandidateDismissesSheet() async {
-    // The sheet's last candidate is an outdated agent being updated; a
-    // persistent failure drops it out of the candidate set, so the now-empty
-    // sheet must dismiss.
-    var state = SettingsFeature.State()
-    for agent in SkillAgent.allCases { state.agentIntegrationStates[agent] = .ready(.installed) }
-    state.agentIntegrationStates[.grok] = .installing
-    state.agentInstallSheetPresented = true
-
-    let store = TestStore(initialState: state) { SettingsFeature() }
-
-    let completion = SettingsFeature.Action.agentIntegrationCompleted(
-      .grok, .failure(IntegrationTestError.boom), failureIsTransient: false, expected: .installed)
-    await store.send(completion) {
-      $0.agentIntegrationStates[.grok] = .failed("boom")
-      $0.agentInstallSheetPresented = false
-    }
-  }
-
   @Test(.dependencies) func updateFailureFromOutdatedIsPersistent() async {
     var state = SettingsFeature.State()
     state.agentIntegrationStates[.claude] = .ready(.outdated)
@@ -164,7 +145,7 @@ struct SettingsFeatureAgentIntegrationTests {
       $0.agentIntegrationStates[.pi] = .uninstalling
     }
     await store.receive(\.agentIntegrationCompleted) {
-      $0.agentIntegrationStates[.pi] = .failed("boom")
+      $0.agentIntegrationStates[.pi] = .failed("boom", uninstalling: true)
     }
   }
 
@@ -337,92 +318,87 @@ struct SettingsFeatureAgentIntegrationTests {
     let store = TestStore(initialState: state) { SettingsFeature() }
 
     await store.send(.agentInstallSheetOpenTapped) {
+      $0.agentInstallSheetAgents = [.grok]
       $0.agentInstallSheetPresented = true
     }
   }
 
-  @Test(.dependencies) func installSheetDismissesWhenLastAgentSettlesInstalled() async {
+  @Test(.dependencies) func installAllOnlyMissing() async {
     var state = SettingsFeature.State()
     for agent in SkillAgent.allCases { state.agentIntegrationStates[agent] = .ready(.installed) }
-    state.agentIntegrationStates[.grok] = .ready(.notInstalled)
-    state.agentInstallSheetPresented = true
-
-    let store = TestStore(initialState: state) {
-      SettingsFeature()
-    } withDependencies: {
-      $0[AgentIntegrationClient.self].install = { _ in }
-      $0[AgentIntegrationClient.self].state = { _ in .installed }
-    }
-
-    await store.send(.agentIntegrationInstallTapped(.grok)) {
-      $0.agentIntegrationStates[.grok] = .installing
-    }
-    await store.receive(\.agentIntegrationCompleted) {
-      $0.agentIntegrationStates[.grok] = .ready(.installed)
-      $0.agentInstallSheetPresented = false
-    }
-  }
-
-  @Test(.dependencies) func installSheetStaysOpenWhileOtherAgentsRemain() async {
-    var state = SettingsFeature.State()
-    for agent in SkillAgent.allCases { state.agentIntegrationStates[agent] = .ready(.installed) }
+    state.agentIntegrationStates[.codex] = .ready(.outdated)
     state.agentIntegrationStates[.grok] = .ready(.notInstalled)
     state.agentIntegrationStates[.kiro] = .ready(.notInstalled)
-    state.agentInstallSheetPresented = true
+    let installed = LockIsolated<Set<SkillAgent>>([])
 
     let store = TestStore(initialState: state) {
       SettingsFeature()
     } withDependencies: {
-      $0[AgentIntegrationClient.self].install = { _ in }
+      $0[AgentIntegrationClient.self].install = { agent in installed.withValue { _ = $0.insert(agent) } }
       $0[AgentIntegrationClient.self].state = { _ in .installed }
     }
+    store.exhaustivity = .off(showSkippedAssertions: false)
 
-    await store.send(.agentIntegrationInstallTapped(.grok)) {
-      $0.agentIntegrationStates[.grok] = .installing
-    }
-    // `.kiro` is still not installed, so the sheet stays presented.
-    await store.receive(\.agentIntegrationCompleted) {
-      $0.agentIntegrationStates[.grok] = .ready(.installed)
-    }
+    await store.send(.agentInstallSheetOpenTapped)
+    #expect(store.state.agentInstallSheetAgents == [.grok, .kiro])
+    await store.send(.agentInstallAllTapped)
+    await store.skipReceivedActions()
+
+    #expect(installed.value == [.grok, .kiro])
+    // Both keep their row, and the sheet waits for Done.
+    #expect(store.state.agentInstallSheetAgents == [.grok, .kiro])
+    #expect(store.state.agentIntegrationStates[.kiro] == .ready(.installed))
+    #expect(store.state.agentInstallSheetPresented)
   }
 
-  @Test(.dependencies) func installSheetStaysOpenWhenLastAgentInstallFails() async {
+  @Test(.dependencies) func uninstallAsks() async {
     var state = SettingsFeature.State()
-    for agent in SkillAgent.allCases { state.agentIntegrationStates[agent] = .ready(.installed) }
-    state.agentIntegrationStates[.grok] = .ready(.notInstalled)
-    state.agentInstallSheetPresented = true
+    state.agentIntegrationStates[.claude] = .ready(.installed)
+    let uninstalled = LockIsolated<[SkillAgent]>([])
 
     let store = TestStore(initialState: state) {
       SettingsFeature()
     } withDependencies: {
-      $0[AgentIntegrationClient.self].install = { _ in throw IntegrationTestError.boom }
+      $0[AgentIntegrationClient.self].uninstall = { agent in uninstalled.withValue { $0.append(agent) } }
+      $0[AgentIntegrationClient.self].state = { _ in .notInstalled }
     }
 
-    await store.send(.agentIntegrationInstallTapped(.grok)) {
-      $0.agentIntegrationStates[.grok] = .installing
+    await store.send(.agentUninstallQuestionChanged(.claude)) { $0.agentUninstallQuestion = .claude }
+    await store.send(.agentUninstallQuestionChanged(nil)) { $0.agentUninstallQuestion = nil }
+    #expect(uninstalled.value.isEmpty)
+
+    await store.send(.agentUninstallQuestionChanged(.claude)) { $0.agentUninstallQuestion = .claude }
+    await store.send(.agentIntegrationUninstallTapped(.claude)) {
+      $0.agentUninstallQuestion = nil
+      $0.agentIntegrationStates[.claude] = .uninstalling
     }
-    // A transient install error stays in the modal, so the sheet must not dismiss.
     await store.receive(\.agentIntegrationCompleted) {
-      $0.agentIntegrationStates[.grok] = .failedTransient("boom")
+      $0.agentIntegrationStates[.claude] = .ready(.notInstalled)
     }
+    #expect(uninstalled.value == [.claude])
   }
 
-  @Test(.dependencies) func installSheetStaysOpenWhileASiblingInstallIsInFlight() async {
-    var state = SettingsFeature.State()
-    for agent in SkillAgent.allCases { state.agentIntegrationStates[agent] = .ready(.installed) }
-    state.agentIntegrationStates[.grok] = .installing
-    state.agentIntegrationStates[.kiro] = .installing
-    state.agentInstallSheetPresented = true
+  @Test(
+    arguments: [
+      (.ready(.installed), "Ready"), (.checking, "Checking…"), (.ready(.outdated), "Needs update"),
+      (.failed("disk full"), "Update failed"), (.failed("disk full", uninstalling: true), "Uninstall failed"),
+      (.failedTransient("disk full"), "Install failed"),
+      (.undetermined(lastKnown: .installed, reason: "not valid JSON"), "Cannot read file"),
+    ] as [(AgentIntegrationRowState, String)])
+  func stateWords(state: AgentIntegrationRowState, words: String) {
+    #expect(state.words == words)
+  }
 
-    let store = TestStore(initialState: state) { SettingsFeature() }
+  @Test func permissionChoices() {
+    #expect(AutomatedActionPolicy.allCases.map(\.displayName) == ["Run without asking", "Ask first"])
+    #expect(!AutomatedActionPolicy.allCases.contains { $0.allowsBypass(from: .urlScheme) })
+  }
 
-    // `uninstalledAgents` is already empty, but `.kiro` is still installing, so
-    // the dismiss must key off the wider sheet set and keep the sheet open.
-    await store.send(
-      .agentIntegrationCompleted(.grok, .success(.installed), failureIsTransient: false, expected: .installed)
-    ) {
-      $0.agentIntegrationStates[.grok] = .ready(.installed)
-    }
+  @Test func everyAgentHasItsOwnHookFile() {
+    let home = FileManager.default.homeDirectoryForCurrentUser.path(percentEncoded: false)
+    let paths = SkillAgent.allCases.map { $0.hookFileURL.path(percentEncoded: false) }
+    #expect(Set(paths).count == paths.count)
+    #expect(paths.allSatisfy { $0.hasPrefix(home) && !$0.hasSuffix("/") })
   }
 
   @Test(.dependencies) func installThatDoesNotLandSurfacesAFailure() async {
@@ -447,7 +423,6 @@ struct SettingsFeatureAgentIntegrationTests {
     await store.receive(\.agentIntegrationCompleted) {
       $0.agentIntegrationStates[.grok] = .failed(
         "Installed the Grok Code integration, but it still reads as out of date on disk.")
-      $0.agentInstallSheetPresented = false
     }
   }
 
@@ -467,7 +442,8 @@ struct SettingsFeatureAgentIntegrationTests {
     }
     await store.receive(\.agentIntegrationCompleted) {
       $0.agentIntegrationStates[.kiro] = .failed(
-        "Removed the Kiro CLI integration, but it still reads as installed on disk.")
+        "Removed the Kiro CLI integration, but it still reads as installed on disk.",
+        uninstalling: true)
     }
   }
 
@@ -543,22 +519,6 @@ struct SettingsFeatureAgentIntegrationTests {
     // A later activation reads `.outdated` again; the install must not re-fire.
     await store.send(.agentIntegrationChecked(.claude, .success(.outdated)))
     #expect(installCount.value == 1)
-  }
-
-  @Test(.dependencies) func installSheetDismissesWhenRefreshResolvesLastAgentInstalled() async {
-    var state = SettingsFeature.State()
-    for agent in SkillAgent.allCases { state.agentIntegrationStates[agent] = .ready(.installed) }
-    state.agentIntegrationStates[.grok] = .ready(.notInstalled)
-    state.agentInstallSheetPresented = true
-
-    let store = TestStore(initialState: state) { SettingsFeature() }
-
-    // Grok is installed externally; a scene-activation refresh observes it and
-    // must empty-and-dismiss the sheet, not only the completed-install path.
-    await store.send(.agentIntegrationChecked(.grok, .success(.installed))) {
-      $0.agentIntegrationStates[.grok] = .ready(.installed)
-      $0.agentInstallSheetPresented = false
-    }
   }
 
   @Test(.dependencies) func outdatedRecheckDoesNotReArmInstallWhenAlreadyOutdated() async {
@@ -669,7 +629,7 @@ struct SettingsFeatureAgentIntegrationTests {
     let store = TestStore(initialState: state) { SettingsFeature() }
 
     // `uninstalledAgents` is empty (grok is failed, not not-installed), so the
-    // open guard suppresses presentation even though the sheet set is non-empty.
+    // open guard suppresses presentation.
     await store.send(.agentInstallSheetOpenTapped)
   }
 
@@ -690,9 +650,6 @@ struct SettingsFeatureAgentIntegrationTests {
     #expect(state.agentIntegrationStates[.pi]?.errorMessage == "nope")
     // Only cleanly not-installed agents feed the collapsed prompt.
     #expect(state.uninstalledAgents == [.grok])
-    // The modal holds not-installed, mid-install, transiently-errored, and
-    // outdated agents, sorted by display name (persistent `pi` is excluded).
-    #expect(state.agentInstallSheetAgents == [.codex, .grok, .kiro, .omp])
     // The main list omits not-installed (`grok`) and transiently-errored (`omp`)
     // agents but keeps the persistent error (`pi`).
     #expect(
@@ -700,11 +657,7 @@ struct SettingsFeatureAgentIntegrationTests {
         .claude, .codex, .copilot, .antigravity, .hermes, .kimi, .kiro, .opencode, .pi,
       ]
     )
-    // A transient error is modal-only; a persistent error is main-list-only; a
-    // mid-install agent shows in both surfaces.
-    #expect(!state.mainListAgentRows.contains(.omp) && state.agentInstallSheetAgents.contains(.omp))
-    #expect(state.mainListAgentRows.contains(.pi) && !state.agentInstallSheetAgents.contains(.pi))
-    #expect(state.mainListAgentRows.contains(.kiro) && state.agentInstallSheetAgents.contains(.kiro))
+    #expect(!state.mainListAgentRows.contains(.omp))
   }
 
   // MARK: - Undeterminable probes.

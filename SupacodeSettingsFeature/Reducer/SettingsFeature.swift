@@ -102,6 +102,10 @@ public struct SettingsFeature {
     /// in the reducer (`agentInstallSheetOpenTapped`) so the sheet is never
     /// reachable empty.
     public var agentInstallSheetPresented = false
+    /// What was missing when it opened, so that an installed agent keeps its row.
+    public var agentInstallSheetAgents: [SkillAgent] = []
+    /// The agent whose integration he is asked about before it is uninstalled.
+    public var agentUninstallQuestion: SkillAgent?
     /// `nil` when the settings window is closed; non-nil selects the visible section.
     public var selection: SettingsSection?
     /// What was visible when the window closed.
@@ -133,11 +137,6 @@ public struct SettingsFeature {
     /// avatar lineup.
     public var uninstalledAgents: [SkillAgent] {
       SkillAgent.allCasesByDisplayName.filter { (agentIntegrationStates[$0] ?? .checking).isNotInstalled }
-    }
-
-    /// Rows for the install modal (see `AgentIntegrationRowState.isInstallSheetCandidate`).
-    public var agentInstallSheetAgents: [SkillAgent] {
-      SkillAgent.allCasesByDisplayName.filter { (agentIntegrationStates[$0] ?? .checking).isInstallSheetCandidate }
     }
 
     public init(settings: GlobalSettings = .default) {
@@ -273,6 +272,8 @@ public struct SettingsFeature {
     /// confirmed nor called a failure. Carries the verdict from before the write.
     case agentIntegrationUnverified(SkillAgent, lastKnown: AgentIntegrationState?, reason: String)
     case agentInstallSheetOpenTapped
+    case agentInstallAllTapped
+    case agentUninstallQuestionChanged(SkillAgent?)
     case setAgentInstallSheetPresented(Bool)
     case repositorySettings(RepositorySettingsFeature.Action)
     case addGlobalScript
@@ -538,13 +539,9 @@ public struct SettingsFeature {
             lastKnown: previous?.lastKnownState,
             reason: Self.probeFailureMessage(error)
           )
-          dismissInstallSheetIfSettled(&state)
           return .none
         }
         state.agentIntegrationStates[agent] = .ready(resolved)
-        // A refresh (not just a completed install) can be what finally empties
-        // the modal, e.g. an agent installed externally between activations.
-        dismissInstallSheetIfSettled(&state)
         // Re-install an outdated integration, but only once per session: our
         // hooks are matched by signal, so `.outdated` means our own components
         // drifted. Re-arming on every activation would be a silent, unbounded
@@ -590,7 +587,12 @@ public struct SettingsFeature {
         // race the same `~/.codex/hooks.json` read-modify-write.
         .cancellable(id: AgentIntegrationCancelID(agent: agent), cancelInFlight: true)
 
+      case .agentUninstallQuestionChanged(let agent):
+        state.agentUninstallQuestion = agent
+        return .none
+
       case .agentIntegrationUninstallTapped(let agent):
+        state.agentUninstallQuestion = nil
         let lastKnown = state.agentIntegrationStates[agent]?.lastKnownState
         state.agentIntegrationStates[agent] = .uninstalling
         return .run { [agentIntegrationClient] send in
@@ -619,12 +621,11 @@ public struct SettingsFeature {
         // write that did not land must not render as a healthy row.
         guard integrationState == expected else {
           state.agentIntegrationStates[agent] = .failed(
-            Self.unlandedWriteMessage(agent: agent, expected: expected, actual: integrationState))
-          dismissInstallSheetIfSettled(&state)
+            Self.unlandedWriteMessage(agent: agent, expected: expected, actual: integrationState),
+            uninstalling: expected == .notInstalled)
           return .none
         }
         state.agentIntegrationStates[agent] = .ready(integrationState)
-        dismissInstallSheetIfSettled(&state)
         return .none
 
       case .agentIntegrationUnverified(let agent, let lastKnown, let reason):
@@ -632,10 +633,9 @@ public struct SettingsFeature {
         // a guess.
         settingsFeatureLogger.warning("\(agent.rawValue) integration could not be verified: \(reason)")
         state.agentIntegrationStates[agent] = .undetermined(lastKnown: lastKnown, reason: reason)
-        dismissInstallSheetIfSettled(&state)
         return .none
 
-      case .agentIntegrationCompleted(let agent, .failure(let error), let failureIsTransient, _):
+      case .agentIntegrationCompleted(let agent, .failure(let error), let failureIsTransient, let expected):
         if error is AgentIntegrationError {
           settingsFeatureLogger.warning("\(agent.rawValue) integration install skipped: \(error.localizedDescription)")
         } else {
@@ -648,18 +648,22 @@ public struct SettingsFeature {
           return .send(.refreshAgentIntegrationStates)
         }
         let message = error.localizedDescription
-        state.agentIntegrationStates[agent] = failureIsTransient ? .failedTransient(message) : .failed(message)
-        // A persistent failure can be the last modal candidate settling, which
-        // would otherwise leave the sheet presented over an empty form.
-        dismissInstallSheetIfSettled(&state)
+        state.agentIntegrationStates[agent] =
+          failureIsTransient
+          ? .failedTransient(message) : .failed(message, uninstalling: expected == .notInstalled)
         return .none
 
       case .agentInstallSheetOpenTapped:
         // Never present the modal empty. The prompt row that sends this is
         // itself hidden when nothing is installable, so this is belt-and-braces.
         guard !state.uninstalledAgents.isEmpty else { return .none }
+        state.agentInstallSheetAgents = state.uninstalledAgents
         state.agentInstallSheetPresented = true
         return .none
+
+      case .agentInstallAllTapped:
+        let missing = state.agentInstallSheetAgents.filter { state.uninstalledAgents.contains($0) }
+        return .merge(missing.map { Effect<Action>.send(.agentIntegrationInstallTapped($0)) })
 
       case .setAgentInstallSheetPresented(let presented):
         state.agentInstallSheetPresented = presented
@@ -963,13 +967,6 @@ public struct SettingsFeature {
     case .notInstalled: "not installed"
     case .outdated: "out of date"
     }
-  }
-
-  /// Close the install modal once nothing installable remains, so it never
-  /// lingers empty after the last install settles or a refresh resolves it.
-  private func dismissInstallSheetIfSettled(_ state: inout State) {
-    guard state.agentInstallSheetPresented, state.agentInstallSheetAgents.isEmpty else { return }
-    state.agentInstallSheetPresented = false
   }
 
   private func synchronizeRepositorySelection(for state: inout State) {
