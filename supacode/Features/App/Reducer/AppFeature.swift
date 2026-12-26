@@ -314,7 +314,7 @@ struct AppFeature {
     case navigateSearchNext
     case navigateSearchPrevious
     case systemNotificationsPermissionFailed(errorMessage: String?)
-    case agentAlertDue(AgentPresenceFeature.PresenceKey, ActivityStatus)
+    case agentAlertDue(AgentPresenceFeature.PresenceKey, ActivityStatus, question: String?)
     case agentMessageDue(Worktree.ID, surfaceID: UUID, body: String)
     case deeplinkReceived(URL, source: ActionSource = .urlScheme, responseFD: Int32? = nil)
     case deeplink(

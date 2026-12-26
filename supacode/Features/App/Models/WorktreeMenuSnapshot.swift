@@ -60,7 +60,7 @@ extension AppFeature.State {
       selectedPullRequestURL: pullRequestURL,
       hasSelectedGitWorktree: repositories.selectedWorktreeSlice.map { !$0.isFolder } ?? false,
       canShowNextAgent: !repositories.agentOverview.items.isEmpty,
-      hasFinishedAgents: repositories.agentOverview.finishedCount > 0,
+      hasFinishedAgents: repositories.agentOverview.hasFinished,
       canCopyPath: repositories.selectedWorktreeSlice.map { !$0.lifecycle.isPending } ?? false
     )
   }
