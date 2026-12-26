@@ -1,4 +1,6 @@
 import Foundation
+import IdentifiedCollections
+import OrderedCollections
 import SupacodeSettingsShared
 
 /// The archive as its page shows it: found by name, in groups by day or by repository.
