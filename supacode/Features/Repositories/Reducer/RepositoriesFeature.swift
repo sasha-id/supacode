@@ -2598,10 +2598,6 @@ extension RepositoriesFeature.State {
     resolvedForgeByRepositoryID[repositoryID].flatMap(ForgeCapabilities.forID) ?? .github
   }
 
-  func isWorktreeMerged(_ worktree: Worktree) -> Bool {
-    sidebarItems[id: worktree.id]?.pullRequest?.state == .merged
-  }
-
   func orderedPinnedWorktreeIDs(in repository: Repository) -> [Worktree.ID] {
     let mainID = repository.worktrees.first(where: { isMainWorktree($0) })?.id
     let availableIDs = Set(repository.worktrees.map(\.id))
