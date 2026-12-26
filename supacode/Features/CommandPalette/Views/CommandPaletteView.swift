@@ -16,8 +16,7 @@ struct CommandPaletteView: View {
     let rows = store.commands.rows
     VStack(alignment: .leading, spacing: metrics.scaled(2)) {
       CommandPaletteField(store: store, placeholder: "Search commands") {
-        guard let index = store.selectedIndex, rows.indices.contains(index) else { return }
-        store.send(.activateItem(rows[index].item))
+        store.send(.activateSelectedCommand)
       }
       if rows.isEmpty {
         Text("No command matches “\(store.query)”.")
@@ -49,7 +48,7 @@ struct CommandPaletteView: View {
             VStack(spacing: 0) {
               if commands.startsGroup(at: index) { heading(row.group, place: commands.place) }
               CommandPaletteRow(row: row, words: commands.words, isSelected: store.selectedIndex == index) {
-                store.send(.activateItem(row.item))
+                store.send(.activateCommand(row.id))
               }
             }
           }

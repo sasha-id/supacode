@@ -252,13 +252,50 @@ struct CommandPaletteFeatureTests {
     #expect(palette.rows.isEmpty)
   }
 
-  @Test(.dependencies) func closeTabIsChosenBeforeClosingThePullRequest() throws {
-    var palette = CommandPalette(makeState(pullRequest: makePullRequest()))
+  @Test(.dependencies) func whatEndsSomethingIsNeverChosen() {
+    let script = ScriptDefinition(kind: .run, command: "make run")
+    var state = makeState(pullRequest: makePullRequest(isDraft: true))
+    state.setRepoScriptsForTesting([script])
+    state.repositories.sidebarItems[id: Self.featureID]?.runningScripts = [
+      .init(id: script.id, tint: .green)
+    ]
+    state.repositories.applyPostReduceCacheRecomputes()
+    var palette = CommandPalette(state)
+    palette.add([
+      makeGhosttyCommand("Close Terminal", action: "close_surface"), makeGhosttyCommand("Quit", action: "quit"),
+    ])
 
-    palette.search("close")
-    let choice = try #require(palette.firstChoice)
-    #expect(palette.rows[choice].item.title == "Close Tab")
-    #expect(palette.rows.contains { $0.item.title == "Close Pull Request #315…" })
+    let best = [
+      "close": "Close Tab", "close terminal": "Close Terminal", "close pull": "Close Pull Request #315…",
+      "stop": "Stop Script", "archive worktree…": "Archive Worktree…", "quit": "Quit",
+    ]
+    for (query, title) in best {
+      palette.search(query)
+      #expect(palette.rows.first?.item.title == title)
+      #expect(palette.firstChoice == nil, "\(query)")
+    }
+    // These end nothing.
+    palette.search("mark")
+    #expect(palette.firstChoice == 0)
+  }
+
+  @Test(.dependencies) func noShellStartsInAMissingFolder() {
+    let root = "/tmp/repo"
+    let missing = Worktree(
+      id: WorktreeID("\(root)/missing"), name: "missing", detail: "",
+      workingDirectory: URL(fileURLWithPath: "\(root)/missing"), repositoryRootURL: URL(fileURLWithPath: root),
+      isMissing: true)
+    var palette = CommandPalette(makeState([missing], selecting: "missing"))
+    palette.add([makeGhosttyCommand("Reload Configuration", action: "reload_config")])
+    #expect(palette.worktreeID == missing.id)
+
+    for query in ["new terminal tab", "split right", "split down", "reload configuration"] {
+      palette.search(query)
+      #expect(!palette.rows.contains { $0.item.title.lowercased() == query })
+    }
+    // Its open tabs can still be closed.
+    palette.search("close tab")
+    #expect(palette.rows.map(\.item.title) == ["Close Tab"])
   }
 
   // MARK: - Reducer
@@ -271,19 +308,36 @@ struct CommandPaletteFeatureTests {
     #expect(store.state.selectedIndex == nil)
     await store.send(.moveSelection(.downSelection))
     #expect(store.state.selectedIndex == 0)
-    let item = store.state.commands.rows[0].item
-    await store.send(.activateItem(item))
+    await store.send(.activateSelectedCommand)
     await store.receive(.delegate(.run(.pullRequest(Self.featureID, .merge), seenIn: Self.featureID)))
     // Its use is not remembered.
     #expect(store.state.recencyByItemID.isEmpty)
     #expect(!store.state.isPresented)
   }
 
-  @Test(.dependencies) func activatingRemembersAndCloses() async throws {
+  /// Return can come before a view has drawn the new rows.
+  @Test(.dependencies) func returnRightAfterTypingRunsWhatIsListedNow() async {
     let store = makeStore()
-    let item = try #require(store.state.commands.rows.first { $0.item.kind == .openSettings }?.item)
 
-    await store.send(.activateItem(item))
+    await store.send(.binding(.set(\.query, "split down")))
+    await store.send(.activateSelectedCommand)
+    await store.receive(.delegate(.run(.layoutCommand(.splitDown), seenIn: Self.featureID)))
+  }
+
+  @Test(.dependencies) func aClickOnARowThatIsGoneDoesNothing() async {
+    let store = makeStore()
+
+    await store.send(.binding(.set(\.query, "split down")))
+    await store.send(.activateCommand("global.open-settings"))
+    #expect(store.state.isPresented)
+    #expect(store.state.recencyByItemID.isEmpty)
+    await store.finish()
+  }
+
+  @Test(.dependencies) func activatingRemembersAndCloses() async {
+    let store = makeStore()
+
+    await store.send(.activateCommand("global.open-settings"))
     await store.receive(.delegate(.run(.openSettings, seenIn: nil)))
     #expect(store.state.recencyByItemID == ["global.open-settings": 1_000])
     #expect(store.state.commands == CommandPalette())

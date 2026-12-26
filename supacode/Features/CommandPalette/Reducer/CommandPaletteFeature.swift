@@ -51,7 +51,9 @@ struct CommandPaletteFeature {
     /// `supacodeApp.swift` and to the palette panel's key monitor.
     case togglePresentInMode(PaletteMode)
     case terminalCommandsLoaded([GhosttyCommand])
-    case activateItem(CommandPaletteItem)
+    /// The selected command, or the one clicked on; what is listed now decides, not what a view last drew.
+    case activateSelectedCommand
+    case activateCommand(CommandPaletteItem.ID)
     /// The place in the switcher's list; the one after the last match is the new worktree.
     case activateSwitcherRow(Int)
     case moveSelection(SelectionMove)
@@ -123,17 +125,14 @@ struct CommandPaletteFeature {
         state.selectedIndex = state.firstChoice
         return .none
 
-      case .activateItem(let item):
-        let worktreeID = item.isAboutApp ? nil : state.commands.worktreeID
-        state.isPresented = false
-        state.resetForDismiss()
-        if item.care <= .remembered {
-          state.recencyByItemID[item.id] = now.timeIntervalSince1970
-          saveRecency(state.recencyByItemID)
-        }
-        // No `.dismissedWithoutSelection` here: every activation delegate
-        // resolves to a destination that owns its own focus transition.
-        return .send(.delegate(.run(item.kind, seenIn: worktreeID)))
+      case .activateSelectedCommand:
+        let rows = state.commands.rows
+        guard let index = state.selectedIndex, rows.indices.contains(index) else { return .none }
+        return activate(rows[index].item, state: &state)
+
+      case .activateCommand(let id):
+        guard let row = state.commands.rows.first(where: { $0.id == id }) else { return .none }
+        return activate(row.item, state: &state)
 
       case .activateSwitcherRow(let index):
         let matches = state.switcher.matches
@@ -175,6 +174,19 @@ struct CommandPaletteFeature {
         return .none
       }
     }
+  }
+
+  private func activate(_ item: CommandPaletteItem, state: inout State) -> Effect<Action> {
+    let worktreeID = item.isAboutApp ? nil : state.commands.worktreeID
+    state.isPresented = false
+    state.resetForDismiss()
+    if item.care <= .remembered {
+      state.recencyByItemID[item.id] = now.timeIntervalSince1970
+      saveRecency(state.recencyByItemID)
+    }
+    // No `.dismissedWithoutSelection` here: every activation delegate
+    // resolves to a destination that owns its own focus transition.
+    return .send(.delegate(.run(item.kind, seenIn: worktreeID)))
   }
 
   /// The live part of the panel, for the mode in `State.mode`. Called again

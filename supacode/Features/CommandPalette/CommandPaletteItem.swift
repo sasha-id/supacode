@@ -39,7 +39,9 @@ struct CommandPaletteItem: Identifiable, Equatable {
     case remembered
     /// Not listed among the recent ones either.
     case careful
-    /// Only listed when typed, and never chosen for the person.
+    /// Ends or puts away something, so the person has to choose it.
+    case ending
+    /// Only listed when typed.
     case dangerous
 
     static func < (left: Self, right: Self) -> Bool { left.rawValue < right.rawValue }
@@ -61,8 +63,11 @@ struct CommandPaletteItem: Identifiable, Equatable {
     switch kind {
     case .pullRequest(_, .merge), .pullRequest(_, .close):
       .dangerous
-    case .pullRequest(_, .markReadyForReview), .pullRequest(_, .rerunFailedJobs), .archiveWorktree,
-      .layoutCommand(.closeTab), .stopScript, .ghosttyCommand:
+    case .archiveWorktree, .layoutCommand(.closeTab), .stopScript:
+      .ending
+    case .ghosttyCommand(let action):
+      action == "quit" || action.hasPrefix("close_") ? .ending : .careful
+    case .pullRequest(_, .markReadyForReview), .pullRequest(_, .rerunFailedJobs):
       .careful
     case .runScript:
       .remembered
@@ -196,6 +201,13 @@ enum LayoutPaletteCommand: String, CaseIterable, Equatable, Sendable {
     case .focusSplitDown: .down
     case .focusSplitUp: .up
     case .toggleSplitZoom: .zoom
+    }
+  }
+
+  var startsShell: Bool {
+    switch self {
+    case .newTerminalTab, .splitRight, .splitLeft, .splitDown, .splitUp: true
+    default: false
     }
   }
 

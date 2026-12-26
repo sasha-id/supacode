@@ -35,6 +35,8 @@ struct CommandPalette: Equatable {
   private(set) var worktreeID: Worktree.ID?
   /// Its repository and branch, above its commands.
   private(set) var place: String?
+  /// Its folder is gone: open tabs can be used, but no shell starts in it.
+  private var isMissing = false
   /// Every command, in the order of the groups.
   private var all: [Row] = []
   private var opening: [Row] = []
@@ -54,8 +56,9 @@ struct CommandPalette: Equatable {
     }
     if let title = WorktreeToolbarTitle.selected(in: state.repositories) {
       worktreeID = title.worktreeID
+      isMissing = state.repositories.worktree(for: title.worktreeID)?.isMissing == true
       place = [title.repositoryName, title.branchName ?? title.name].compactMap(\.self).joined(separator: " / ")
-      all = makeRows(Self.worktreeItems(state, title: title), in: .worktree)
+      all = makeRows(Self.worktreeItems(state, title: title, isMissing: isMissing), in: .worktree)
     }
     all += makeRows(Self.appItems(hasAgents: !state.repositories.agentOverview.items.isEmpty), in: .app)
     open(recency: [:])
@@ -79,7 +82,7 @@ struct CommandPalette: Equatable {
 
   /// The terminal's own commands, which only its runtime knows.
   mutating func add(_ commands: [GhosttyCommand]) {
-    guard worktreeID != nil else { return }
+    guard worktreeID != nil, !isMissing else { return }
     all.removeAll { $0.group == .terminal }
     // Topology and search entries are owned by the app's own menus and chords;
     // their surface-emitted actions are ignored, so drop the Ghostty entries.
@@ -115,10 +118,11 @@ struct CommandPalette: Equatable {
     index == 0 || rows[index].group != rows[index - 1].group
   }
 
-  /// The row Return acts on by itself: at opening a harmless one, and never one that merges or closes.
+  /// The row Return acts on by itself: at opening a harmless one, and the best match of what is typed. If that one
+  /// ends something, none: another row would not be what the person typed.
   var firstChoice: Int? {
-    let limit: CommandPaletteItem.Care = words.isEmpty ? .harmless : .careful
-    return rows.firstIndex { $0.item.care <= limit }
+    guard !words.isEmpty else { return rows.firstIndex { $0.item.care == .harmless } }
+    return rows.first.flatMap { $0.item.care < .ending ? 0 : nil }
   }
 }
 
@@ -156,7 +160,7 @@ extension CommandPalette {
   }
 
   private static func worktreeItems(
-    _ state: AppFeature.State, title: WorktreeToolbarTitle
+    _ state: AppFeature.State, title: WorktreeToolbarTitle, isMissing: Bool
   ) -> [CommandPaletteItem] {
     let repositories = state.repositories
     let worktree = repositories.worktree(for: title.worktreeID)
@@ -201,7 +205,7 @@ extension CommandPalette {
       items.append(.init(id: CommandID.files, title: isShown ? "Hide Files" : "Show Files", kind: .toggleFiles))
     }
     items.append(.init(id: CommandID.windowMode, title: "Toggle Window Mode", kind: .toggleWindowMode))
-    items += LayoutPaletteCommand.allCases.map {
+    items += LayoutPaletteCommand.allCases.filter { !isMissing || !$0.startsShell }.map {
       CommandPaletteItem(id: CommandID.layout($0), title: $0.title, kind: .layoutCommand($0))
     }
     items += appearanceItems(repositories, title: title)

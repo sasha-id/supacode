@@ -530,8 +530,7 @@ struct AppFeatureCommandPaletteTests {
     #expect(store.state.repositories.pullRequestQuestion == nil)
 
     await store.send(.commandPalette(.moveSelection(.downSelection)))
-    let index = try #require(store.state.commandPalette.selectedIndex)
-    await store.send(.commandPalette(.activateItem(store.state.commandPalette.commands.rows[index].item)))
+    await store.send(.commandPalette(.activateSelectedCommand))
     await store.receive(\.repositories.pullRequestAction)
     let question = try #require(store.state.repositories.pullRequestQuestion)
     #expect(question.kind == (query == "merge" ? .merge : .close))
