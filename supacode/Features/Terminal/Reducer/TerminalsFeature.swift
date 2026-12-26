@@ -108,7 +108,8 @@ struct TerminalsFeature {
       .runtime(.wakeCompleted),
       .contentRequestedClose, .contentRequestedNewTab, .contentRequestedSplit,
       .contentRequestedFocus, .contentRequestedFocusSplit, .contentRequestedToggleZoom,
-      .contentRequestedResize, .contentRequestedGotoTab, .contentRequestedMoveTab, .alert:
+      .contentRequestedResize, .contentRequestedGotoTab, .contentRequestedMoveTab, .closeConfirmed,
+      .closeCancelled:
       return .structural
     }
   }
@@ -503,7 +504,7 @@ extension TerminalsFeature {
         recentWorktreeIDs: state.recentWorktreeIDs
       )
     else { return .none }
-    guard layout.alert == nil else {
+    guard layout.closeQuestion == nil else {
       // A pending close confirmation must keep its target live; re-arm.
       state.hibernationArmedTabs.insert(tabID)
       return armGraceTimer(worktreeID: worktreeID, tabID: tabID)

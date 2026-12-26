@@ -32,7 +32,8 @@ final class GhosttySurfaceSearch {
 
   @ObservationIgnored private let clock: any Clock<Duration>
   @ObservationIgnored private let performBindingAction: (String) -> Void
-  @ObservationIgnored private var pendingSearch: Task<Void, Never>?
+  /// The typed text Ghostty does not have yet.
+  private(set) var pendingSearch: Task<Void, Never>?
   /// The needle Ghostty has, folded the way it compares: it ignores ASCII case,
   /// and reports nothing for a needle it already has.
   @ObservationIgnored private var sentNeedle: [UInt8] = []

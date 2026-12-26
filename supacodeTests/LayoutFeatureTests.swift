@@ -20,6 +20,7 @@ struct LayoutFeatureTests {
     var snapshotState: TerminalContentState?
     /// Drives the busy-gated close confirmation in tests.
     var isBusy = false
+    var work: TabWork { isBusy ? .program : view == nil ? .asleep : .none }
     /// Makes `startSession` land without a renderer, the way a surface that
     /// cannot be built does.
     var failsToStart = false
@@ -848,13 +849,23 @@ struct LayoutFeatureTests {
     await harness.store.send(.enterWindowMode(paneID: PaneID()))
   }
 
-  @Test func splitPaneAtAWindowedAnchorIsRefusedBeforeProvisioning() async {
+  @Test func splitInAPaneWindowOpensOneMoreWindow() async {
     let harness = await makeHarness()
+    let sibling = await splitPane(harness, anchor: harness.paneID)
     await enterWindowMode(harness, paneID: harness.paneID)
-    await harness.store.send(.splitPane(id: harness.paneID, direction: .right, spec: Self.spec()))
-    // Refused before the factory ran: only the harness bootstrap exists.
-    #expect(harness.recorder.requests.count == 1)
-    #expect(harness.store.state.layout.isConsistent)
+    await harness.store.send(.toggleZoom(paneID: sibling.paneID)) {
+      $0.layout.tree = $0.layout.tree.settingZoomed($0.layout.tree.find(id: sibling.paneID.rawValue))
+    }
+    let zoomed = harness.store.state.layout.tree.zoomed
+    harness.store.exhaustivity = .off
+    await harness.store.send(.contentRequestedSplit(content: harness.contentID, direction: .right))
+    let state = harness.store.state
+    #expect(state.layout.panes.count == 3)
+    #expect(state.windowedPaneIDs == Set(state.layout.panes.ids).subtracting([sibling.paneID]))
+    #expect(state.layout.focusedPaneID != harness.paneID && state.layout.focusedPaneID != sibling.paneID)
+    // The main window keeps showing what it did.
+    #expect(zoomed != nil && state.layout.tree.zoomed == zoomed)
+    #expect(state.layout.isConsistent)
   }
 
   @Test func toggleZoomOnAWindowedPaneIsRefused() async {
@@ -999,15 +1010,13 @@ struct LayoutFeatureTests {
     let harness = await makeHarness()
     await enterWindowMode(harness, paneID: harness.paneID)
     await harness.store.send(.contentRequestedClose(content: harness.contentID, scope: .tab)) {
-      $0.alertPaneID = harness.paneID
-      $0.alert = self.closeConfirmAlert(tabs: [harness.tabID], interrupts: false)
+      $0.closeQuestion = .init(paneID: harness.paneID, tabs: [harness.tabID])
     }
     // The presenting window closes with the exit; a surviving alert would
     // re-materialize as a phantom.
     await harness.store.send(.exitWindowMode(paneID: harness.paneID)) {
       $0.windowedPaneIDs = []
-      $0.alertPaneID = nil
-      $0.alert = nil
+      $0.closeQuestion = nil
     }
     #expect(harness.store.state.layout.panes[id: harness.paneID]?.tabs[id: harness.tabID] != nil)
   }
@@ -1017,35 +1026,31 @@ struct LayoutFeatureTests {
     $settingsFile.withLock { $0.global.confirmCloseTab = .always }
     let harness = await makeHarness()
     await harness.store.send(.contentRequestedClose(content: harness.contentID, scope: .tab)) {
-      $0.alertPaneID = harness.paneID
-      $0.alert = self.closeConfirmAlert(tabs: [harness.tabID], interrupts: false)
+      $0.closeQuestion = .init(paneID: harness.paneID, tabs: [harness.tabID])
     }
     // The alert host swaps windows with the pane; the confirmation cancels
     // rather than strand.
     await harness.store.send(.enterWindowMode(paneID: harness.paneID)) {
       $0.windowedPaneIDs = [harness.paneID]
-      $0.alertPaneID = nil
-      $0.alert = nil
+      $0.closeQuestion = nil
     }
     #expect(harness.store.state.layout.panes[id: harness.paneID]?.tabs[id: harness.tabID] != nil)
   }
 
-  @Test(.dependencies) func collapsingAnAlertOwningPaneClearsTheStrandedAlert() async {
+  @Test(.dependencies) func collapsingAPaneClearsItsQuestion() async {
     @Shared(.settingsFile) var settingsFile
     $settingsFile.withLock { $0.global.confirmCloseTab = .always }
     let harness = await makeHarness()
     let split = await splitPane(harness, anchor: harness.paneID)
     // Raise a close confirmation owned by the source pane.
     await harness.store.send(.contentRequestedClose(content: harness.contentID, scope: .tab)) {
-      $0.alertPaneID = harness.paneID
-      $0.alert = self.closeConfirmAlert(tabs: [harness.tabID], interrupts: false)
+      $0.closeQuestion = .init(paneID: harness.paneID, tabs: [harness.tabID])
     }
     harness.store.exhaustivity = .off
-    // Collapsing that pane while another survives must drop the alert, or it
+    // Collapsing that pane while another survives must drop the question, or it
     // strands on a removed pane and defers hibernation forever.
     await harness.store.send(.closePane(id: harness.paneID))
-    #expect(harness.store.state.alert == nil)
-    #expect(harness.store.state.alertPaneID == nil)
+    #expect(harness.store.state.closeQuestion == nil)
     #expect(harness.store.state.layout.panes.count == 1)
     #expect(harness.store.state.layout.panes[id: split.paneID] != nil)
     #expect(harness.store.state.layout.isConsistent)
@@ -1581,44 +1586,19 @@ struct LayoutFeatureTests {
 
   // MARK: - Close confirmation.
 
-  private func closeConfirmAlert(
-    tabs tabIDs: [TabID],
-    interrupts: Bool = true
-  ) -> AlertState<LayoutFeature.Action.Alert> {
-    let message: String =
-      switch (interrupts, tabIDs.count == 1) {
-      case (true, true): "This tab has work that closing would interrupt."
-      case (true, false): "These tabs have work that closing would interrupt."
-      case (false, true): "Closing will end this tab's session."
-      case (false, false): "Closing will end these tabs' sessions."
-      }
-    return AlertState {
-      TextState(tabIDs.count == 1 ? "Close Tab?" : "Close \(tabIDs.count) Tabs?")
-    } actions: {
-      ButtonState(role: .destructive, action: .confirmClose(tabs: tabIDs)) {
-        TextState("Close")
-      }
-      ButtonState(role: .cancel) {
-        TextState("Cancel")
-      }
-    } message: {
-      TextState(message)
-    }
-  }
-
   @Test(.dependencies) func contentRequestedCloseAlwaysConfirms() async {
     @Shared(.settingsFile) var settingsFile
     $settingsFile.withLock { $0.global.confirmCloseTab = .always }
     let harness = await makeHarness()
     // Not busy, but `.always` still raises the confirmation.
     await harness.store.send(.contentRequestedClose(content: harness.contentID, scope: .tab)) {
-      $0.alertPaneID = harness.paneID
-      $0.alert = self.closeConfirmAlert(tabs: [harness.tabID], interrupts: false)
+      $0.closeQuestion = .init(paneID: harness.paneID, tabs: [harness.tabID])
     }
     // Confirming closes the tab and reaps the session.
-    await harness.store.send(.alert(.presented(.confirmClose(tabs: [harness.tabID])))) {
-      $0.alertPaneID = nil
-      $0.alert = nil
+    await harness.store.send(
+      .closeConfirmed(.init(paneID: harness.paneID, tabs: [harness.tabID]), tabs: [harness.tabID], stopping: [])
+    ) {
+      $0.closeQuestion = nil
       $0.layout.tree = SplitTree()
       $0.layout.panes = []
       $0.layout.focusedPaneID = nil
@@ -1632,12 +1612,10 @@ struct LayoutFeatureTests {
     $settingsFile.withLock { $0.global.confirmCloseTab = .always }
     let harness = await makeHarness()
     await harness.store.send(.contentRequestedClose(content: harness.contentID, scope: .tab)) {
-      $0.alertPaneID = harness.paneID
-      $0.alert = self.closeConfirmAlert(tabs: [harness.tabID], interrupts: false)
+      $0.closeQuestion = .init(paneID: harness.paneID, tabs: [harness.tabID])
     }
-    await harness.store.send(.alert(.dismiss)) {
-      $0.alertPaneID = nil
-      $0.alert = nil
+    await harness.store.send(.closeCancelled(.init(paneID: harness.paneID, tabs: [harness.tabID]))) {
+      $0.closeQuestion = nil
     }
     #expect(harness.store.state.layout.panes[id: harness.paneID]?.tabs[id: harness.tabID] != nil)
     #expect(harness.store.state.layout.isConsistent)
@@ -1664,8 +1642,7 @@ struct LayoutFeatureTests {
     let harness = await makeHarness()
     harness.mock?.isBusy = true
     await harness.store.send(.contentRequestedClose(content: harness.contentID, scope: .tab)) {
-      $0.alertPaneID = harness.paneID
-      $0.alert = self.closeConfirmAlert(tabs: [harness.tabID])
+      $0.closeQuestion = .init(paneID: harness.paneID, tabs: [harness.tabID])
     }
   }
 
@@ -1691,8 +1668,7 @@ struct LayoutFeatureTests {
     // host work, so busy mode confirms.
     await harness.store.send(.hibernateTab(id: harness.tabID))
     await harness.store.send(.contentRequestedClose(content: harness.contentID, scope: .tab)) {
-      $0.alertPaneID = harness.paneID
-      $0.alert = self.closeConfirmAlert(tabs: [harness.tabID])
+      $0.closeQuestion = .init(paneID: harness.paneID, tabs: [harness.tabID])
     }
   }
 
@@ -1767,29 +1743,91 @@ struct LayoutFeatureTests {
     #expect(harness.store.state.layout.isConsistent)
   }
 
-  @Test(.dependencies) func contentRequestedCloseOtherTabsRaisesThePluralAlert() async {
+  @Test(.dependencies) func contentRequestedCloseOtherTabsAsksAboutAllOfThem() async {
     @Shared(.settingsFile) var settingsFile
     $settingsFile.withLock { $0.global.confirmCloseTab = .always }
     let harness = await makeHarness()
     let second = await addTab(harness, title: "Two")
     let third = await addTab(harness, title: "Three")
-    // Literal copy pinned on purpose: the helper elsewhere mirrors the
-    // production switch, which would hide a swapped branch.
     await harness.store.send(.contentRequestedClose(content: harness.contentID, scope: .otherTabs)) {
-      $0.alertPaneID = harness.paneID
-      $0.alert = AlertState {
-        TextState("Close 2 Tabs?")
-      } actions: {
-        ButtonState(role: .destructive, action: .confirmClose(tabs: [second.tabID, third.tabID])) {
-          TextState("Close")
-        }
-        ButtonState(role: .cancel) {
-          TextState("Cancel")
-        }
-      } message: {
-        TextState("Closing will end these tabs' sessions.")
-      }
+      $0.closeQuestion = .init(paneID: harness.paneID, tabs: [second.tabID, third.tabID])
     }
+  }
+
+  @Test(.dependencies) func closingOnlyTheIdleKeepsATabThatBecameBusy() async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.confirmCloseTab = .always }
+    let harness = await makeHarness()
+    let second = await addTab(harness, title: "Two")
+    let third = await addTab(harness, title: "Three")
+    harness.store.exhaustivity = .off
+    await harness.store.send(.contentRequestedClose(content: harness.contentID, scope: .allTabs))
+    harness.recorder.contents[second.contentID]?.isBusy = true
+    let question = LayoutFeature.CloseQuestion(
+      paneID: harness.paneID, tabs: [harness.tabID, second.tabID, third.tabID])
+    await harness.store.send(
+      .closeConfirmed(question, tabs: [harness.tabID, second.tabID], stopping: [], onlyIdle: true))
+    await harness.store.finish()
+    let left = harness.store.state.layout.panes[id: harness.paneID]?.tabs.map(\.id)
+    #expect(left == [second.tabID, third.tabID])
+    #expect(harness.store.state.closeQuestion == nil)
+  }
+
+  @Test(.dependencies) func moreToStopThanShownAsksAgain() async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.confirmCloseTab = .busy }
+    let harness = await makeHarness()
+    let second = await addTab(harness, title: "Two")
+    let tabs = [harness.tabID, second.tabID]
+    harness.mock?.isBusy = true
+    var question = LayoutFeature.CloseQuestion(paneID: harness.paneID, tabs: tabs)
+    await harness.store.send(.contentRequestedClose(content: harness.contentID, scope: .allTabs)) {
+      $0.closeQuestion = question
+    }
+    // The second tab starts to work after the question showed only the first.
+    harness.recorder.contents[second.contentID]?.isBusy = true
+    await harness.store.send(.closeConfirmed(question, tabs: tabs, stopping: [harness.tabID])) {
+      $0.closeQuestion?.round = 2
+    }
+    // An answer to the old question counts no more.
+    await harness.store.send(.closeConfirmed(question, tabs: tabs, stopping: Set(tabs)))
+    question.round = 2
+    harness.store.exhaustivity = .off
+    await harness.store.send(.closeConfirmed(question, tabs: tabs, stopping: Set(tabs)))
+    await harness.store.finish()
+    #expect(harness.store.state.closeQuestion == nil)
+    #expect(harness.store.state.layout.panes.isEmpty)
+  }
+
+  @Test(.dependencies) func aSecondCloseRequestWaitsForTheOpenQuestion() async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.confirmCloseTab = .always }
+    let harness = await makeHarness()
+    let split = await splitPane(harness, anchor: harness.paneID)
+    await harness.store.send(.contentRequestedClose(content: harness.contentID, scope: .tab)) {
+      $0.closeQuestion = .init(paneID: harness.paneID, tabs: [harness.tabID])
+    }
+    await harness.store.send(.contentRequestedClose(content: split.contentID, scope: .tab)) {
+      $0.closeQuestion?.round = 2
+    }
+    // Neither answer to another question touches this one.
+    let other = LayoutFeature.CloseQuestion(paneID: split.paneID, tabs: [split.tabID])
+    await harness.store.send(.closeConfirmed(other, tabs: [split.tabID], stopping: []))
+    await harness.store.send(.closeCancelled(other))
+  }
+
+  @Test(.dependencies) func aQuestionGoesWithItsTabs() async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.confirmCloseTab = .always }
+    let harness = await makeHarness()
+    let second = await addTab(harness, title: "Two")
+    harness.store.exhaustivity = .off
+    await harness.store.send(.contentRequestedClose(content: second.contentID, scope: .tab))
+    #expect(harness.store.state.closeQuestion != nil)
+    // Its program ended by itself while the question stood there.
+    await harness.store.send(.closeTab(id: second.tabID))
+    await harness.store.finish()
+    #expect(harness.store.state.closeQuestion == nil)
   }
 
   @Test(.dependencies) func contentRequestedCloseForUnknownContentIsANoOp() async {

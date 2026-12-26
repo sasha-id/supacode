@@ -654,10 +654,8 @@ private struct PaneTabView: View {
     Divider()
     Button("Split Right") { split(.right) }
       .appKeyboardShortcut(effective(AppShortcuts.splitRight))
-      .disabled(isWindowed)
     Button("Split Down") { split(.down) }
       .appKeyboardShortcut(effective(AppShortcuts.splitDown))
-      .disabled(isWindowed)
     Button(isWindowed ? "Return to Main Window" : "Move to New Window") {
       store.send(isWindowed ? .exitWindowMode(paneID: paneID) : .enterWindowMode(paneID: paneID))
     }
@@ -972,7 +970,7 @@ private struct PaneExitZoomButton: View {
 
 extension ContentRuntime {
   /// The live mark, also of a tab in a strip that is not on screen.
-  fileprivate func status(of tab: TabItem) -> ActivityStatus {
+  func status(of tab: TabItem) -> ActivityStatus {
     content(for: tab.content.id)?.chrome?.status ?? .idle
   }
 }
