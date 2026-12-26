@@ -446,7 +446,9 @@ final class WorktreeContentHost {
   // MARK: - Agent presence + context signals.
 
   func handleContextSignal(surfaceID: UUID, id: String, metadata: String) {
-    if AgentPresenceOSC.isNotifyMetadata(metadata) {
+    if id == SSHReconnectLoop.connectionLostSignal {
+      if worktree.host != nil, let tabID = tabID(containing: surfaceID) { handleConnectionLost(tabID: tabID) }
+    } else if AgentPresenceOSC.isNotifyMetadata(metadata) {
       handleNotifySignal(surfaceID: surfaceID, id: id, metadata: metadata)
     } else {
       handlePresenceSignal(surfaceID: surfaceID, id: id, metadata: metadata)
@@ -1332,6 +1334,8 @@ final class WorktreeContentHost {
   /// A content woke: the live surface's own pipeline takes over.
   func handleSurfaceWoken(_ surfaceID: UUID) {
     registerSurfaceState(for: surfaceID)
+    // The connection was lost while the tab slept.
+    if ending(of: ContentID(rawValue: surfaceID)) != nil { liveSurface(surfaceID)?.enableReadOnly() }
     reconcileDormantWatchers()
     onDormancyChanged?()
   }

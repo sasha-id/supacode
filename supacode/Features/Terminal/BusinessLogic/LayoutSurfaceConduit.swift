@@ -101,12 +101,6 @@ struct LayoutSurfaceConduit {
     }
     view.bridge.onContextSignal = { [weak view] _, id, metadata in
       guard let view, isLive(view) else { return }
-      if id == SSHReconnectLoop.connectionLostSignal, host.worktree.host != nil,
-        let tabID = host.tabID(containing: surfaceID)
-      {
-        host.handleConnectionLost(tabID: tabID)
-        return
-      }
       host.handleContextSignal(surfaceID: surfaceID, id: id, metadata: metadata)
     }
     view.bridge.onColorChanged = { [weak view] in
