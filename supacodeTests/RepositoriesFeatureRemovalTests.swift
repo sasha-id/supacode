@@ -52,6 +52,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     var state = makeState(repositories: [repository])
     state.reconcileSidebarForTesting()
     state.sidebarItems[id: featureWorktree.id]?.lifecycle = .deletingScript
+    state.applyPostReduceCacheRecomputes()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     }
@@ -68,6 +69,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     }
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
+      $0.applyPostReduceCacheRecomputes()
     }
   }
 
@@ -114,6 +116,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     state.selection = .worktree(mainWorktree.id)
     state.reconcileSidebarForTesting()
     state.sidebarItems[id: featureWorktree.id]?.lifecycle = .deletingScript
+    state.applyPostReduceCacheRecomputes()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
@@ -124,6 +127,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     await store.send(.deleteScriptCompleted(worktreeID: featureWorktree.id, exitCode: 0, tabId: nil))
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
+      $0.applyPostReduceCacheRecomputes()
     }
     await store.receive(\.deleteWorktreeApply)
     await store.receive(\.sidebarItems) {
@@ -159,6 +163,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     var state = makeState(repositories: [repository])
     state.reconcileSidebarForTesting()
     state.sidebarItems[id: featureWorktree.id]?.lifecycle = .deletingScript
+    state.applyPostReduceCacheRecomputes()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     }
@@ -174,6 +179,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     }
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
+      $0.applyPostReduceCacheRecomputes()
     }
   }
 
@@ -189,6 +195,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     var state = makeState(repositories: [repository])
     state.reconcileSidebarForTesting()
     state.sidebarItems[id: featureWorktree.id]?.lifecycle = .deletingScript
+    state.applyPostReduceCacheRecomputes()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     }
@@ -196,6 +203,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     await store.send(.deleteScriptCompleted(worktreeID: featureWorktree.id, exitCode: nil, tabId: nil))
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: featureWorktree.id]?.lifecycle = .idle
+      $0.applyPostReduceCacheRecomputes()
     }
     #expect(store.state.alert == nil)
   }
@@ -288,6 +296,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
       )
     )
     state.sidebarItems[id: "/tmp/repo/gone"]?.lifecycle = .deletingScript
+    state.applyPostReduceCacheRecomputes()
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     }
@@ -310,6 +319,7 @@ struct RepositoriesFeatureRemovalTests: RepositoriesFeatureTestSupport {
     }
     await store.receive(\.sidebarItems) {
       $0.sidebarItems[id: "/tmp/repo/gone"]?.lifecycle = .idle
+      $0.applyPostReduceCacheRecomputes()
     }
   }
 
