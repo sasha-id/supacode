@@ -1317,6 +1317,13 @@ struct AppFeature {
           await terminalClient.send(.forgetRemoteRepository(repositoryID, worktreeIDs: worktreeIDs))
         }
 
+      case .repositories(.delegate(.remoteRepositoryRemoved(let host, let worktreeIDs))):
+        return .run { _ in
+          for worktreeID in worktreeIDs {
+            await terminalClient.send(.removeWorktreeLayout(worktreeID: worktreeID, remoteHost: host))
+          }
+        }
+
       case .repositories(.archiveWorktreeApplied(let worktreeID)):
         let ackEffect = resolveCommandAcks(ok: true, state: &state) { match in
           if case .worktreeArchived(let ackWorktree) = match { return ackWorktree == worktreeID }

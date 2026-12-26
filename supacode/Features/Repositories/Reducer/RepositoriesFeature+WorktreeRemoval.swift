@@ -403,7 +403,10 @@ extension RepositoriesFeature {
         // Remote repos aren't on disk locally, so removing one just drops its
         // persisted config + reloads; the remote files are untouched.
         if repository.host != nil {
-          return .send(.removeRemoteRepository(repositoryID))
+          return .merge(
+            state.endRemoteTerminals(of: repositoryID),
+            .send(.removeRemoteRepository(repositoryID))
+          )
         }
         // Section-level removal: Supacode never nukes a git repo's
         // on-disk state. No script runs; signal completion
@@ -558,6 +561,7 @@ extension RepositoriesFeature {
         // the reload race.
         guard !repositoryIDs.isEmpty else { return .none }
         let idSet = Set(repositoryIDs)
+        let endTerminals = Effect<Action>.merge(idSet.map { state.endRemoteTerminals(of: $0) })
         for id in repositoryIDs {
           state.removingRepositoryIDs[id] = nil
         }
@@ -599,6 +603,7 @@ extension RepositoriesFeature {
         }
         let removedIDs = Array(idSet)
         return .merge(
+          endTerminals,
           .send(.delegate(.selectedWorktreeChanged(selectedWorktree))),
           .send(
             .repositoriesLoaded(
