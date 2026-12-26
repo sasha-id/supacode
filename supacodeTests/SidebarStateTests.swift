@@ -453,44 +453,6 @@ struct SidebarStateTests {
     #expect(state.sections["repo"]?.buckets[.archived]?.items["wt-1"] == nil)
   }
 
-  // MARK: - mergeCustomization invariants.
-
-  @Test func mergeCustomizationLandsInExistingBucketWhenRowAlreadySeeded() {
-    var state = SidebarState()
-    state.insert(worktree: "wt-1", in: "repo", bucket: .pinned)
-
-    state.mergeCustomization(title: "Spicy", color: .red, worktree: "wt-1", in: "repo")
-
-    #expect(state.sections["repo"]?.buckets[.pinned]?.items["wt-1"]?.title == "Spicy")
-    #expect(state.sections["repo"]?.buckets[.pinned]?.items["wt-1"]?.color == .red)
-    #expect(state.sections["repo"]?.buckets[.unpinned]?.items["wt-1"] == nil)
-  }
-
-  @Test func mergeCustomizationFallsBackToUnpinnedWhenRowMissing() {
-    var state = SidebarState()
-
-    state.mergeCustomization(title: "Spicy", color: .red, worktree: "wt-1", in: "repo")
-
-    #expect(state.sections["repo"]?.buckets[.unpinned]?.items["wt-1"]?.title == "Spicy")
-    #expect(state.sections["repo"]?.buckets[.unpinned]?.items["wt-1"]?.color == .red)
-  }
-
-  @Test func mergeCustomizationPreservesPreExistingNonNilFields() {
-    var state = SidebarState()
-    state.insert(
-      worktree: "wt-1",
-      in: "repo",
-      bucket: .pinned,
-      item: .init(title: "Manual", color: .blue)
-    )
-
-    state.mergeCustomization(title: "Stale", color: .red, worktree: "wt-1", in: "repo")
-
-    // Manual customization wins against the re-seed payload.
-    #expect(state.sections["repo"]?.buckets[.pinned]?.items["wt-1"]?.title == "Manual")
-    #expect(state.sections["repo"]?.buckets[.pinned]?.items["wt-1"]?.color == .blue)
-  }
-
   // MARK: - setCustomization (save-intent overwrite).
 
   @Test func setCustomizationOverwritesPreExistingFields() {

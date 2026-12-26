@@ -151,8 +151,6 @@ extension RepositoriesFeature {
     item.isPinned = pending.pinned
     // The worktree doesn't exist yet, so the repo root stands in for its path.
     item.workingDirectoryPath = repository.rootURL.path(percentEncoded: false)
-    item.customTitle = pending.customization?.title
-    item.customTint = pending.customization?.color
     // Stays `.pending` after a failure too: nothing exists yet that an action could work on.
     item.lifecycle = isDeleting ? .deleting : .pending
     item.stepSince = pending.startedAt

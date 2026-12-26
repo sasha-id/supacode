@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Every colour a screen may use. Greys are mixed from the terminal's background and text, hues are system colours
-/// pulled toward gray (and toward black on a light ground), like `GitStatusPalette`.
+/// pulled toward gray (and toward black on a light ground).
 ///
 /// All mixing happens in `init`, so a view body only reads finished colours. Build one per theme change and publish it
 /// at the window root with `kitTheme(_:)`.
@@ -57,7 +57,6 @@ public nonisolated final class KitTheme: Equatable, Sendable {
   public let greenText: Color
   public let yellowText: Color
   public let redText: Color
-  public let blueText: Color
   /// Fill and label of a destructive button.
   public let dangerFill: Color
   public let dangerText: Color
@@ -133,7 +132,6 @@ public nonisolated final class KitTheme: Equatable, Sendable {
     greenText = mix(green, ink, 0.4)
     yellowText = mix(yellow, ink, 0.3)
     redText = mix(red, ink, 0.28)
-    blueText = mix(blue, ink, 0.35)
     dangerFill = red.opacity(0.18)
     dangerText = mix(red, ink, 0.38)
   }

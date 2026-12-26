@@ -43,7 +43,6 @@ let appDependencies: [TargetDependency] = [
   .external(name: "CustomDump"),
   .external(name: "Dependencies"),
   .external(name: "IdentifiedCollections"),
-  .external(name: "Kingfisher"),
   .external(name: "OrderedCollections"),
   .external(name: "Sharing"),
 ]

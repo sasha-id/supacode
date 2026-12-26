@@ -33,7 +33,7 @@ final class WorktreeContentHost {
   /// A live terminal changed directory. The path lives on the surface, so this
   /// exists only to queue a save, which reads it back at snapshot time.
   @ObservationIgnored var onWorkingDirectoryChanged: (() -> Void)?
-  @ObservationIgnored var onNotificationIndicatorChanged: (() -> Void)?
+  @ObservationIgnored var onNotificationsChanged: (() -> Void)?
   @ObservationIgnored var onFocusChanged: ((UUID) -> Void)?
   @ObservationIgnored var onFocusedSurfaceColorChanged: (() -> Void)?
   /// The user started looking at this surface: its tab, worktree or window came
@@ -265,10 +265,6 @@ final class WorktreeContentHost {
     return surfaceStates[contentID]?.unseenNotificationCount ?? 0
   }
 
-  func latestUnreadNotification() -> WorktreeTerminalNotification? {
-    unreadNotifications().first
-  }
-
   func unreadNotifications() -> [WorktreeTerminalNotification] {
     notifications.filter { !$0.isRead }.sorted { $0.createdAt > $1.createdAt }
   }
@@ -362,10 +358,6 @@ final class WorktreeContentHost {
     emitNotificationStateChanged()
   }
 
-  func clearNotificationIndicator() {
-    markAllNotificationsRead()
-  }
-
   func setNotificationsEnabled(_ enabled: Bool) {
     notificationsEnabled = enabled
     if !enabled {
@@ -452,7 +444,7 @@ final class WorktreeContentHost {
   /// Deliberately ungated: the projection carries per-item read state, and
   /// gating broke dismiss and mark-read of already-read items.
   private func emitNotificationStateChanged() {
-    onNotificationIndicatorChanged?()
+    onNotificationsChanged?()
   }
 
   // MARK: - Agent presence + context signals.
@@ -633,20 +625,9 @@ final class WorktreeContentHost {
       isProgressBusy: taskStatus == .running,
       hasUnseenNotifications: hasUnseenNotification,
       notifications: IdentifiedArray(uniqueElements: notifications),
-      unseenSurfaces: unseenSurfacesProjection(),
       runningScripts: runningScriptsProjection(),
       allTabsDormant: allTabsDormant
     )
-  }
-
-  private func unseenSurfacesProjection() -> [WorktreeUnseenSurface] {
-    surfaceStates
-      .compactMap { id, state in
-        state.unseenNotificationCount > 0
-          ? WorktreeUnseenSurface(id: id, count: state.unseenNotificationCount)
-          : nil
-      }
-      .sorted { $0.id.uuidString < $1.id.uuidString }
   }
 
   private func runningScriptsProjection() -> IdentifiedArrayOf<SidebarItemFeature.State.RunningScript> {
@@ -1369,7 +1350,7 @@ final class WorktreeContentHost {
     for index in notifications.indices where notifications[index].surfaceID == surfaceID {
       notifications[index].isRead = true
     }
-    onNotificationIndicatorChanged?()
+    onNotificationsChanged?()
   }
 
   /// Cancels held OSC state so a reused UUID never inherits stale dedupe.

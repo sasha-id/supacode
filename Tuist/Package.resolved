@@ -1,5 +1,5 @@
 {
-  "originHash" : "88a5e5ac04cfdd1b2217fc4331eec88d299c6dbb6d2ca89fb395b4945812f9a4",
+  "originHash" : "73dce593f3f520ac6378c17f4c19f2d7b7dbbf1853a81e7baae43263bb29c6ea",
   "pins" : [
     {
       "identity" : "combine-schedulers",
@@ -8,15 +8,6 @@
       "state" : {
         "revision" : "fd16d76fd8b9a976d88bfb6cacc05ca8d19c91b6",
         "version" : "1.1.0"
-      }
-    },
-    {
-      "identity" : "kingfisher",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/onevcat/Kingfisher",
-      "state" : {
-        "revision" : "c92b84898e34ab46ff0dad86c02a0acbe2d87008",
-        "version" : "8.8.0"
       }
     },
     {

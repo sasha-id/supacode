@@ -378,60 +378,6 @@ struct SidebarBranchNestingTests {
     )
   }
 
-  // MARK: - SidebarBranchNesting.aggregateIndicators.
-
-  @Test func aggregatedIndicators_emptyLeavesReturnsEmpty() {
-    let indicators = SidebarBranchNesting.aggregateIndicators(from: [])
-    #expect(indicators == .empty)
-  }
-
-  @Test func aggregatedIndicators_unionNotification() {
-    let snapshots: [SidebarBranchNesting.LeafIndicatorSnapshot] = [
-      .init(hasUnseenNotifications: false, runningScriptColors: [], agents: []),
-      .init(hasUnseenNotifications: true, runningScriptColors: [], agents: []),
-    ]
-    let indicators = SidebarBranchNesting.aggregateIndicators(from: snapshots)
-    #expect(indicators.hasNotification)
-  }
-
-  @Test func aggregatedIndicators_unionScriptColorsAndDedup() {
-    let snapshots: [SidebarBranchNesting.LeafIndicatorSnapshot] = [
-      .init(hasUnseenNotifications: false, runningScriptColors: [.red, .blue], agents: []),
-      .init(hasUnseenNotifications: false, runningScriptColors: [.red, .green], agents: []),
-    ]
-    let indicators = SidebarBranchNesting.aggregateIndicators(from: snapshots)
-    #expect(indicators.runningScriptColors == [.red, .blue, .green])
-  }
-
-  @Test func aggregatedIndicators_capsAt3Colors() {
-    let snapshots: [SidebarBranchNesting.LeafIndicatorSnapshot] = [
-      .init(
-        hasUnseenNotifications: false,
-        runningScriptColors: [.red, .blue, .green, .yellow],
-        agents: []
-      )
-    ]
-    let indicators = SidebarBranchNesting.aggregateIndicators(from: snapshots)
-    #expect(indicators.runningScriptColors.count == 3)
-    #expect(indicators.runningScriptColors == [.red, .blue, .green])
-  }
-
-  @Test func aggregatedIndicators_capsAt3Agents() {
-    let agents: [AgentPresenceFeature.AgentInstance] = [
-      .init(agent: .claude, activity: .busy),
-      .init(agent: .codex, activity: .idle),
-      .init(agent: .kiro, activity: .awaitingInput),
-      .init(agent: .pi, activity: .busy),
-    ]
-    let snapshots: [SidebarBranchNesting.LeafIndicatorSnapshot] = [
-      .init(hasUnseenNotifications: false, runningScriptColors: [], agents: Array(agents.prefix(2))),
-      .init(hasUnseenNotifications: false, runningScriptColors: [], agents: Array(agents.suffix(2))),
-    ]
-    let indicators = SidebarBranchNesting.aggregateIndicators(from: snapshots)
-    #expect(indicators.agents.count == 3)
-    #expect(indicators.agents == Array(agents.prefix(3)))
-  }
-
   // MARK: - ancestorPrefixes.
 
   @Test func ancestorPrefixes_returnsAllButLast() {

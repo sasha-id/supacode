@@ -209,11 +209,10 @@ struct SidebarListView: View {
     }
   }
 
-  private func openFolders(_ urls: [URL]) -> Bool {
+  private func openFolders(_ urls: [URL]) {
     let folders = urls.filter(\.isFileURL)
-    guard !folders.isEmpty else { return false }
+    guard !folders.isEmpty else { return }
     store.send(.openRepositories(folders))
-    return true
   }
 
   /// SwiftUI's `.onMove` reports offsets in the flat ForEach data array. The

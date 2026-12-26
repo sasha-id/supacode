@@ -61,12 +61,10 @@ struct AgentList: Equatable {
   }
 }
 
-typealias MenuBarSections = AgentList
-
 extension RepositoriesFeature.State {
-  /// Cached on `menuBarSectionsCache`. Reads `agentOverview`, which `applyCacheRecomputes` refreshes first, and only
+  /// Cached on `agentList`. Reads `agentOverview`, which `applyCacheRecomputes` refreshes first, and only
   /// the messages of agents that wait.
-  func computeMenuBarSections() -> AgentList {
+  func computeAgentList() -> AgentList {
     var list = AgentList()
     list.workingCount = agentOverview.workingCount
     list.hasAgents = listedSidebarItems().contains { !$0.agentSnapshot.statuses.isEmpty }

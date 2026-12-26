@@ -10,7 +10,7 @@ public nonisolated enum AppShortcutID: Codable, Hashable, Sendable, CodingKeyRep
   case toggleLeftSidebar, revealInSidebar
   case expandAllSidebarGroups, collapseAllSidebarGroups
   case newWorktree, refreshWorktrees, archivedWorktrees, archiveWorktree
-  case deleteWorktree, confirmWorktreeAction
+  case deleteWorktree
   case selectNextWorktree, selectPreviousWorktree
   case worktreeHistoryBack, worktreeHistoryForward
   case selectWorktree(Int)
@@ -58,7 +58,6 @@ public nonisolated enum AppShortcutID: Codable, Hashable, Sendable, CodingKeyRep
     case .archivedWorktrees: "archivedWorktrees"
     case .archiveWorktree: "archiveWorktree"
     case .deleteWorktree: "deleteWorktree"
-    case .confirmWorktreeAction: "confirmWorktreeAction"
     case .selectNextWorktree: "selectNextWorktree"
     case .selectPreviousWorktree: "selectPreviousWorktree"
     case .worktreeHistoryBack: "worktreeHistoryBack"
@@ -117,7 +116,6 @@ public nonisolated enum AppShortcutID: Codable, Hashable, Sendable, CodingKeyRep
     "archivedWorktrees": .archivedWorktrees,
     "archiveWorktree": .archiveWorktree,
     "deleteWorktree": .deleteWorktree,
-    "confirmWorktreeAction": .confirmWorktreeAction,
     "selectNextWorktree": .selectNextWorktree,
     "selectPreviousWorktree": .selectPreviousWorktree,
     "worktreeHistoryBack": .worktreeHistoryBack,
@@ -193,7 +191,6 @@ public nonisolated enum AppShortcutID: Codable, Hashable, Sendable, CodingKeyRep
     case .archivedWorktrees: "Archived Worktrees"
     case .archiveWorktree: "Archive Worktree"
     case .deleteWorktree: "Delete Worktree"
-    case .confirmWorktreeAction: "Confirm Action"
     case .selectNextWorktree: "Next Worktree"
     case .selectPreviousWorktree: "Previous Worktree"
     case .worktreeHistoryBack: "Back"
@@ -496,10 +493,6 @@ public enum AppShortcuts {
     id: .deleteWorktree,
     keyEquivalent: .delete, ghosttyKeyName: "backspace", modifiers: [.command, .shift]
   )
-  public static let confirmWorktreeAction = AppShortcut(
-    id: .confirmWorktreeAction,
-    keyEquivalent: .return, ghosttyKeyName: "enter", modifiers: .command
-  )
   public static let selectNextWorktree = AppShortcut(
     id: .selectNextWorktree,
     keyEquivalent: .downArrow, ghosttyKeyName: "arrow_down", modifiers: [.command, .control]
@@ -673,7 +666,7 @@ public enum AppShortcuts {
     AppShortcutGroup(
       category: .worktrees,
       shortcuts: [
-        newWorktree, archiveWorktree, deleteWorktree, confirmWorktreeAction, archivedWorktrees, refreshWorktrees,
+        newWorktree, archiveWorktree, deleteWorktree, archivedWorktrees, refreshWorktrees,
         selectNextWorktree, selectPreviousWorktree, worktreeHistoryBack, worktreeHistoryForward,
       ] + worktreeSelection + [openRepository, addRemoteRepository, cloneRepository]
     ),

@@ -126,7 +126,6 @@ public struct SettingsFeature {
     public var globalScriptToRemove: ScriptToRemove?
     /// What he typed into a global script a moment ago is not written yet.
     var hasUnsavedText = false
-    @Presents public var alert: AlertState<Alert>?
 
     /// macOS does not allow notifications; found out when it matters, never saved.
     public var areNotificationsBlocked = false
@@ -302,13 +301,8 @@ public struct SettingsFeature {
     case removeGlobalScriptAnswered(Bool)
     /// He paused, closed the editor, or is about to quit.
     case saveTypedText
-    case alert(PresentationAction<Alert>)
     case delegate(Delegate)
     case binding(BindingAction<State>)
-  }
-
-  public enum Alert: Equatable {
-    case dismiss
   }
 
   @CasePathable
@@ -795,13 +789,6 @@ public struct SettingsFeature {
       case .repositorySettingsRead(let settings):
         state.repositorySettingsByID.merge(settings) { current, _ in current }
         synchronizeRepositorySelection(for: &state)
-        return .none
-
-      case .alert(.dismiss):
-        state.alert = nil
-        return .none
-
-      case .alert:
         return .none
 
       case .repositorySettings(.delegate(.settingsChanged)):

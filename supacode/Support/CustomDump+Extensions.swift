@@ -44,10 +44,7 @@ extension SettingsFeature.State: @retroactive CustomDumpRepresentable {
 
 extension AppFeature.State: CustomDumpRepresentable {
   var customDumpValue: Any {
-    (
-      openAction: openActionSelection,
-      notificationCount: notificationIndicatorCount
-    )
+    openActionSelection
   }
 }
 

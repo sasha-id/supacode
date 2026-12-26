@@ -128,7 +128,6 @@ struct AppFeature {
       return .repositoryScripts(repositoryID.rawValue)
     }
     var globalScripts: [ScriptDefinition] = []
-    var notificationIndicatorCount: Int = 0
     // Cached aggregate from the terminal manager; flips only on the global
     // any-surface boundary so menu / action gates avoid sidebarItems iteration.
     var hasAnyTerminalSurface: Bool = false
@@ -318,8 +317,6 @@ struct AppFeature {
     case selectPreviousTerminalTab
     case splitTerminal(TerminalSplitMenuDirection)
     case jumpToLatestUnread
-    case menuBarWorktreeSelected(worktreeID: Worktree.ID)
-    case markAllNotificationsRead
     case runScript
     /// A menu or list names the worktree it was `shownIn`; it does nothing once another one is selected.
     case runNamedScript(ScriptDefinition, shownIn: Worktree.ID? = nil)
@@ -423,7 +420,7 @@ struct AppFeature {
           .run { @MainActor send in
             guard startupHotkey != nil else { return }
             if !appLifecycleClient.updateGlobalHotkey(startupHotkey) {
-              await send(.settings(.setGlobalHotkeyRegistrationFailed(true)))
+              send(.settings(.setGlobalHotkeyRegistrationFailed(true)))
             }
           },
           .run { _ in
@@ -860,7 +857,7 @@ struct AppFeature {
               // refused policy switch would leave no surface at all. Fall back
               // to the previous mode, which puts one of them back.
               guard appLifecycleClient.applyVisibility(settings.appVisibility) else {
-                await send(.settings(.setAppVisibility(previousVisibility)))
+                send(.settings(.setAppVisibility(previousVisibility)))
                 return
               }
               if dockIconReappeared {
@@ -873,7 +870,7 @@ struct AppFeature {
           effects.append(
             .run { @MainActor send in
               let succeeded = appLifecycleClient.updateGlobalHotkey(newGlobalHotkey)
-              await send(.settings(.setGlobalHotkeyRegistrationFailed(newGlobalHotkey != nil && !succeeded)))
+              send(.settings(.setGlobalHotkeyRegistrationFailed(newGlobalHotkey != nil && !succeeded)))
             }
           )
         }
@@ -1423,7 +1420,7 @@ struct AppFeature {
 
       case .requestQuit, .requestTerminateAllTerminalSessions, .quitQuestion, .quitAlertAnswered, .quitNow,
         .quitDidNotHappen, .jumpToLatestUnread,
-        .menuBarWorktreeSelected, .markAllNotificationsRead, .agentAlertDue, .agentMessageDue, .deeplinkReceived,
+        .agentAlertDue, .agentMessageDue, .deeplinkReceived,
         .deeplink, .commandAckTimedOut, .deeplinkConfirmationTimedOut, .deeplinkReferenceOpened,
         .deeplinkInputConfirmation:
         // Handled by `quitReducer`, `notificationsReducer` and `deeplinkReducer` (combined below).
@@ -1721,8 +1718,7 @@ struct AppFeature {
 
   /// Routes `agentPresence.delegate.surfacesChanged` into per-row deltas. Each
   /// affected row gets `agentSnapshotChanged` with the badge list + activity
-  /// flag; the row's `isTaskRunning` derives from `hasAgentActivity` so flipping
-  /// the latter shimmers the sidebar without a separate projection dispatch.
+  /// flag.
   private func agentPresenceFanOutEffect(
     surfaces: Set<UUID>,
     state: State

@@ -80,6 +80,14 @@ struct CommandPaletteFeatureTests {
     #expect(palette.firstChoice == 1)
   }
 
+  @Test(.dependencies, arguments: ["toggle window mode", "move to new window"])
+  func windowModeIsFoundByBothNames(query: String) {
+    var palette = CommandPalette(makeState())
+    palette.search(query)
+
+    #expect(palette.rows.first?.item.kind == .toggleWindowMode)
+  }
+
   @Test(.dependencies) func shortcutsFollowTheSettings() throws {
     var state = makeState()
     state.settings.shortcutOverrides[.openSettings] = .disabled

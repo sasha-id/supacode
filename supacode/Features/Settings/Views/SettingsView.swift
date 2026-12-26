@@ -40,7 +40,6 @@ struct SettingsView: View {
       // Some pages still have toolbar items: without this one the window's buttons would move with them.
       ToolbarItem(placement: .principal) { Color.clear.frame(width: 0, height: 0) }
     }
-    .alert($settingsStore.scope(state: \.alert, action: \.alert))
     .sheet(item: $repositoriesStore.scope(state: \.expiryQuestion, action: \.expiryQuestion)) {
       ExpiryQuestionView(store: $0, colors: repositoryColors)
     }

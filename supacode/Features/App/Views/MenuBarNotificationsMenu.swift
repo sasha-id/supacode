@@ -15,7 +15,7 @@ struct MenuBarNotificationsMenu: View {
   let store: StoreOf<AppFeature>
 
   var body: some View {
-    let list = store.repositories.menuBarSectionsCache
+    let list = store.repositories.agentList
     VStack(alignment: .leading, spacing: 0) {
       if list.isCalm {
         Text(list.hasAgents ? "Nothing needs you" : "No agent is running")

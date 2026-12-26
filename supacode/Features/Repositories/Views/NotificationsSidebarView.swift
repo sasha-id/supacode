@@ -16,7 +16,7 @@ struct NotificationsSidebarView: View {
   @FocusState private var isOffPageFocused: Bool
 
   var body: some View {
-    let list = store.menuBarSectionsCache
+    let list = store.agentList
     let earlier = store.earlierEntries
     VStack(alignment: .leading, spacing: 0) {
       NotificationsTitleRow(

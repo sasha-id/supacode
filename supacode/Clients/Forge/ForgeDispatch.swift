@@ -24,7 +24,7 @@ nonisolated enum ForgeDispatch {
       let forge = registry.client(forgeID),
       let capabilities = registry.capabilities(forgeID)
     else {
-      await send(
+      send(
         failure(
           "No git forge configured",
           "Supacode could not resolve a git forge for this repository. "
@@ -33,7 +33,7 @@ nonisolated enum ForgeDispatch {
     }
     let vocabulary = capabilities.vocabulary
     guard await forge.isAvailable() else {
-      await send(
+      send(
         failure(
           "\(vocabulary.destinationName) CLI not found",
           "Install `\(vocabulary.cliName)` to \(unavailableAction).", id: id))
@@ -67,24 +67,24 @@ nonisolated enum ForgeDispatch {
     send: Send<RepositoriesFeature.Action>
   ) async throws -> Int? {
     if let knownRunID = target.knownRunID {
-      await send(.showMessage(.progress(copy.inProgressToast, id: copy.id)))
+      send(.showMessage(.progress(copy.inProgressToast, id: copy.id)))
       return knownRunID
     }
     guard !target.branchName.isEmpty else {
-      await send(
+      send(
         failure("Branch name unavailable", "Supacode could not determine the pull request branch.", id: copy.id))
       return nil
     }
-    await send(.showMessage(.progress(copy.inProgressToast, id: copy.id)))
+    send(.showMessage(.progress(copy.inProgressToast, id: copy.id)))
     guard let run = try await forge.latestRun(worktreeRoot, target.branchName) else {
-      await send(
+      send(
         failure(
           "No workflow runs found",
           "Supacode could not find any workflow runs for this branch.", id: copy.id))
       return nil
     }
     guard run.conclusion?.lowercased() == "failure" else {
-      await send(failure("No failing workflow run", copy.noFailingRunMessage, id: copy.id))
+      send(failure("No failing workflow run", copy.noFailingRunMessage, id: copy.id))
       return nil
     }
     return run.databaseId

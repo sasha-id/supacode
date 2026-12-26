@@ -112,25 +112,10 @@ extension AppFeature.Action {
     // Settings can change `shortcutOverrides` or `githubIntegrationEnabled`.
     case .settings:
       return true
-    // Only `notificationIndicatorChanged` writes the snapshot's count field.
-    case .terminalEvent(let event):
-      switch event {
-      case .notificationIndicatorChanged:
-        return true
-      case .notificationReceived, .tabCreated, .tabClosed, .focusChanged, .surfaceViewed, .tabMarkedRead,
-        .taskStatusChanged, .blockingScriptCompleted, .commandPaletteToggleRequested,
-        .setupScriptConsumed, .worktreeProjectionChanged, .surfaceCreated,
-        .tabRemoved, .tabRenamed, .tabInputSent, .worktreeStateTornDown,
-        .surfacesClosed, .agentHookEventReceived, .programStatusReceived, .terminalHasAnySurfaceChanged,
-        .surfaceCreationFailed, .initialTabCreationFailed, .remoteImagePasteStatusChanged:
-        return false
-      }
-    // Hot agent-storm paths: per-tab churn never mutates snapshot inputs.
-    // `.terminals` is safe because it owns only per-tab feature state; any
-    // change that DOES affect a snapshot input flows back through a separate
-    // `.terminalEvent.notificationIndicatorChanged` (counted above) or a
-    // `.repositories` cache invalidation (the cacheInvalidations gate above).
-    case .agentPresence, .terminals, .commandPalette:
+    // Hot agent-storm paths: per-tab churn never mutates snapshot inputs. A
+    // change that DOES affect one flows back through a `.repositories` cache
+    // invalidation (the gate above).
+    case .terminalEvent, .agentPresence, .terminals, .commandPalette:
       return false
     // Lifecycle / UI / effect-dispatch actions never write snapshot inputs
     // directly; any downstream mutation flows back through a classified arm.
@@ -144,7 +129,7 @@ extension AppFeature.Action {
       .selectTerminalTabAtIndex, .selectNextTerminalTab, .selectPreviousTerminalTab,
       .splitTerminal, .toggleWindowModeForFocusedPane, .toggleSplitZoom,
       .equalizeSplits, .focusSplit, .jumpToLatestUnread,
-      .menuBarWorktreeSelected, .markAllNotificationsRead, .runScript, .runNamedScript,
+      .runScript, .runNamedScript,
       .manageRepositoryScripts,
       .stopScript, .stopRunScripts, .closeTab, .closeSurface,
       .startSearch, .searchSelection, .navigateSearchNext,

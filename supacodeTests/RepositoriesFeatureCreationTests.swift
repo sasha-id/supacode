@@ -2313,9 +2313,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     await store.finish()
   }
 
-  @Test func pinnedPendingTransfersCustomizationAndPinTogether() async {
-    // One transfer record can carry both cargo kinds; the pin runs first so the
-    // merged customization lands on the `.pinned` Item, not an `.unpinned` sibling.
+  @Test func pinnedPendingTransfersItsPin() async {
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree])
@@ -2327,7 +2325,6 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
         id: pendingID,
         repositoryID: repository.id,
         progress: WorktreeCreationProgress(stage: .creatingWorktree, worktreeName: "swift-otter"),
-        customization: .init(title: "Custom", color: .blue),
         pinned: true
       )
     ]
@@ -2342,9 +2339,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     await store.send(
       .repositoriesLoaded([reloaded], failures: [], roots: [reloaded.rootURL], animated: false)
     )
-    let pinnedItem = store.state.sidebar.sections[repository.id]?.buckets[.pinned]?.items[discovered.id]
-    #expect(pinnedItem?.title == "Custom")
-    #expect(pinnedItem?.color == .blue)
+    #expect(store.state.sidebar.sections[repository.id]?.buckets[.pinned]?.items[discovered.id] != nil)
     #expect(store.state.sidebar.sections[repository.id]?.buckets[.unpinned]?.items[discovered.id] == nil)
   }
 
@@ -2614,7 +2609,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
   }
 
   @Test func plainPendingTransferRecordsResolutionOnDiscovery() async {
-    // Even a pending row with no pin and no customization must mint a
+    // Even a pending row with no pin must mint a
     // transfer, or the pending → real id resolution never lands.
     let repoRoot = "/tmp/repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)

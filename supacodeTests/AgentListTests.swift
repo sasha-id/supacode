@@ -80,7 +80,7 @@ struct AgentListTests {
     #expect(earlier.map(\.isUnread) == [false, true])
     // Only the second tab still exists.
     #expect(earlier.map(\.isOpen) == [true, false])
-    #expect(state.menuBarSectionsCache.isCalm)
+    #expect(state.agentList.isCalm)
     #expect(state.agentOverview.attentionCount == 0)
   }
 
@@ -170,7 +170,7 @@ struct AgentListTests {
 
   private func compute(_ state: inout RepositoriesFeature.State) -> AgentList {
     state.reconcileSidebarForTesting()
-    return state.menuBarSectionsCache
+    return state.agentList
   }
 
   private func agent(_ status: ActivityStatus, on surfaceID: UUID, since: TimeInterval) -> AgentStatus {

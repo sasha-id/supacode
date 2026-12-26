@@ -45,8 +45,6 @@ struct WorktreeDetailView: View {
       hasActiveWorktree
       || (loadingInfo == nil
         && selectedWorktree.map(showsMissingWorktreeTerminals(of:)) == true)
-    // `toolbarNotificationGroupsCache` is observed inside `ToolbarNotificationsButtonHost`
-    // instead; reading it here would re-render the body on every notification.
     let inspectorPane = repositories.inspectorPane
     let inspectorPresented = repositories.inspectorPresented
     let toolbarScheme: ColorScheme = theme.isDark ? .dark : .light

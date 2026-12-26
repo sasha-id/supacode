@@ -95,33 +95,6 @@ struct PullRequestMergeQueueStatusTests {
     #expect(PullRequestMergeQueueStatus(pullRequest: pullRequest) == nil)
   }
 
-  @Test func toolbarBadgeSeparatesQueuedFromPlainOpen() {
-    let entry = ForgeMergeQueueEntry(position: 1, estimatedTimeToMerge: nil, state: "QUEUED")
-    let queued = makePullRequest(mergeQueueEntry: entry)
-    let open = makePullRequest(mergeStateStatus: "CLEAN")
-
-    // The toolbar accessory badge takes the same damped hues as the sidebar
-    // icon and the popover, so one queued pull request never reads two ways.
-    let queuedStyle = WorktreePullRequestDisplay(worktreeName: "feature", pullRequest: queued)
-      .pullRequestBadgeStyle
-    let openStyle = WorktreePullRequestDisplay(worktreeName: "feature", pullRequest: open)
-      .pullRequestBadgeStyle
-    #expect(queuedStyle?.color == .pullRequestQueued)
-    #expect(openStyle?.color == .pullRequestOpen)
-  }
-
-  @Test func sidebarIconResolvesQueued() {
-    let entry = ForgeMergeQueueEntry(position: 1, estimatedTimeToMerge: nil, state: "QUEUED")
-    let queued = makePullRequest(mergeQueueEntry: entry)
-    let open = makePullRequest(mergeStateStatus: "CLEAN")
-    let draft = makePullRequest(isDraft: true, mergeQueueEntry: entry)
-
-    #expect(SidebarPullRequestIcon.resolve(queued) == .queued)
-    #expect(SidebarPullRequestIcon.resolve(open) == .open)
-    // A draft is never in the merge queue; draft classification wins.
-    #expect(SidebarPullRequestIcon.resolve(draft) == .draft)
-  }
-
   private func summary(for entryState: String) -> String? {
     let entry = ForgeMergeQueueEntry(position: 1, estimatedTimeToMerge: nil, state: entryState)
     return PullRequestMergeQueueStatus(pullRequest: makePullRequest(mergeQueueEntry: entry))?.summary

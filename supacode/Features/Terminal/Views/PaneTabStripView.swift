@@ -591,8 +591,9 @@ private struct PaneTabView: View {
     let activity = chrome?.activity
     let since = activity?.status == status ? activity?.since : nil
     var lines = [title]
+    let age = since.map { AgentList.ageText(since: $0, now: .now) }
     lines.append(
-      [agent, agent == nil ? status.title : status.title.lowercased(), since.map(Self.age)]
+      [agent, agent == nil ? status.title : status.title.lowercased(), age]
         .compactMap(\.self).joined(separator: ", "))
     if tab.isLocked { lines.append(Self.lockedText) }
     // Only the focused pane's tabs answer the number keys.
@@ -603,15 +604,6 @@ private struct PaneTabView: View {
   }
 
   private static let lockedText = "Script tab, cannot be renamed"
-
-  private static func age(since start: Date) -> String {
-    let age = Duration.seconds(max(0, Date.now.timeIntervalSince(start)))
-    guard age >= .seconds(60) else { return "now" }
-    return age.formatted(
-      .units(
-        allowed: [.days, .hours, .minutes], width: .narrow, maximumUnitCount: 1,
-        fractionalPart: .hide(rounded: .down)))
-  }
 
   private func accessibilityValue(status: ActivityStatus, chrome: (any TabChrome)?) -> String {
     var parts = ["Tab \(index + 1)", status.title]
