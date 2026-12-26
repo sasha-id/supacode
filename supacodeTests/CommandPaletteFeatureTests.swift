@@ -3,6 +3,7 @@ import CustomDump
 import DependenciesTestSupport
 import Foundation
 import IdentifiedCollections
+import Sharing
 import SupacodeSettingsShared
 import Testing
 

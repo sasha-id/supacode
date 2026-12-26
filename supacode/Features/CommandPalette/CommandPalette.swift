@@ -1,5 +1,6 @@
 import Foundation
 import IdentifiedCollections
+import SupacodeSettingsFeature
 import SupacodeSettingsShared
 
 /// The rows of the command palette (⇧⌘P). Made once, when it opens: they act on the worktree named above them, and
