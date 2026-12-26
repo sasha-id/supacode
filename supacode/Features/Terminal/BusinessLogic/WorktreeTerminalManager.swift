@@ -2081,6 +2081,12 @@ final class WorktreeTerminalManager {
       )
       changes[id.rawValue] = record.layout.panes.isEmpty ? .delete : .record(record)
     }
+    // Terminate All also clears layouts no host was ever made for; quit drops
+    // their debounced delete, so it has to go out here.
+    for layout in appStore?.withState({ $0.terminals.layouts }) ?? []
+    where hosts[layout.id] == nil && layout.layout.panes.isEmpty {
+      changes[layout.id.rawValue] = .delete
+    }
     layoutsWriter.flushSync(records: changes)
   }
 
