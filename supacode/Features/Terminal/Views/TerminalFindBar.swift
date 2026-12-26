@@ -52,9 +52,11 @@ struct TerminalFindBar: View {
   @State private var isFocused = false
 
   var body: some View {
-    let hasNothing = search.needle.isEmpty || search.total == 0
+    // Until the new text is searched for, the count is that of the old one.
+    let total = search.pendingSearch == nil ? search.total : nil
+    let hasNothing = search.needle.isEmpty || total == 0
     HStack(spacing: metrics.scaled(2)) {
-      searchField.padding(.trailing, metrics.scaled(3))
+      searchField(total: total).padding(.trailing, metrics.scaled(3))
       // Matches count from the newest, so the next one is older and stands above.
       Group {
         KitToolButton(.up, label: "Next match", key: display(AppShortcuts.findNext)) { search.navigate(.next) }
@@ -75,7 +77,7 @@ struct TerminalFindBar: View {
     .padding([.leading, .bottom], metrics.space2)
   }
 
-  private var searchField: some View {
+  private func searchField(total: Int?) -> some View {
     HStack(spacing: metrics.scaled(7)) {
       KitIcon(.search).foregroundStyle(theme.text2)
       GhosttySearchField(
@@ -88,7 +90,7 @@ struct TerminalFindBar: View {
         onEscape: { close() }
       )
       .frame(minWidth: 30)
-      if let words = Self.words(needle: search.needle, selected: search.selected, total: search.total) {
+      if let words = Self.words(needle: search.needle, selected: search.selected, total: total) {
         Text(words).monospacedDigit().foregroundStyle(theme.text2).lineLimit(1).layoutPriority(1)
       }
     }

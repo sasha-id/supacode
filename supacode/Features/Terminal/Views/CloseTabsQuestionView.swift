@@ -5,46 +5,11 @@ import SwiftUI
 
 /// A tab a question wants to close, and what would end with it.
 struct ClosingTab: Equatable, Identifiable {
-  enum Work: Equatable {
-    case none
-    case agent(AgentStatus)
-    case script
-    case program
-    /// Nothing can tell what still runs in these two.
-    case asleep
-    case connectionLost(host: String)
-  }
-
   let id: TabID
   let title: String
-  let work: Work
-
-  init(id: TabID, title: String, work: Work) {
-    self.id = id
-    self.title = title
-    self.work = work
-  }
-
-  @MainActor
-  init(_ tab: TabItem, runtime: ContentRuntime, host: RemoteHost?) {
-    id = tab.id
-    title = TabTitle.resolved(for: tab, runtime: runtime)
-    let content = runtime.content(for: tab.content.id)
-    let agent = content?.chrome?.agent
-    if case .connectionLost = content?.chrome?.ending, content?.isBusy == true {
-      work = .connectionLost(host: host?.alias ?? "its host")
-    } else if let agent, [.working, .waiting].contains(agent.state.status) {
-      work = .agent(agent)
-    } else if content?.renderer == nil {
-      work = tab.content.kind == .terminal ? .asleep : .none
-    } else if content?.isBusy != true {
-      work = .none
-    } else if let agent {
-      work = .agent(agent)
-    } else {
-      work = tab.isLocked ? .script : .program
-    }
-  }
+  let work: TabWork
+  /// Where a lost connection led.
+  var host = "its host"
 
   var isUnknown: Bool {
     switch work {
@@ -70,7 +35,7 @@ struct ClosingTab: Equatable, Identifiable {
     case .script: "The script is running"
     case .program: "A program is running"
     case .asleep: "Asleep"
-    case .connectionLost(let host): "May still be running on \(host)"
+    case .connectionLost: "May still be running on \(host)"
     }
   }
 
@@ -83,7 +48,7 @@ struct ClosingTab: Equatable, Identifiable {
     case .script: "The script is still running and will be stopped."
     case .program: "A program is running in it and will be stopped."
     case .asleep: "It is asleep, so Supacode cannot tell whether something is still running in it."
-    case .connectionLost(let host):
+    case .connectionLost:
       "Its connection was lost. Its work may still be running on \(host), and closing the tab tries to stop it."
     }
   }
@@ -118,18 +83,13 @@ struct CloseTabsQuestion: Equatable {
     if busy == tabs.count {
       sentences.append("All of them are busy and will be stopped.")
     } else if busy > 0 {
-      sentences.append("\(Self.word(busy).capitalized) of them \(busy == 1 ? "is" : "are") busy and will be stopped.")
+      sentences.append("\(busy.word.capitalized) of them \(busy == 1 ? "is" : "are") busy and will be stopped.")
     }
     if unknown > 0 {
       sentences.append(
-        "Supacode cannot tell whether something is still running in \(Self.word(unknown)) of them.")
+        "Supacode cannot tell whether something is still running in \(unknown.word) of them.")
     }
     return sentences.isEmpty ? "Closing them ends their sessions." : sentences.joined(separator: " ")
-  }
-
-  private static func word(_ count: Int) -> String {
-    let words = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
-    return words.indices.contains(count - 1) ? words[count - 1] : String(count)
   }
 
   /// Return never closes anything.
@@ -153,23 +113,30 @@ struct CloseTabsQuestion: Equatable {
 private struct CloseTabsQuestionView: View {
   @Environment(\.kitMetrics) private var metrics
   @State private var named: ClosingTab?
-  @State private var read: [ClosingTab.Work]?
+  @State private var read: [TabWork]?
   let question: LayoutFeature.CloseQuestion
   let store: StoreOf<LayoutFeature>
   let runtime: ContentRuntime
   let host: RemoteHost?
 
   var body: some View {
+    // Asked again, it may show more; the last one stays while the sheet closes.
+    let question = store.closeQuestion.flatMap { $0.id == self.question.id ? $0 : nil } ?? self.question
     let tabs = question.tabs.compactMap { id in
-      store.layout.pane(containingTab: id)?.tabs[id: id].map { ClosingTab($0, runtime: runtime, host: host) }
+      store.layout.pane(containingTab: id)?.tabs[id: id].map {
+        ClosingTab(
+          id: id, title: TabTitle.resolved(for: $0, runtime: runtime), work: runtime.work(of: $0.content),
+          host: host?.alias ?? "its host")
+      }
     }
     if !tabs.isEmpty {
       let asked = CloseTabsQuestion(tabs: tabs)
       let work = tabs.map(\.work)
+      let stopping = Set(asked.affected.map(\.id))
       let actions = asked.actions(isRead: read == work) { tabs, onlyIdle in
-        store.send(.closeConfirmed(tabs: tabs, onlyIdle: onlyIdle))
+        store.send(.closeConfirmed(question, tabs: tabs, stopping: stopping, onlyIdle: onlyIdle))
       } cancel: {
-        store.send(.closeCancelled)
+        store.send(.closeCancelled(question))
       }
       KitDialog(asked.title(name: named?.id == tabs[0].id ? named?.title : nil), text: asked.text, actions: actions) {
         if tabs.count > 1, !asked.affected.isEmpty {
@@ -193,17 +160,23 @@ private struct CloseTabsQuestionView: View {
 }
 
 extension View {
-  /// Asks the pending question of `store` in this window while `isHere`.
+  /// Asks the pending question of `store` in this window while `isHere`, and
+  /// brings the window forward when it is asked again.
   func closeTabsQuestion(
-    store: StoreOf<LayoutFeature>, isHere: Bool, runtime: ContentRuntime, host: RemoteHost?
+    store: StoreOf<LayoutFeature>, isHere: Bool, runtime: ContentRuntime, host: RemoteHost?,
+    bringForward: @escaping () -> Void
   ) -> some View {
+    let shown = isHere ? store.closeQuestion : nil
     let question = Binding {
       isHere ? store.closeQuestion : nil
     } set: { question in
-      if question == nil, store.closeQuestion != nil { store.send(.closeCancelled) }
+      if question == nil, let shown { store.send(.closeCancelled(shown)) }
     }
     return sheet(item: question) {
       CloseTabsQuestionView(question: $0, store: store, runtime: runtime, host: host)
+    }
+    .onChange(of: shown?.round) { before, now in
+      if before != nil, now != nil { bringForward() }
     }
   }
 }

@@ -1,6 +1,18 @@
 import AppKit
 import IOSurface
 
+/// What closing a tab would stop. The gate, the question and the last check
+/// before closing all go by this one answer.
+nonisolated enum TabWork: Equatable {
+  case none
+  case agent(AgentStatus)
+  case script
+  case program
+  /// Nothing can tell what still runs in these two.
+  case asleep
+  case connectionLost
+}
+
 /// A tab's live content: stable identity, a renderer once the session has
 /// started, and enough recorded state to snapshot across hibernation.
 @MainActor
@@ -9,9 +21,7 @@ protocol TabContent: AnyObject {
   var kind: ContentKind { get }
   /// The hosted view; nil until the session starts and while hibernated.
   var renderer: NSView? { get }
-  /// Whether closing now would interrupt real work (a terminal's foreground
-  /// process); drives the busy-gated close confirmation.
-  var isBusy: Bool { get }
+  var work: TabWork { get }
   /// Whether the renderer can be torn down with the session surviving (a
   /// terminal whose process lives in zmx).
   var isHibernatable: Bool { get }
@@ -35,8 +45,8 @@ protocol TabContent: AnyObject {
 }
 
 extension TabContent {
-  // Most content is never busy; terminals override with their process state.
-  var isBusy: Bool { false }
+  // Most content has nothing to stop; terminals say what runs in them.
+  var work: TabWork { .none }
   // Hibernation is opt-in: only content whose session outlives the renderer
   // may claim it.
   var isHibernatable: Bool { false }
@@ -104,6 +114,9 @@ final class InertTabContent: TabContent {
   var kind: ContentKind { state.kind }
 
   var renderer: NSView? { nil }
+
+  // The session it stands for may still run.
+  var work: TabWork { .asleep }
 
   func startSession(at geometry: ContentGeometry) {}
 
@@ -178,17 +191,24 @@ final class TerminalContent: TabContent {
     return ContentRetentionPolicy.terminalBytes(displayedTargetBytes: UInt64(bytes.rounded(.up)))
   }
 
-  // Hibernated terminals have no live surface, so nothing is interruptible.
   // A locked tab (completed blocking script) parks its runner alive, so
   // Ghostty keeps reporting confirm-quit for work nothing can lose; the lock
   // is the gate, NOT Ghostty's read-only bit, which a user can toggle on a
   // genuinely busy terminal.
   // A lost connection says nothing about the session on the host, which closing the tab ends too.
-  var isBusy: Bool {
-    guard !terminalChrome.isReadOnly else { return false }
-    if case .connectionLost = terminalChrome.ending { return true }
-    guard let surfaceView, terminalChrome.ending == nil else { return false }
-    return surfaceView.needsCloseConfirmation
+  // An agent can work in the background, where Ghostty sees only a prompt, and goes on after its mark was read.
+  var work: TabWork {
+    guard !terminalChrome.isReadOnly else { return .none }
+    if let ending = terminalChrome.ending {
+      if case .connectionLost = ending { return .connectionLost }
+      return .none
+    }
+    let agent = terminalChrome.agent
+    if let interrupted = agent?.interrupted { return .agent(interrupted) }
+    if terminalChrome.isScriptRunning { return .script }
+    guard let surfaceView else { return .asleep }
+    guard surfaceView.needsCloseConfirmation else { return .none }
+    return agent.map(TabWork.agent) ?? .program
   }
 
   // Only a zmx-backed live surface can drop its renderer and reattach. An ended one would come back as a new shell.

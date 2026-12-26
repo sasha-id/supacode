@@ -104,6 +104,8 @@ struct WorktreeLayoutAlertPresenter: View {
   var body: some View {
     // One raised from a windowed pane is asked in that pane's window.
     let isHere = store.closeQuestion.map { !store.windowedPaneIDs.contains($0.paneID) } ?? true
-    Color.clear.closeTabsQuestion(store: store, isHere: isHere, runtime: .liveValue, host: host)
+    Color.clear.closeTabsQuestion(store: store, isHere: isHere, runtime: .liveValue, host: host) {
+      NSApplication.shared.surfaceMainWindow()
+    }
   }
 }

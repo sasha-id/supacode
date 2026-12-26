@@ -9,47 +9,23 @@ import Testing
 /// What the question before closing tabs says and does, and where pane windows open.
 @MainActor
 struct CloseTabsQuestionTests {
-  private final class Chrome: TabChrome {
-    var agent: AgentStatus?
-    var ending: TabEnding?
-    let isReadOnly = false
+  private static func agent(
+    _ agent: SkillAgent, _ status: ActivityStatus, on surfaceID: UUID = UUID()
+  ) -> AgentStatus {
+    AgentStatus(agent: agent, surfaceID: surfaceID, state: ActivityState(status))
   }
 
-  private final class Content: TabContent {
-    let id: ContentID
-    let kind: ContentKind = .terminal
-    let live = Chrome()
-    var chrome: (any TabChrome)? { live }
-    var renderer: NSView?
-    var isBusy = false
-
-    init(id: ContentID) { self.id = id }
-
-    func startSession(at geometry: ContentGeometry) { renderer = NSView() }
-    func hibernate() { renderer = nil }
-    func tearDown() { renderer = nil }
-    func snapshot() -> ContentSnapshot {
-      ContentSnapshot(id: id, state: .terminal(TerminalContentState(workingDirectory: nil)))
-    }
+  private static func tab(_ title: String = "Tab", _ work: TabWork = .none) -> ClosingTab {
+    ClosingTab(id: TabID(), title: title, work: work, host: "devbox")
   }
 
-  private static func agent(_ agent: SkillAgent, _ status: ActivityStatus) -> AgentStatus {
-    AgentStatus(agent: agent, surfaceID: UUID(), state: ActivityState(status))
-  }
-
-  private static func tab(_ title: String = "Tab", _ work: ClosingTab.Work = .none) -> ClosingTab {
-    ClosingTab(id: TabID(), title: title, work: work)
-  }
-
-  /// What the question reads of a tab with `content`.
-  private static func work(host: RemoteHost? = nil, _ prepare: (Content) -> Void) -> ClosingTab.Work {
-    let content = Content(id: ContentID())
-    let runtime = ContentRuntime()
-    #expect(runtime.provision(content, at: .fallback))
-    prepare(content)
-    return ClosingTab(
-      TabItem(id: TabID(), title: "Tab", content: content.snapshot()), runtime: runtime, host: host
-    ).work
+  /// A terminal that has no surface.
+  private static func sleeping(_ prepare: (TerminalTabChrome) -> Void = { _ in }) -> TabWork {
+    let content = TerminalContent(
+      id: ContentID(), makeSurface: { _, _, _ in fatalError("Nothing wakes it.") },
+      initialState: TerminalContentState(workingDirectory: nil))
+    prepare(content.terminalChrome)
+    return content.work
   }
 
   @Test func closeNamesAgent() {
@@ -84,34 +60,38 @@ struct CloseTabsQuestionTests {
   }
 
   @Test func asleepText() {
-    let asleep = Self.work { $0.hibernate() }
-    #expect(asleep == .asleep)
-    let one = CloseTabsQuestion(tabs: [Self.tab("One", asleep)])
+    #expect(Self.sleeping() == .asleep)
+    let one = CloseTabsQuestion(tabs: [Self.tab("One", .asleep)])
     #expect(one.text == "It is asleep, so Supacode cannot tell whether something is still running in it.")
-    // It does not count as idle, and an agent known to work in it is named.
-    #expect(CloseTabsQuestion(tabs: [Self.tab("One", asleep), Self.tab()]).idle.count == 1)
-    let codex = Self.agent(.codex, .working)
-    #expect(
-      Self.work {
-        $0.hibernate()
-        $0.live.agent = codex
-      } == .agent(codex))
+    // It does not count as idle.
+    #expect(CloseTabsQuestion(tabs: [Self.tab("One", .asleep), Self.tab()]).idle.count == 1)
+  }
+
+  /// Without asking Ghostty, which sees only a prompt when an agent works in the background.
+  @Test func anAgentThatWorksOrWaitsIsWork() {
+    let working = Self.agent(.codex, .working)
+    #expect(Self.sleeping { $0.agent = working } == .agent(working))
+    // Marked as read, it still waits.
+    var read = Self.agent(.codex, .idle)
+    read.readStatus = .waiting
+    #expect(Self.sleeping { $0.agent = read } == .agent(Self.agent(.codex, .waiting, on: read.surfaceID)))
+    #expect(Self.sleeping { $0.agent = Self.agent(.codex, .finished) } == .asleep)
+  }
+
+  @Test func aScriptIsWorkUntilItEnds() {
+    #expect(Self.sleeping { $0.isScriptRunning = true } == .script)
+    #expect(Self.sleeping { $0.ending = .endedRightAway(exitCode: 1) } == .none)
+    #expect(Self.sleeping { $0.isReadOnly = true } == .none)
   }
 
   @Test func aLostConnectionMayStillRunOnItsHost() {
-    let lost = Self.work(host: RemoteHost(alias: "devbox")) {
-      $0.live.ending = .connectionLost(since: Date(timeIntervalSince1970: 0))
-      $0.live.agent = Self.agent(.codex, .working)
-      $0.isBusy = true
+    let lost = Self.sleeping {
+      $0.ending = .connectionLost(since: Date(timeIntervalSince1970: 0))
+      $0.agent = Self.agent(.codex, .working)
     }
-    #expect(lost == .connectionLost(host: "devbox"))
+    #expect(lost == .connectionLost)
     #expect(Self.tab("One", lost).summary == "May still be running on devbox")
     #expect(CloseTabsQuestion(tabs: [Self.tab("One", lost), Self.tab()]).idle.count == 1)
-  }
-
-  @Test func onlyWhatRunsCountsAsBusy() {
-    #expect(Self.work { _ in } == .none)
-    #expect(Self.work { $0.isBusy = true } == .program)
   }
 
   @Test func returnDoesNotClose() {
@@ -146,6 +126,15 @@ struct CloseTabsQuestionTests {
     manager.forgetFrames(for: worktreeID, keeping: [kept])
     #expect(UserDefaults.standard.object(forKey: keys[0]) != nil)
     #expect(UserDefaults.standard.object(forKey: keys[1]) == nil)
+  }
+
+  @Test func aSplitThatKeepsTheFocusLeavesTheKeyboard() {
+    let focused = PaneID()
+    let new = PaneID()
+    #expect(!PaneWindowManager.takesKeyboard(new, focused: focused, known: [focused]))
+    #expect(PaneWindowManager.takesKeyboard(new, focused: new, known: [focused]))
+    // Moved to its own window by the person.
+    #expect(PaneWindowManager.takesKeyboard(new, focused: focused, known: [focused, new]))
   }
 
   @Test func offScreenFrameIsMovedIn() {

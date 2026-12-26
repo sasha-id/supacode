@@ -147,7 +147,7 @@ final class PaneWindowManager {
   /// The most recent live, non-windowed focused pane per worktree; where
   /// focus returns when a pane window hands it back.
   private var lastEmbeddedFocusPaneIDs: [Worktree.ID: PaneID] = [:]
-  /// The panes each worktree had, to notice the closed ones.
+  /// The panes each worktree had, to notice the new and the closed ones.
   private var knownPaneIDs: [Worktree.ID: Set<PaneID>] = [:]
   private var appObservers: [NSObjectProtocol] = []
   private var isReconciling = false
@@ -187,6 +187,7 @@ final class PaneWindowManager {
       lastEmbeddedFocusPaneIDs[worktreeID] = focused
     }
     tearDownControllers(for: worktreeID, keeping: windowed)
+    let known = knownPaneIDs[worktreeID]
     forgetFrames(for: worktreeID, keeping: Set(layout.layout.panes.ids))
     for paneID in windowed {
       let key = Key(worktreeID: worktreeID, paneID: paneID)
@@ -198,8 +199,18 @@ final class PaneWindowManager {
       }
       controllers[key] = controller
       beginHeaderTracking(for: key)
-      controller.showWindow(nil)
+      if Self.takesKeyboard(paneID, focused: layout.layout.focusedPaneID, known: known) {
+        controller.showWindow(nil)
+      } else {
+        controller.window?.orderFront(nil)
+      }
     }
+  }
+
+  /// A pane that was there before was moved out by the person. A new one comes
+  /// from a split, which can leave the focus where it was.
+  static func takesKeyboard(_ paneID: PaneID, focused: PaneID?, known: Set<PaneID>?) -> Bool {
+    paneID == focused || known?.contains(paneID) != false
   }
 
   /// Closes every window of a pruned worktree; its layout state is about to
@@ -215,7 +226,7 @@ final class PaneWindowManager {
   static func frameName(for paneID: PaneID) -> String { "PaneWindow.\(paneID.rawValue.uuidString)" }
 
   func forgetFrames(for worktreeID: Worktree.ID, keeping panes: Set<PaneID>) {
-    guard let known = knownPaneIDs.updateValue(panes, forKey: worktreeID), known != panes else { return }
+    let known = knownPaneIDs.updateValue(panes, forKey: worktreeID) ?? []
     for paneID in known.subtracting(panes) { NSWindow.removeFrame(usingName: Self.frameName(for: paneID)) }
   }
 
@@ -303,6 +314,8 @@ final class PaneWindowManager {
         .layout.panes[id: key.paneID]?.selectedTab?.content.id,
       let surface = ContentRuntime.liveValue.renderer(for: contentID) as? GhosttySurfaceView
     else { return }
+    // Coming back to the window, the keyboard is still in its find bar.
+    guard !FindTextField.isEditing(for: surface) else { return }
     surface.requestFocus()
   }
 
@@ -732,7 +745,9 @@ private struct WindowedPaneRootView: View {
     }
     // Questions raised from this pane are asked here; the main layout's host
     // skips them, which matters when its worktree is not selected.
-    .closeTabsQuestion(store: store, isHere: store.closeQuestion?.paneID == paneID, runtime: runtime, host: host)
+    .closeTabsQuestion(store: store, isHere: store.closeQuestion?.paneID == paneID, runtime: runtime, host: host) {
+      manager.paneWindows.orderFront(worktreeID: worktreeID, paneID: paneID)
+    }
     // The same chrome stack as the main window: the backdrop carries the
     // tint minus this window's surfaces, and the observer keeps the window
     // background and appearance applied through mounts and config changes.

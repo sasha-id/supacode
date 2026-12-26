@@ -140,6 +140,9 @@ struct LayoutFeature {
     /// The pane that raised it: its window (main layout or pane window) asks.
     let paneID: PaneID
     let tabs: [TabID]
+    /// Grows when it is asked again: more would stop than it showed, or
+    /// another close request came, which then has to wait.
+    var round = 1
     var id: [TabID] { tabs }
   }
 
@@ -236,10 +239,10 @@ struct LayoutFeature {
     /// A content asked to reorder its tab by `amount` strip positions,
     /// wrapping at the ends.
     case contentRequestedMoveTab(content: ContentID, amount: Int)
-    /// The answer to `closeQuestion`: the tabs the person saw. `onlyIdle` keeps
-    /// one that became busy since.
-    case closeConfirmed(tabs: [TabID], onlyIdle: Bool = false)
-    case closeCancelled
+    /// The answer to the question the person saw. `stopping` are the tabs it
+    /// showed with something to stop; `onlyIdle` keeps one that became busy.
+    case closeConfirmed(CloseQuestion, tabs: [TabID], stopping: Set<TabID>, onlyIdle: Bool = false)
+    case closeCancelled(CloseQuestion)
   }
 
   private static let logger = SupaLogger("LayoutFeature")
@@ -376,15 +379,11 @@ struct LayoutFeature {
         return reduceContentRequestedGotoTab(&state, contentID: contentID, target: target)
       case .contentRequestedMoveTab(let contentID, let amount):
         return reduceContentRequestedMoveTab(&state, contentID: contentID, amount: amount)
-      case .closeConfirmed(let tabIDs, let onlyIdle):
-        state.closeQuestion = nil
-        let confirmed = tabIDs.filter { tabID in
-          let content = state.layout.pane(containingTab: tabID)?.tabs[id: tabID]?.content
-          return !onlyIdle || !closeWouldInterrupt(content)
-        }
-        return closeTabs(&state, tabIDs: confirmed)
-      case .closeCancelled:
-        state.closeQuestion = nil
+      case .closeConfirmed(let question, let tabIDs, let stopping, let onlyIdle):
+        return reduceCloseConfirmed(
+          &state, question: question, tabIDs: tabIDs, stopping: stopping, onlyIdle: onlyIdle)
+      case .closeCancelled(let question):
+        if state.closeQuestion?.id == question.id { state.closeQuestion = nil }
         return .none
       }
     }
@@ -451,7 +450,7 @@ extension LayoutFeature {
 
   /// A content-originated close request: resolve the scope's tabs, then close
   /// directly or raise the confirmation, per the confirm-close-tab mode and
-  /// each target's busy state.
+  /// what each target would lose. One question at a time.
   private func reduceContentRequestedClose(
     _ state: inout State,
     contentID: ContentID,
@@ -471,7 +470,7 @@ extension LayoutFeature {
         Array(pane.tabs.ids)
       }
     guard !targets.isEmpty else { return .none }
-    let interrupts = targets.contains { closeWouldInterrupt(pane.tabs[id: $0]?.content) }
+    let interrupts = targets.contains { closeWouldInterrupt(pane.tabs[id: $0]) }
     @Shared(.settingsFile) var settingsFile: SettingsFile
     let confirms: Bool =
       switch settingsFile.global.confirmCloseTab {
@@ -480,23 +479,33 @@ extension LayoutFeature {
       case .busy: interrupts
       }
     guard confirms else { return closeTabs(&state, tabIDs: targets) }
-    if let pending = state.closeQuestion?.paneID, pending != pane.id {
-      Self.logger.warning("Replacing pane \(pending.rawValue)'s pending close confirmation.")
+    guard state.closeQuestion == nil else {
+      state.closeQuestion?.round += 1
+      return .none
     }
     state.closeQuestion = CloseQuestion(paneID: pane.id, tabs: targets)
     return .none
   }
 
-  /// Whether closing this content now would interrupt real work: live and
-  /// busy, or a terminal with no live renderer, whose zmx session may still
-  /// host a process nothing can ask about.
-  private func closeWouldInterrupt(_ snapshot: ContentSnapshot?) -> Bool {
-    guard let snapshot else { return false }
-    guard let content = contentRuntime.content(for: snapshot.id) else {
-      return snapshot.kind == .terminal
+  /// Work that began after the question was shown is never stopped by its answer.
+  private func reduceCloseConfirmed(
+    _ state: inout State, question: CloseQuestion, tabIDs: [TabID], stopping: Set<TabID>, onlyIdle: Bool
+  ) -> Effect<Action> {
+    guard state.closeQuestion == question else { return .none }
+    let unseen = tabIDs.filter { tabID in
+      let tab = state.layout.pane(containingTab: tabID)?.tabs[id: tabID]
+      return !stopping.contains(tabID) && closeWouldInterrupt(tab)
     }
-    if content.isBusy { return true }
-    return content.kind == .terminal && content.renderer == nil
+    guard unseen.isEmpty || onlyIdle else {
+      state.closeQuestion?.round += 1
+      return .none
+    }
+    state.closeQuestion = nil
+    return closeTabs(&state, tabIDs: tabIDs.filter { !unseen.contains($0) })
+  }
+
+  private func closeWouldInterrupt(_ tab: TabItem?) -> Bool {
+    tab.map { contentRuntime.work(of: $0.content) != .none } ?? false
   }
 
   /// Closes every listed tab that still exists; the per-tab close guards make
