@@ -10,6 +10,7 @@ struct ToolbarChangesButton: View {
   let worktreeID: Worktree.ID
   /// Nil also while the known pull request belongs to another branch.
   let pullRequestNumber: Int?
+  let numberSigil: String
   let isOn: Bool
   @Shared(.settingsFile) private var settingsFile
 
@@ -26,7 +27,7 @@ struct ToolbarChangesButton: View {
           repositoriesStore.send(.toggleInspectorPane(.git))
         } label: {
           if hasLines { KitLineCounts(added: added, removed: removed) }
-          if let pullRequestNumber { KitPullRequestNumber(pullRequestNumber) }
+          if let pullRequestNumber { KitPullRequestNumber(pullRequestNumber, sigil: numberSigil) }
         }
         .buttonStyle(KitChipButtonStyle(isOn: isOn))
         .fixedSize()

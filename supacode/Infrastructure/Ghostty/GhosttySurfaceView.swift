@@ -1737,7 +1737,7 @@ final class GhosttySurfaceView: NSView, Identifiable {
     let numbered = (AppShortcuts.tabSelection + AppShortcuts.worktreeSelection).map { ($0.displayName, $0) }
     let relative = [
       ("Select Previous Tab", AppShortcuts.selectPreviousTab), ("Select Next Tab", AppShortcuts.selectNextTab),
-      ("Select Previous", AppShortcuts.selectPreviousWorktree), ("Select Next", AppShortcuts.selectNextWorktree),
+      ("Previous Worktree", AppShortcuts.selectPreviousWorktree), ("Next Worktree", AppShortcuts.selectNextWorktree),
     ]
     return Dictionary(uniqueKeysWithValues: numbered + relative)
   }()

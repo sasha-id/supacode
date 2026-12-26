@@ -92,7 +92,7 @@ public struct KitRow<End: View>: View {
   private let repository: String?
   private let age: String?
   private let height: CGFloat?
-  private let isNested: Bool
+  private let level: Int
   private let isDimmed: Bool
   private let isSelected: Bool
   private let isFocused: Bool
@@ -101,11 +101,13 @@ public struct KitRow<End: View>: View {
 
   /// `subtitle` is a dimmed second line, `note` a line in full colour below it (a question), `end` anything at the
   /// right edge. `height` defaults to the drawn row; pass `metrics.settingsSidebarRow` in settings.
-  /// `isFocused` draws the outline of keyboard selection. `isTopAligned` keeps mark and age beside the title.
+  /// `level` counts the headings the row stands below; the ground keeps the whole width.
+  /// A `.stripe` mark takes only its own width. `isFocused` draws the outline of keyboard selection.
+  /// `isTopAligned` keeps mark and age beside the title.
   public init(
     _ title: KitRowTitle, mark: KitMark? = nil, subtitle: String? = nil, note: String? = nil,
     noteLines: Int = 1,
-    repository: String? = nil, age: String? = nil, height: CGFloat? = nil, isNested: Bool = false,
+    repository: String? = nil, age: String? = nil, height: CGFloat? = nil, level: Int = 0,
     isDimmed: Bool = false, isSelected: Bool = false, isFocused: Bool = false, isTopAligned: Bool = false,
     @ViewBuilder end: () -> End = { EmptyView() }
   ) {
@@ -117,7 +119,7 @@ public struct KitRow<End: View>: View {
     self.repository = repository
     self.age = age
     self.height = height
-    self.isNested = isNested
+    self.level = level
     self.isDimmed = isDimmed
     self.isSelected = isSelected
     self.isFocused = isFocused
@@ -127,7 +129,7 @@ public struct KitRow<End: View>: View {
 
   public var body: some View {
     HStack(alignment: isTopAligned ? .top : .center, spacing: metrics.scaled(7)) {
-      if let mark { KitMarkView(mark) }
+      if case .stripe(let color) = mark { KitStripe(color) } else if let mark { KitMarkView(mark) }
       VStack(alignment: .leading, spacing: 0) {
         titleView
         if let subtitle { Text(subtitle).kitFont(.small).foregroundStyle(theme.text2).lineLimit(1) }
@@ -151,7 +153,7 @@ public struct KitRow<End: View>: View {
     }
     .kitFont(.body)
     .foregroundStyle(isDimmed ? theme.text2 : theme.text)
-    .padding(.leading, metrics.scaled(leading))
+    .padding(.leading, leading)
     .padding(.trailing, metrics.space2)
     .padding(.vertical, isTopAligned ? metrics.scaled(5) : 0)
     .frame(minHeight: height ?? (subtitle == nil && note == nil ? metrics.row : metrics.tallRow))
@@ -161,12 +163,26 @@ public struct KitRow<End: View>: View {
   }
 
   private var leading: CGFloat {
-    if isNested { return 21 }
-    if case .repository = title { return 5 }
-    return 8
+    if level == 0, case .repository = title { return metrics.scaled(5) }
+    return metrics.rowIndent(level: level)
   }
 
   @ViewBuilder private var titleView: some View {
+    if isDimmed { KitDimmedTitle(title: title) } else { KitRowTitleView(title: title, isDimmed: false) }
+  }
+}
+
+private struct KitRowTitleView: View {
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+  let title: KitRowTitle
+  let isDimmed: Bool
+
+  var body: some View {
+    content.foregroundStyle(isDimmed ? theme.text2 : theme.text)
+  }
+
+  @ViewBuilder private var content: some View {
     switch title {
     case .name(let name, let tail):
       KitName(name, tail: tail, isDimmed: isDimmed)
@@ -184,6 +200,18 @@ public struct KitRow<End: View>: View {
   }
 }
 
+/// In full colour under the pointer. Only this follows it, not the rest of the row.
+private struct KitDimmedTitle: View {
+  @Environment(\.isKitRowHovered) private var isHovered
+  let title: KitRowTitle
+
+  var body: some View { KitRowTitleView(title: title, isDimmed: !isHovered) }
+}
+
+extension EnvironmentValues {
+  @Entry fileprivate var isKitRowHovered = false
+}
+
 /// Hover lives here and not in the row, so moving the pointer does not evaluate the row's content.
 private struct KitRowGround: ViewModifier {
   @Environment(\.kitTheme) private var theme
@@ -194,6 +222,7 @@ private struct KitRowGround: ViewModifier {
   func body(content: Content) -> some View {
     let shape = RoundedRectangle(cornerRadius: KitMetrics.rowRadius)
     content
+      .environment(\.isKitRowHovered, isHovered)
       .background(isSelected ? theme.selected : isHovered ? theme.hover : .clear, in: shape)
       .overlay { if isFocused { shape.strokeBorder(theme.text2, lineWidth: 2) } }
       .contentShape(.rect)
@@ -352,6 +381,15 @@ public struct KitFilterBar: View {
   }
 
   public var body: some View {
+    // In a narrow sidebar the word goes and the gaps shrink, so that every number stays.
+    ViewThatFits(in: .horizontal) {
+      chips(showsWord: true, gap: 5)
+      chips(showsWord: false, gap: 5)
+      chips(showsWord: false, gap: 2)
+    }
+  }
+
+  private func chips(showsWord: Bool, gap: CGFloat) -> some View {
     HStack(spacing: metrics.scaled(2)) {
       ForEach(StatusFilter.allCases, id: \.self) { filter in
         let isOn = selection == filter
@@ -359,10 +397,11 @@ public struct KitFilterBar: View {
         Button {
           selection = isOn ? .all : filter
         } label: {
-          HStack(spacing: metrics.scaled(5)) {
-            if let status = filter.status { KitStatusMark(status) } else { Text("All") }
+          HStack(spacing: metrics.scaled(gap)) {
+            if let status = filter.status { KitStatusMark(status) } else if showsWord { Text("All") }
             Text(counts[filter], format: .number.grouping(.never)).kitFont(.mono)
           }
+          .fixedSize()
           .frame(maxWidth: .infinity)
         }
         .buttonStyle(KitChipButtonStyle(isOn: isOn, height: 22, padding: 2, radius: KitMetrics.rowRadius))
@@ -437,8 +476,8 @@ public struct KitLineCounts: View {
 
   public var body: some View {
     HStack(spacing: metrics.scaled(6)) {
-      Text("+\(added)").foregroundStyle(theme.green)
-      Text("−\(removed)").foregroundStyle(theme.red)
+      Text(verbatim: "+\(added)").foregroundStyle(theme.green)
+      Text(verbatim: "−\(removed)").foregroundStyle(theme.red)
     }
     .kitFont(.mono)
     .fixedSize()
@@ -447,18 +486,22 @@ public struct KitLineCounts: View {
   }
 }
 
-/// A pull request's number, as in "#318".
+/// A pull request's number, as in "#318", or "!318" on GitLab.
 public struct KitPullRequestNumber: View {
   @Environment(\.kitTheme) private var theme
   private let number: Int
+  private let sigil: String
 
-  public init(_ number: Int) { self.number = number }
+  public init(_ number: Int, sigil: String) {
+    self.number = number
+    self.sigil = sigil
+  }
 
   public var body: some View {
-    Text(verbatim: "#\(number)")
+    Text(verbatim: "\(sigil)\(number)")
       .kitFont(.mono)
       .foregroundStyle(theme.text2)
       .lineLimit(1)
-      .accessibilityLabel("Pull request \(number)")
+      .accessibilityLabel("\(sigil == "!" ? "Merge" : "Pull") request \(number)")
   }
 }

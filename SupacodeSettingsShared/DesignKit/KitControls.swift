@@ -29,8 +29,11 @@ public struct KitKeyHint: View {
   public init(_ key: String) { self.key = key }
 
   public var body: some View {
-    Text(key).kitFont(.mono).foregroundStyle(theme.text2).lineLimit(1).fixedSize()
+    Self.text(key).kitFont(.mono).foregroundStyle(theme.text2).lineLimit(1).fixedSize()
   }
+
+  /// The font draws ⇧ and ⌘ as wide as their place, so without more room they touch.
+  static func text(_ key: String) -> Text { Text(key).tracking(1) }
 }
 
 /// A button with words, an optional icon and a key hint. `key` is only shown, also in the tooltip: the menu bar or
@@ -59,7 +62,7 @@ public struct KitButton: View {
     Button(action: action) {
       if let icon { KitIcon(icon) }
       Text(title)
-      if let key { Text(key).kitFont(.mono).opacity(0.75).accessibilityHidden(true) }
+      if let key { KitKeyHint.text(key).kitFont(.mono).opacity(0.75).accessibilityHidden(true) }
     }
     .buttonStyle(KitButtonStyle(kind))
     .help((help ?? title) + (key.map { " (\($0))" } ?? ""))
@@ -228,6 +231,36 @@ public struct KitToolButton: View {
     .accessibilityLabel(label)
     .accessibilityValue(count.map(String.init) ?? "")
     .accessibilityAddTraits(isOn ? .isSelected : [])
+  }
+}
+
+/// A `KitToolButton` that opens a native menu. `label` is what VoiceOver reads, and the tooltip without `help`.
+public struct KitToolMenu<Items: View>: View {
+  @Environment(\.kitMetrics) private var metrics
+  private let icon: KitIcon.Name
+  private let label: String
+  private let help: String?
+  private let items: Items
+
+  public init(_ icon: KitIcon.Name, label: String, help: String? = nil, @ViewBuilder items: () -> Items) {
+    self.icon = icon
+    self.label = label
+    self.help = help
+    self.items = items()
+  }
+
+  public var body: some View {
+    Menu {
+      items
+    } label: {
+      KitIcon(icon).frame(width: metrics.toolWidth)
+    }
+    .menuStyle(.button)
+    .menuIndicator(.hidden)
+    .buttonStyle(KitChipButtonStyle(isOn: false, height: 24, padding: 0, radius: KitMetrics.controlRadius))
+    .fixedSize()
+    .help(help ?? label)
+    .accessibilityLabel(label)
   }
 }
 

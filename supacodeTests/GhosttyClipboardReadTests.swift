@@ -3,17 +3,16 @@ import Testing
 
 @testable import supacode
 
-@MainActor
 struct GhosttyClipboardReadTests {
-  @Test func programReadIsAnsweredWithNothing() {
-    let answer = GhosttyRuntime.confirmedClipboardText("secret", for: GHOSTTY_CLIPBOARD_REQUEST_OSC_52_READ)
-
-    #expect(answer.isEmpty)
+  @Test(arguments: [
+    GHOSTTY_CLIPBOARD_REQUEST_OSC_52_READ, GHOSTTY_CLIPBOARD_REQUEST_KITTY_READ,
+    GHOSTTY_CLIPBOARD_REQUEST_KITTY_WRITE,
+  ])
+  func aProgramsOwnAccessIsDenied(request: ghostty_clipboard_request_e) {
+    #expect(GhosttyRuntime.isDenied(request))
   }
 
-  @Test func unsafePasteKeepsItsText() {
-    let answer = GhosttyRuntime.confirmedClipboardText("ls\nrm x", for: GHOSTTY_CLIPBOARD_REQUEST_PASTE)
-
-    #expect(answer == "ls\nrm x")
+  @Test func anUnsafePasteGoesThrough() {
+    #expect(!GhosttyRuntime.isDenied(GHOSTTY_CLIPBOARD_REQUEST_PASTE))
   }
 }

@@ -53,6 +53,13 @@ struct GhosttyRuntimeBundledOverridesTests {
     #expect(light.windowTintColor().isLightColor)
   }
 
+  @Test(.dependencies) func panesWithoutTheKeyboardAreNotDimmedByDefault() {
+    let runtime = GhosttyRuntime(
+      initialColorScheme: .dark,
+      configResolutionPlan: .init(loadUserDefaultFiles: false, loadSupacodeUserConfig: false))
+    #expect(runtime.unfocusedSplitOverlayOpacity() == 0)
+  }
+
   /// Shell integration must NOT be disabled in the bundled overrides: surfaces
   /// run the real shell with zmx injected as a `command-wrapper`, so Ghostty
   /// integrates the shell exactly as without zmx. Forcing `none` here would

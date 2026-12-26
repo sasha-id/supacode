@@ -164,6 +164,27 @@ struct RepositorySettingsKeyTests {
     #expect(globalStorage.saveCount > 0)
   }
 
+  /// A mistake in a file that was fine before does not bring the global settings back.
+  @Test(.dependencies) func brokenFileKeepsTheLastGoodSettings() throws {
+    let localStorage = RepositoryLocalSettingsTestStorage()
+    let rootURL = URL(fileURLWithPath: "/tmp/repo-that-breaks")
+    let localURL = SupacodePaths.repositorySettingsURL(for: rootURL)
+    let broken = Data(#"{ "setupScript": "echo local",, }"#.utf8)
+    try localStorage.save(Data(#"{ "setupScript": "echo local" }"#.utf8), at: localURL)
+
+    try withDependencies {
+      $0.repositoryLocalSettingsStorage = localStorage.storage
+    } operation: {
+      let key = RepositorySettingsKey(rootURL: rootURL)
+      #expect(key.currentSettings().setupScript == "echo local")
+      try localStorage.save(broken, at: localURL)
+      #expect(key.currentSettings().setupScript == "echo local")
+      @Shared(.repositorySettings(rootURL)) var repositorySettings
+      $repositorySettings.withLock { $0.setupScript = "echo new" }
+      #expect(localStorage.data(at: localURL) == broken)
+    }
+  }
+
   /// A remote repo always skips the local-file branch, so it took the writing
   /// path unconditionally.
   @Test(.dependencies) func repeatedLoadNeverWritesForRemoteRepository() throws {

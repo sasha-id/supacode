@@ -54,7 +54,6 @@ enum SidebarRowStyle: Equatable {
 }
 
 struct SidebarItemView: View {
-  @Environment(\.kitMetrics) private var metrics
   let store: StoreOf<SidebarItemFeature>
   let style: SidebarRowStyle
   var context = SidebarRowContext()
@@ -67,7 +66,7 @@ struct SidebarItemView: View {
       mark: .status(store.activity.status),
       subtitle: subtitle,
       repository: repository,
-      isNested: depth != nil,
+      level: level,
       isDimmed: isDimmed,
       isSelected: context.isSelected,
       isFocused: context.isFocused
@@ -78,7 +77,6 @@ struct SidebarItemView: View {
       SidebarRowEnd(since: store.activity.since, shortcutHint: context.shortcutHint)
     }
     .help(store.branchName)
-    .padding(.leading, metrics.scaled(14) * CGFloat(depth ?? 0))
   }
 
   private var title: KitRowTitle {
@@ -90,8 +88,8 @@ struct SidebarItemView: View {
     return custom.map(KitRowTitle.text) ?? .name(nestedName ?? store.branchName, tail: context.nameTail)
   }
 
-  private var depth: Int? {
-    if case .nested(let depth) = style { depth } else { nil }
+  private var level: Int {
+    if case .nested(let depth) = style { depth + 1 } else { 0 }
   }
 
   private var isDimmed: Bool {
@@ -168,11 +166,10 @@ private struct SidebarListRowPlacement: ViewModifier {
   let isRaised: Bool
 
   func body(content: Content) -> some View {
+    // The list itself keeps 8 points on both sides.
+    let side = metrics.space2 - 8
     content
-      .listRowInsets(
-        EdgeInsets(
-          top: isRaised ? metrics.scaled(3) : 0, leading: metrics.space2, bottom: 0, trailing: metrics.space2)
-      )
+      .listRowInsets(EdgeInsets(top: isRaised ? metrics.scaled(3) : 0, leading: side, bottom: 0, trailing: side))
       .listRowBackground(Color.clear)
   }
 }

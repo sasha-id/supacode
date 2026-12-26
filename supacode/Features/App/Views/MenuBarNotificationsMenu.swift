@@ -45,7 +45,7 @@ struct MenuBarNotificationsMenu: View {
         key: AppShortcuts.openSettings.effective(from: store.settings.shortcutOverrides)?.keyboardShortcut.kitHint
       ) {
         dismissMenuBarExtra()
-        store.send(.settings(.setSelection(.general)))
+        store.send(.settings(.openTapped))
         openWindow(id: WindowID.settings)
         NSApplication.shared.activate()
       }

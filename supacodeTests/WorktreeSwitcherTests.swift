@@ -285,7 +285,7 @@ struct WorktreeSwitcherTests {
 
     await store.send(.repositories(.createRandomWorktreeInRepository(repositoryID)))
     await store.finish()
-    await store.skipReceivedActions()
+    await store.skipReceivedActions(strict: false)
     #expect(store.state.repositories.parkedWorktreeRequests[repositoryID]?.branchName == "print-margins")
     // The sheet is open already, and nothing in it is lost.
     #expect(store.state.repositories.worktreeCreationPrompt?.branchName == "print-margins")
@@ -296,6 +296,7 @@ struct WorktreeSwitcherTests {
     $settingsFile.withLock { $0.global.promptForWorktreeCreation = false }
     let store = makeStore(makeState(["main"]))
     store.dependencies.uuid = .incrementing
+    store.dependencies.date = .constant(Date(timeIntervalSince1970: 1_000))
     store.dependencies.gitClient.localBranchNames = { _ in throw CancellationError() }
 
     await store.send(.commandPalette(.delegate(.newWorktreeNamed("print-margins"))))

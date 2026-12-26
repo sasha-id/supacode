@@ -1,199 +1,317 @@
 import ComposableArchitecture
-import Kingfisher
+import Foundation
 import SupacodeSettingsFeature
 import SupacodeSettingsShared
 import SwiftUI
 
-/// Sidebar label that shows a GitHub owner avatar next to the
-/// repository name. Falls back to a git-branch symbol for git repos
-/// without an avatar and to a folder symbol for non-git folder
-/// entries.
-private struct RepositoryLabel: View {
-  let name: String
-  let rootURL: URL
-  let isGitRepository: Bool
+struct SettingsView: View {
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+  @Bindable var settingsStore: StoreOf<SettingsFeature>
 
-  @State private var avatarURL: URL?
-  @Dependency(GitClientDependency.self) private var gitClient
+  init(store: StoreOf<AppFeature>) {
+    settingsStore = store.scope(state: \.settings, action: \.settings)
+  }
 
   var body: some View {
-    Label {
-      Text(name)
-    } icon: {
-      if isGitRepository {
-        KFImage(avatarURL)
-          .placeholder {
-            Image(systemName: "arrow.trianglehead.branch")
-              .padding(-3)
-              .accessibilityHidden(true)
-          }
-          .resizable()
-          .aspectRatio(1, contentMode: .fit)
-          .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-          .padding(3)
+    let selection = settingsStore.selection ?? .general
+    HStack(spacing: 0) {
+      SettingsSidebarView(store: settingsStore)
+        .frame(width: metrics.scaled(210))
+      VStack(alignment: .leading, spacing: 0) {
+        SettingsHeaderView(store: settingsStore, selection: selection)
+          .padding(.top, metrics.scaled(18))
+          .padding(.horizontal, metrics.scaled(28))
+        SettingsDetailView(selection: selection, settingsStore: settingsStore)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+      .kitPanel()
+      .padding([.vertical, .trailing], 6)
+      .environment(\.markedSettingID, settingsStore.markedSettingID)
+    }
+    .background(theme.frame)
+    .ignoresSafeArea(.container, edges: .top)
+    .toolbar {
+      // Some pages still have toolbar items: without this one the window's buttons would move with them.
+      ToolbarItem(placement: .principal) { Color.clear.frame(width: 0, height: 0) }
+    }
+    .alert($settingsStore.scope(state: \.alert, action: \.alert))
+    .frame(minWidth: 750, minHeight: 500)
+    .onAppear {
+      settingsStore.send(.openTapped)
+      settingsStore.send(.readRepositorySettings)
+    }
+    .onDisappear {
+      settingsStore.send(.setSelection(nil))
+    }
+  }
+}
+
+/// The pages and repositories, or what the search found.
+private struct SettingsSidebarView: View {
+  /// Everything search knows by itself; shortcuts and repositories are added by it.
+  private static let searchEntries =
+    AppearanceSettingsView.searchEntries + AgentsSettingsView.searchEntries + NotificationsSettingsView.searchEntries
+    + TerminalSettingsView.searchEntries + WorktreeSettingsView.searchEntries + ForgesSettingsView.searchEntries
+    + GlobalScriptsSettingsView.searchEntries + KeyboardShortcutsSettingsView.searchEntries
+    + RepositorySettingsView.searchEntries + RepositoryScriptsSettingsView.searchEntries
+
+  @Environment(\.kitMetrics) private var metrics
+  let store: StoreOf<SettingsFeature>
+  @State private var query = ""
+  /// Kept, so that an arrow key does not search again.
+  @State private var groups: [SettingsSearch.Group] = []
+  @State private var highlighted: SettingsSearch.Result.ID?
+  @FocusState private var isListFocused: Bool
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      KitSearchField("Search settings", text: $query)
+        .onKeyPress(.downArrow) { move(by: 1) }
+        .onKeyPress(.upArrow) { move(by: -1) }
+        .onKeyPress(.return) { openHighlighted() }
+        .onKeyPress(.escape) {
+          guard !query.isEmpty else { return .ignored }
+          query = ""
+          return .handled
+        }
+        .padding(.horizontal, metrics.scaled(10))
+        .padding(.bottom, metrics.space2)
+      if !isSearching {
+        list { SettingsPagesList(store: store, isFocused: isListFocused) }
+      } else if groups.isEmpty {
+        KitEmptyState("No results for “\(shownQuery)”", text: "Try another word.")
       } else {
-        Image(systemName: "folder")
-          .accessibilityHidden(true)
-      }
-    }
-    .appFont(.body)
-    .task(id: rootURL) {
-      guard isGitRepository else {
-        avatarURL = nil
-        return
-      }
-      avatarURL = await GitHubOwnerAvatar.url(for: rootURL, gitClient: gitClient)
-    }
-  }
-}
-
-/// Disclosure group label for a repository in the settings sidebar.
-private struct RepositoryDisclosureLabel: View {
-  let repository: SettingsRepositorySummary
-  @Bindable var settingsStore: StoreOf<SettingsFeature>
-  @Binding var isExpanded: Bool
-
-  private var isSelected: Bool {
-    settingsStore.selection?.repositoryID == repository.id
-  }
-
-  var body: some View {
-    RepositoryLabel(
-      name: repository.name,
-      rootURL: repository.rootURL,
-      isGitRepository: repository.isGitRepository
-    )
-    .contentShape(Rectangle())
-    .accessibilityAddTraits(.isButton)
-    .onTapGesture {
-      guard !isSelected else {
-        isExpanded.toggle()
-        return
-      }
-      _ = settingsStore.send(.setSelection(.repository(repository.id)))
-    }
-  }
-}
-
-/// One repository row in the settings sidebar. Git repos get a General /
-/// Scripts disclosure; folder repos go straight to Scripts. Shared by the
-/// Local and Remote sections so the two render identically.
-private struct SettingsRepositoryRow: View {
-  let repository: SettingsRepositorySummary
-  @Bindable var settingsStore: StoreOf<SettingsFeature>
-  @Binding var expandedRepositories: Set<String>
-
-  var body: some View {
-    if repository.isGitRepository {
-      let isExpanded = Binding(
-        get: { expandedRepositories.contains(repository.id) },
-        set: { expanded in
-          if expanded {
-            expandedRepositories.insert(repository.id)
-          } else {
-            expandedRepositories.remove(repository.id)
+        list {
+          SettingsResultsList(groups: groups, words: SettingsSearch.words(in: query), highlighted: highlighted) {
+            open($0)
           }
         }
-      )
-      DisclosureGroup(isExpanded: isExpanded) {
-        Label("General", systemImage: "gearshape")
-          .appFont(.body)
-          .tag(SettingsSection.repository(repository.id))
-        Label("Scripts", systemImage: "terminal")
-          .appFont(.body)
-          .tag(SettingsSection.repositoryScripts(repository.id))
-      } label: {
-        RepositoryDisclosureLabel(
-          repository: repository,
-          settingsStore: settingsStore,
-          isExpanded: isExpanded
-        )
+      }
+    }
+    // The window's buttons lie on top of it.
+    .padding(.top, metrics.toolbar)
+    .onChange(of: query) { search(startsOver: true) }
+    .onChange(of: store.repositorySettingsByID) { search(startsOver: false) }
+  }
+
+  private var isSearching: Bool { !SettingsSearch.words(in: query).isEmpty }
+
+  private var shownQuery: String { query.count <= 30 ? query : "\(query.prefix(30))…" }
+
+  private func list(@ViewBuilder content: @escaping () -> some View) -> some View {
+    ScrollViewReader { proxy in
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 1) { content() }
+          .padding(.horizontal, metrics.scaled(10))
+          .padding(.bottom, metrics.scaled(10))
+      }
+      .kitScrollLine()
+      .focusable()
+      .focusEffectDisabled()
+      .focused($isListFocused)
+      .onKeyPress(.downArrow) { move(by: 1) }
+      .onKeyPress(.upArrow) { move(by: -1) }
+      .onKeyPress(.return) { openHighlighted() }
+      .onChange(of: highlighted) { if let highlighted { proxy.scrollTo(highlighted) } }
+      .onChange(of: store.selection) {
+        if !isSearching, let row = store.state.sidebarRow { proxy.scrollTo(row) }
+      }
+    }
+  }
+
+  private func search(startsOver: Bool) {
+    guard isSearching else {
+      groups = []
+      highlighted = nil
+      return
+    }
+    groups = SettingsSearch.groups(
+      for: query, entries: Self.searchEntries, shortcutOverrides: store.shortcutOverrides,
+      repositories: store.repositorySummaries, repositorySettings: store.repositorySettingsByID)
+    let results = groups.flatMap(\.results)
+    guard startsOver || !results.contains(where: { $0.id == highlighted }) else { return }
+    highlighted = results.first?.id
+  }
+
+  private func move(by step: Int) -> KeyPress.Result {
+    if isSearching {
+      let results = groups.flatMap(\.results)
+      guard !results.isEmpty else { return .handled }
+      let index = results.firstIndex { $0.id == highlighted } ?? 0
+      open(results[min(max(index + step, 0), results.count - 1)])
+      return .handled
+    }
+    let rows = SettingsSection.pages + store.repositorySummaries.map(\.section)
+    let index = store.state.sidebarRow.flatMap { rows.firstIndex(of: $0) } ?? 0
+    let row = rows[min(max(index + step, 0), rows.count - 1)]
+    if row != store.state.sidebarRow { store.send(.setSelection(row)) }
+    return .handled
+  }
+
+  private func openHighlighted() -> KeyPress.Result {
+    guard let result = groups.flatMap(\.results).first(where: { $0.id == highlighted }) else { return .ignored }
+    open(result)
+    return .handled
+  }
+
+  private func open(_ result: SettingsSearch.Result) {
+    highlighted = result.id
+    store.send(.searchResultSelected(result))
+  }
+}
+
+extension SettingsFeature.State {
+  /// The row of the sidebar that stands for the visible page: a repository has one for both of its pages.
+  fileprivate var sidebarRow: SettingsSection? {
+    guard let repositoryID = selection?.repositoryID else { return selection }
+    return repositorySummaries.first { $0.id == repositoryID }?.section
+  }
+}
+
+private struct SettingsPagesList: View {
+  @Environment(\.kitMetrics) private var metrics
+  let store: StoreOf<SettingsFeature>
+  let isFocused: Bool
+
+  var body: some View {
+    let selected = store.state.sidebarRow
+    ForEach(SettingsSection.pages, id: \.self) { page in
+      row(page, isSelected: page == selected) {
+        KitRow(
+          .text(page.title), mark: .icon(page.icon), height: metrics.settingsSidebarRow, isSelected: page == selected,
+          isFocused: isFocused && page == selected)
+      }
+    }
+    if !store.repositorySummaries.isEmpty {
+      KitHeading("Repositories")
+      ForEach(store.repositorySummaries, id: \.id) { repository in
+        row(repository.section, isSelected: repository.section == selected) {
+          KitRow(
+            .text(repository.name), mark: .stripe(repository.color), height: metrics.settingsSidebarRow,
+            isSelected: repository.section == selected, isFocused: isFocused && repository.section == selected
+          ) { RepositoryHostLabel(repository: repository) }
+        }
+        .help(repository.name)
+      }
+    }
+  }
+
+  private func row(
+    _ section: SettingsSection, isSelected: Bool, @ViewBuilder label: () -> some View
+  ) -> some View {
+    Button {
+      if !isSelected { store.send(.setSelection(section)) }
+    } label: {
+      label()
+    }
+    .buttonStyle(.plain)
+    .id(section)
+  }
+}
+
+/// The machine a remote repository is on.
+private struct RepositoryHostLabel: View {
+  @Environment(\.kitTheme) private var theme
+  let repository: SettingsRepositorySummary
+
+  var body: some View {
+    if let host = repository.host {
+      Text(host.alias).kitFont(.small).foregroundStyle(theme.text2).lineLimit(1)
+    }
+  }
+}
+
+private struct SettingsResultsList: View {
+  @Environment(\.kitMetrics) private var metrics
+  let groups: [SettingsSearch.Group]
+  let words: [String]
+  let highlighted: SettingsSearch.Result.ID?
+  let open: (SettingsSearch.Result) -> Void
+
+  var body: some View {
+    ForEach(groups) { group in
+      heading(of: group.place)
+      ForEach(group.results) { result in
+        Button {
+          open(result)
+        } label: {
+          KitRow(
+            .styled(title(of: result)), height: metrics.settingsSidebarRow, isSelected: result.id == highlighted
+          ) {
+            if let key = result.key { KitKeyHint(key) }
+          }
+        }
+        .buttonStyle(.plain)
+        .help(result.title)
+        .id(result.id)
+      }
+    }
+  }
+
+  @ViewBuilder private func heading(of place: SettingsSearch.Place) -> some View {
+    switch place {
+    case .pages: KitHeading("Pages")
+    case .page(let page):
+      HStack(alignment: .bottom, spacing: 0) {
+        KitMarkView(.icon(page.icon)).padding(.leading, metrics.space2).padding(.bottom, metrics.space1)
+        KitHeading(page.title)
+      }
+    case .repositories: KitHeading("Repositories")
+    case .repository(let repository): KitHeading(repository: repository.name, color: repository.color)
+    }
+  }
+
+  /// What he typed is bold where the title has it.
+  private func title(of result: SettingsSearch.Result) -> AttributedString {
+    var title = AttributedString(result.title)
+    for word in words {
+      guard let range = title.range(of: word, options: [.caseInsensitive, .diacriticInsensitive]) else { continue }
+      title[range].inlinePresentationIntent = .stronglyEmphasized
+    }
+    return title
+  }
+}
+
+/// The title of the page. For a repository also where it is and the way to its other page.
+private struct SettingsHeaderView: View {
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+  let store: StoreOf<SettingsFeature>
+  let selection: SettingsSection
+
+  var body: some View {
+    if let repository = store.repositorySummaries.first(where: { $0.id == selection.repositoryID }) {
+      VStack(alignment: .leading, spacing: metrics.space3) {
+        HStack(spacing: metrics.space2) {
+          KitStripe(repository.color)
+          VStack(alignment: .leading, spacing: 0) {
+            Text(repository.name).kitFont(.page).accessibilityAddTraits(.isHeader)
+            Text(Self.place(of: repository)).kitFont(.small).foregroundStyle(theme.text2)
+          }
+          .lineLimit(1)
+        }
+        if repository.isGitRepository {
+          KitSegmented(
+            "Page", selection: Binding(get: { selection }, set: { store.send(.setSelection($0)) }),
+            options: [.repository(repository.id), .repositoryScripts(repository.id)], title: \.title)
+        }
       }
     } else {
-      // Folder entries go straight to the scripts page; no general
-      // disclosure row since the git settings don't apply. Selection is
-      // expressed via the row tag so selecting it updates the selection.
-      RepositoryLabel(
-        name: repository.name,
-        rootURL: repository.rootURL,
-        isGitRepository: false
-      )
-      .tag(SettingsSection.repositoryScripts(repository.id))
+      Text(selection.title).kitFont(.page).lineLimit(1).accessibilityAddTraits(.isHeader)
     }
+  }
+
+  private static func place(of repository: SettingsRepositorySummary) -> String {
+    let path = repository.rootURL.path(percentEncoded: false)
+    guard let host = repository.host else { return (path as NSString).abbreviatingWithTildeInPath }
+    return "\(host.displayAuthority), \(path)"
   }
 }
 
-/// Sidebar content for the settings split view.
-private struct SettingsSidebarView: View {
-  @Bindable var settingsStore: StoreOf<SettingsFeature>
-  @Binding var expandedRepositories: Set<String>
-
-  var body: some View {
-    List(selection: $settingsStore.selection.sending(\.setSelection)) {
-      // The `.sidebar` list style pins its own font, so each row opts into the
-      // chrome text size explicitly rather than inheriting the window's.
-      Label("General", systemImage: "gearshape")
-        .appFont(.body)
-        .tag(SettingsSection.general)
-      Label("Terminal", systemImage: "apple.terminal")
-        .appFont(.body)
-        .tag(SettingsSection.terminal)
-      Label("Notifications", systemImage: "bell")
-        .appFont(.body)
-        .tag(SettingsSection.notifications)
-      Label("Worktrees", systemImage: "list.dash")
-        .appFont(.body)
-        .tag(SettingsSection.worktree)
-      Label("Developer", systemImage: "hammer")
-        .appFont(.body)
-        .tag(SettingsSection.developer)
-      Label("Git Forges", systemImage: "externaldrive.badge.timemachine")
-        .appFont(.body)
-        .tag(SettingsSection.forges)
-      Label("Shortcuts", systemImage: "keyboard")
-        .appFont(.body)
-        .tag(SettingsSection.shortcuts)
-      Label("Global Scripts", systemImage: "terminal")
-        .appFont(.body)
-        .tag(SettingsSection.scripts)
-
-      let localRepositories = settingsStore.repositorySummaries.filter { !$0.isRemote }
-      let remoteRepositories = settingsStore.repositorySummaries.filter(\.isRemote)
-      if !localRepositories.isEmpty {
-        Section("Local") {
-          ForEach(localRepositories, id: \.id) { repository in
-            SettingsRepositoryRow(
-              repository: repository,
-              settingsStore: settingsStore,
-              expandedRepositories: $expandedRepositories
-            )
-          }
-        }
-      }
-      if !remoteRepositories.isEmpty {
-        Section("Remote") {
-          ForEach(remoteRepositories, id: \.id) { repository in
-            SettingsRepositoryRow(
-              repository: repository,
-              settingsStore: settingsStore,
-              expandedRepositories: $expandedRepositories
-            )
-          }
-        }
-      }
-    }
-    .listStyle(.sidebar)
-    .frame(minWidth: 220, maxHeight: .infinity)
-    .navigationSplitViewColumnWidth(220)
-    .toolbar(removing: .sidebarToggle)
-  }
-}
-
-/// Detail pane content for the settings split view.
 private struct SettingsDetailView: View {
   let selection: SettingsSection
-  let selectedRepositorySummary: SettingsRepositorySummary?
-  @Bindable var settingsStore: StoreOf<SettingsFeature>
+  let settingsStore: StoreOf<SettingsFeature>
   @Environment(GhosttyShortcutManager.self) private var ghosttyShortcuts: GhosttyShortcutManager?
 
   var body: some View {
@@ -218,106 +336,14 @@ private struct SettingsDetailView: View {
       ForgesSettingsView(store: settingsStore)
     case .scripts:
       GlobalScriptsSettingsView(store: settingsStore)
-        .navigationTitle("Global Scripts")
-    case .repository:
-      if let repository = selectedRepositorySummary {
-        if let repositorySettingsStore = settingsStore.scope(
-          state: \.repositorySettings,
-          action: \.repositorySettings
-        ) {
-          RepositorySettingsView(store: repositorySettingsStore)
-            .id(repository.id)
-            .navigationTitle(repository.name)
-        } else {
-          ProgressView()
-            .controlSize(.small)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationTitle(repository.name)
-        }
-      } else {
-        Text("Repository not found.")
-          .foregroundStyle(.secondary)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .navigationTitle("Repositories")
+    case .repository(let id):
+      if let store = settingsStore.scope(state: \.repositorySettings, action: \.repositorySettings) {
+        RepositorySettingsView(store: store).id(id)
       }
-    case .repositoryScripts:
-      if let repository = selectedRepositorySummary {
-        if let repositorySettingsStore = settingsStore.scope(
-          state: \.repositorySettings,
-          action: \.repositorySettings
-        ) {
-          RepositoryScriptsSettingsView(store: repositorySettingsStore)
-            .id("\(repository.id)-scripts")
-            // Em dash is the deliberate visual separator for the settings nav title.
-            .navigationTitle("\(repository.name) — Scripts")
-        } else {
-          ProgressView()
-            .controlSize(.small)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // Em dash is the deliberate visual separator for the settings nav title.
-            .navigationTitle("\(repository.name) — Scripts")
-        }
-      } else {
-        Text("Repository not found.")
-          .foregroundStyle(.secondary)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .navigationTitle("Scripts")
+    case .repositoryScripts(let id):
+      if let store = settingsStore.scope(state: \.repositorySettings, action: \.repositorySettings) {
+        RepositoryScriptsSettingsView(store: store).id(id)
       }
-    }
-  }
-}
-
-struct SettingsView: View {
-  @Bindable var store: StoreOf<AppFeature>
-  @Bindable var settingsStore: StoreOf<SettingsFeature>
-  @State private var expandedRepositories: Set<String> = []
-
-  init(store: StoreOf<AppFeature>) {
-    self.store = store
-    settingsStore = store.scope(state: \.settings, action: \.settings)
-  }
-
-  var body: some View {
-    let selection = settingsStore.selection ?? .general
-    let selectedRepositorySummary: SettingsRepositorySummary? = {
-      guard let repositoryID = selection.repositoryID else {
-        return nil
-      }
-      return settingsStore.repositorySummaries.first(where: { $0.id == repositoryID })
-    }()
-
-    NavigationSplitView(columnVisibility: .constant(.all)) {
-      SettingsSidebarView(
-        settingsStore: settingsStore,
-        expandedRepositories: $expandedRepositories
-      )
-      .onChange(of: selection, initial: true) { _, newSelection in
-        guard let repositoryID = newSelection.repositoryID else { return }
-        expandedRepositories.insert(repositoryID)
-      }
-    } detail: {
-      SettingsDetailView(
-        selection: selection,
-        selectedRepositorySummary: selectedRepositorySummary,
-        settingsStore: settingsStore
-      )
-    }
-    .toolbar {
-      // Invisible item keeps the toolbar stable when switching between
-      // detail views with and without toolbar items.
-      ToolbarItem(placement: .principal) {
-        Color.clear.frame(width: 0, height: 0)
-      }
-    }
-    .navigationSplitViewStyle(.balanced)
-    .alert($settingsStore.scope(state: \.alert, action: \.alert))
-    .frame(minWidth: 750, minHeight: 500)
-    .onAppear {
-      guard settingsStore.selection == nil else { return }
-      settingsStore.send(.setSelection(.general))
-    }
-    .onDisappear {
-      settingsStore.send(.setSelection(nil))
     }
   }
 }

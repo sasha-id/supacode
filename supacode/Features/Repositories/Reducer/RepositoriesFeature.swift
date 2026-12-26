@@ -366,8 +366,10 @@ struct RepositoriesFeature {
     case remoteRepositoryResolved(repositoryID: Repository.ID, repository: Repository, failureMessage: String?)
     case loadPersistedRepositories
     case refreshWorktrees
-    case reloadRepositories(animated: Bool)
-    case repositoriesLoaded([Repository], failures: [LoadFailure], roots: [URL], animated: Bool)
+    /// `sweepsExpired` is false when the user only looks for something: that must never delete an old archive.
+    case reloadRepositories(animated: Bool, sweepsExpired: Bool = true)
+    case repositoriesLoaded(
+      [Repository], failures: [LoadFailure], roots: [URL], animated: Bool, sweepsExpired: Bool = true)
     /// Sole owner of `state.gitEnvironmentError`. Emitted by every load path with
     /// the current git-environment probe result (`nil` clears the banner).
     case gitEnvironmentChanged(GitEnvironmentError?)
@@ -482,6 +484,8 @@ struct RepositoriesFeature {
     case archiveScriptCompleted(worktreeID: Worktree.ID, exitCode: Int?, tabId: TabID?)
     case archiveWorktreeApply(Worktree.ID, Repository.ID)
     case archiveWorktreeCommit(Worktree.ID, Repository.ID)
+    /// Puts back what was unarchived, with its old date.
+    case rearchiveWorktrees([ArchiveWorktreeTarget])
     case archiveWorktreeApplied(Worktree.ID)
     case archiveWorktreeApplyFailed(Worktree.ID)
     case unarchiveWorktree(Worktree.ID)
@@ -529,6 +533,7 @@ struct RepositoriesFeature {
     case repositoriesRemoved([Repository.ID], selectionWasRemoved: Bool)
     case pinWorktree(Worktree.ID)
     case unpinWorktree(Worktree.ID)
+    case setWorktreesPinned([Worktree.ID], Bool)
     case presentAlert(title: String, message: String)
     case worktreeInfoEvent(WorktreeInfoWatcherClient.Event)
     case worktreeBranchNameLoaded(worktreeID: Worktree.ID, name: String)
@@ -646,6 +651,8 @@ struct RepositoriesFeature {
   struct ArchiveWorktreeTarget: Hashable {
     let worktreeID: Worktree.ID
     let repositoryID: Repository.ID
+    /// Since when it was archived, to undo unarchiving.
+    var archivedAt: Date?
   }
 
   private struct ApplyRepositoriesResult {
@@ -855,7 +862,7 @@ struct RepositoriesFeature {
         state.isRefreshingWorktrees = true
         return .send(.reloadRepositories(animated: false))
 
-      case .reloadRepositories(let animated):
+      case .reloadRepositories(let animated, let sweepsExpired):
         // Deliberately NOT clearing `state.alert` here,
         // `.reloadRepositories` is a data-layer refresh and fires
         // from both user intents (refresh hotkey) and downstream of
@@ -879,7 +886,7 @@ struct RepositoriesFeature {
           state.isRefreshingWorktrees = false
           return .none
         }
-        return loadRepositories(roots, animated: animated)
+        return loadRepositories(roots, animated: animated, sweepsExpired: sweepsExpired)
 
       case .gitEnvironmentChanged(let environmentError):
         // Guard so the periodic refresh doesn't re-publish an unchanged value.
@@ -887,7 +894,7 @@ struct RepositoriesFeature {
         state.gitEnvironmentError = environmentError
         return .none
 
-      case .repositoriesLoaded(let repositories, let failures, let roots, let animated):
+      case .repositoriesLoaded(let repositories, let failures, let roots, let animated, let sweepsExpired):
         state.isRefreshingWorktrees = false
         let previousSelection = state.selectedWorktreeID
         let previousSelectedWorktree = state.worktree(for: previousSelection)
@@ -933,7 +940,7 @@ struct RepositoriesFeature {
         // flushed any sidebar mutations through `$sidebar.withLock`,
         // so no per-slice save effects are needed here, the SharedKey
         // writes `sidebar.json` atomically.
-        if state.autoDeleteArchivedWorktreesAfterDays != nil {
+        if sweepsExpired, state.autoDeleteArchivedWorktreesAfterDays != nil {
           allEffects.append(.send(.autoDeleteExpiredArchivedWorktrees))
         }
         // Re-probe remotes on every reload so refreshes re-list them.
@@ -1297,7 +1304,8 @@ struct RepositoriesFeature {
         return .send(.sidebarItems(.element(id: id, action: .focusTerminalConsumed)))
 
       case .requestArchiveWorktree, .requestArchiveWorktrees, .scriptCompleted, .archiveWorktreeConfirmed,
-        .archiveScriptCompleted, .archiveWorktreeApply, .archiveWorktreeCommit, .archiveWorktreeApplied,
+        .archiveScriptCompleted, .archiveWorktreeApply, .archiveWorktreeCommit, .rearchiveWorktrees,
+        .archiveWorktreeApplied,
         .archiveWorktreeApplyFailed, .unarchiveWorktree, .requestDeleteSidebarItems, .deletionRefused:
         // Real handling lives in `worktreeRemovalReducer` (combined below) so `body` stays under the
         // type-checker's complexity limit; the `.alert(.presented(.confirm…))` arms there are matched
@@ -1313,7 +1321,7 @@ struct RepositoriesFeature {
         // reducer are matched here by the trailing `.alert` catch-all returning `.none`.
         return .none
 
-      case .pinWorktree, .unpinWorktree, .presentAlert, .delayedPullRequestRefresh,
+      case .pinWorktree, .unpinWorktree, .setWorktreesPinned, .presentAlert, .delayedPullRequestRefresh,
         .toggleInspectorPane, .setInspectorPresented,
         .worktreeInfoEvent:
         // Real handling lives in `worktreeNotificationReducer` (combined below) to keep `body`
@@ -1579,7 +1587,9 @@ struct RepositoriesFeature {
     }
   }
 
-  private func loadRepositories(_ roots: [URL], animated: Bool = false) -> Effect<Action> {
+  private func loadRepositories(
+    _ roots: [URL], animated: Bool = false, sweepsExpired: Bool = true
+  ) -> Effect<Action> {
     let gitClient = gitClient
     return .run { [animated, roots] send in
       // Each reconcile shells out independently; parallel to keep load latency flat.
@@ -1595,7 +1605,8 @@ struct RepositoriesFeature {
           loadResult.repositories,
           failures: loadResult.failures,
           roots: roots,
-          animated: animated
+          animated: animated,
+          sweepsExpired: sweepsExpired
         )
       )
     }
@@ -1900,7 +1911,8 @@ struct RepositoriesFeature {
     let pinned: Bool
   }
 
-  /// Filter `state.pendingWorktrees` against a freshly-loaded roster. Pending
+  /// Filter `state.pendingWorktrees` against a freshly-loaded roster, which holds
+  /// no worktree of a creation that still runs. Pending
   /// rows whose `worktreeName` matches a newly-discovered worktree are pruned
   /// and (when customized or pinned) hand their title / color / pin to the
   /// caller for transfer onto the bucketed Item. Unnamed rows always survive:
@@ -2009,6 +2021,7 @@ struct RepositoriesFeature {
     state: inout State,
     animated: Bool
   ) -> ApplyRepositoriesResult {
+    let repositories = repositories.map { state.withoutRunningCreations($0) }
     let repositoryIDs = Set(repositories.map(\.id))
     // Pendings are local-only, so the roots-derived set is authoritative for
     // "still configured" across transient load failures.
@@ -2184,20 +2197,23 @@ extension RepositoriesFeature.State {
   /// Builds the `sidebarSelectionSlice` cache. Reads `sidebarItems[id:]` per
   /// selected row, so it belongs to the reducer: calling it from a view body
   /// would observation-track every row's properties.
-  func computeSidebarSelectionSlice() -> SidebarSelectionSlice {
-    let rows = effectiveSidebarSelectedRows()
+  func computeSidebarSelectionSlice(
+    isHidden: (SidebarItemID) -> Bool = { _ in false }
+  ) -> SidebarSelectionSlice {
+    let rows = effectiveSidebarSelectedRows().filter { !isHidden($0.id) }
+    let idle = rows.filter { $0.lifecycle == .idle }
+    // Of several, the main worktree stays, and folders are only removed when nothing else is left to delete.
+    let worktrees = idle.filter { !$0.isFolder && !$0.isMainWorktree }
+    let deletable = rows.count == 1 ? idle : worktrees.isEmpty ? idle.filter(\.isFolder) : worktrees
     return SidebarSelectionSlice(
       rows: rows,
       archiveTargets:
-        rows
-        .filter { $0.lifecycle == .idle && !$0.isMainWorktree }
+        idle
+        .filter { !$0.isMainWorktree }
         .map { RepositoriesFeature.ArchiveWorktreeTarget(worktreeID: $0.id, repositoryID: $0.repositoryID) },
       deleteTargets:
-        rows
-        .filter { $0.lifecycle == .idle }
-        .map { RepositoriesFeature.DeleteWorktreeTarget(worktreeID: $0.id, repositoryID: $0.repositoryID) },
-      hasMixedKindSelection: rows.count > 1 && Set(rows.map(\.kind)).count > 1,
-      isAllFoldersBulk: rows.count > 1 && rows.allSatisfy(\.isFolder)
+        deletable
+        .map { RepositoriesFeature.DeleteWorktreeTarget(worktreeID: $0.id, repositoryID: $0.repositoryID) }
     )
   }
 
@@ -2264,7 +2280,8 @@ extension RepositoriesFeature.State {
       return [.failedRepository(id)]
     }
     var selections = Set(sidebarSelectedWorktreeIDs.map(SidebarSelection.worktree))
-    if let selectedWorktreeID {
+    // Among several marked ones the open worktree can be unmarked.
+    if let selectedWorktreeID, selections.count < 2 {
       selections.insert(.worktree(selectedWorktreeID))
     }
     return selections
@@ -2836,13 +2853,27 @@ extension RepositoriesFeature.State {
     RepositoriesFeature.syncSidebar(&self)
   }
 
+  /// Git lists a worktree before it is done with it, during a long checkout hook for example. Until our own
+  /// creation has ended, its row stands for the worktree.
+  func withoutRunningCreations(_ repository: Repository) -> Repository {
+    let names = Set(
+      pendingWorktrees.filter { $0.repositoryID == repository.id && $0.failure == nil }
+        .compactMap(\.progress.worktreeName))
+    guard !names.isEmpty else { return repository }
+    let known = repositories[id: repository.id]?.worktrees
+    return repository.withWorktrees(
+      repository.worktrees.filter { known?[id: $0.id] != nil || !names.contains($0.name) })
+  }
+
   @discardableResult
   mutating func updatePendingWorktreeProgress(
     _ id: Worktree.ID,
-    progress: WorktreeCreationProgress
+    progress: WorktreeCreationProgress,
+    now: Date
   ) -> Bool {
     guard let index = pendingWorktrees.firstIndex(where: { $0.id == id }) else { return false }
     pendingWorktrees[index].progress = progress
+    pendingWorktrees[index].stepStarts.record(WorktreeCreationStep(progress.stage), at: now)
     return true
   }
 
@@ -2976,6 +3007,15 @@ extension RepositoriesFeature.State {
     }
   }
 
+  /// The open worktree is marked again when fewer than two of the others are left.
+  mutating func dropVanishedMarks() {
+    guard sidebarSelectedWorktreeIDs.count > 1, let selectedWorktreeID,
+      !sidebarSelectedWorktreeIDs.contains(selectedWorktreeID)
+    else { return }
+    let left = sidebarSelectedWorktreeIDs.intersection(selectableWorktreeIDs).subtracting(archivedWorktreeIDSet)
+    sidebarSelectedWorktreeIDs = left.count > 1 ? left : [selectedWorktreeID]
+  }
+
   func isSelectionValid(_ id: Worktree.ID?) -> Bool {
     guard let id else { return false }
     return worktreeExists(id)
@@ -3099,8 +3139,11 @@ extension RepositoriesFeature.State {
       return .send(.delegate(.selectedWorktreeChanged(nil)))
     }
 
+    // Marking several leaves the open worktree open, also when it is not one of them.
     let nextSelectedWorktreeID =
-      if let selectedWorktreeID, nextSidebarSelectedWorktreeIDs.contains(selectedWorktreeID) {
+      if let selectedWorktreeID, allWorktreeIDs.contains(selectedWorktreeID),
+        nextSidebarSelectedWorktreeIDs.count > 1 || nextSidebarSelectedWorktreeIDs.contains(selectedWorktreeID)
+      {
         selectedWorktreeID
       } else {
         orderedWorktreeIDs.first(where: nextSidebarSelectedWorktreeIDs.contains)
@@ -3118,7 +3161,8 @@ extension RepositoriesFeature.State {
       recordWorktreeMRU(worktreeID: nextSelectedWorktreeID)
     }
     var effects: [Effect<RepositoriesFeature.Action>] = []
-    if focusTerminal,
+    // While several are being chosen, the keyboard stays in the list.
+    if focusTerminal, nextSidebarSelectedWorktreeIDs.count == 1,
       let nextSelectedWorktreeID,
       previousSelection != nextSelectedWorktreeID,
       sidebarItems[id: nextSelectedWorktreeID] != nil
@@ -3223,7 +3267,7 @@ extension RepositoriesFeature.State {
       let mainCustomization = mainID.flatMap { Self.mainWorktreeCustomization(in: copy, mainID: $0) }
       let seenInCuratedBuckets = Self.pruneCuratedBuckets(
         in: &copy, mainID: mainID, liveWorktreeIDs: worktreeIDs, pruneAgainstRoster: pruneAgainstRoster)
-      if let mainID, let mainCustomization {
+      if let mainID, let mainCustomization, !seenInCuratedBuckets.contains(mainID) {
         var unpinned = copy.buckets[.unpinned] ?? .init()
         unpinned.items[mainID] = mainCustomization
         copy.buckets[.unpinned] = unpinned
@@ -3257,8 +3301,8 @@ extension RepositoriesFeature.State {
     $sidebar.withLock { sidebar in sidebar.sections = rebuilt }
   }
 
-  /// Prunes each curated bucket in place: drops the main worktree (it renders in
-  /// the main slot) and, when `pruneAgainstRoster`, any row no longer live.
+  /// Prunes each curated bucket in place: drops the main worktree unless it is pinned
+  /// (else it renders in the main slot) and, when `pruneAgainstRoster`, any row no longer live.
   /// Returns the worktree IDs kept, so the caller can skip re-seeding them.
   private static func pruneCuratedBuckets(
     in copy: inout SidebarState.Section,
@@ -3271,7 +3315,7 @@ extension RepositoriesFeature.State {
       if bucketID == .archived { continue }
       var prunedItems: OrderedDictionary<Worktree.ID, SidebarState.Item> = [:]
       for (worktreeID, item) in bucket.items {
-        if let mainID, worktreeID == mainID { continue }
+        if let mainID, worktreeID == mainID, bucketID != .pinned { continue }
         if pruneAgainstRoster, !liveWorktreeIDs.contains(worktreeID) { continue }
         prunedItems[worktreeID] = item
         seen.insert(worktreeID)

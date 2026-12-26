@@ -164,7 +164,7 @@ private struct SidebarRowDetails: View {
         if let pullRequest = WorktreePullRequestDisplay(
           worktreeName: row.branchName, pullRequest: row.pullRequest
         ).pullRequest {
-          KitPullRequestNumber(pullRequest.number)
+          KitPullRequestNumber(pullRequest.number, sigil: pullRequest.numberSigil)
         }
       }
     }

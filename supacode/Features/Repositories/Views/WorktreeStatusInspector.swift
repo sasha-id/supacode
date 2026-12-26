@@ -21,6 +21,7 @@ struct WorktreeStatusInspectorContainer: View {
   var onOpenForgeSettings: (() -> Void)?
 
   @Shared(.settingsFile) private var settingsFile
+  @Environment(\.kitTheme) private var theme
 
   var body: some View {
     Group {
@@ -53,6 +54,7 @@ struct WorktreeStatusInspectorContainer: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .kitPanel(isFocused: pane == .files && repositoriesStore.fileExplorer.listHasFocus)
     .padding([.trailing, .bottom], 6)
+    .background(theme.frame)
     // The files pane has labels without a font of their own; raise the base
     // font so they scale like the explicit chrome.
     .appChromeBaseFont(settingsFile.global.chromeTextSize)
@@ -142,9 +144,7 @@ struct WorktreeGitInspectorView: View {
     HStack(spacing: metrics.scaled(7)) {
       KitIcon(pullRequest.state == .merged ? .merge : .pull).foregroundStyle(theme.text2)
       Text(stateTitle(pullRequest)).kitFont(.body, weight: .semibold).lineLimit(1)
-      // `KitPullRequestNumber` always writes "#".
-      Text(verbatim: "\(pullRequest.numberSigil)\(pullRequest.number)")
-        .kitFont(.mono).foregroundStyle(theme.text2).lineLimit(1)
+      KitPullRequestNumber(pullRequest.number, sigil: pullRequest.numberSigil)
       Spacer(minLength: 0)
       HStack(spacing: metrics.scaled(7)) {
         PullRequestRefreshButton(worktreeID: worktreeID, checkAgain: checkAgain)

@@ -8,6 +8,7 @@ import Testing
 @testable import supacode
 
 @MainActor
+@Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 1_000))))
 struct WorktreeCreationPromptParentTests {
   private let repoID: Repository.ID = "/tmp/create-wt-repo"
 
@@ -50,6 +51,7 @@ struct WorktreeCreationPromptParentTests {
       RepositoriesFeature()
     } withDependencies: {
       $0.uuid = .incrementing
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
     }
     store.exhaustivity = .off
     return store
@@ -191,6 +193,7 @@ struct WorktreeCreationPromptParentTests {
       RepositoriesFeature()
     } withDependencies: {
       $0.uuid = .incrementing
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.gitClient.localBranchNames = { _ in [] }
       $0.gitClient.isValidBranchName = { _, _ in true }
       $0.gitClient.isBareRepository = { _ in false }
@@ -342,6 +345,7 @@ struct WorktreeCreationPromptParentTests {
         customization: .init(title: "Fresh", color: .red)
       )
     ]
+    initial.pendingWorktrees[0].failure = RowFailure(title: "Hook failed", since: .distantPast)
     let createdWorktreeID = WorktreeID("\(repoID)/feature-x")
     let createdWorktree = Worktree(
       id: createdWorktreeID,
@@ -408,6 +412,7 @@ struct WorktreeCreationPromptParentTests {
         customization: .init(title: "Title B", color: .blue),
       ),
     ]
+    initial.pendingWorktrees[1].failure = RowFailure(title: "Hook failed", since: .distantPast)
     let bWorktreeID = WorktreeID("\(repoID)/feature-b")
     let bWorktree = Worktree(
       id: bWorktreeID,
@@ -554,7 +559,7 @@ struct WorktreeCreationPromptParentTests {
     #expect(store.state.sidebarSelectionSlice.rows.map(\.isFailedCreation) == [true])
     #expect(store.state.sidebarSelectionSlice.archiveTargets.isEmpty)
     #expect(store.state.sidebarSelectionSlice.deleteTargets.isEmpty)
-    #expect(CommandPaletteFeature.renameBranchItem(from: store.state) == nil)
+    #expect(CommandPalette(AppFeature.State(repositories: store.state)).worktreeID == nil)
     let title = WorktreeToolbarTitle(row: SelectedWorktreeSlice(row), worktree: nil, repositories: store.state)
     #expect(title.isFailedCreation && !title.canOpen && !title.canRenameBranch && !title.canCustomize)
     let message = try #require(store.state.messages.first)

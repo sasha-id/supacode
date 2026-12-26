@@ -103,7 +103,9 @@ struct ContentView: View {
       RenameBranchView(store: renameStore)
     }
     .modifier(QuestionSheets(store: repositoriesStore))
-    .focusedSceneAction(\.toggleLeftSidebarAction, enabled: true) { toggleSidebar() }
+    .focusedSceneAction(
+      \.toggleLeftSidebarAction, enabled: true, token: leftSidebarVisibility == .detailOnly
+    ) { toggleSidebar() }
     .focusedSceneAction(\.toggleNotificationsPaneAction, enabled: true) { toggleNotifications() }
     .focusedSceneAction(
       \.terminateAllTerminalSessionsAction,
@@ -136,7 +138,8 @@ struct ContentView: View {
       CommandPaletteOverlayHost(
         store: store,
         repositoriesStore: repositoriesStore,
-        ghosttyShortcuts: ghosttyShortcuts
+        ghosttyShortcuts: ghosttyShortcuts,
+        showNotifications: showNotifications
       )
     }
     .background(WindowTabbingDisabler())
@@ -163,6 +166,11 @@ struct ContentView: View {
     if isHidden { toggleSidebar() }
     guard !isHidden || repositoriesStore.sidebarPane != .notifications else { return }
     repositoriesStore.send(.toggleNotificationsPane)
+  }
+
+  private func showNotifications() {
+    guard leftSidebarVisibility == .detailOnly || repositoriesStore.sidebarPane != .notifications else { return }
+    toggleNotifications()
   }
 }
 
@@ -206,6 +214,7 @@ private struct CommandPaletteOverlayHost: View {
   let store: StoreOf<AppFeature>
   let repositoriesStore: StoreOf<RepositoriesFeature>
   let ghosttyShortcuts: GhosttyShortcutManager
+  let showNotifications: () -> Void
 
   var body: some View {
     let paletteStore = store.scope(state: \.commandPalette, action: \.commandPalette)
@@ -216,12 +225,11 @@ private struct CommandPaletteOverlayHost: View {
         ? CommandPaletteFeature.items(
           in: paletteStore.mode,
           from: repositoriesStore.state,
-          ghosttyCommands: ghosttyShortcuts.commandPaletteEntries,
-          scripts: store.allScripts,
-          runningScriptIDs: store.runningScriptIDs
+          ghosttyCommands: ghosttyShortcuts.commandPaletteEntries
         ) : .commands([]),
       isPresented: paletteStore.isPresented
     )
+    .onChange(of: paletteStore.notificationsRequests) { showNotifications() }
   }
 }
 

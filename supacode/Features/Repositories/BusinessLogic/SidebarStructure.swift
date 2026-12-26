@@ -433,8 +433,9 @@ extension RepositoriesFeature.State {
     if new != sidebarStructure {
       sidebarStructure = new
     }
-    // A status can take a selected row out of a filtered list, and then it is no longer a target.
-    if statusFilter != .all || last.map({ $0.statusFilter != .all }) == true {
+    // A status can take a selected row out of a filtered list, and closing a group those in it. Then they are no
+    // longer targets.
+    if statusFilter != .all || last.map({ $0.statusFilter != .all }) == true || sidebarSelectedWorktreeIDs.count > 1 {
       recomputeSidebarSelectionSliceIfChanged()
     }
     recomputeStatusCountsIfChanged()
@@ -494,15 +495,12 @@ extension RepositoriesFeature.State {
   /// observation surface. Kept off `sidebarStructure` so an arrow-key selection
   /// move recomputes a `|selection|`-sized value, not the whole render plan.
   mutating func recomputeSidebarSelectionSliceIfChanged() {
-    var new = computeSidebarSelectionSlice()
-    if statusFilter != .all {
-      // Nobody archives or deletes what they do not see.
-      new.rows.removeAll { isHiddenByFilter($0.id) }
-      new.archiveTargets.removeAll { isHiddenByFilter($0.worktreeID) }
-      new.deleteTargets.removeAll { isHiddenByFilter($0.worktreeID) }
-      new.hasMixedKindSelection = Set(new.rows.map(\.kind)).count > 1
-      new.isAllFoldersBulk = new.rows.count > 1 && new.rows.allSatisfy(\.isFolder)
-    }
+    // Nobody archives or deletes what they do not see. A single one is open beside the list, so it may be in a closed
+    // group.
+    let listed: Set<Worktree.ID>? =
+      sidebarSelectedWorktreeIDs.count > 1 && sidebarStructure != .placeholder
+      ? Set(sidebarStructure.hotkeySlots.map(\.id)) : nil
+    let new = computeSidebarSelectionSlice { isHiddenByFilter($0) || listed?.contains($0) == false }
     if new != sidebarSelectionSlice {
       sidebarSelectionSlice = new
     }
@@ -644,7 +642,7 @@ extension RepositoriesFeature.Action {
       return []
 
     // Worktree-set changes inside an unchanged repo roster.
-    case .archiveWorktreeCommit, .unarchiveWorktree, .unarchiveWorktrees,
+    case .archiveWorktreeCommit, .rearchiveWorktrees, .unarchiveWorktree, .unarchiveWorktrees,
       .deleteWorktreeApply, .worktreeDeleted,
       .createWorktreeInRepository, .createRandomWorktreeInRepository,
       .autoDeleteExpiredArchivedWorktrees:
@@ -686,7 +684,7 @@ extension RepositoriesFeature.Action {
       .reopenFailedCreation, .dismissFailedCreation,
       .archiveScriptCompleted, .deleteScriptCompleted, .scriptCompleted,
       .worktreeCreationSettled,
-      .pinWorktree, .unpinWorktree:
+      .pinWorktree, .unpinWorktree, .setWorktreesPinned:
       return [.sidebarStructure, .selectedWorktreeSlice, .sidebarSelectionSlice, .agentOverview]
 
     // Pull-request data isn't projected into the selection slice.
@@ -852,21 +850,16 @@ extension RepositoriesFeature.State {
   }
 
   /// Pinned worktree IDs across every repository in the user's repo order.
-  /// Git main worktrees are excluded (they belong to the per-repo main slot,
-  /// not the user-curated pinned list). Folders seed into `.unpinned` by
-  /// default and only appear here after an explicit pin. Pinned still-creating
+  /// Folders seed into `.unpinned` by default and only appear here after an
+  /// explicit pin. Pinned still-creating
   /// pending rows are included; their pin intent lives on `PendingWorktree`,
   /// not the buckets.
   func orderedHighlightPinnedIDs() -> [SidebarItemID] {
     let archivedSet = archivedWorktreeIDSet
     var ids: [SidebarItemID] = []
     for repoID in orderedRepositoryIDs() {
-      guard let repository = repositories[id: repoID] else { continue }
-      let isGit = repository.isGitRepository
+      guard repositories[id: repoID] != nil else { continue }
       for worktreeID in sidebar.sections[repoID]?.buckets[.pinned]?.items.keys ?? [] {
-        if isGit, let worktree = repository.worktrees[id: worktreeID], isMainWorktree(worktree) {
-          continue
-        }
         if archivedSet.contains(worktreeID) { continue }
         ids.append(worktreeID)
       }

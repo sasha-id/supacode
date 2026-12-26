@@ -393,7 +393,7 @@ extension RepositoriesFeature {
       case .pendingWorktreeProgressUpdated(let id, let progress):
         // A cancelled random creation picks its name later; keep that name reserved too.
         state.cancelledPendingWorktrees[id]?.progress = progress
-        guard state.updatePendingWorktreeProgress(id, progress: progress) else { return .none }
+        guard state.updatePendingWorktreeProgress(id, progress: progress, now: now) else { return .none }
         Self.syncSidebar(&state)
         return .none
 

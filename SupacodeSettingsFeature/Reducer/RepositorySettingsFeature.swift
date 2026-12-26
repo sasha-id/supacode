@@ -11,6 +11,8 @@ public struct RepositorySettingsFeature {
     public var host: RemoteHost?
     public var isGitRepository: Bool
     public var settings: RepositorySettings
+    /// What the page last read or wrote: only what differs from it is written.
+    var savedSettings: RepositorySettings
     public var globalDefaultWorktreeBaseDirectoryPath: String?
     public var globalCopyIgnoredOnWorktreeCreate: Bool = false
     public var globalCopyUntrackedOnWorktreeCreate: Bool = false
@@ -51,6 +53,7 @@ public struct RepositorySettingsFeature {
       self.host = host
       self.isGitRepository = isGitRepository
       self.settings = settings
+      savedSettings = settings
       self.globalDefaultWorktreeBaseDirectoryPath = globalDefaultWorktreeBaseDirectoryPath
       self.globalCopyIgnoredOnWorktreeCreate = globalCopyIgnoredOnWorktreeCreate
       self.globalCopyUntrackedOnWorktreeCreate = globalCopyUntrackedOnWorktreeCreate
@@ -103,9 +106,9 @@ public struct RepositorySettingsFeature {
       case .task:
         let rootURL = state.rootURL
         let isGitRepository = state.isGitRepository
-        @Shared(.repositorySettings(rootURL, host: state.host)) var repositorySettings
         @Shared(.settingsFile) var settingsFile
-        let settings = repositorySettings
+        // Not the shared reference: a live terminal keeps the value it was opened with.
+        let settings = RepositorySettingsKey(rootURL: rootURL, host: state.host).currentSettings()
         let global = settingsFile.global
         let globalDefaultWorktreeBaseDirectoryPath = global.defaultWorktreeBaseDirectoryPath
         let globalCopyIgnored = global.copyIgnoredOnWorktreeCreate
@@ -178,6 +181,7 @@ public struct RepositorySettingsFeature {
           updatedSettings.copyUntrackedOnWorktreeCreate = nil
         }
         state.settings = updatedSettings
+        state.savedSettings = settings
         state.globalDefaultWorktreeBaseDirectoryPath =
           SupacodePaths.normalizedWorktreeBaseDirectoryPath(globalDefaultWorktreeBaseDirectoryPath)
         state.globalCopyIgnoredOnWorktreeCreate = globalCopyIgnoredOnWorktreeCreate
@@ -186,11 +190,7 @@ public struct RepositorySettingsFeature {
         state.globalMergedWorktreeAction = globalMergedWorktreeAction
         state.isBareRepository = isBareRepository
         guard updatedSettings != settings else { return .none }
-        let rootURL = state.rootURL
-        let host = state.host
-        @Shared(.repositorySettings(rootURL, host: host)) var repositorySettings
-        $repositorySettings.withLock { $0 = updatedSettings }
-        return .send(.delegate(.settingsChanged(rootURL, host: host)))
+        return persistAndNotify(state: &state)
 
       case .branchDataLoaded(let branches, let defaultBaseRef):
         state.defaultWorktreeBaseRef = defaultBaseRef
@@ -263,8 +263,61 @@ public struct RepositorySettingsFeature {
       normalizedSettings.worktreeBaseDirectoryPath,
       repositoryRootURL: rootURL
     )
+    // A pull, an agent or the editor menu may have changed the file since the page read it.
+    let current = RepositorySettingsKey(rootURL: rootURL, host: host).currentSettings()
+    let merged = normalizedSettings.changes(since: state.savedSettings, appliedTo: current)
     @Shared(.repositorySettings(rootURL, host: host)) var repositorySettings
-    $repositorySettings.withLock { $0 = normalizedSettings }
+    $repositorySettings.withLock { $0 = merged }
+    // The folder stays as it was typed.
+    let typedPath = state.settings.worktreeBaseDirectoryPath
+    state.settings = merged
+    state.settings.worktreeBaseDirectoryPath = typedPath
+    state.savedSettings = merged
     return .send(.delegate(.settingsChanged(rootURL, host: host)))
+  }
+}
+
+extension RepositorySettings {
+  /// `current` with what differs between `saved` and this. Scripts are compared one by one.
+  func changes(since saved: RepositorySettings, appliedTo current: RepositorySettings) -> RepositorySettings {
+    var result = current
+    func take<Value: Equatable>(_ path: WritableKeyPath<RepositorySettings, Value>) {
+      if self[keyPath: path] != saved[keyPath: path] { result[keyPath: path] = self[keyPath: path] }
+    }
+    take(\.setupScript)
+    take(\.archiveScript)
+    take(\.deleteScript)
+    take(\.openFileScript)
+    take(\.openActionID)
+    take(\.worktreeBaseRef)
+    take(\.worktreeBaseDirectoryPath)
+    take(\.copyIgnoredOnWorktreeCreate)
+    take(\.copyUntrackedOnWorktreeCreate)
+    take(\.pullRequestMergeStrategy)
+    take(\.mergedWorktreeAction)
+    take(\.forgeID)
+    if scripts != saved.scripts {
+      result.scripts =
+        scripts.compactMap { script in
+          saved.scripts.contains(script) ? current.scripts.first { $0.isSameScript(as: script) } : script
+        }
+        + current.scripts.filter { script in
+          !(saved.scripts + scripts).contains { $0.isSameScript(as: script) }
+        }
+    }
+    return result
+  }
+
+  /// Every value by its key in `supacode.json`.
+  var storedFields: [String: NSObject] {
+    guard let data = try? JSONEncoder().encode(self) else { return [:] }
+    return (try? JSONSerialization.jsonObject(with: data)) as? [String: NSObject] ?? [:]
+  }
+}
+
+extension ScriptDefinition {
+  /// Kinds other than `custom` exist once, and a script from an old file gets a new ID with every read.
+  fileprivate func isSameScript(as other: ScriptDefinition) -> Bool {
+    id == other.id || (kind != .custom && kind == other.kind)
   }
 }

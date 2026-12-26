@@ -144,7 +144,7 @@ private struct SidebarNameGroupLabel: View {
       if isCollapsed { KitStatusCounts(counts) }
     }
     .foregroundStyle(theme.text2)
-    .padding(.leading, metrics.scaled(21) + metrics.scaled(14) * CGFloat(depth))
+    .padding(.leading, metrics.rowIndent(level: depth + 1))
     .padding(.trailing, metrics.space2)
     .frame(height: metrics.row)
     .kitRowGround()
@@ -319,160 +319,97 @@ private struct SidebarItemContextMenu: View {
   private var actions: some View {
     // Reducer-cached: resolving the selected rows here would read
     // `sidebarItems[id:]` per row and observation-track the whole List.
-    let slice = store.sidebarSelectionSlice
-    let contextRows = slice.contextRows(rightClicked: row)
-    let isBulkSelection = contextRows.count > 1
-    if row.isFailedCreation, !isRepositoryRemoving {
+    if store.sidebarSelectionSlice.contextRows(rightClicked: row).count > 1 {
+      SelectionMenuItems(store: store)
+    } else if row.isFailedCreation, !isRepositoryRemoving {
       FailedCreationActions(worktreeID: rowID, store: store)
     } else if !isActionable {
-      // Mirror the actionable path's mixed-selection suppression.
-      if row.lifecycle.isPending, !isRepositoryRemoving, !(isBulkSelection && slice.hasMixedKindSelection) {
-        pinActions(contextRows: contextRows, isBulkSelection: isBulkSelection)
-      }
+      if row.lifecycle.isPending, !isRepositoryRemoving { pinAction }
       SidebarCopyPathnameButton(path: row.workingDirectoryPath)
       // Materialized rows running their setup script share the `.pending`
       // lifecycle but are past cancelling; gate on the throwaway id.
-      if !isBulkSelection, rowID.isPending, !isRepositoryRemoving {
+      if rowID.isPending, !isRepositoryRemoving {
         Divider()
         Button("Cancel Creation", systemImage: "xmark.circle", role: .destructive) {
           store.send(.cancelPendingWorktree(rowID))
         }
         .help("Stop creating this worktree and clean up its files and branch")
       }
-    } else if isBulkSelection, slice.hasMixedKindSelection {
-      // Folder and worktree actions don't compose, so the selection has none in
-      // common; say so instead of putting up an empty menu.
-      Button("No Actions for Mixed Selection") {}
-        .disabled(true)
-        .help("Folders and worktrees share no actions. Select one kind at a time.")
     } else {
-      menuContents(
-        contextRows: contextRows,
-        isBulkSelection: isBulkSelection,
-        isAllFoldersBulk: isBulkSelection && slice.isAllFoldersBulk,
-        overrides: settingsFile.global.shortcutOverrides
-      )
+      menuContents(overrides: settingsFile.global.shortcutOverrides)
     }
   }
 
   @ViewBuilder
-  private func menuContents(
-    contextRows: [SidebarContextRow],
-    isBulkSelection: Bool,
-    isAllFoldersBulk: Bool,
-    overrides: [AppShortcutID: AppShortcutOverride]
-  ) -> some View {
-    let archiveShortcut = AppShortcuts.archiveWorktree.effective(from: overrides)
-    let deleteShortcut = AppShortcuts.deleteWorktree.effective(from: overrides)
-
+  private func menuContents(overrides: [AppShortcutID: AppShortcutOverride]) -> some View {
     // Open actions stay shown for a remote row but `openActions` gates each
     // editor per-item via `canOpen` (Reveal in Finder is local-only), so no
     // blanket disable here.
-    if !isBulkSelection, !row.isMissing {
+    if !row.isMissing {
       openActions(overrides: overrides)
       Divider()
     }
 
-    pinActions(contextRows: contextRows, isBulkSelection: isBulkSelection)
+    pinAction
 
-    if !isBulkSelection {
-      SidebarCopyPathnameButton(path: row.workingDirectoryPath)
-      if !rowIsFolder {
-        Button("Copy as Branch Name") {
-          NSPasteboard.general.clearContents()
-          NSPasteboard.general.setString(row.name, forType: .string)
-        }
-      }
-      if !rowIsFolder, !row.isMissing, row.isAttached {
-        Button("Rename Branch…", systemImage: "pencil") {
-          store.send(.requestRenameBranch(rowID, repositoryID))
-        }
-        .help("Rename the local branch for this worktree")
-      }
-      Divider()
-      if rowIsFolder {
-        // Folder rows render through SidebarItemRow, which reads customization from the per-row
-        // bucket Item. Route through the same worktree path so the folder row picks up the title
-        // / color the user picks (section.title would only tint a folder-section header, but
-        // folder sections render with an empty header).
-        Button("Customize Appearance…", systemImage: "paintbrush") {
-          store.send(.requestCustomizeWorktree(rowID, repositoryID))
-        }
-        .help("Set a custom title or color")
-        // Folder rows have no section ellipsis menu, so Settings lives here.
-        Button("Folder Settings…", systemImage: "gear") {
-          store.send(.openRepositorySettings(repositoryID))
-        }
-        .help("Open folder settings")
-        // Remote folders have no section header either, so the connection editor
-        // (offered on a git remote's section menu) lives here for them.
-        if row.host != nil {
-          Button("Edit Connection…", systemImage: "wifi") {
-            store.send(.requestEditRemoteRepository(repositoryID))
-          }
-          .help("Edit the SSH server, port, user, or path")
-        }
-        Divider()
-      } else if let singleRow = contextRows.first,
-        !singleRow.isMainWorktree,
-        !singleRow.lifecycle.isPending
-      {
-        Button("Customize Appearance…", systemImage: "paintbrush") {
-          store.send(.requestCustomizeWorktree(rowID, repositoryID))
-        }
-        .help("Set a custom title or color")
-        Divider()
+    SidebarCopyPathnameButton(path: row.workingDirectoryPath)
+    if !rowIsFolder {
+      Button("Copy as Branch Name") {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(row.name, forType: .string)
       }
     }
+    if !rowIsFolder, !row.isMissing, row.isAttached {
+      Button("Rename Branch…", systemImage: "pencil") {
+        store.send(.requestRenameBranch(rowID, repositoryID))
+      }
+      .help("Rename the local branch for this worktree")
+    }
+    Divider()
+    if rowIsFolder {
+      // Folder rows render through SidebarItemRow, which reads customization from the per-row
+      // bucket Item. Route through the same worktree path so the folder row picks up the title
+      // / color the user picks (section.title would only tint a folder-section header, but
+      // folder sections render with an empty header).
+      Button("Customize Appearance…", systemImage: "paintbrush") {
+        store.send(.requestCustomizeWorktree(rowID, repositoryID))
+      }
+      .help("Set a custom title or color")
+      // Folder rows have no section ellipsis menu, so Settings lives here.
+      Button("Folder Settings…", systemImage: "gear") {
+        store.send(.openRepositorySettings(repositoryID))
+      }
+      .help("Open folder settings")
+      // Remote folders have no section header either, so the connection editor
+      // (offered on a git remote's section menu) lives here for them.
+      if row.host != nil {
+        Button("Edit Connection…", systemImage: "wifi") {
+          store.send(.requestEditRemoteRepository(repositoryID))
+        }
+        .help("Edit the SSH server, port, user, or path")
+      }
+      Divider()
+    } else if !row.isMainWorktree {
+      Button("Customize Appearance…", systemImage: "paintbrush") {
+        store.send(.requestCustomizeWorktree(rowID, repositoryID))
+      }
+      .help("Set a custom title or color")
+      Divider()
+    }
 
-    archiveAndDeleteActions(
-      contextRows: contextRows,
-      isBulkSelection: isBulkSelection,
-      isAllFoldersBulk: isAllFoldersBulk,
-      archiveShortcut: archiveShortcut,
-      deleteShortcut: deleteShortcut
-    )
+    archiveAndDeleteActions(overrides: overrides)
   }
 
   @ViewBuilder
-  private func archiveAndDeleteActions(
-    contextRows: [SidebarContextRow],
-    isBulkSelection: Bool,
-    isAllFoldersBulk: Bool,
-    archiveShortcut: AppShortcut?,
-    deleteShortcut: AppShortcut?
-  ) -> some View {
-    let archiveTargets =
-      contextRows
-      .filter { !$0.isMainWorktree && $0.lifecycle == .idle }
-      .map {
-        RepositoriesFeature.ArchiveWorktreeTarget(
-          worktreeID: $0.id,
-          repositoryID: $0.repositoryID
-        )
+  private func archiveAndDeleteActions(overrides: [AppShortcutID: AppShortcutOverride]) -> some View {
+    let deleteShortcut = AppShortcuts.deleteWorktree.effective(from: overrides)
+    if !row.isMainWorktree {
+      Button("Archive Worktree…", systemImage: "archivebox") {
+        store.send(.requestArchiveWorktree(rowID, row.repositoryID))
       }
-    let deleteTargets =
-      contextRows
-      .filter { $0.lifecycle == .idle }
-      .map {
-        RepositoriesFeature.DeleteWorktreeTarget(
-          worktreeID: $0.id,
-          repositoryID: $0.repositoryID
-        )
-      }
-
-    if !archiveTargets.isEmpty {
-      let archiveLabel = isBulkSelection ? "Archive Worktrees…" : "Archive Worktree…"
-      Button(archiveLabel, systemImage: "archivebox") {
-        if archiveTargets.count == 1, let target = archiveTargets.first {
-          store.send(.requestArchiveWorktree(target.worktreeID, target.repositoryID))
-        } else {
-          store.send(.requestArchiveWorktrees(archiveTargets))
-        }
-      }
-      .appKeyboardShortcut(archiveShortcut)
+      .appKeyboardShortcut(AppShortcuts.archiveWorktree.effective(from: overrides))
     }
-    if !isBulkSelection, rowIsFolder, row.host != nil {
+    if rowIsFolder, row.host != nil {
       // A remote folder is the remote repository; its row has no section header,
       // so surface the dedicated remote-removal flow (and its clearer copy) here.
       Button("Remove Remote Repository…", systemImage: "trash", role: .destructive) {
@@ -480,49 +417,24 @@ private struct SidebarItemContextMenu: View {
       }
       .help("Remove this remote repository (remote files are untouched)")
       .appKeyboardShortcut(deleteShortcut)
-    } else if !deleteTargets.isEmpty {
-      let deleteLabel =
-        isBulkSelection
-        ? (isAllFoldersBulk ? "Remove Folders…" : "Delete Worktrees…")
-        : (rowIsFolder ? "Remove Folder…" : "Delete Worktree…")
-      Button(deleteLabel, systemImage: "trash", role: .destructive) {
-        store.send(.requestDeleteSidebarItems(deleteTargets))
+    } else {
+      Button(rowIsFolder ? "Remove Folder…" : "Delete Worktree…", systemImage: "trash", role: .destructive) {
+        store.send(.requestDeleteSidebarItems([.init(worktreeID: rowID, repositoryID: row.repositoryID)]))
       }
       .appKeyboardShortcut(deleteShortcut)
     }
   }
 
-  @ViewBuilder
-  private func pinActions(contextRows: [SidebarContextRow], isBulkSelection: Bool) -> some View {
-    // Folder synthetic rows pass `isMainWorktree` by geometry but are pinnable; git "main" still
-    // aren't. Pending rows pin too: the reducer parks the intent on the
-    // `PendingWorktree` and lands it when the worktree materializes.
-    let pinnableRows = contextRows.filter {
-      !$0.isMainWorktree || $0.isFolder
-    }
-    if !pinnableRows.isEmpty {
-      let allPinned = pinnableRows.allSatisfy(\.isPinned)
-      let allFolders = pinnableRows.allSatisfy(\.isFolder)
-      // Folder-only selection reads "Pin Folder" / "Pin Folders"; mixed or
-      // git-only fall back to "Worktree" so the label stays accurate.
-      let noun = allFolders ? "Folder" : "Worktree"
-      if allPinned {
-        let label = isBulkSelection ? "Unpin \(noun)s" : "Unpin \(noun)"
-        Button(label, systemImage: "pin.slash") {
-          for pinnableRow in pinnableRows {
-            togglePin(for: pinnableRow.id, isPinned: true)
-          }
-        }
-      } else {
-        let label = isBulkSelection ? "Pin \(noun)s" : "Pin \(noun)"
-        Button(label, systemImage: "pin") {
-          for pinnableRow in pinnableRows where !pinnableRow.isPinned {
-            togglePin(for: pinnableRow.id, isPinned: false)
-          }
-        }
+  /// Pending rows pin too: the reducer parks the intent on the `PendingWorktree` and lands it when the worktree
+  /// materializes.
+  @ViewBuilder private var pinAction: some View {
+    let noun = rowIsFolder ? "Folder" : "Worktree"
+    Button("\(row.isPinned ? "Unpin" : "Pin") \(noun)", systemImage: row.isPinned ? "pin.slash" : "pin") {
+      _ = withAnimation(.easeOut(duration: 0.2)) {
+        store.send(row.isPinned ? .unpinWorktree(rowID) : .pinWorktree(rowID))
       }
-      Divider()
     }
+    Divider()
   }
 
   @ViewBuilder
@@ -580,15 +492,5 @@ private struct SidebarItemContextMenu: View {
       return reason
     }
     return "Open with \(action.labelTitle)"
-  }
-
-  private func togglePin(for worktreeID: Worktree.ID, isPinned: Bool) {
-    _ = withAnimation(.easeOut(duration: 0.2)) {
-      if isPinned {
-        store.send(.unpinWorktree(worktreeID))
-      } else {
-        store.send(.pinWorktree(worktreeID))
-      }
-    }
   }
 }

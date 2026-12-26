@@ -168,7 +168,7 @@ final class CommandPalettePanelHostView: NSView {
   }
 
   // While the palette is key it must be the sole keystroke receiver: route each
-  // key-down through the panel's own shortcut handling first (its ⌘1..⌘5, arrow,
+  // key-down through the panel's own shortcut handling first (arrow keys, the switcher's ⌘1..⌘5,
   // and ctrl navigation), then swallow anything it and the field don't consume
   // so no app-menu shortcut or window behind ever sees it.
   private func installKeyMonitorIfNeeded() {
@@ -176,12 +176,12 @@ final class CommandPalettePanelHostView: NSView {
     keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
       guard let self, let panel = self.panel, panel.isKeyWindow else { return event }
       if panel.performKeyEquivalent(with: event) { return nil }
-      // Drive the palette's navigation / activation shortcuts (⌘1..⌘5, arrow
+      // Drive the panel's navigation / activation shortcuts (the switcher's ⌘1..⌘5, arrow
       // keys, ⌃P / ⌃N) here: in-view `.keyboardShortcut` buttons don't fire
       // through the panel's `performKeyEquivalent` and would stay registered
       // app-wide for the hosting view's lifetime.
-      if let index = Self.paletteActivationIndex(for: event) {
-        self.activatePaletteItem(at: index)
+      if self.store.mode == .worktreeSwitcher, let index = Self.paletteActivationIndex(for: event) {
+        self.activateSwitcherRow(at: index)
         return nil
       }
       // The palette's own shortcuts toggle it: same mode closes, the other mode
@@ -206,7 +206,7 @@ final class CommandPalettePanelHostView: NSView {
         return nil
       }
       if let moveUp = Self.paletteMoveIsUp(for: event) {
-        self.movePaletteSelection(up: moveUp)
+        self.store.send(.moveSelection(moveUp ? .upSelection : .downSelection))
         return nil
       }
       // Command chords the palette can't resolve must not leak to the app behind
@@ -309,37 +309,9 @@ final class CommandPalettePanelHostView: NSView {
     }
   }
 
-  private func filtered(_ items: [CommandPaletteItem]) -> [CommandPaletteItem] {
-    CommandPaletteFeature.filterItems(
-      items: items,
-      query: store.query,
-      recencyByID: store.recencyByItemID,
-      now: .now
-    )
-  }
-
-  private func activatePaletteItem(at index: Int) {
-    switch content {
-    case .commands(let items):
-      let filtered = filtered(items)
-      guard filtered.indices.contains(index - 1) else { break }
-      store.send(.activateItem(filtered[index - 1]))
-      return
-    case .worktrees:
-      guard store.switcher.matches.indices.contains(index - 1) else { break }
-      store.send(.activateSwitcherRow(index - 1))
-      return
-    }
-    NSSound.beep()
-  }
-
-  private func movePaletteSelection(up: Bool) {
-    let count =
-      switch content {
-      case .commands(let items): filtered(items).count
-      case .worktrees: store.switcher.count
-      }
-    store.send(.moveSelection(up ? .upSelection : .downSelection, itemsCount: count))
+  private func activateSwitcherRow(at index: Int) {
+    guard store.switcher.matches.indices.contains(index - 1) else { return NSSound.beep() }
+    store.send(.activateSwitcherRow(index - 1))
   }
 
   private func removeKeyMonitor() {

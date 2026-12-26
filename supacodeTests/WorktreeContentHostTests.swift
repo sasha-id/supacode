@@ -78,10 +78,10 @@ struct WorktreeContentHostTests {
     )
   }
 
-  private func makeContent(_ view: GhosttySurfaceView) -> TerminalContent {
+  private func makeContent(_ view: GhosttySurfaceView, usesZmx: Bool = false) -> TerminalContent {
     TerminalContent(
       id: ContentID(rawValue: view.id),
-      makeSurface: { _, _, _ in .init(view: view, usesZmx: false) },
+      makeSurface: { _, _, _ in .init(view: view, usesZmx: usesZmx) },
       initialState: TerminalContentState(workingDirectory: nil)
     )
   }
@@ -135,6 +135,27 @@ struct WorktreeContentHostTests {
     prompt.action.prompt_title = GHOSTTY_PROMPT_TITLE_SURFACE
     _ = view.bridge.handleAction(target: ghostty_target_s(), action: prompt)
     #expect(actions == [.beginTabRename(id: TabID(rawValue: view.id))])
+  }
+
+  /// A zmx client that ends says nothing about its session: a dead one closes the
+  /// tab, and one that lives on is attached again with its agent still asking.
+  @Test(arguments: [false, true]) func aProcessThatExitsTakesItsReportedStatusAlong(_ usesZmx: Bool) {
+    let view = makeSurfaceView(id: UUID())
+    let content = makeContent(view, usesZmx: usesZmx)
+    let runtime = ContentRuntime()
+    let host = makeHost(layout: singleTabLayout(contentID: view.id), runtime: runtime)
+    #expect(runtime.provision(content, at: .fallback))
+    defer { runtime.remove(content.id, tombstone: false) }
+    LayoutSurfaceConduit(host: host, runtime: runtime, handleUnexpectedZmxClose: { _ in })
+      .wire(view, contentID: content.id)
+    var reports: [ProgramStatusReport] = []
+    host.onProgramStatus = { reports.append($1) }
+
+    let working = ProgramStatusReport(state: .working, agent: .codex)
+    view.bridge.onProgramStatus?(working)
+    let exit = ghostty_action_s(tag: GHOSTTY_ACTION_SHOW_CHILD_EXITED, action: .init())
+    _ = view.bridge.handleAction(target: ghostty_target_s(), action: exit)
+    #expect(reports == (usesZmx ? [working] : [working, .clear]))
   }
 
   @Test func submittedInputIsPastedThenReturnIsPressedOutsideThePaste() {

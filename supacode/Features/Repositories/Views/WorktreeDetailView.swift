@@ -14,6 +14,7 @@ struct WorktreeDetailView: View {
   @Environment(GhosttyShortcutManager.self) private var ghosttyShortcuts
   @Environment(CommandKeyObserver.self) private var commandKeyObserver
   @State private var toolbarRoom = ToolbarRoom()
+  @Environment(\.kitTheme) private var theme
 
   var body: some View {
     detailBody(repositoriesStore: store.scope(state: \.repositories, action: \.repositories))
@@ -30,42 +31,34 @@ struct WorktreeDetailView: View {
     // / notification churn on the focused row doesn't invalidate this body.
     let selectedRow = repositories.selectedWorktreeSlice
     let selectedWorktree = repositories.worktree(for: repositories.selectedWorktreeID)
-    let selectedWorktreeSummaries = selectedWorktreeSummaries(from: repositories)
-    let loadingInfo = loadingInfo(
-      for: selectedRow,
-      selectedWorktreeID: repositories.selectedWorktreeID,
-      repositories: repositories
-    )
+    let loadingInfo = loadingInfo(for: selectedRow, repositories: repositories)
     let showsToolbarPlaceholder = shouldShowToolbarPlaceholder(
       repositories: repositories,
       loadingInfo: loadingInfo,
-      selectedWorktree: selectedWorktree,
-      selectedWorktreeSummaries: selectedWorktreeSummaries
+      selectedWorktree: selectedWorktree
     )
-    let hasActiveWorktree = hasActiveWorktree(
-      repositories: repositories, loadingInfo: loadingInfo,
-      selectedWorktree: selectedWorktree, selectedWorktreeSummaries: selectedWorktreeSummaries
-    )
+    // Several can be selected in the sidebar; the open one stays, with everything that acts on it.
+    let hasActiveWorktree = selectedWorktree != nil && loadingInfo == nil && selectedWorktree?.isMissing != true
     // A missing worktree keeps its open tabs reachable but takes no new shells.
     let showsTerminals =
       hasActiveWorktree
-      || (loadingInfo == nil && selectedWorktreeSummaries.count <= 1
+      || (loadingInfo == nil
         && selectedWorktree.map(showsMissingWorktreeTerminals(of:)) == true)
     // `toolbarNotificationGroupsCache` is observed inside `ToolbarNotificationsButtonHost`
     // instead; reading it here would re-render the body on every notification.
     let inspectorPane = repositories.inspectorPane
     let inspectorPresented = repositories.inspectorPresented
-    // Read the manager's stored color here (tracked body evaluation, not the
-    // deferred toolbar closure) so the toolbar scheme invalidates on change.
-    let toolbarScheme: ColorScheme =
-      terminalManager.focusedSurfaceBackground.isLightColor ? .light : .dark
+    let toolbarScheme: ColorScheme = theme.isDark ? .dark : .light
     let content = detailContent(
       repositoriesStore: repositoriesStore,
       loadingInfo: loadingInfo,
       selectedWorktree: selectedWorktree,
-      selectedSlice: selectedRow,
-      selectedWorktreeSummaries: selectedWorktreeSummaries
+      selectedSlice: selectedRow
     )
+    .background(alignment: .top) {
+      // Reaches up behind the toolbar, which would show the terminal's colour.
+      Color.clear.frame(height: 0).background(theme.frame, ignoresSafeAreaEdges: .top)
+    }
     .onGeometryChange(for: CGFloat.self, of: ToolbarRoom.width) { toolbarRoom.width = $0 }
     .toolbar(removing: .title)
     .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
@@ -122,56 +115,12 @@ struct WorktreeDetailView: View {
     return resolved.remoteOpenInvocation(host: host, remotePath: remotePath) != nil ? resolved : nil
   }
 
-  private func selectedWorktreeSummaries(
-    from repositories: RepositoriesFeature.State
-  ) -> [MultiSelectedWorktreeSummary] {
-    // A single selection has nothing to summarize, and every caller only asks
-    // whether there is more than one. Bail before the per-row `sidebarItems`
-    // lookups and the sort, which the common case would pay on every render.
-    guard repositories.sidebarSelectedWorktreeIDs.count > 1 else { return [] }
-    return repositories.sidebarSelectedWorktreeIDs
-      .compactMap { worktreeID in
-        repositories.selectedRow(for: worktreeID).map {
-          MultiSelectedWorktreeSummary(
-            id: $0.id,
-            repositoryID: $0.repositoryID,
-            kind: $0.kind,
-            name: $0.name,
-            repositoryName: repositories.repositoryName(for: $0.repositoryID)
-          )
-        }
-      }
-      .sorted { lhs, rhs in
-        let lhsRepository = lhs.repositoryName ?? ""
-        let rhsRepository = rhs.repositoryName ?? ""
-        if lhsRepository == rhsRepository {
-          return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-        }
-        return lhsRepository.localizedCaseInsensitiveCompare(rhsRepository) == .orderedAscending
-      }
-  }
-
-  private func shouldShowMultiSelectionSummary(
-    repositories: RepositoriesFeature.State,
-    selectedWorktreeSummaries: [MultiSelectedWorktreeSummary]
-  ) -> Bool {
-    !repositories.isShowingArchivedWorktrees
-      && selectedWorktreeSummaries.count > 1
-  }
-
   private func shouldShowToolbarPlaceholder(
     repositories: RepositoriesFeature.State,
     loadingInfo: WorktreeLoadingInfo?,
-    selectedWorktree: Worktree?,
-    selectedWorktreeSummaries: [MultiSelectedWorktreeSummary]
+    selectedWorktree: Worktree?
   ) -> Bool {
     if repositories.isShowingArchivedWorktrees {
-      return false
-    }
-    if shouldShowMultiSelectionSummary(
-      repositories: repositories,
-      selectedWorktreeSummaries: selectedWorktreeSummaries
-    ) {
       return false
     }
     if loadingInfo != nil {
@@ -181,19 +130,6 @@ struct WorktreeDetailView: View {
       return false
     }
     return !repositories.isInitialLoadComplete
-  }
-
-  private func hasActiveWorktree(
-    repositories: RepositoriesFeature.State,
-    loadingInfo: WorktreeLoadingInfo?,
-    selectedWorktree: Worktree?,
-    selectedWorktreeSummaries: [MultiSelectedWorktreeSummary]
-  ) -> Bool {
-    selectedWorktree != nil
-      && loadingInfo == nil
-      && !shouldShowMultiSelectionSummary(
-        repositories: repositories, selectedWorktreeSummaries: selectedWorktreeSummaries)
-      && selectedWorktree?.isMissing != true
   }
 
   /// Reads the terminals state only for a missing worktree, so a healthy one never
@@ -211,18 +147,13 @@ struct WorktreeDetailView: View {
     repositoriesStore: StoreOf<RepositoriesFeature>,
     loadingInfo: WorktreeLoadingInfo?,
     selectedWorktree: Worktree?,
-    selectedSlice: SelectedWorktreeSlice?,
-    selectedWorktreeSummaries: [MultiSelectedWorktreeSummary]
+    selectedSlice: SelectedWorktreeSlice?
   ) -> some View {
     let repositories = repositoriesStore.state
-    let showsMultiSelection = shouldShowMultiSelectionSummary(
-      repositories: repositories,
-      selectedWorktreeSummaries: selectedWorktreeSummaries
-    )
     // The worktree whose terminal tree should be visible; nil parks the stack
     // under whichever transient view shows instead.
     let terminalWorktree: Worktree? = {
-      guard !repositories.isShowingArchivedWorktrees, !showsMultiSelection, loadingInfo == nil,
+      guard !repositories.isShowingArchivedWorktrees, loadingInfo == nil,
         repositories.selectedFailedRepositoryID == nil,
         let selectedWorktree, !selectedWorktree.isMissing || showsMissingWorktreeTerminals(of: selectedWorktree)
       else { return nil }
@@ -235,7 +166,7 @@ struct WorktreeDetailView: View {
       // Unconditionally in the hierarchy, and no `.id`, on purpose: the stack
       // keeps every recently visited worktree's tree mounted and switches by
       // visibility, so neither a selection change nor a transient detail state
-      // (loading, multi-selection, archived list) ever reparents a live
+      // (loading, archived list) ever reparents a live
       // surface or tears the hosting chain down.
       WorktreeTerminalStack(
         inputs: terminalWorktree.map { worktree in
@@ -251,6 +182,10 @@ struct WorktreeDetailView: View {
         },
         requestsFocus: shouldFocusTerminal
       )
+      .padding([.trailing, .bottom], 6)
+      // Only beside the panes: behind them, the ground would cover the blur of a translucent terminal.
+      .background(alignment: .trailing) { theme.frame.frame(width: 6) }
+      .background(alignment: .bottom) { theme.frame.frame(height: 6) }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .ignoresSafeArea(.container, edges: .bottom)
       .opacity(terminalWorktree == nil ? 0 : 1)
@@ -273,18 +208,11 @@ struct WorktreeDetailView: View {
 
       if terminalWorktree == nil {
         if repositories.isShowingArchivedWorktrees {
-          ArchivedWorktreesDetailView(store: repositoriesStore)
-        } else if showsMultiSelection {
-          MultiSelectedWorktreesDetailView(rows: selectedWorktreeSummaries)
-        } else if let selectedSlice, selectedSlice.isFailedCreation,
-          let failed = repositories.pendingWorktree(for: selectedSlice.id)
-        {
-          KitEmptyState(failed.progress.titleText, text: failed.failure?.title) {
-            FailedCreationActions(worktreeID: failed.id, store: repositoriesStore)
-              .buttonStyle(KitButtonStyle())
+          ArchivedWorktreesDetailView(store: repositoriesStore) {
+            store.send(.settings(.setSelection(.worktree)))
           }
         } else if let loadingInfo {
-          WorktreeLoadingView(info: loadingInfo)
+          WorktreeLoadingView(info: loadingInfo, store: repositoriesStore)
         } else if let failedRepositoryID = repositories.selectedFailedRepositoryID {
           FailedRepositoryDetailView(
             repositoryID: failedRepositoryID,
@@ -294,6 +222,8 @@ struct WorktreeDetailView: View {
           }
         } else if let selectedWorktree, selectedWorktree.isMissing {
           MissingWorktreeDetailView(worktree: selectedWorktree) {
+            repositoriesStore.send(.reloadRepositories(animated: false, sweepsExpired: false))
+          } requestDelete: {
             guard let repositoryID = repositories.sidebarItems[id: selectedWorktree.id]?.repositoryID
             else { return }
             let target = RepositoriesFeature.DeleteWorktreeTarget(
@@ -304,8 +234,10 @@ struct WorktreeDetailView: View {
           }
         } else if !repositories.isInitialLoadComplete {
           DetailPlaceholderView()
-        } else {
+        } else if repositories.repositories.isEmpty, repositories.repositoryRoots.isEmpty {
           EmptyStateView(store: repositoriesStore)
+        } else {
+          NothingSelectedView(store: store, repositoriesStore: repositoriesStore)
         }
       }
     }
@@ -450,44 +382,22 @@ struct WorktreeDetailView: View {
 
   private func loadingInfo(
     for selectedRow: SelectedWorktreeSlice?,
-    selectedWorktreeID: Worktree.ID?,
     repositories: RepositoriesFeature.State
   ) -> WorktreeLoadingInfo? {
     guard let selectedRow else { return nil }
-    let repositoryName = repositories.repositoryName(for: selectedRow.repositoryID)
+    let kind: WorktreeLoadingInfo.Kind
     switch selectedRow.lifecycle {
-    case .deleting:
-      return WorktreeLoadingInfo(
-        name: selectedRow.name,
-        repositoryName: repositoryName,
-        kind: .removing(isFolder: selectedRow.isFolder)
-      )
-    case .archiving, .deletingScript:
-      // The script runs in a terminal tab, so let the
-      // terminal view show through instead of a loading overlay.
-      return nil
-    case .idle:
-      return nil
-    case .pending:
-      break
+    case .deleting: kind = .removing(isFolder: selectedRow.isFolder)
+    // Its progress is read by the page itself.
+    case .pending: kind = .creating
+    // The script runs in a terminal tab, so let the terminal show through instead of a page.
+    case .archiving, .deletingScript, .idle: return nil
     }
-    if selectedRow.lifecycle.isPending {
-      let pending = repositories.pendingWorktree(for: selectedWorktreeID)
-      let progress = pending?.progress
-      let displayName = progress?.worktreeName ?? selectedRow.name
-      return WorktreeLoadingInfo(
-        name: displayName,
-        repositoryName: repositoryName,
-        kind: .creating(
-          WorktreeLoadingInfo.Progress(
-            statusTitle: progress?.titleText ?? selectedRow.name,
-            statusDetail: progress?.detailText ?? (selectedRow.subtitle ?? ""),
-            statusCommand: progress?.commandText,
-            statusLines: progress?.liveOutputLines ?? []
-          )
-        )
-      )
-    }
-    return nil
+    return WorktreeLoadingInfo(
+      worktreeID: selectedRow.id,
+      name: selectedRow.name,
+      repositoryName: repositories.repositoryName(for: selectedRow.repositoryID),
+      kind: kind
+    )
   }
 }

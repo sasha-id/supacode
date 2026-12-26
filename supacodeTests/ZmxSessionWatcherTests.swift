@@ -17,32 +17,21 @@ private enum ZmxWireFixture {
   static let backslash: UInt8 = 0x5C
   static let openBracket: UInt8 = 0x5D
 
-  /// An 8-byte header (tag, little-endian u32 length, 3 padding bytes) followed
-  /// by the payload, matching `asBytes(&Header)` with `@sizeOf(Header) == 8`.
+  /// An 8-byte header (tag, version, 2 reserved bytes, little-endian u32 length)
+  /// followed by the payload, matching `asBytes(&Header)`.
   static func frame(tag: UInt8, payload: [UInt8]) -> [UInt8] {
-    let length = UInt32(payload.count)
-    var bytes: [UInt8] = [
-      tag,
-      UInt8(length & 0xFF),
-      UInt8((length >> 8) & 0xFF),
-      UInt8((length >> 16) & 0xFF),
-      UInt8((length >> 24) & 0xFF),
-      0, 0, 0,
-    ]
-    bytes.append(contentsOf: payload)
-    return bytes
+    header(tag: tag, declaredLength: UInt32(payload.count)) + payload
   }
 
   /// A raw 8-byte header with an arbitrary declared length, for the oversized
   /// desync case (no real payload appended).
   static func header(tag: UInt8, declaredLength: UInt32) -> [UInt8] {
     [
-      tag,
+      tag, 1, 0, 0,
       UInt8(declaredLength & 0xFF),
       UInt8((declaredLength >> 8) & 0xFF),
       UInt8((declaredLength >> 16) & 0xFF),
       UInt8((declaredLength >> 24) & 0xFF),
-      0, 0, 0,
     ]
   }
 
@@ -225,6 +214,14 @@ struct ZmxIPCFrameDecoderTests {
     #expect(frames[1] == ZmxIPCFrame(tag: ZmxIPCTag.output, payload: ZmxWireFixture.bytes("hi")))
   }
 
+  @Test func throwsOnTheUnversionedHeaderOfAnOlderDaemon() {
+    var decoder = ZmxIPCFrameDecoder()
+    // zmx 0.x: tag, length at bytes 1-4, padding.
+    #expect(throws: ZmxIPCFrameDecoder.DecodeError.unsupportedVersion(5)) {
+      _ = try decoder.decode([ZmxIPCTag.output, 5, 0, 0, 0, 0, 0, 0] + ZmxWireFixture.bytes("hello"))
+    }
+  }
+
   @Test func throwsOnOversizedDeclaredLength() {
     var decoder = ZmxIPCFrameDecoder()
     let oversized = UInt32(ZmxIPCFrameDecoder.maxPayloadSize + 1)
@@ -296,6 +293,10 @@ private final class FakeZmxDaemon {
         var noSIGPIPE: Int32 = 1
         _ = setsockopt(
           clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSIGPIPE, socklen_t(MemoryLayout<Int32>.size))
+        guard Self.awaitTail(clientFD) else {
+          close(clientFD)
+          continue
+        }
         payload.withUnsafeBytes { raw in
           if let base = raw.baseAddress { _ = write(clientFD, base, raw.count) }
         }
@@ -328,6 +329,10 @@ private final class FakeZmxDaemon {
         var noSIGPIPE: Int32 = 1
         _ = setsockopt(
           clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSIGPIPE, socklen_t(MemoryLayout<Int32>.size))
+        guard Self.awaitTail(clientFD) else {
+          close(clientFD)
+          continue
+        }
         prelude.withUnsafeBytes { raw in
           if let base = raw.baseAddress { _ = write(clientFD, base, raw.count) }
         }
@@ -343,6 +348,16 @@ private final class FakeZmxDaemon {
     }
     thread.name = "fake-zmx-daemon"
     thread.start()
+  }
+
+  /// Mirrors a real daemon: a connection gets no Output before it sends Tail.
+  /// A silent client fails the read timeout and is dropped.
+  private static func awaitTail(_ clientFD: Int32) -> Bool {
+    var timeout = timeval(tv_sec: 5, tv_usec: 0)
+    _ = setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+    var request = [UInt8](repeating: 0, count: ZmxIPCFrameDecoder.headerSize)
+    return recv(clientFD, &request, request.count, MSG_WAITALL) == request.count
+      && request == ZmxWireFixture.frame(tag: 23, payload: [])
   }
 
   func stop() {
@@ -450,6 +465,27 @@ struct ZmxSessionWatcherLifecycleTests {
 
     #expect(finished.wait(timeout: .now() + ZmxTestBudget.signalTimeout) == .success)
     #expect(delivered.value == false)
+  }
+
+  @Test(arguments: [true, false]) func tellsThatASessionIsGoneUnlessItWasStopped(_ isGone: Bool) {
+    let finished = DispatchSemaphore(value: 0)
+    let gone = LockIsolated(0)
+    var tuning = Self.fastTuning
+    if !isGone { tuning.maxConnectAttempts = .max }
+    let watcher = ZmxSessionWatcher(
+      surfaceID: UUID(),
+      socketPath: "/tmp/zmxw-nonexistent-\(UUID().uuidString.prefix(8)).sock",
+      tuning: tuning,
+      onReaderFinished: { finished.signal() },
+      onSessionGone: { gone.withValue { $0 += 1 } },
+      onSequences: { _ in }
+    )
+    watcher.start()
+    if !isGone { watcher.stop() }
+    defer { watcher.stop() }
+
+    #expect(finished.wait(timeout: .now() + ZmxTestBudget.signalTimeout) == .success)
+    #expect(gone.value == (isGone ? 1 : 0))
   }
 
   @Test func givesUpWhenDaemonAlwaysDesyncs() {

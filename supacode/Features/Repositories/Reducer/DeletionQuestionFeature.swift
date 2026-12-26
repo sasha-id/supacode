@@ -229,9 +229,11 @@ extension DeletionQuestionFeature.Item {
     target.deletesBranch && (details.map { $0.checkedOutBranch == worktree.name } ?? true)
   }
 
-  /// The second line of a row: "3 changed files, 2 commits, .env, Claude Code needs you".
+  /// The second line of a row: "Claude Code needs you, 3 changed files, 2 commits, .env". Its end is cut where it is
+  /// too long, so the agents come first.
   var summary: String? {
-    var parts: [String] = worktree.isMissing ? ["folder missing"] : []
+    var parts = DeletionLossesView.agentLines(agents).map(\.title)
+    if worktree.isMissing { parts.append("folder missing") }
     if check == .unknown { parts.append("could not be checked") }
     if let details {
       if details.changedFiles.count > 0 { parts.append(details.changedFiles.count.counted("changed file")) }
@@ -245,7 +247,6 @@ extension DeletionQuestionFeature.Item {
       }
       if details.hasUncheckedSubmodules { parts.append("submodules not checked") }
     }
-    parts += DeletionLossesView.agentLines(agents).map(\.title)
     return parts.isEmpty ? nil : parts.joined(separator: ", ")
   }
 }
