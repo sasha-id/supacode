@@ -1237,6 +1237,8 @@ private struct DetailPlaceholderView: View {
         .appFont(.title3)
         .foregroundStyle(.secondary)
         .contentTransition(.numericText())
+        // Keyed here because the hosted shimmer label misses `withAnimation`.
+        .animation(.easeInOut(duration: 0.25), value: messageIndex)
         .shimmer(isActive: true)
     }
     .multilineTextAlignment(.center)
