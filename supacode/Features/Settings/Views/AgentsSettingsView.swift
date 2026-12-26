@@ -1,5 +1,6 @@
 import AppKit
 import ComposableArchitecture
+import Foundation
 import SupacodeSettingsFeature
 import SupacodeSettingsShared
 import SwiftUI
@@ -45,7 +46,8 @@ struct AgentsSettingsView: View {
     .sheet(item: $store.agentUninstallQuestion.sending(\.agentUninstallQuestionChanged)) { agent in
       KitDialog(
         "Uninstall the \(agent.displayName) integration?",
-        text: "\(agent.displayName) keeps working. Supacode can no longer show when it works, finishes or needs you.",
+        text: "\(agent.displayName) keeps working, but loses Supacode’s skills. "
+          + "Supacode can no longer show when it works, finishes or needs you.",
         width: 430,
         actions: [
           .cancel { store.send(.agentUninstallQuestionChanged(nil)) },
@@ -134,7 +136,7 @@ private struct IntegrationRow: View {
       }
       button(for: state)
       if !isInstalling {
-        if state.isSettled { menu } else { Color.clear.frame(width: metrics.toolWidth, height: 1) }
+        if state.isSettled { menu(for: state) } else { Color.clear.frame(width: metrics.toolWidth, height: 1) }
       }
     }
   }
@@ -158,37 +160,51 @@ private struct IntegrationRow: View {
     case .ready(.notInstalled): KitButton("Install", action: install)
     case .failed(_, uninstalling: true): KitButton("Try Again", action: askToUninstall)
     case .failed, .failedTransient: KitButton("Try Again", action: install)
-    case .undetermined: KitButton("Show File", action: showFile)
+    case .undetermined:
+      if let file = file(for: state) { KitButton("Show File") { show(file) } }
     case .ready(.installed), .checking, .installing, .uninstalling: EmptyView()
     }
   }
 
-  private var menu: some View {
+  @ViewBuilder private func menu(for state: AgentIntegrationRowState) -> some View {
     KitToolMenu(.more, label: "More for \(agent.displayName)") {
-      Section(shortPath) {
-        Button(action: showFile) { Label("Show Hook File in Finder", kitIcon: .folder) }
-        Button {
-          NSPasteboard.general.clearContents()
-          NSPasteboard.general.setString(agent.hookFileURL.path(percentEncoded: false), forType: .string)
-        } label: {
-          Label("Copy Path", kitIcon: .copy)
+      if let file = file(for: state) {
+        let path = file.path(percentEncoded: false)
+        Section((path as NSString).abbreviatingWithTildeInPath) {
+          Button {
+            show(file)
+          } label: {
+            Label(state.isUndetermined ? "Show File" : "Show Hook File in Finder", kitIcon: .folder)
+          }
+          Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(path, forType: .string)
+          } label: {
+            Label("Copy Path", kitIcon: .copy)
+          }
         }
-        Button(action: install) { Label("Install Again", kitIcon: .refresh) }
       }
-      Divider()
-      Button(role: .destructive, action: askToUninstall) { Label("Uninstall…", kitIcon: .trash) }
+      if state.isUndetermined {
+        Button {
+          store.send(.refreshAgentIntegrationStates)
+        } label: {
+          Label("Check Again", kitIcon: .refresh)
+        }
+      } else {
+        Button(action: install) { Label("Install Again", kitIcon: .refresh) }
+        Divider()
+        Button(role: .destructive, action: askToUninstall) { Label("Uninstall…", kitIcon: .trash) }
+      }
     }
   }
 
-  private var shortPath: String {
-    (agent.hookFileURL.path(percentEncoded: false) as NSString).abbreviatingWithTildeInPath
-  }
+  private func file(for state: AgentIntegrationRowState) -> URL? { state.unreadableFile ?? agent.hookFileURL }
 
   private func install() { store.send(.agentIntegrationInstallTapped(agent)) }
 
   private func askToUninstall() { store.send(.agentUninstallQuestionChanged(agent)) }
 
-  private func showFile() { NSWorkspace.shared.activateFileViewerSelecting([agent.hookFileURL]) }
+  private func show(_ file: URL) { NSWorkspace.shared.activateFileViewerSelecting([file]) }
 }
 
 /// Installs the agents that were missing when it opened.
@@ -197,22 +213,25 @@ private struct InstallIntegrationsView: View {
 
   var body: some View {
     let agents = store.agentInstallSheetAgents
-    let missing = store.uninstalledAgents
+    let isInstalling = store.isInstallingAgents
     KitDialog(
       "Install integrations",
       text: "Supacode adds a small hook to each agent, so it can show when the agent works, finishes or needs you.",
       width: 430,
       actions: [
-        .other("Install All", isDisabled: !agents.contains { missing.contains($0) }) {
+        .other("Install All", isDisabled: store.installableAgents.isEmpty) {
           store.send(.agentInstallAllTapped)
         },
-        .confirm("Done") { store.send(.setAgentInstallSheetPresented(false)) },
+        .confirm("Done", isDisabled: isInstalling) { store.send(.setAgentInstallSheetPresented(false)) },
       ]
     ) {
-      VStack(spacing: 0) {
-        ForEach(agents) { IntegrationRow(store: store, agent: $0, isInstalling: true) }
+      ShortList {
+        VStack(spacing: 0) {
+          ForEach(agents) { IntegrationRow(store: store, agent: $0, isInstalling: true) }
+        }
       }
     }
+    .interactiveDismissDisabled(isInstalling)
   }
 }
 

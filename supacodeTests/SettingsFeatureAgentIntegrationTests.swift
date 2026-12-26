@@ -389,6 +389,29 @@ struct SettingsFeatureAgentIntegrationTests {
     #expect(state.words == words)
   }
 
+  @Test(.dependencies) func unreadableIsNeverWritten() async {
+    var state = SettingsFeature.State()
+    state.agentIntegrationStates[.claude] = .undetermined(lastKnown: .installed, reason: "nope")
+    let store = TestStore(initialState: state) { SettingsFeature() }
+
+    await store.send(.agentIntegrationInstallTapped(.claude))
+    await store.send(.agentUninstallQuestionChanged(.claude))
+    await store.send(.agentIntegrationUninstallTapped(.claude))
+  }
+
+  @Test(.dependencies) func installSheetStaysWhileAgentsAreInstalled() async {
+    var state = SettingsFeature.State()
+    state.agentInstallSheetAgents = [.grok, .kiro]
+    state.agentInstallSheetPresented = true
+    state.agentIntegrationStates = [.grok: .installing, .kiro: .ready(.installed)]
+    let store = TestStore(initialState: state) { SettingsFeature() }
+
+    await store.send(.setAgentInstallSheetPresented(false))
+    let failed = SettingsFeature.Action.agentIntegrationCompleted(
+      .grok, .failure(IntegrationTestError.boom), failureIsTransient: true, expected: .installed)
+    await store.send(failed) { $0.agentIntegrationStates[.grok] = .failedTransient("boom") }
+  }
+
   @Test func permissionChoices() {
     #expect(AutomatedActionPolicy.allCases.map(\.displayName) == ["Run without asking", "Ask first"])
     #expect(!AutomatedActionPolicy.allCases.contains { $0.allowsBypass(from: .urlScheme) })
@@ -396,8 +419,8 @@ struct SettingsFeatureAgentIntegrationTests {
 
   @Test func everyAgentHasItsOwnHookFile() {
     let home = FileManager.default.homeDirectoryForCurrentUser.path(percentEncoded: false)
-    let paths = SkillAgent.allCases.map { $0.hookFileURL.path(percentEncoded: false) }
-    #expect(Set(paths).count == paths.count)
+    let paths = SkillAgent.allCases.compactMap { $0.hookFileURL?.path(percentEncoded: false) }
+    #expect(Set(paths).count == SkillAgent.allCases.count)
     #expect(paths.allSatisfy { $0.hasPrefix(home) && !$0.hasSuffix("/") })
   }
 
@@ -421,7 +444,7 @@ struct SettingsFeatureAgentIntegrationTests {
       $0.agentIntegrationStates[.grok] = .installing
     }
     await store.receive(\.agentIntegrationCompleted) {
-      $0.agentIntegrationStates[.grok] = .failed(
+      $0.agentIntegrationStates[.grok] = .failedTransient(
         "Installed the Grok Code integration, but it still reads as out of date on disk.")
     }
   }
@@ -468,7 +491,8 @@ struct SettingsFeatureAgentIntegrationTests {
         lastKnown: .notInstalled,
         reason: "Installed the Claude Code integration, but couldn't read it back to confirm. "
           + "Couldn't read ~/.claude/settings.json: Operation not permitted. "
-          + "Supacode retries when you switch back to it."
+          + "Supacode retries when you switch back to it.",
+        file: unreadableProbeError.fileURL
       )
     }
   }
@@ -494,7 +518,8 @@ struct SettingsFeatureAgentIntegrationTests {
         lastKnown: .installed,
         reason: "Removed the Kiro CLI integration, but couldn't read it back to confirm. "
           + "Couldn't read ~/.claude/settings.json: Operation not permitted. "
-          + "Supacode retries when you switch back to it."
+          + "Supacode retries when you switch back to it.",
+        file: unreadableProbeError.fileURL
       )
     }
   }
@@ -680,7 +705,8 @@ struct SettingsFeatureAgentIntegrationTests {
       $0.agentIntegrationStates[.claude] = .undetermined(
         lastKnown: .installed,
         reason: "Couldn't read ~/.claude/settings.json: Operation not permitted. "
-          + "Supacode retries when you switch back to it."
+          + "Supacode retries when you switch back to it.",
+        file: unreadableProbeError.fileURL
       )
     }
     #expect(!installRan.value)
@@ -704,7 +730,8 @@ struct SettingsFeatureAgentIntegrationTests {
       $0.agentIntegrationStates[.claude] = .undetermined(
         lastKnown: nil,
         reason: "Couldn't read ~/.claude/settings.json: Operation not permitted. "
-          + "Supacode retries when you switch back to it."
+          + "Supacode retries when you switch back to it.",
+        file: unreadableProbeError.fileURL
       )
     }
     #expect(!installRan.value)

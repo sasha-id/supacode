@@ -45,6 +45,7 @@ nonisolated enum AgentIntegrationFactory {
     return [
       AgentIntegration.Component(
         kind: .hooks,
+        file: installer.settingsURL,
         state: { try installer.installState() },
         install: { try installer.installAllHooks() },
         uninstall: { try installer.uninstallAllHooks() }
@@ -61,6 +62,7 @@ nonisolated enum AgentIntegrationFactory {
     return [
       AgentIntegration.Component(
         kind: .hooks,
+        file: installer.settingsURL,
         state: { try installer.installState() },
         install: { try installer.installAllHooks() },
         uninstall: { try installer.uninstallAllHooks() }
@@ -77,6 +79,7 @@ nonisolated enum AgentIntegrationFactory {
     return [
       AgentIntegration.Component(
         kind: .hooks,
+        file: installer.settingsURL,
         state: { try installer.installState() },
         install: { try await installer.installAllHooks() },
         uninstall: { try installer.uninstallAllHooks() }
@@ -93,6 +96,7 @@ nonisolated enum AgentIntegrationFactory {
     return [
       AgentIntegration.Component(
         kind: .hooks,
+        file: installer.settingsURL,
         state: { try installer.installState() },
         install: { try installer.installAllHooks() },
         uninstall: { try installer.uninstallAllHooks() }
@@ -109,6 +113,7 @@ nonisolated enum AgentIntegrationFactory {
     return [
       AgentIntegration.Component(
         kind: .hooks,
+        file: installer.settingsURL,
         state: { try installer.installState() },
         install: { try installer.installAllHooks() },
         uninstall: { try installer.uninstallAllHooks() }
@@ -125,6 +130,7 @@ nonisolated enum AgentIntegrationFactory {
     return [
       AgentIntegration.Component(
         kind: .hooks,
+        file: installer.moduleFileURL,
         state: { try installer.installState() },
         install: { try installer.install() },
         uninstall: { try installer.uninstall() }
@@ -141,6 +147,7 @@ nonisolated enum AgentIntegrationFactory {
     return [
       AgentIntegration.Component(
         kind: .hooks,
+        file: installer.settingsURL,
         state: { try installer.installState() },
         install: { try await installer.installAllHooks() },
         uninstall: { try installer.uninstallAllHooks() }
@@ -157,6 +164,7 @@ nonisolated enum AgentIntegrationFactory {
     return [
       AgentIntegration.Component(
         kind: .hooks,
+        file: installer.extensionIndexURL,
         state: { try installer.installState() },
         install: { try installer.install() },
         uninstall: { try installer.uninstall() }
@@ -173,6 +181,7 @@ nonisolated enum AgentIntegrationFactory {
     return [
       AgentIntegration.Component(
         kind: .hooks,
+        file: installer.extensionIndexURL,
         state: { try installer.installState() },
         install: { try installer.install() },
         uninstall: { try installer.uninstall() }
@@ -189,6 +198,7 @@ nonisolated enum AgentIntegrationFactory {
     return [
       AgentIntegration.Component(
         kind: .hooks,
+        file: installer.pluginFileURL,
         state: { try installer.installState() },
         install: { try installer.install() },
         uninstall: { try installer.uninstall() }
@@ -205,6 +215,7 @@ nonisolated enum AgentIntegrationFactory {
     return [
       AgentIntegration.Component(
         kind: .hooks,
+        file: installer.hookFileURL,
         state: { try installer.installState() },
         install: { try installer.install() },
         uninstall: { try installer.uninstall() }
@@ -228,20 +239,7 @@ nonisolated enum AgentIntegrationFactory {
 
 nonisolated extension SkillAgent {
   /// The file the integration writes its hooks to.
-  public var hookFileURL: URL {
-    let home = FileManager.default.homeDirectoryForCurrentUser
-    return switch self {
-    case .antigravity: AntigravitySettingsInstaller.settingsURL(homeDirectoryURL: home)
-    case .claude: ClaudeSettingsInstaller.settingsURL(homeDirectoryURL: home)
-    case .codex: CodexSettingsInstaller.settingsURL(homeDirectoryURL: home)
-    case .copilot: CopilotHooksInstaller(homeDirectoryURL: home).hookFileURL
-    case .grok: GrokSettingsInstaller.settingsURL(homeDirectoryURL: home)
-    case .hermes: HermesPluginInstaller(homeDirectoryURL: home).moduleFileURL
-    case .kimi: KimiSettingsInstaller.settingsURL(homeDirectoryURL: home)
-    case .kiro: KiroSettingsInstaller.settingsURL(homeDirectoryURL: home)
-    case .omp: OmpSettingsInstaller.extensionDirectoryURL(homeDirectoryURL: home).appending(path: "index.ts")
-    case .opencode: OpenCodePluginInstaller(homeDirectoryURL: home).pluginFileURL
-    case .pi: PiSettingsInstaller.extensionDirectoryURL(homeDirectoryURL: home).appending(path: "index.ts")
-    }
+  public var hookFileURL: URL? {
+    AgentIntegrationFactory.make(for: self).components.first { $0.kind == .hooks }?.file
   }
 }

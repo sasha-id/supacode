@@ -1,3 +1,5 @@
+import Foundation
+
 /// UI-side install state for a per-agent integration row. Distinct from
 /// `AgentIntegrationState` (which is the on-disk truth) because the row also
 /// has to represent in-flight operations and the most recent failure.
@@ -9,13 +11,14 @@ public nonisolated enum AgentIntegrationRowState: Equatable, Sendable {
   /// A persistent failure (uninstall / update of an already-present
   /// integration): stays as a main-list row so the user can see and retry it.
   case failed(String, uninstalling: Bool = false)
-  /// A transient failure from installing a not-yet-present agent: shown only
+  /// A failure from installing a not-yet-present agent: shown only
   /// inside the modal and cleared when the modal is dismissed.
   case failedTransient(String)
   /// The on-disk state could not be read. Carries the last verdict observed
   /// (nil on a cold launch) so the row keeps showing what it knew while warning
   /// that the check failed. Never sticky: it re-probes and self-heals.
-  case undetermined(lastKnown: AgentIntegrationState?, reason: String)
+  /// `file` is the one that could not be read, when the error names it.
+  case undetermined(lastKnown: AgentIntegrationState?, reason: String, file: URL? = nil)
 
   /// The state in words, as the row shows it.
   public var words: String {
@@ -36,7 +39,7 @@ public nonisolated enum AgentIntegrationRowState: Equatable, Sendable {
   /// Surfaced under the row when present.
   public var errorMessage: String? {
     switch self {
-    case .failed(let message, _), .failedTransient(let message), .undetermined(_, let message): message
+    case .failed(let message, _), .failedTransient(let message), .undetermined(_, let message, _): message
     case .checking, .ready, .installing, .uninstalling: nil
     }
   }
@@ -47,9 +50,14 @@ public nonisolated enum AgentIntegrationRowState: Equatable, Sendable {
   public var lastKnownState: AgentIntegrationState? {
     switch self {
     case .ready(let state): state
-    case .undetermined(let lastKnown, _): lastKnown
+    case .undetermined(let lastKnown, _, _): lastKnown
     case .checking, .installing, .uninstalling, .failed, .failedTransient: nil
     }
+  }
+
+  public var unreadableFile: URL? {
+    if case .undetermined(_, _, let file) = self { return file }
+    return nil
   }
 
   /// Nothing is running, so the row can offer more than its state.
