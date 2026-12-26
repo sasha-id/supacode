@@ -283,6 +283,28 @@ struct WorktreeTerminalManagerAckTests {
     #expect(Set(saved.worktrees.keys) == [kept.rawValue])
   }
 
+  @Test(.dependencies) func savedTabsOfAnUnopenedWorktreeCountAsTerminalSurfaces() async throws {
+    let harness = makeHarness()
+    let record = LayoutRecord(layout: singleTabLayout(contentID: UUID()))
+    harness.store.send(
+      .terminals(.layoutsHydrated(LayoutsFile(worktrees: [harness.worktree.id.rawValue: record]))))
+    var iterator = harness.manager.eventStream().makeAsyncIterator()
+
+    let paneID = try #require(record.layout.panes.first?.id)
+    harness.manager.sendLayout(harness.worktree.id, .closePane(id: paneID))
+    harness.manager.handleLayoutChanged(for: harness.worktree.id, scope: .structural)
+    // Ends the collection below; it flips nothing, since the tabs are gone.
+    harness.manager.handleCommand(
+      .removeWorktreeLayout(worktreeID: harness.worktree.id, remoteHost: nil))
+
+    var flips: [Bool] = []
+    while let event = await iterator.next() {
+      if case .terminalHasAnySurfaceChanged(let hasAny) = event { flips.append(hasAny) }
+      if case .worktreeStateTornDown = event { break }
+    }
+    #expect(flips == [true, false])
+  }
+
   @Test(.dependencies) func removingAWorktreeLayoutRetractsItsSurfacesFromPresence() async {
     let harness = makeHarness()
     let contentID = UUID()

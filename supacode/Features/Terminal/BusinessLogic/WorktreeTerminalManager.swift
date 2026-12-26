@@ -2318,11 +2318,10 @@ final class WorktreeTerminalManager {
   }
 
   /// Emits only on flip; nil previous treated as false to match the reducer's
-  /// default and avoid a stream-start `hasAny: false` echo. Uses
-  /// `hasAnySurface` (O(1) on `surfaces.isEmpty`) so the per-projection check
-  /// doesn't walk every split tree.
+  /// default and avoid a stream-start `hasAny: false` echo. Reads the layouts,
+  /// not the hosts, so saved tabs of a worktree not opened yet count too.
   private func emitHasAnyTerminalSurfaceIfNeeded() {
-    let hasAny = hosts.values.contains(where: \.hasAnySurface)
+    let hasAny = appStore?.withState { $0.terminals.layouts.contains { !$0.layout.panes.isEmpty } } ?? false
     let previous = lastEmittedHasAnyTerminalSurface ?? false
     guard hasAny != previous else { return }
     lastEmittedHasAnyTerminalSurface = hasAny
