@@ -152,6 +152,8 @@ struct RenameBranchFeatureTests {
     let store = TestStore(initialState: initial) {
       RenameBranchFeature()
     }
+    // What the field does when it gets the focus.
+    await store.send(.binding(.set(\.newName, "feature/new")))
     await store.send(.binding(.set(\.newName, "feature/newer"))) {
       $0.newName = "feature/newer"
       $0.validationMessage = nil

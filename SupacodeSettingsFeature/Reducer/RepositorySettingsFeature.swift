@@ -113,6 +113,10 @@ public struct RepositorySettingsFeature {
 
   public var body: some Reducer<State, Action> {
     BindingReducer()
+      // A text field writes its unchanged text back when it gets the focus.
+      .onChange(of: \.settings) { _, _ in
+        Reduce { state, _ in saveEdit(&state) }
+      }
     Reduce { state, action in
       switch action {
       // The settings themselves come with the state, so a late answer from Git cannot undo an edit.
@@ -213,13 +217,7 @@ public struct RepositorySettingsFeature {
         return .none
 
       case .binding:
-        guard state.settings.differsOnlyInText(from: state.savedSettings) else { return save(&state) }
-        state.hasUnsavedText = true
-        return .run { [clock] send in
-          try await clock.sleep(for: .milliseconds(500))
-          await send(.saveTypedText)
-        }
-        .cancellable(id: CancelID.typing, cancelInFlight: true)
+        return .none
 
       case .saveTypedText:
         return state.hasUnsavedText ? save(&state) : .none
@@ -272,6 +270,16 @@ public struct RepositorySettingsFeature {
       }
     }
     .cancellable(id: CancelID.branches, cancelInFlight: true)
+  }
+
+  private func saveEdit(_ state: inout State) -> Effect<Action> {
+    guard state.settings.differsOnlyInText(from: state.savedSettings) else { return save(&state) }
+    state.hasUnsavedText = true
+    return .run { [clock] send in
+      try await clock.sleep(for: .milliseconds(500))
+      await send(.saveTypedText)
+    }
+    .cancellable(id: CancelID.typing, cancelInFlight: true)
   }
 
   private func save(_ state: inout State, _ edit: (inout RepositorySettings) -> Void = { _ in }) -> Effect<Action> {

@@ -115,6 +115,8 @@ struct RemoteConnectionFormFeature {
       )
     }
 
+    /// An edit of one of them clears the last failure.
+    fileprivate var texts: [String] { [server, port, username, remotePath] }
     var trimmedServer: String { server.trimmingCharacters(in: .whitespacesAndNewlines) }
     var trimmedPath: String { remotePath.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var trimmedPort: String { port.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -219,6 +221,13 @@ struct RemoteConnectionFormFeature {
 
   var body: some Reducer<State, Action> {
     BindingReducer()
+      // A text field writes its unchanged text back when it gets the focus.
+      .onChange(of: \.texts) { _, _ in
+        Reduce { state, _ in
+          state.problem = nil
+          return .none
+        }
+      }
     Reduce { state, action in
       switch action {
       case .binding(\.showsAdvanced):
@@ -227,8 +236,6 @@ struct RemoteConnectionFormFeature {
         return .none
 
       case .binding:
-        // Any edit clears the last failure so a stale message doesn't linger.
-        state.problem = nil
         return .none
 
       case .task:

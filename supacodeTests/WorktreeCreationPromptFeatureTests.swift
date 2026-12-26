@@ -41,6 +41,23 @@ struct WorktreeCreationPromptFeatureTests {
     }
   }
 
+  @Test func onlyARealEditClearsTheProblem() async {
+    var state = makeState()
+    state.worktreePathOverride = "/tmp/a"
+    state.problem = .init(message: "stale")
+    let store = TestStore(initialState: state) {
+      WorktreeCreationPromptFeature()
+    }
+
+    // What a field does when it gets the focus.
+    await store.send(.binding(.set(\.branchName, "")))
+    await store.send(.binding(.set(\.worktreePathOverride, "/tmp/a")))
+    await store.send(.binding(.set(\.worktreePathOverride, "/tmp/b"))) {
+      $0.worktreePathOverride = "/tmp/b"
+      $0.problem = nil
+    }
+  }
+
   @Test func baseRefLabelPrefersSelectionThenAuto() {
     #expect(makeState(selectedBaseRef: nil).baseRefLabel == "origin/main")
     #expect(makeState(selectedBaseRef: "dev").baseRefLabel == "dev")

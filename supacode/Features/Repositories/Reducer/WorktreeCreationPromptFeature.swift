@@ -79,6 +79,8 @@ struct WorktreeCreationPromptFeature {
     /// The failed creation this sheet was reopened from. Its row stays until the next try starts.
     var failedCreationID: Worktree.ID?
 
+    /// An edit of one of them clears the last problem.
+    fileprivate var texts: [String] { [branchName, worktreeNameOverride, worktreePathOverride] }
     private var typedName: String { branchName.trimmingCharacters(in: .whitespacesAndNewlines) }
     var usesSuggestedName: Bool { typedName.isEmpty }
     /// The name the worktree gets.
@@ -255,6 +257,13 @@ struct WorktreeCreationPromptFeature {
 
   var body: some Reducer<State, Action> {
     BindingReducer()
+      // A text field writes its unchanged text back when it gets the focus.
+      .onChange(of: \.texts) { _, _ in
+        Reduce { state, _ in
+          state.problem = nil
+          return .none
+        }
+      }
       .onChange(of: \.branchName) { _, _ in
         Reduce { state, _ in
           state.branchAvailability = nil
@@ -263,10 +272,6 @@ struct WorktreeCreationPromptFeature {
       }
     Reduce { state, action in
       switch action {
-      case .binding(\.branchName), .binding(\.worktreeNameOverride), .binding(\.worktreePathOverride):
-        state.problem = nil
-        return .none
-
       case .binding:
         return .none
 

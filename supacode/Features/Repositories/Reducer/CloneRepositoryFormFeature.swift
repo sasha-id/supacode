@@ -90,6 +90,8 @@ struct CloneRepositoryFormFeature {
 
     var isCloning: Bool { cloneID != nil }
 
+    /// An edit of one of them clears the last failure.
+    fileprivate var texts: [String] { [repositoryURL, cloneLocationPath, folderName, branch, depth] }
     var trimmedURL: String { repositoryURL.trimmingCharacters(in: .whitespacesAndNewlines) }
     var trimmedLocation: String { cloneLocationPath.trimmingCharacters(in: .whitespacesAndNewlines) }
     var trimmedFolderName: String { folderName.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -143,11 +145,16 @@ struct CloneRepositoryFormFeature {
 
   var body: some Reducer<State, Action> {
     BindingReducer()
+      // A text field writes its unchanged text back when it gets the focus.
+      .onChange(of: \.texts) { _, _ in
+        Reduce { state, _ in
+          state.cloneFailureMessage = nil
+          return .none
+        }
+      }
     Reduce { state, action in
       switch action {
       case .binding:
-        // Any edit clears the last clone failure so a stale message doesn't linger.
-        state.cloneFailureMessage = nil
         return .none
 
       case .opened(let clipboard):
