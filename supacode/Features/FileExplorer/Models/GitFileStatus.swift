@@ -83,6 +83,8 @@ nonisolated struct GitStatusSnapshot: Equatable, Sendable {
   let statuses: [String: GitFileStatus]
   /// The changed files as the flat list shows them: conflicts first, then by path.
   let changedPaths: [String]
+  /// How many of `changedPaths`, at its start, have a conflict.
+  let conflictCount: Int
   let stagedCount: Int
   /// How many changed files each directory holds, at any depth.
   let changedFileCounts: [String: Int]
@@ -97,6 +99,7 @@ nonisolated struct GitStatusSnapshot: Equatable, Sendable {
     self.statuses = statuses
     self.ignoredPrefixes = ignoredPrefixes
     let changes = statuses.filter(\.value.hasVisibleChange)
+    conflictCount = changes.count(where: \.value.isConflicted)
     stagedCount = changes.count(where: \.value.hasStagedChange)
     changedPaths = changes.sorted { lhs, rhs in
       guard lhs.value.isConflicted == rhs.value.isConflicted else { return lhs.value.isConflicted }

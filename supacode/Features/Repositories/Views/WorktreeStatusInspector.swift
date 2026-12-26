@@ -47,6 +47,12 @@ struct WorktreeStatusInspectorContainer: View {
           onFocusTerminal: { [terminalManager, repositoriesStore] in
             guard let selected = repositoriesStore.selectedWorktreeID else { return }
             terminalManager.hostIfExists(for: selected)?.focusSelectedTab()
+          },
+          agentForPath: { [terminalManager, repositoriesStore] in
+            AgentPath.target(in: repositoriesStore, terminals: terminalManager)
+          },
+          onSendPath: { [terminalManager, repositoriesStore] in
+            AgentPath.send($0, to: $1, in: repositoriesStore, terminals: terminalManager)
           }
         )
       }

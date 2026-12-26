@@ -17,9 +17,6 @@ struct FileExplorerClient: Sendable {
   /// The subset of `names` that already exist in `directory`, so a move or
   /// paste can ask the user before overwriting.
   var existingNames: @Sendable (_ directory: URL, _ names: [String]) async -> Set<String>
-  /// The names among `sources` that are directories colliding with a same-named
-  /// directory in `directory`, so the prompt can offer Merge.
-  var mergeableNames: @Sendable (_ directory: URL, _ sources: [URL]) async -> Set<String>
   /// Moves or copies `source` into `directory` under `name`, resolving a name
   /// collision per `policy`.
   var transfer:
@@ -47,14 +44,14 @@ nonisolated enum FileConflictPolicy: Equatable, Sendable {
   /// Throw if the name is already taken. The caller passes this only after a
   /// collision check, so it also backstops a name that appeared since.
   case abort
-  /// Replace the existing item.
+  /// Take the place of the existing item, which goes to the Trash.
   case overwrite
   /// Land under a Finder-style " copy" name instead.
   case keepBoth
-  /// Recursively fold a directory into a same-named one: new entries win,
-  /// existing-only entries stay, subfolders recurse. Degrades to overwrite
-  /// when either side is not a directory.
-  case merge
+}
+
+nonisolated struct FileTransferError: LocalizedError {
+  let errorDescription: String?
 }
 
 extension FileExplorerClient: DependencyKey {
@@ -105,16 +102,6 @@ extension FileExplorerClient: DependencyKey {
         return present
       }.value
     },
-    mergeableNames: { directory, sources in
-      await Task.detached(priority: .userInitiated) {
-        var names: Set<String> = []
-        for source in sources
-        where isDirectory(at: source) && isDirectory(at: directory.appending(path: source.lastPathComponent)) {
-          names.insert(source.lastPathComponent)
-        }
-        return names
-      }.value
-    },
     transfer: { source, directory, name, operation, policy in
       try await Task.detached(priority: .userInitiated) {
         try performTransfer(source: source, directory: directory, name: name, operation: operation, policy: policy)
@@ -125,7 +112,7 @@ extension FileExplorerClient: DependencyKey {
     },
     moveToTrash: { url in
       try await Task.detached(priority: .userInitiated) {
-        try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        _ = try trash(url)
       }.value
     },
     createItem: { directory, name, isDirectory in
@@ -154,7 +141,6 @@ extension FileExplorerClient: DependencyKey {
     allFiles: { _ in [] },
     modificationDates: { _ in [:] },
     existingNames: { _, _ in [] },
-    mergeableNames: { _, _ in [] },
     transfer: { _, _, _, _, _ in },
     rename: { _, _ in },
     moveToTrash: { _ in },
@@ -260,103 +246,87 @@ extension FileExplorerClient {
     return resolvedIsDirectory.boolValue
   }
 
-  /// Resolves the destination name against `policy`, then moves or copies.
-  /// Keep-both scans for a free " copy" name; overwrite stages the new item
-  /// under a temp sibling and swaps it in, so a failed transfer never leaves
-  /// the destination deleted with no replacement.
+  /// Moves or copies `source` to the name that `policy` gives it in `directory`. A copy is
+  /// written under a temporary name and takes its own once it is whole; what it replaces goes
+  /// to `trash`. A failure leaves both sides as they were.
   nonisolated static func performTransfer(
     source: URL,
     directory: URL,
     name: String,
     operation: FileTransferOperation,
-    policy: FileConflictPolicy
+    policy: FileConflictPolicy,
+    trash: (URL) throws -> URL? = FileExplorerClient.trash
   ) throws {
     let manager = FileManager.default
-    let destination = directory.appending(path: name)
-    // Only a real directory landing inside its own subtree recurses; a symlink
-    // just copies the link. The reducer pre-filters this, but resolve symlinks
-    // here so a worktree under a symlinked prefix can't slip a recursive copy past.
-    guard !(isDirectory(at: source) && isSubpath(directory, of: source)) else { return }
-    func exists(_ candidate: String) -> Bool {
-      manager.fileExists(atPath: directory.appending(path: candidate).path(percentEncoded: false))
+    func exists(_ name: String) -> Bool {
+      manager.fileExists(atPath: directory.appending(path: name).path(percentEncoded: false))
     }
-    switch policy {
-    case .abort:
-      try placeItem(from: source, at: destination, operation: operation)
-    case .keepBoth:
-      let unique = directory.appending(path: uniqueName(for: name, isTaken: exists))
-      try placeItem(from: source, at: unique, operation: operation)
-    case .overwrite:
-      try replaceItem(from: source, at: destination, operation: operation)
-    case .merge:
-      // Only a directory folded into a same-named directory merges; anything
-      // else replaces, matching the alert that offered Merge for dir-on-dir.
-      guard isDirectory(at: source), exists(name), isDirectory(at: destination) else {
-        try replaceItem(from: source, at: destination, operation: operation)
-        return
-      }
-      guard source.standardizedFileURL != destination.standardizedFileURL else { return }
-      try mergeDirectory(from: source, into: destination, operation: operation)
-      // A moved source is now emptied of its merged contents; drop the shell.
-      if operation == .move { try? manager.removeItem(at: source) }
+    let source = resolvingFolder(of: source)
+    let finalName = policy == .keepBoth ? uniqueName(for: name, isTaken: exists) : name
+    let target = resolvingFolder(of: directory.appending(path: finalName))
+    let isTaken = exists(finalName)
+    if isTaken, policy != .overwrite {
+      throw FileTransferError(errorDescription: "“\(finalName)” already exists in this location.")
     }
-  }
+    if isTaken, isSameEntry(source, target) { return }
+    guard !isFolder(directory, inside: source), !isFolder(source.deletingLastPathComponent(), inside: target) else {
+      throw FileTransferError(
+        errorDescription: "“\(name)” cannot be placed there, because one folder contains the other.")
+    }
 
-  /// Moves or copies `source` to `destination`, throwing if it exists.
-  private nonisolated static func placeItem(
-    from source: URL, at destination: URL, operation: FileTransferOperation
-  ) throws {
-    switch operation {
-    case .move: try FileManager.default.moveItem(at: source, to: destination)
-    case .copy: try FileManager.default.copyItem(at: source, to: destination)
+    var origin = source
+    if operation == .copy {
+      origin = directory.appending(path: ".supacode-copy-\(UUID().uuidString)")
     }
-  }
-
-  /// Replaces `destination` with `source`, staging under a temp sibling then
-  /// swapping atomically so a failed transfer never leaves the destination
-  /// deleted with no replacement. Replacing an item with itself is a no-op.
-  private nonisolated static func replaceItem(
-    from source: URL, at destination: URL, operation: FileTransferOperation
-  ) throws {
-    let manager = FileManager.default
-    guard source.standardizedFileURL != destination.standardizedFileURL else { return }
-    guard manager.fileExists(atPath: destination.path(percentEncoded: false)) else {
-      try placeItem(from: source, at: destination, operation: operation)
-      return
-    }
-    let staged = destination.deletingLastPathComponent().appending(path: ".supacode-replace-\(UUID().uuidString)")
-    try placeItem(from: source, at: staged, operation: operation)
+    var trashed: URL?
     do {
-      // Atomic swap: the old destination survives until the staged item is in
-      // place, so a failure here never destroys it.
-      _ = try manager.replaceItemAt(destination, withItemAt: staged)
+      if operation == .copy { try manager.copyItem(at: source, to: origin) }
+      if isTaken { trashed = try trash(target) }
+      try manager.moveItem(at: origin, to: target)
     } catch {
-      // A move already consumed the source, so restore the staged item rather
-      // than stranding the only copy; a copy can safely drop the duplicate.
-      switch operation {
-      case .move: try? manager.moveItem(at: staged, to: source)
-      case .copy: try? manager.removeItem(at: staged)
-      }
+      if let trashed { try? manager.moveItem(at: trashed, to: target) }
+      if operation == .copy { try? manager.removeItem(at: origin) }
       throw error
     }
   }
 
-  /// Folds `source`'s entries into `destination`: a same-named subdirectory
-  /// recurses, everything else replaces (existing-only entries are untouched).
-  private nonisolated static func mergeDirectory(
-    from source: URL, into destination: URL, operation: FileTransferOperation
-  ) throws {
-    let manager = FileManager.default
-    let entries = try manager.contentsOfDirectory(
-      at: source, includingPropertiesForKeys: [.isDirectoryKey], options: [])
-    for entry in entries {
-      let target = destination.appending(path: entry.lastPathComponent)
-      if isDirectory(at: entry), isDirectory(at: target) {
-        try mergeDirectory(from: entry, into: target, operation: operation)
-      } else {
-        try replaceItem(from: entry, at: target, operation: operation)
-      }
+  /// Returns where in the Trash the item is.
+  nonisolated static func trash(_ url: URL) throws -> URL? {
+    var result: NSURL?
+    try FileManager.default.trashItem(at: url, resultingItemURL: &result)
+    return result as URL?
+  }
+
+  /// Follows links in the folders of `url`, but not one that `url` itself is.
+  private nonisolated static func resolvingFolder(of url: URL) -> URL {
+    url.deletingLastPathComponent().resolvingSymlinksInPath()
+      .appending(path: url.lastPathComponent, directoryHint: .notDirectory)
+  }
+
+  /// Whether `folder` is `ancestor` or lies in it. Compared on disk, as case and accents of
+  /// the names may differ.
+  private nonisolated static func isFolder(_ folder: URL, inside ancestor: URL) -> Bool {
+    guard isDirectory(at: ancestor) else { return false }
+    var folder = folder.resolvingSymlinksInPath()
+    while !isSameItem(folder, ancestor) {
+      guard folder.pathComponents.count > 1 else { return false }
+      folder.deleteLastPathComponent()
     }
+    return true
+  }
+
+  /// One name in one folder; hard links are different entries.
+  private nonisolated static func isSameEntry(_ lhs: URL, _ rhs: URL) -> Bool {
+    lhs.lastPathComponent.lowercased() == rhs.lastPathComponent.lowercased() && isSameItem(lhs, rhs)
+      && isSameItem(lhs.deletingLastPathComponent(), rhs.deletingLastPathComponent())
+  }
+
+  private nonisolated static func isSameItem(_ lhs: URL, _ rhs: URL) -> Bool {
+    func identifier(_ url: URL) -> (any NSObjectProtocol)? {
+      (try? url.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier
+    }
+    guard let left = identifier(lhs), let right = identifier(rhs) else { return false }
+    return left.isEqual(right)
   }
 
   /// A real directory, not a symlink to one: `fileExists(isDirectory:)` follows
@@ -367,17 +337,14 @@ extension FileExplorerClient {
     return (values?.isDirectory ?? false) && !(values?.isSymbolicLink ?? false)
   }
 
-  /// Whether `url` is `ancestor` itself or nested inside it, comparing
-  /// symlink-resolved paths so a symlinked prefix can't hide the containment.
-  private nonisolated static func isSubpath(_ url: URL, of ancestor: URL) -> Bool {
-    func resolvedPath(_ url: URL) -> String {
-      var path = url.resolvingSymlinksInPath().path(percentEncoded: false)
-      if path.count > 1, path.hasSuffix("/") { path.removeLast() }
-      return path
-    }
-    let ancestorPath = resolvedPath(ancestor)
-    let target = resolvedPath(url)
-    return target == ancestorPath || target.hasPrefix(ancestorPath + "/")
+  /// Why `source` cannot take `newName`, or `nil` when it can. A change of case is no collision.
+  nonisolated static func renameRefusal(of source: URL, to newName: String) -> String? {
+    let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let isSame = name.lowercased() == source.lastPathComponent.lowercased()
+    guard !name.isEmpty, !name.contains("/"), !isSame else { return nil }
+    let target = source.deletingLastPathComponent().appending(path: name)
+    guard FileManager.default.fileExists(atPath: target.path(percentEncoded: false)) else { return nil }
+    return "“\(name)” already exists"
   }
 
   /// Renames `source` to `newName` in its own directory. A case-only change on

@@ -1454,6 +1454,9 @@ struct RepositoriesFeature {
       case .fileExplorer(.delegate(.openDiff(let worktree, let title, let input))):
         return .send(.delegate(.openDiff(worktree, title: title, input: input)))
 
+      case .fileExplorer(.delegate(.reloadWorktrees)):
+        return .send(.reloadRepositories(animated: false, sweepsExpired: false))
+
       case .fileExplorer:
         return .none
       }
