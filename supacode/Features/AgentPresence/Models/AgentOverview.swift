@@ -45,7 +45,8 @@ nonisolated struct AgentOverview: Equatable, Sendable {
 
   func items(_ status: ActivityStatus) -> [Item] { items.filter { $0.status == status } }
 
-  var finishedCount: Int { items.count { $0.status == .finished } }
+  /// Finished comes last in the order.
+  var hasFinished: Bool { items.last?.status == .finished }
 
   /// The first item of every tab. Next and previous go from tab to tab: two
   /// agents can share one, and opening it again would lead nowhere.
