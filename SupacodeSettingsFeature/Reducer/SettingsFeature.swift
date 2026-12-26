@@ -77,6 +77,7 @@ public struct SettingsFeature {
     public var openFileScript: String
     public var richAgentNotificationsEnabled: Bool
     public var agentPresenceBadgesEnabled: Bool
+    public var showAgentsThatNeedYouAtTop: Bool
     public var confirmQuitMode: ConfirmQuitMode
     public var confirmCloseSurface: Bool
     public var confirmCloseTab: ConfirmCloseTabMode
@@ -168,6 +169,7 @@ public struct SettingsFeature {
       openFileScript = settings.openFileScript
       richAgentNotificationsEnabled = settings.richAgentNotificationsEnabled
       agentPresenceBadgesEnabled = settings.agentPresenceBadgesEnabled
+      showAgentsThatNeedYouAtTop = settings.showAgentsThatNeedYouAtTop
       confirmQuitMode = settings.confirmQuitMode
       confirmCloseSurface = settings.confirmCloseSurface
       confirmCloseTab = settings.confirmCloseTab
@@ -219,6 +221,7 @@ public struct SettingsFeature {
         openFileScript: openFileScript,
         richAgentNotificationsEnabled: richAgentNotificationsEnabled,
         agentPresenceBadgesEnabled: agentPresenceBadgesEnabled,
+        showAgentsThatNeedYouAtTop: showAgentsThatNeedYouAtTop,
         confirmQuitMode: confirmQuitMode,
         confirmCloseSurface: confirmCloseSurface,
         confirmCloseTab: confirmCloseTab,
@@ -383,6 +386,7 @@ public struct SettingsFeature {
         state.openFileScript = normalizedSettings.openFileScript
         state.richAgentNotificationsEnabled = normalizedSettings.richAgentNotificationsEnabled
         state.agentPresenceBadgesEnabled = normalizedSettings.agentPresenceBadgesEnabled
+        state.showAgentsThatNeedYouAtTop = normalizedSettings.showAgentsThatNeedYouAtTop
         state.confirmQuitMode = normalizedSettings.confirmQuitMode
         state.confirmCloseSurface = normalizedSettings.confirmCloseSurface
         state.confirmCloseTab = normalizedSettings.confirmCloseTab

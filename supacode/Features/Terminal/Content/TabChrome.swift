@@ -1,3 +1,4 @@
+import SupacodeSettingsShared
 import SwiftUI
 
 /// Live, observable chrome a content contributes to its tab in the strip: an
@@ -9,12 +10,15 @@ import SwiftUI
 protocol TabChrome: AnyObject {
   /// Accessory rendered before the title (agent badges for terminals).
   var accessory: AnyView? { get }
+  /// The tab's mark: its agents and programs, most urgent first.
+  var activity: ActivityState { get }
   /// Whether the tab's title should shimmer.
   var isWorking: Bool { get }
   /// Drives the top-of-tab progress stripe.
   var progress: TerminalTabProgressDisplay? { get }
   /// Presentation-only activity; hidden strips must not observe live updates.
   var presentedIsWorking: Bool { get }
+  var presentedActivity: ActivityState { get }
   var presentedProgress: TerminalTabProgressDisplay? { get }
   /// Whether the terminal refuses input (a completed blocking script's parked
   /// shell). The tab's own `isLocked` drives the visible lock marker.
@@ -35,6 +39,8 @@ extension TabChrome {
   var reportedTitle: String? { nil }
   var presentedTitle: String? { reportedTitle }
   var presentedIsWorking: Bool { isWorking }
+  var activity: ActivityState { .idle }
+  var presentedActivity: ActivityState { activity }
   var presentedProgress: TerminalTabProgressDisplay? { progress }
   // Chrome with no presentation of its own has nothing to pause.
   func setPresentation(active: Bool, selected: Bool) {}
@@ -77,6 +83,7 @@ enum TabTitle {
 final class TerminalTabChrome: TabChrome {
   var agents: [AgentPresenceFeature.AgentInstance] = []
   var isWorking = false
+  var agentActivity: ActivityState = .idle
   var progress: TerminalTabProgressDisplay?
   var isReadOnly = false
   @ObservationIgnored var reportedTitle: String? {
@@ -141,7 +148,9 @@ final class TerminalTabChrome: TabChrome {
     return AnyView(TerminalAgentBadgeAccessory(agents: agents).equatable())
   }
 
+  var activity: ActivityState { agentActivity }
   var presentedIsWorking: Bool { presentationActive && isWorking }
+  var presentedActivity: ActivityState { presentationActive ? activity : .idle }
   var presentedProgress: TerminalTabProgressDisplay? { presentationActive ? progress : nil }
 }
 

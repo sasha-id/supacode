@@ -111,6 +111,9 @@ struct SidebarItemFeature {
     var agentSnapshot: AgentPresenceFeature.RowSnapshot = .init()
     var agents: [AgentPresenceFeature.AgentInstance] { agentSnapshot.agents }
     var hasAgentActivity: Bool { agentSnapshot.isWorking }
+    /// What the row shows as its mark, and since when. Derived, so a row can never
+    /// disagree with its own agents, scripts or lifecycle.
+    var activity: ActivityState { .mostUrgent(agentSnapshot.statuses.map(\.state)) }
     /// An agent on this row stopped on an error. Sticky until it restarts or the
     /// user focuses the surface, and the top-priority Active-rail bucket.
     var hasAgentError: Bool { agentSnapshot.hasError }

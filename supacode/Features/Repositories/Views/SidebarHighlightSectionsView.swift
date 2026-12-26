@@ -41,7 +41,9 @@ extension SidebarStructure.HighlightKind {
   var indicatorColor: Color {
     switch self {
     case .pinned: .orange
-    case .active: .blue
+    case .needsYou: .orange
+    case .failed: .red
+    case .active, .working, .finished: .blue
     }
   }
 }

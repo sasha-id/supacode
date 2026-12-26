@@ -159,6 +159,7 @@ struct SidebarListView: View {
       switch section {
       case .repository(let repositoryID, _),
         .folder(let repositoryID, _),
+        .singleWorktree(let repositoryID, _),
         .failedRepository(let repositoryID, _, _, _, _),
         .environmentBlockedRepository(let repositoryID, _, _, _):
         if let repoIndex = repoIDs.firstIndex(of: repositoryID) {
@@ -178,6 +179,7 @@ struct SidebarListView: View {
       switch section {
       case .repository(let repositoryID, _),
         .folder(let repositoryID, _),
+        .singleWorktree(let repositoryID, _),
         .failedRepository(let repositoryID, _, _, _, _),
         .environmentBlockedRepository(let repositoryID, _, _, _):
         repoDestination = repoIDs.firstIndex(of: repositoryID) ?? repoIDs.count
@@ -246,7 +248,7 @@ private struct SidebarSectionDispatcher: View {
         customTitle: customTitle,
         store: store
       )
-    case .folder(let repositoryID, let rowID):
+    case .folder(let repositoryID, let rowID), .singleWorktree(let repositoryID, let rowID):
       if let repository = store.state.repositories[id: repositoryID] {
         // A folder repo is a single row and has no header of its own, so it
         // carries the inter-repo rule itself.

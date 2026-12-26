@@ -204,12 +204,21 @@ struct SidebarHoistSummary: Equatable, Sendable {
 /// and does no layout calculation itself.
 struct SidebarStructure: Equatable, Sendable {
   enum HighlightKind: String, Equatable, Sendable {
+    case needsYou
+    case failed
     case pinned
+    case working
+    /// Only while the sidebar is filtered to finished worktrees.
+    case finished
     case active
 
     var title: String {
       switch self {
+      case .needsYou: ActivityStatus.waiting.title
+      case .failed: ActivityStatus.failed.title
       case .pinned: "Pinned"
+      case .working: ActivityStatus.working.title
+      case .finished: ActivityStatus.finished.title
       case .active: "Active"
       }
     }
@@ -218,7 +227,7 @@ struct SidebarStructure: Equatable, Sendable {
     var summaryNoun: String {
       switch self {
       case .pinned: "pinned"
-      case .active: "active"
+      case .active, .needsYou, .failed, .working, .finished: "active"
       }
     }
   }
@@ -227,6 +236,8 @@ struct SidebarStructure: Equatable, Sendable {
     case highlight(kind: HighlightKind, rowIDs: [Worktree.ID])
     case repository(repositoryID: Repository.ID, groups: [SidebarItemGroup])
     case folder(repositoryID: Repository.ID, rowID: Worktree.ID)
+    /// A git repository with exactly one worktree: one line, no heading.
+    case singleWorktree(repositoryID: Repository.ID, rowID: Worktree.ID)
     case failedRepository(
       repositoryID: Repository.ID,
       rootURL: URL,
@@ -250,6 +261,7 @@ struct SidebarStructure: Equatable, Sendable {
       case .highlight(let kind, _): .highlight(kind)
       case .repository(let repositoryID, _): .repository(repositoryID)
       case .folder(let repositoryID, _): .folder(repositoryID)
+      case .singleWorktree(let repositoryID, _): .singleWorktree(repositoryID)
       case .failedRepository(let repositoryID, _, _, _, _): .failedRepository(repositoryID)
       case .environmentBlockedRepository(let repositoryID, _, _, _): .environmentBlockedRepository(repositoryID)
       case .placeholder: .placeholder
@@ -260,6 +272,7 @@ struct SidebarStructure: Equatable, Sendable {
       case highlight(HighlightKind)
       case repository(Repository.ID)
       case folder(Repository.ID)
+      case singleWorktree(Repository.ID)
       case failedRepository(Repository.ID)
       case environmentBlockedRepository(Repository.ID)
       case placeholder
@@ -549,6 +562,7 @@ extension RepositoriesFeature.Action {
       .repositoryExpansionChanged, .branchNestExpansionChanged,
       .setAllSidebarGroupsExpanded,
       .setMoveNotifiedWorktreeToTop,
+      .setShowAgentsThatNeedYouAtTop, .setStatusFilter,
       .worktreeLineChangesLoaded,
       .consumeTerminalFocus:
       return .sidebarStructure
@@ -687,6 +701,7 @@ extension RepositoriesFeature.Action {
 
     // Everything else is UI / effects / transient state, no cache touched.
     case .task, .setOpenPanelPresented,
+      .agentStatus,
       .requestAddRemoteRepository, .requestEditRemoteRepository, .remoteConnectionForm,
       .requestCloneRepository, .cloneRepositoryForm,
       .loadPersistedRepositories,
@@ -1148,7 +1163,7 @@ extension RepositoriesFeature.State {
       switch section {
       case .highlight, .placeholder, .failedRepository, .environmentBlockedRepository:
         continue
-      case .folder(_, let rowID):
+      case .folder(_, let rowID), .singleWorktree(_, let rowID):
         ids.append(rowID)
       case .repository(let repositoryID, let groups):
         guard expandedRepoIDs.contains(repositoryID) else { continue }

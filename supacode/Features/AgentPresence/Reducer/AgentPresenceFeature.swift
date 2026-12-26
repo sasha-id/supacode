@@ -44,6 +44,8 @@ struct AgentPresenceFeature {
   /// needs no entry: the badge carries it, and the row treats it as work.
   struct RowSnapshot: Equatable, Sendable {
     var agents: [AgentInstance] = []
+    /// Every agent on the row with its status, whether or not badges are shown.
+    var statuses: [AgentStatus] = []
     var isWorking = false
     var hasError = false
   }
@@ -86,6 +88,11 @@ struct AgentPresenceFeature {
     /// The user focused these surfaces, so the states parked on them (`error`,
     /// `awaitingInput`) return to `idle`.
     case clearAttention(surfaces: Set<UUID>)
+    /// The user looked at this tab: finished ends, waiting and failed stay.
+    case viewed(surfaceID: UUID)
+    /// The user marked these tabs as read: waiting, failed and finished end.
+    case markRead(surfaces: Set<UUID>)
+    case markAllFinishedRead
     /// Stage records for the off-main liveness pass. Apply lands as
     /// `restoreFromSnapshotChecked` so `kill(2)` never runs on the main actor.
     case restoreFromSnapshot(staged: [PresenceKey: StagedRestore])
@@ -163,6 +170,9 @@ struct AgentPresenceFeature {
       case .clearAttention(let surfaces):
         let changed = Self.clearAttention(on: surfaces, into: &state)
         return Self.surfacesChangedEffect(changed)
+
+      case .viewed, .markRead, .markAllFinishedRead:
+        return .none
 
       case .restoreFromSnapshot(let staged):
         guard !staged.isEmpty else { return .none }
