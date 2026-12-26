@@ -21,11 +21,10 @@ final class WorktreeTerminalManager {
   @ObservationIgnored private var renderServicesByWorktree: [Worktree.ID: PaneRenderServices] = [:]
   private struct SplitChrome {
     let generation: Int
-    let divider: Color
     let overlay: UnfocusedSplitOverlay
   }
   /// Config-derived split chrome, resolved once per Ghostty config reload.
-  /// Each resolve is three FFI config lookups, and a freshly built `Color` per
+  /// Each resolve is two FFI config lookups, and a freshly built `Color` per
   /// view pass would make the pane render context compare unequal every time.
   @ObservationIgnored private var splitChromeCache: SplitChrome?
   /// The windowed-pane windows, reconciled after every layout change.
@@ -2129,13 +2128,6 @@ final class WorktreeTerminalManager {
     splitChrome().overlay
   }
 
-  // The user's `split-divider-color`, or the opaque asset fallback when unset.
-  // Opaque, not a system separator: the terminal body is cut out of the window
-  // tint, so a translucent divider would let the window blur show through the gap.
-  func splitDividerColor() -> Color {
-    splitChrome().divider
-  }
-
   private func splitChrome() -> SplitChrome {
     let generation = configGeneration
     if let splitChromeCache, splitChromeCache.generation == generation {
@@ -2143,7 +2135,6 @@ final class WorktreeTerminalManager {
     }
     let chrome = SplitChrome(
       generation: generation,
-      divider: runtime.splitDividerColor() ?? Color(.splitDivider),
       overlay: UnfocusedSplitOverlay(
         fill: runtime.unfocusedSplitFill(), opacity: runtime.unfocusedSplitOverlayOpacity())
     )
