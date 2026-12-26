@@ -2015,6 +2015,11 @@ final class WorktreeTerminalManager {
   /// Indicator and projection updates propagate via each state's notification
   /// callbacks. Every state is swept, not just the unread ones, so a surface
   /// whose unseen mirror drifted out of sync with its notifications is repaired.
+  func markTabRead(worktreeID: Worktree.ID, surfaceID: UUID) {
+    hosts[worktreeID]?.markNotificationsRead(forSurfaceID: surfaceID)
+    emit(.tabMarkedRead(surfaceID: surfaceID))
+  }
+
   func markAllNotificationsRead() {
     let unread = hosts.values.count(where: \.hasUnseenNotification)
     terminalLogger.info("markAllNotificationsRead: clearing unread in \(unread) worktree(s).")

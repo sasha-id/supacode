@@ -1607,6 +1607,9 @@ struct AppFeature {
       case .terminalEvent(.focusChanged(_, let surfaceID)), .terminalEvent(.surfaceViewed(let surfaceID)):
         return .send(.agentPresence(.viewed(surfaceID: surfaceID)))
 
+      case .terminalEvent(.tabMarkedRead(let surfaceID)):
+        return .send(.repositories(.agentStatus(.markTabRead(surfaceID: surfaceID))))
+
       case .terminalEvent:
         return .none
       }
@@ -1792,7 +1795,6 @@ struct AppFeature {
       else { continue }
       let snapshot = presence.rowSnapshot(across: [surfaceID])
       chrome.agents = snapshot.agents
-      chrome.isWorking = snapshot.isWorking
       let activity = ActivityState.mostUrgent(snapshot.statuses.map(\.state))
       if chrome.agentActivity != activity { chrome.agentActivity = activity }
     }

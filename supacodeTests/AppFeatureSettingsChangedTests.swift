@@ -120,7 +120,7 @@ struct AppFeatureSettingsChangedTests {
     await clock.advance(by: .seconds(1))
     await store.finish()
     #expect(content.terminalChrome.agents == [.init(agent: .claude, activity: .busy)])
-    #expect(content.terminalChrome.isWorking)
+    #expect(content.terminalChrome.activity.status == .working)
   }
 
   @Test(.dependencies) func agentPresenceDeltaClearsTheChromeWhenTheLastAgentLeaves() async {
@@ -130,7 +130,7 @@ struct AppFeatureSettingsChangedTests {
     #expect(runtime.provision(content, at: .fallback))
     // Stale badge from an earlier snapshot; the empty delta must clear it.
     content.terminalChrome.agents = [.init(agent: .claude, activity: .busy)]
-    content.terminalChrome.isWorking = true
+    content.terminalChrome.agentActivity = ActivityState(.working)
     let clock = TestClock()
     let store = TestStore(
       initialState: AppFeature.State(
@@ -150,7 +150,7 @@ struct AppFeatureSettingsChangedTests {
     await clock.advance(by: .seconds(1))
     await store.finish()
     #expect(content.terminalChrome.agents.isEmpty)
-    #expect(!content.terminalChrome.isWorking)
+    #expect(content.terminalChrome.activity == .idle)
   }
 
   @Test(.dependencies) func togglingHibernationFlagFansOutToTerminalClient() async {

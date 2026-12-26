@@ -116,7 +116,5 @@ struct ActivityStatusTests {
     #expect(chrome.activity.status == .working)
     chrome.agentActivity = state(.waiting, 5)
     #expect(chrome.activity == state(.waiting, 5))
-    chrome.setPresentation(active: false, selected: false)
-    #expect(chrome.presentedActivity == .idle)
   }
 }

@@ -162,45 +162,6 @@ struct TabTitleTests {
     #expect(chrome.activity.status == .working)
   }
 
-  @Test func hiddenProgressAndWorkingStateStopAnimatingAndCatchUpOnReveal() {
-    let chrome = TerminalTabChrome()
-    chrome.isWorking = true
-    chrome.progress = .init(style: .indeterminate)
-    chrome.setPresentation(active: false, selected: false)
-    #expect(!chrome.presentedIsWorking)
-    #expect(chrome.presentedProgress == nil)
-    let changes = LockIsolated(0)
-    withObservationTracking {
-      _ = chrome.presentedIsWorking
-      _ = chrome.presentedProgress
-    } onChange: {
-      changes.withValue { $0 += 1 }
-    }
-    chrome.isWorking = false
-    chrome.progress = .init(style: .determinate(percent: 75))
-    chrome.isWorking = true
-    #expect(changes.value == 0)
-    #expect(chrome.isWorking)
-    #expect(chrome.progress == .init(style: .determinate(percent: 75)))
-    chrome.setPresentation(active: true, selected: false)
-    #expect(changes.value == 1)
-    #expect(chrome.presentedIsWorking)
-    #expect(chrome.presentedProgress == chrome.progress)
-
-    let visibleChanges = LockIsolated(0)
-    withObservationTracking {
-      _ = chrome.presentedIsWorking
-      _ = chrome.presentedProgress
-    } onChange: {
-      visibleChanges.withValue { $0 += 1 }
-    }
-    chrome.setPresentation(active: true, selected: false)
-    #expect(visibleChanges.value == 0)
-    chrome.progress = nil
-    #expect(visibleChanges.value == 1)
-    #expect(chrome.presentedProgress == nil)
-  }
-
   @Test func rawReportsDoNotInvalidateTheObservedLabelAndEmptyTitlesEventuallyClearIt() async throws {
     let clock = TestClock()
     let chrome = TerminalTabChrome(clock: clock)

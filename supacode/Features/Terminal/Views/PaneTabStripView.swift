@@ -414,13 +414,15 @@ private struct PaneTabView: View {
     Button {
       store.send(.selectTab(id: tab.id))
     } label: {
-      KitTab(title, number: index + 1, status: activity.status, isSelected: isSelected, isPaneFocused: isFilled) {
+      KitTab(
+        title, number: index + 1, status: activity.status, isSelected: isSelected, isPaneFocused: isFilled,
+        help: tooltip(title: title, activity: activity, chrome: chrome)
+      ) {
         // Room for the close button, which lies above this button.
         if isHovering { Color.clear.frame(width: metrics.smallIcon, height: 1) }
       }
     }
     .buttonStyle(.plain)
-    .help(tooltip(title: title, activity: activity, chrome: chrome))
     .accessibilityLabel(title)
     .accessibilityValue(accessibilityValue(activity: activity, chrome: chrome))
     .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -581,6 +583,7 @@ private struct PaneTabView: View {
     Button("Rename Tab…", action: beginRename)
       .appKeyboardShortcut(effective(AppShortcuts.renameTab))
       .disabled(tab.isLocked)
+    Button("Mark as Read") { services?.markTabRead(tab.content.id.rawValue) }
     Divider()
     Button("Split Right") { split(.right) }
       .appKeyboardShortcut(effective(AppShortcuts.splitRight))
@@ -823,11 +826,9 @@ private struct PaneTabList: View {
 
   private func row(_ entry: Entry) -> some View {
     let chrome = runtime.content(for: entry.tab.content.id)?.chrome
-    // A figure space is as wide as a digit, so the titles stay below each other.
-    let number = entry.number < 10 && pane.tabs.count > 9 ? "\u{2007}\(entry.number)" : "\(entry.number)"
     return KitMenuRow(
-      "\(number)  \(TabTitle.resolved(for: entry.tab, chrome: chrome))",
-      mark: .status(chrome?.activity.status ?? .idle),
+      TabTitle.resolved(for: entry.tab, chrome: chrome),
+      mark: .status(chrome?.activity.status ?? .idle), number: entry.number,
       isHighlighted: highlighted == entry.id
     ) {
       select(entry.id)

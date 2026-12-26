@@ -12,14 +12,8 @@ protocol TabChrome: AnyObject {
   /// The tab's mark: its agents and programs, most urgent first. The strip reads
   /// it even while hidden: it changes rarely, and a waiting agent counts there too.
   var activity: ActivityState { get }
-  /// Whether an agent of the tab works.
-  var isWorking: Bool { get }
   /// Progress the tab's program reports.
   var progress: TerminalTabProgressDisplay? { get }
-  /// Presentation-only activity; hidden strips must not observe live updates.
-  var presentedIsWorking: Bool { get }
-  var presentedActivity: ActivityState { get }
-  var presentedProgress: TerminalTabProgressDisplay? { get }
   /// Whether the terminal refuses input (a completed blocking script's parked
   /// shell).
   var isReadOnly: Bool { get }
@@ -39,10 +33,7 @@ extension TabChrome {
   // Content kinds that never report a title fall back to the layout's own.
   var reportedTitle: String? { nil }
   var presentedTitle: String? { reportedTitle }
-  var presentedIsWorking: Bool { isWorking }
   var activity: ActivityState { .idle }
-  var presentedActivity: ActivityState { activity }
-  var presentedProgress: TerminalTabProgressDisplay? { progress }
   // Chrome with no presentation of its own has nothing to pause.
   func setPresentation(active: Bool, selected: Bool) {}
 }
@@ -83,7 +74,6 @@ enum TabTitle {
 @Observable
 final class TerminalTabChrome: TabChrome {
   var agents: [AgentPresenceFeature.AgentInstance] = []
-  var isWorking = false
   var agentActivity: ActivityState = .idle
   var progress: TerminalTabProgressDisplay?
   var isReadOnly = false
@@ -96,7 +86,7 @@ final class TerminalTabChrome: TabChrome {
   private(set) var presentedTitle: String?
   @ObservationIgnored private let clock: any Clock<Duration>
   @ObservationIgnored private var titlePublicationTask: Task<Void, Never>?
-  private var presentationActive = true
+  @ObservationIgnored private var presentationActive = true
   @ObservationIgnored private var titleSelected = false
 
   init(clock: any Clock<Duration> = ContinuousClock()) {
@@ -111,8 +101,7 @@ final class TerminalTabChrome: TabChrome {
   /// fields. Revealing a strip catches up immediately and restarts activity.
   func setPresentation(active: Bool, selected: Bool) {
     let shouldFlush = active && (!presentationActive || (selected && !titleSelected))
-    // Observed: an unconditional write invalidates the tab on every strip pass.
-    if presentationActive != active { presentationActive = active }
+    presentationActive = active
     titleSelected = selected
     if !active {
       titlePublicationTask?.cancel()
@@ -152,7 +141,4 @@ final class TerminalTabChrome: TabChrome {
     guard let progress else { return agentActivity }
     return .mostUrgent([agentActivity, ActivityState(progress.style == .error ? .failed : .working)])
   }
-  var presentedIsWorking: Bool { presentationActive && isWorking }
-  var presentedActivity: ActivityState { presentationActive ? activity : .idle }
-  var presentedProgress: TerminalTabProgressDisplay? { presentationActive ? progress : nil }
 }
