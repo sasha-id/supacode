@@ -67,7 +67,7 @@ window.Viewer = (() => {
       <main class="variants">${slots.map((k) => `<section class="variant"><header><h2>${slotName(k)}</h2><span class="muted truncate">${esc(variants[k]?.name || '')}</span><span class="grow" style="flex:1"></span>
         <button class="mac mac-button" data-full="${k}" title="Show ${slotName(k)} at full size (${slots.indexOf(k) + 1})">Full size</button></header>
         <div class="backdrop">${frame(k)}</div>${k === 'current' ? '<div class="shot"></div>'
-          : `<dl><dt>Improves</dt><dd>${esc(variants[k]?.improves || 'Not written yet')}</dd><dt>Costs, including performance</dt><dd>${esc(variants[k]?.costs || 'Not written yet')}</dd></dl>`}</section>`).join('')}</main>
+          : `<dl><dt>Improves</dt><dd>${esc(variants[k]?.improves || 'Not written yet')}</dd><dt>Costs, including performance</dt><dd>${esc(variants[k]?.costs || 'Not written yet')}</dd>${variants[k]?.closer ? `<dt>A closer match would need</dt><dd>${esc(variants[k].closer)}</dd>` : ''}</dl>`}</section>`).join('')}</main>
       <dialog class="full"><div class="bar"><h1></h1><span class="muted">1 to 4 switches, Esc closes</span><span class="grow"></span>
         <div class="mac mac-segmented">${slots.map((k) => `<button data-full="${k}">${slotName(k)}</button>`).join('')}</div>
         <button class="mac mac-button" data-theme-switch></button><button class="mac mac-button" data-close>Close</button></div><div class="hold"></div></dialog>`;

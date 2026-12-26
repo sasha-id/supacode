@@ -41,7 +41,6 @@
 .dir .sheet h2 { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 .dir .sheet footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .dir .sheet p { margin: 0; }
-.dir .message { background: var(--raised); box-shadow: 0 0 0 .5px var(--edge), var(--shadow); display: inline-flex; align-items: center; gap: 12px; }
 .dir .states { display: grid; grid-template-columns: repeat(2, 1fr); gap: 28px; align-content: start; justify-items: center; padding: 24px; width: 100%; height: 100%; }
 .dir figure { margin: 0; } .dir figcaption { color: var(--text-2); margin: 0 0 8px 4px; }
 .dir .mac-field { height: 26px; }
@@ -70,37 +69,50 @@
 .da .tabs .tool { margin-left: 0; } .da .tabs .tab + .tool { margin-left: auto; }
 .da .pop { border-radius: 14px; }
 .da .sheet { border-radius: 22px; padding: 20px; gap: 14px; } .da .sheet h2 { font-size: 15px; line-height: 20px; }
-.da .message { border-radius: 14px; padding: 10px 14px; }
 
-/* B, Compact */
-.db { font-size: 12px; line-height: 15px; }
+/* B, Paradev style. The frame is the terminal's own background made darker, so it follows the theme. */
+.db { font-size: 12px; line-height: 15px; --side: color-mix(in srgb, var(--terminal) 94%, #000); --line: var(--separator); --strong: var(--terminal-text); --on-strong: var(--terminal); }
+:root[data-theme=dark] .db { --side: color-mix(in srgb, var(--terminal) 55%, #000); }
 .db .icon { width: 13px; height: 13px; }
 .db .num, .db .age { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; }
-.db .side { width: 340px; } .db .side > header { height: 38px; }
-.db .counts { display: flex; gap: 2px; padding: 0 8px 6px; }
-.db .counts button { flex: 1; height: 24px; border: 0; border-radius: 6px; background: none; display: flex; align-items: center; justify-content: center; gap: 5px; }
-.db .counts button:hover { background: var(--hover); } .db .counts [aria-pressed=true] { background: var(--on); }
-.db .cols { display: flex; gap: 7px; padding: 0 10px 0 29px; height: 20px; align-items: center; color: var(--text-2); font-size: 11px; border-bottom: 1px solid var(--separator); }
-.db .cols .body { flex: 1; } .db .cols .age { font-family: inherit; }
+.db .label { font: 500 10.5px/14px ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .05em; text-transform: uppercase; white-space: nowrap; }
+.db .win, .db .crop { background: var(--side); }
+.db .side { width: 344px; border: 0; } .db .side > header { height: 44px; padding-right: 8px; }
+.db .under { flex: 1; min-height: 0; display: flex; }
+.db .rail { width: 40px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 0 0 10px 4px; color: var(--text-2); }
+.db .rail .tool { width: 28px; height: 28px; } .db .rail .on { background: var(--on); color: var(--text); }
+.db .list { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 0 6px; }
+.db .find { display: flex; gap: 4px; padding-bottom: 2px; } .db .find > button:first-child { flex: 1; height: 26px; display: flex; align-items: center; gap: 7px; padding: 0 8px; border: 0; border-radius: 6px; background: var(--hover); color: var(--text-2); }
+.db .find .tool { height: 26px; }
+.db .counts { display: flex; gap: 2px; padding-top: 4px; } .db .counts button { flex: 1; height: 22px; display: flex; align-items: center; justify-content: center; gap: 5px; border: 1px solid transparent; border-radius: 2px; background: none; color: var(--text-2); } .db .counts button:hover { background: var(--hover); } .db .counts [aria-pressed=true] { border-color: var(--text-3); color: var(--text); }
+.db .h { height: 25px; display: flex; align-items: flex-end; gap: 6px; padding: 0 8px 4px; color: var(--text-2); } .db .h .stripe { height: 11px; margin-bottom: 2px; } .db .h .num { color: var(--text-2); }
+.db .r { height: 22px; padding: 0 8px; gap: 7px; border-radius: 6px; } .db .r.dim { color: var(--text-2); } .db .r.hover { color: var(--text); }
 .db .repo { width: 72px; flex: none; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .db .age { width: 28px; flex: none; text-align: right; color: var(--text-2); }
-.db .r { height: 22px; padding: 0 10px 0 8px; gap: 7px; }
-.db .detail { flex: none; border-top: 1px solid var(--separator); padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 4px; }
+.db .detail { flex: none; border-top: 1px solid var(--line); padding: 8px 8px 10px; display: flex; flex-direction: column; gap: 4px; }
 .db .detail b { min-width: 0; } .db .facts { display: flex; gap: 10px; color: var(--text-2); white-space: nowrap; }
-.db .bar-b { height: 38px; gap: 6px; padding: 0 8px; border-bottom: 1px solid var(--separator); }
-.db .bar-b .ident { display: flex; } .db .state { color: var(--text-2); } .db .rule { width: 1px; height: 16px; background: var(--separator); margin: 0 4px; }
-.db .tabs { height: 26px; border-bottom: 1px solid var(--separator); background: var(--side); }
-.db .tab { height: 25px; gap: 5px; padding: 0 8px; border-right: 1px solid var(--separator); color: var(--text-2); }
-.db .tabs.many .tab { flex: 1 1 0; } .db .tabs.many .tab[aria-selected=true] { flex: 1.9 1 0; }
-.db .tab[aria-selected=true] { background: var(--terminal); color: var(--text); }
-.db .tabs.focus .tab[aria-selected=true] { box-shadow: inset 0 2px 0 var(--accent); }
-.db .tool { height: 22px; min-width: 24px; border-radius: 6px; }
-.db .pop { border-radius: 8px; }
-.db .sheet { border-radius: 10px; padding: 14px; gap: 10px; } .db .sheet h2 { font-size: 13px; line-height: 17px; }
-.db .mac-button, .db .mac-popup { height: 22px; border-radius: 6px; } .db .mac-field { height: 22px; border-radius: 4px; }
-.db .message { border-radius: 8px; padding: 6px 8px 6px 10px; }
-.db table { width: 100%; border-collapse: collapse; table-layout: fixed; } .db th { font-weight: 400; color: var(--text-2); font-size: 11px; text-align: left; }
-.db th, .db td { height: 26px; padding: 0 8px 0 0; border-bottom: 1px solid var(--separator); }
+.db .bar-b { height: 44px; gap: 8px; padding: 0 8px 0 4px; }
+.db .bar-b .ident { display: flex; padding: 4px; border-radius: 6px; font-size: 13px; } .db .bar-b b { font-weight: 500; }
+.db .chip { flex: none; height: 24px; display: inline-flex; align-items: center; gap: 7px; padding: 0 8px; border: 1px solid var(--line); border-radius: 2px; background: none; } .db .chip.fill { border: 0; border-radius: 6px; background: var(--hover); }
+.db .main { padding: 0 6px 6px 0; } .db .crop > .main { padding: 6px; }
+.db .mac-split { gap: 6px; background: none; } .db .mac-pane { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.db .tabs { height: 34px; gap: 2px; padding: 0 5px; }
+.db .tab { height: 24px; gap: 6px; padding: 0 8px; border-radius: 6px; color: var(--text-2); }
+.db .tabs.many .tab { flex: 1 1 0; padding: 0 6px; } .db .tabs.many .tab[aria-selected=true] { flex: 1.9 1 0; }
+.db .tab[aria-selected=true] { background: var(--hover); color: var(--text); }
+.db .tabs.focus .tab[aria-selected=true] { background: var(--on); box-shadow: inset 0 0 0 1px var(--text-3); }
+.db .tool { height: 24px; min-width: 26px; border-radius: 6px; }
+.db .pop, .db .sheet { background: var(--terminal); box-shadow: 0 0 0 1px var(--text-3); }
+.db .pop { border-radius: 10px; }
+.db .sheet { border-radius: 10px; padding: 24px; gap: 16px; } .db .sheet h2, .db .big { font-size: 24px; line-height: 30px; font-weight: 300; letter-spacing: -.01em; }
+.db .mac-button { height: 28px; padding: 0 12px; border-radius: 0; background: none; border: 1px solid var(--text-3); font: 500 11px/14px ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .04em; text-transform: uppercase; }
+.mac.db .mac-button.primary { background: var(--strong); border-color: var(--strong); color: var(--on-strong); }
+.db .mac-popup { height: 24px; border-radius: 6px; background: var(--hover); } .db .mac-switch { width: 30px; height: 17px; } .db .mac-switch::before { width: 13px; border-radius: 50%; background: var(--terminal); } .db .mac-switch:not(:checked)::before { background: var(--text-2); } .db .mac-switch:checked { background: var(--strong); } .db .mac-switch:checked::before { left: 15px; }
+.db .mac-field { border-radius: 6px; background: var(--hover); box-shadow: none; }
+.mac.db input[type=checkbox]:not(.mac-switch) { accent-color: var(--strong); }
+.db table { width: 100%; border-collapse: collapse; table-layout: fixed; } .db th { text-align: left; color: var(--text-2); }
+.db th, .db td { height: 28px; padding: 0 8px 0 0; border-bottom: 1px solid var(--line); }
+.mac.db :focus-visible { outline: 2px solid var(--strong); }
 
 /* C, Calm */
 .dc .side { width: 280px; } .dc .side .scroll { padding: 4px 14px 14px; }
@@ -121,4 +133,3 @@
 .dc .pop { border-radius: 18px; }
 .dc .sheet { border-radius: 26px; padding: 28px; gap: 18px; } .dc .sheet h2 { font-size: 17px; line-height: 23px; }
 .dc .mac-button { height: 30px; border-radius: 15px; padding: 0 16px; } .dc .mac-field { height: 34px; border-radius: 10px; font-size: 15px; padding: 0 12px; }
-.dc .message { border-radius: 20px; padding: 10px 14px 10px 18px; }

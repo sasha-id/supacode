@@ -18,14 +18,16 @@
       },
     },
     b: {
-      name: 'Compact',
-      improves: 'One line per agent, so about 38 fit in a 900-point column; the selected one opens in place with its full message and actions.',
-      costs: 'Medium effort: rows of two heights, but only one is open. Speed as in A. You read the start of a message, not all of it, until you select it.',
-      css: `${base} .q { display: flex; align-items: center; gap: 7px; height: 22px; padding: 0 10px; } .q:hover { background: var(--hover); } .q .name { width: 150px; flex: none; } .q .msg { flex: 1; color: var(--text-2); }
-        .open { background: var(--on); padding: 0 10px 8px 30px; } .q.on { background: var(--on); } .open p { margin: 0 0 8px; } .top { display: flex; align-items: center; height: 26px; padding: 0 4px 0 10px; border-bottom: 1px solid var(--separator); }`,
+      name: 'Paradev style',
+      improves: 'One line per agent in a panel of its own, about 33 in 900 points; the selected one opens in place with its full message and two actions.',
+      costs: 'Medium effort: rows of two heights, but only one is open. Speed as in A. You read only the start of a message until you select it.',
+      closer: 'Fixed near-black greys instead of the terminal’s own background, and a geometric typeface in light weights instead of the system font. A small orange label above the heading.',
+      css: `.insp { flex: none; display: flex; flex-direction: column; margin: 6px 6px 6px 0; border: 1px solid var(--separator); border-radius: 10px; background: var(--terminal); overflow: hidden; } .q { display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 12px; } .q:hover { background: var(--hover); } .q .name { width: 150px; flex: none; } .q .msg { flex: 1; color: var(--text-2); }
+        .open { background: var(--on); padding: 2px 12px 12px 33px; } .q.on { background: var(--on); } .open p { margin: 0 0 10px; font-size: 13px; line-height: 18px; } .top { display: flex; align-items: center; padding: 14px 8px 10px 12px; } .cap { display: flex; justify-content: space-between; padding: 12px 12px 5px; color: var(--text-2); border-bottom: 1px solid var(--separator); }`,
       render: () => {
         const item = (w) => `<div class="q ${w === D.sel ? 'on' : ''}" tabindex="0">${status(w.state)}<span class="name">${D.mid(who(w), 8)}</span><span class="msg truncate">${esc(w === D.sel ? D.agentName(w) : D.said(w))}</span><span class="num age">${w.age}</span></div>${w === D.sel ? `<div class="open"><p>${esc(w.note)}</p>${button('Open Terminal', 'primary', 'title="Open Terminal (Return)"')} ${button('Mark as Read', '', 'title="Mark as Read (Delete)"')}</div>` : ''}`;
-        return beside('b', 400, `<div class="top"><b>Notifications</b><span class="spacer"></span><button class="tool" title="Mark all finished as read">${icon('check')}</button><button class="tool" title="Show earlier notifications">${icon('ellipsis')}</button></div>${[...D.needs, ...D.done].map(item).join('')}`);
+        const cap = (label, n) => `<div class="cap">${D.b.label(label)}<span class="num">${n}</span></div>`;
+        return beside('b', 400, `<div class="top"><span class="big">Notifications</span><span class="spacer"></span><button class="tool" title="Mark all finished as read">${icon('check')}</button><button class="tool" title="Show earlier notifications">${icon('ellipsis')}</button></div>${cap('Needs you', D.needs.length)}${D.needs.map(item).join('')}${cap('Finished', D.done.length)}${D.done.map(item).join('')}`);
       },
     },
     c: {

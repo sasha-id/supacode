@@ -16,9 +16,10 @@
       css, render: () => board('a', { shown: 6, menuOpen: true }, `<div class="pop" role="menu" style="right:66px;top:38px;width:250px;padding:6px">${list(6)}</div>`),
     },
     b: {
-      name: 'Compact',
-      improves: 'All twelve tabs stay visible with mark and number, so a waiting agent is never hidden; the strip is 7 points lower than today.',
-      costs: 'Little effort and no overflow list. Titles shorten to a few letters from about ten tabs on, so you go by number and tooltip. Beyond about 20 it scrolls.',
+      name: 'Paradev style',
+      improves: 'All twelve tabs stay visible with mark and number, so a waiting agent is never hidden; the focused pane has the only outlined tab.',
+      costs: 'Medium effort because of the panels, none for speed. Titles shorten to a few letters from about ten tabs on, so you go by number and tooltip; beyond about 20 it scrolls.',
+      closer: 'Fixed near-black greys instead of the terminal’s own background, and a geometric typeface in light weights instead of the system font. Agent logos would stand in front of each title.',
       render: () => board('b', {}, ''),
     },
     c: {

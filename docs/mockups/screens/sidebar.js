@@ -9,9 +9,10 @@
       render: () => beside('a', D.a.sidebar()),
     },
     b: {
-      name: 'Compact',
-      improves: 'All 24 worktrees fit without scrolling, status first, and the counts on top filter the list. The line at the bottom describes the row under the pointer.',
-      costs: 'Rows move whenever a status changes, so more list updates and no fixed places to remember. The repository becomes a column, and the text is small.',
+      name: 'Paradev style',
+      improves: 'All 24 worktrees fit on one line each, grouped as needs you, pinned, working, then by repository; the counts on top filter the list, and working agents are dimmed because nothing is asked of you.',
+      costs: 'Medium effort: an own list look and an icon bar on the left. Rows move when an agent starts or stops, more list updates than A. The text is small.',
+      closer: 'Fixed near-black greys instead of the terminal’s own background, and a geometric typeface in light weights instead of the system font. Agent logos would take the place of the status mark.',
       render: () => beside('b', D.b.sidebar()),
     },
     c: {

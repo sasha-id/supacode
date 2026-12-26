@@ -7,9 +7,10 @@ Viewer.define('main-window', {
     render: () => D.windowOf('a'),
   },
   b: {
-    name: 'Compact',
-    improves: 'One 38-point line holds repository, branch, state, line counts, pull request and how many others need you; terminals gain a row.',
-    costs: 'A lower toolbar than the system’s means custom placing of the window buttons, medium effort. Speed-neutral. Much to read in one line.',
+    name: 'Paradev style',
+    improves: 'Terminals sit as panels on a quieter frame, so your eye goes to them; one line on top holds repository, branch, state, question and line counts.',
+    costs: 'Medium to large effort: panels with gaps and round corners need an own window layout. Each split loses about 8 points of terminal. No blur or shadow, so no expected effect on speed. The frame grey is computed from the terminal theme, not a named system colour.',
+    closer: 'Fixed near-black greys instead of the terminal’s own background, and a geometric typeface in light weights instead of the system font. Tabs would move up beside the window buttons, which does not work with split panes.',
     render: () => D.windowOf('b'),
   },
   c: {

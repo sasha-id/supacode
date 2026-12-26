@@ -62,9 +62,9 @@ window.SCREENS = (() => {
       s(41, 'file-dialogs-quick-look', 'File dialogs, Quick Look', 'leave', MAIN),
     ] },
     { area: 'Dialogs', screens: [
-      s(42, 'delete-worktree', 'Delete worktree', 'redesign', [1160, 440], { status: 'ready', drawn: true }),
+      s(42, 'delete-worktree', 'Delete worktree', 'redesign', [1160, 720], { status: 'ready', drawn: true }),
       s(43, 'archive-worktree', 'Archive worktree', 'redesign', [520, 420]),
-      s(44, 'new-worktree', 'New worktree', 'redesign', [1160, 380], { status: 'ready', drawn: true }),
+      s(44, 'new-worktree', 'New worktree', 'redesign', [1160, 400], { status: 'ready', drawn: true }),
       s(45, 'deeplink-confirmation', 'Deeplink confirmation', 'redesign', [520, 420]),
       s(46, 'customise-worktree-and-repository', 'Customise worktree and repository', 'redesign', [520, 420]),
       s(47, 'remote-connection', 'Remote connection', 'redesign', [520, 420]),

@@ -19,11 +19,12 @@
       },
     },
     b: {
-      name: 'Compact',
+      name: 'Paradev style',
       improves: 'Every worktree is in view at once with status, repository, name, last message and age, so the switcher doubles as an overview.',
-      costs: 'Medium effort. More rows to build when it opens (24 instead of about 4), still only while open. Dense to read; the panel covers much of the terminal.',
-      css: `${base} .f { height: 32px; padding: 0 10px; } .o { height: 22px; gap: 8px; padding: 0 10px; } .o .mid { flex: none; width: 300px; } .o .note { flex: 1; min-width: 0; }`,
-      render: () => over('b', `<div class="pop" role="dialog" style="left:60px;top:44px;width:840px;overflow:hidden">${field('Name, branch, #pull request or host')}${[previous, ...D.needs, ...D.inState('working', 'creating', 'archiving', 'unread', 'missing', 'idle').filter((w) => w !== previous)].map((w, i) => `<div class="o" role="option" aria-selected="${i === 0}">${status(w.state)}${D.stripe(w)}<span class="repo">${esc(w.repo)}</span>${D.mid(w.branch, 14)}<span class="note truncate secondary">${w.note ? esc(D.said(w)) : ''}</span><span class="num age">${w.age}</span></div>`).join('')}</div>`),
+      costs: 'Medium effort. More rows to build when it opens (24), still only while open. The panel covers much of the terminal, and the grey selection is quieter than the system’s blue.',
+      closer: 'Fixed near-black greys instead of the terminal’s own background, and a geometric typeface in light weights instead of the system font.',
+      css: `${base} .f { height: 44px; padding: 0 14px; font-size: 16px; font-weight: 300; } .o, .cols { height: 22px; gap: 8px; margin: 0 6px; padding: 0 8px; border-radius: 6px; } .o[aria-selected=true] { background: var(--on); color: inherit; } .o[aria-selected=true] .mark { background: none; box-shadow: none; } .o[aria-selected=true] :is(.repo, .num, .secondary) { color: var(--text); } .o .mid, .cols .n { flex: none; width: 300px; } .o .note, .cols .m { flex: 1; min-width: 0; } .cols { display: flex; align-items: center; height: 28px; padding-left: 29px; color: var(--text-2); } .cols .repo { overflow: visible; }`,
+      render: () => over('b', `<div class="pop" role="dialog" style="left:60px;top:40px;width:840px;padding-bottom:6px">${field('Name, branch, #pull request or host')}<div class="cols"><span class="repo">${D.b.label('Repository')}</span><span class="n">${D.b.label('Worktree')}</span><span class="m">${D.b.label('Last message')}</span><span class="age">${D.b.label('Age')}</span></div>${[previous, ...D.needs, ...D.inState('working', 'creating', 'archiving', 'unread', 'missing', 'idle').filter((w) => w !== previous)].map((w, i) => `<div class="o" role="option" aria-selected="${i === 0}">${status(w.state)}<span class="repo">${esc(w.repo)}</span>${D.mid(w.branch, 14)}<span class="note truncate secondary">${w.note ? esc(D.said(w)) : ''}</span><span class="num age">${w.age}</span></div>`).join('')}</div>`),
     },
     c: {
       name: 'Calm',

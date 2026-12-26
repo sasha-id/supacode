@@ -1,6 +1,7 @@
 // Shared parts of the three directions. The status mark is the same in all of them.
 //   A "Native":  what the system would ship; standard lists, controls and grouping.
-//   B "Compact": one line per agent in aligned columns; details of one row in a fixed place.
+//   B "Paradev style": principles taken from paradev.com. Panels on a darker frame, hairlines instead of
+//      shadows, one line per agent, square buttons, one neutral accent; colour only for status and line counts.
 //   C "Calm":    sorted by what they need from you; everything else on demand.
 window.D = (() => {
   const { esc, icon, status } = UI;
@@ -58,16 +59,25 @@ window.D = (() => {
   };
 
   const b = {
-    row: (w, { selected = false, hover = false } = {}) => `<div class="r ${hover ? 'hover' : ''}" aria-selected="${selected}" tabindex="0" title="${esc(`${w.branch}\n${w.repo}\n${MOCK.states[w.state]}`)}">
-      <span class="slot">${status(w.state)}</span>${stripe(w)}<span class="body">${mid(w.branch, 8)}</span><span class="repo">${esc(w.repo)}</span><span class="num age">${w.age}</span></div>`,
-    counts: () => `<div class="counts" role="group" aria-label="Show only">${[['All', all.length], ['waiting', 3], ['failed', 2], ['working', 8], ['unread', 4]]
-      .map(([s, n], i) => `<button aria-pressed="${i === 0}" title="${i ? `Show only: ${MOCK.states[s]}` : 'Show all worktrees'}">${i ? status(s) : 'All'}<span class="num">${n}</span></button>`).join('')}</div>`,
+    label: (text) => `<span class="label">${esc(text)}</span>`,
+    row: (w, { selected = false, hover = false, mixed = false, dim = false } = {}) => `<div class="r ${hover ? 'hover' : ''} ${dim ? 'dim' : ''}" aria-selected="${selected}" tabindex="0" title="${esc(`${w.branch}\n${w.repo}\n${MOCK.states[w.state]}`)}">
+      <span class="slot">${status(w.state)}</span><span class="body">${mid(w.branch, 8)}</span>${mixed ? `<span class="repo">${esc(w.repo)}</span>` : ''}<span class="num age">${w.age}</span></div>`,
+    head: (label, n, extra = '') => `<div class="h">${extra}<span>${esc(label)}</span><span class="num">${n}</span></div>`,
+    rail: () => `<div class="rail"><button class="tool on" title="Worktrees (⌃⌘S)">${icon('list')}</button><button class="tool" title="Notifications (⌥⌘N)">${icon('bell')}</button><button class="tool" title="Archived worktrees">${icon('archive')}</button><span class="spacer"></span><button class="tool" title="Settings (⌘,)">${icon('gear')}</button></div>`,
+    counts: () => `<div class="counts" role="group" aria-label="Show only">${[['All', all.length], ...['waiting', 'failed', 'working', 'unread'].map((s) => [s, inState(s).length])]
+      .map(([s, n], i) => `<button aria-pressed="${i === 0}" title="${i ? `Show only: ${esc(MOCK.states[s])}` : 'Show all'}">${i ? status(s) : 'All'}<span class="num">${n}</span></button>`).join('')}</div>`,
     detail: (w) => `<div class="detail"><div class="line">${status(w.state)}<b>${mid(w.branch, 14)}</b></div>
-      <div class="sub">${esc(w.note)}</div><div class="facts num"><span>${esc(agentName(w))}</span>${lines(w)}${pr(w)}<span>${checks(w)}</span></div></div>`,
-    sidebar: () => `<nav class="side" aria-label="Worktrees"><header>${lights()}<span class="spacer"></span>${tool('plus', 'New Worktree (⌘N)')}</header>${b.counts()}
-      <div class="cols"><span></span><span class="body">Worktree</span><span class="repo">Repository</span><span class="age">Age</span></div>
-      <div class="scroll">${[...needs, ...inState('working', 'creating', 'archiving', 'unread', 'missing', 'idle')].map((w) => b.row(w, { selected: w.id === MOCK.selectedWorktree, hover: w.id === 'w04' })).join('')}</div>
-      ${b.detail(byId('w04'))}</nav>`,
+      <div class="sub">${esc(agentName(w))}: ${esc(w.note)}</div><div class="facts num">${lines(w)}${pr(w)}<span>${checks(w)}</span></div></div>`,
+    sidebar: () => {
+      const pinned = all.filter((w) => w.pinned && !needs.includes(w));
+      const busy = working.filter((w) => !pinned.includes(w));
+      const placed = [...needs, ...pinned, ...busy];
+      const mixed = (list, options) => list.map((w) => b.row(w, { mixed: true, selected: w.id === MOCK.selectedWorktree, hover: w.id === 'w04', ...options })).join('');
+      return `<nav class="side" aria-label="Worktrees"><header>${lights()}<span class="spacer"></span>${tool('chevronLeft', 'Back (⌃⌘←)')}${tool('chevronRight', 'Forward (⌃⌘→)')}</header><div class="under">${b.rail()}<div class="list">
+        <div class="find"><button title="Go to worktree (⌘P)">${icon('search')}<span>Go to worktree</span><span class="spacer"></span><span class="num">⌘P</span></button>${tool('plus', 'New Worktree (⌘N)')}</div>${b.counts()}
+        <div class="scroll">${b.head('Needs you', needs.length)}${mixed(needs)}${b.head('Pinned', pinned.length)}${mixed(pinned)}${b.head('Working', busy.length)}${mixed(busy, { dim: true })}
+        ${MOCK.repositories.map((r) => { const own = all.filter((w) => w.repo === r.id && !placed.includes(w)); return b.head(r.name, own.length, `<i class="stripe" style="background:var(--${r.color || 'gray'})"></i>`) + own.map((w) => b.row(w)).join(''); }).join('')}</div>${b.detail(byId('w04'))}</div></div></nav>`;
+    },
   };
 
   const c = {
@@ -94,12 +104,11 @@ window.D = (() => {
     <button class="cap facts" title="Open pull request (⌃⌘G)">${lines(sel)}${pr(sel)}</button>
     <div class="cap">${tool('play', 'Run (⌘R)')}</div>
     <div class="cap">${tool('bell', 'Notifications (⌥⌘N)', bell)}${tool('list', 'Files (⌥⌘F)')}</div></header>`;
-  b.toolbar = () => `<header class="bar-b">${tool('chevronLeft', 'Back (⌃⌘←)')}${tool('chevronRight', 'Forward (⌃⌘→)')}${status(sel.state)}${stripe(sel)}
-    <button class="ident" title="${esc(sel.branch)}: copy, rename, reveal"><span class="secondary">${esc(sel.repo)} /</span>&nbsp;<b>${mid(sel.branch, 14)}</b></button>
-    <span class="state">${esc(agentName(sel))}, ${MOCK.states[sel.state].toLowerCase()}, <span class="num">${sel.age}</span></span><span class="spacer"></span>
-    ${lines(sel)}<button class="tool" title="Open pull request (⌃⌘G)">${pr(sel)}</button><span class="rule"></span>
-    <button class="tool" title="Next agent that needs you (⇧⌘U)">${status('waiting')}<span class="num">3</span>${status('failed')}<span class="num">2</span></button>
-    ${tool('play', 'Run (⌘R)')}${tool('list', 'Files (⌥⌘F)')}</header>`;
+  b.toolbar = () => `<header class="bar-b">${stripe(sel)}<button class="ident" title="${esc(sel.branch)}: copy, rename, reveal"><span class="secondary">${esc(sel.repo)} /</span>&nbsp;<b>${mid(sel.branch, 14)}</b></button>
+    <span class="chip">${status(sel.state)}${b.label(MOCK.states[sel.state])}<span class="num secondary">${sel.age}</span></span><span class="truncate secondary">${esc(sel.note)}</span><span class="spacer"></span>
+    <button class="chip fill" title="Open pull request (⌃⌘G)">${lines(sel)}${pr(sel)}</button>
+    <button class="chip fill" title="Next agent that needs you (⇧⌘U)">${status('waiting')}<span class="num">3</span>${status('failed')}<span class="num">2</span></button>
+    ${tool('play', 'Run (⌘R)')}${tool('inspector', 'Files (⌥⌘F)')}</header>`;
   c.toolbar = () => `<header class="bar-c"><button class="ident" title="${esc(sel.branch)}, in ${esc(sel.repo)}"><b>${mid(sel.branch.split('/').slice(1).join('/'), 14)}</b>&ensp;<span class="secondary">${esc(sel.repo)}</span></button>
     <span class="spacer"></span><button class="say" title="Go to the question">${status(sel.state)}<span class="truncate">${esc(sel.note)}</span></button><span class="spacer"></span>
     <button class="tool quiet" title="Open pull request (⌃⌘G)"><span class="num">+${sel.added} −${sel.removed}</span>${pr(sel)}</button>${tool('inspector', 'Changes, pull request and files (⌥⌘I)')}${tool('ellipsis', 'More')}</header>`;
@@ -128,10 +137,9 @@ window.D = (() => {
   const parts = { a, b, c };
   const windowOf = (name) => wrap(name, `<div class="win">${parts[name].sidebar()}<div class="main">${parts[name].toolbar()}<div class="mac-body">${work(parts[name])}</div></div></div>`);
 
-  /* ---------- Message, sheet, captions ---------- */
-  const message = (text, action = '') => `<div class="message" role="status">${text}${action ? UI.button(action) : ''}</div>`;
+  /* ---------- Sheet, captions ---------- */
   const sheet = ({ title, body, actions, width }) => `<div class="sheet" role="dialog" aria-label="${esc(title.replace(/<[^>]*>/g, ''))}" style="width:${width}px"><h2>${title}</h2>${body}<footer>${actions}</footer></div>`;
   const states = (...items) => `<div class="states">${items.map(([caption, html]) => `<figure><figcaption>${caption}</figcaption>${html}</figure>`).join('')}</div>`;
 
-  return { ...parts, all, byId, repo, needs, working, done, quiet, inState, age, mid, stripe, word, lines, pr, checks, agentName, said, key, tool, term, wrap, windowOf, pane, message, sheet, states, sel };
+  return { ...parts, all, byId, repo, needs, working, done, quiet, inState, age, mid, stripe, word, lines, pr, checks, agentName, said, key, tool, term, wrap, windowOf, pane, sheet, states, sel };
 })();
