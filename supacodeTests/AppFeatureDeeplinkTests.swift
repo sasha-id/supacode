@@ -3823,6 +3823,7 @@ struct AppFeatureDeeplinkTests {
 
     await store.send(.alert(.presented(.confirmTerminateAllTerminalSessions)))
     await store.finish()
+    await store.skipReceivedActions()
 
     #expect(store.state.alert == nil)
     // No tab is left to show "Restoring", and none is waking up again.
