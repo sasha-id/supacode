@@ -754,7 +754,9 @@ final class WorktreeContentHost {
   /// focus flag, so only the focused pane shows a cursor.
   private func claimFocus(_ surface: GhosttySurfaceView, contentID: UUID) {
     pendingFocusClaim = false
-    if surface.window?.firstResponder !== surface {
+    // A click into this surface's own find bar focuses its pane too; the field
+    // keeps the keyboard then.
+    if surface.window?.firstResponder !== surface, !FindTextField.isEditing(for: surface) {
       surface.requestFocus()
     }
     if let pending = pendingFocusText {
@@ -944,7 +946,7 @@ final class WorktreeContentHost {
   @discardableResult
   func navigateSearchOnFocusedSurface(_ direction: GhosttySearchDirection) -> Bool {
     guard let contentID = focusedContentID, let surface = liveSurface(contentID) else { return false }
-    surface.navigateSearch(direction)
+    surface.bridge.state.search?.navigate(direction)
     return true
   }
 
