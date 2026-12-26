@@ -75,14 +75,15 @@ extension AppFeature {
   /// True when in-flight work would not survive a quit. Steady-state
   /// `.idle` agents are intentionally excluded since persisting them is the
   /// whole reason zmx wraps the shell; only mid-tool-call (`.busy`) and
-  /// prompt-waiting (`.awaitingInput`) agents are at risk. Running user
+  /// prompt-waiting (`.awaitingInput`) agents are at risk, also when their
+  /// status was marked as read. Running user
   /// scripts also block because their stdout history dies with the shell.
   private func hasActiveWorkBlockingQuit(state: State) -> Bool {
     if terminalClient.hasInflightBlockingScripts() { return true }
     return state.repositories.sidebarItems.contains { item in
       if item.lifecycle.isTerminating || (item.lifecycle == .pending && !item.isFailedCreation) { return true }
       if !item.runningScripts.isEmpty { return true }
-      return item.agents.contains { $0.activity != .idle }
+      return item.agentSnapshot.statuses.contains { $0.interrupted != nil }
     }
   }
 
