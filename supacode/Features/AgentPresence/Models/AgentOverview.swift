@@ -47,16 +47,25 @@ nonisolated struct AgentOverview: Equatable, Sendable {
 
   var finishedCount: Int { items.count { $0.status == .finished } }
 
-  /// The item after `current`, wrapping round; the first one without a `current`.
-  func next(after current: Item?) -> Item? {
-    guard let current else { return items.first }
-    return items.first { current.agent.isBefore($0.agent) } ?? items.first
+  /// The first item of every tab. Next and previous go from tab to tab: two
+  /// agents can share one, and opening it again would lead nowhere.
+  private var stops: [Item] {
+    var seen: Set<UUID> = []
+    return items.filter { seen.insert($0.agent.surfaceID).inserted }
   }
 
-  /// The item before `current`, wrapping round; the last one without a `current`.
+  /// The stop after `current`, wrapping round; the first one without a `current`.
+  func next(after current: Item?) -> Item? {
+    let stops = stops
+    guard let current else { return stops.first }
+    return stops.first { current.agent.isBefore($0.agent) } ?? stops.first
+  }
+
+  /// The stop before `current`, wrapping round; the last one without a `current`.
   func previous(before current: Item?) -> Item? {
-    guard let current else { return items.last }
-    return items.last { $0.agent.isBefore(current.agent) } ?? items.last
+    let stops = stops
+    guard let current else { return stops.last }
+    return stops.last { $0.agent.isBefore(current.agent) } ?? stops.last
   }
 }
 

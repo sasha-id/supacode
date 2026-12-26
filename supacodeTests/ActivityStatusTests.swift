@@ -42,11 +42,13 @@ struct ActivityStatusTests {
 
   // MARK: - Overview.
 
-  private func item(_ status: ActivityStatus, _ since: TimeInterval) -> AgentOverview.Item {
+  private func item(
+    _ status: ActivityStatus, _ since: TimeInterval, agent: SkillAgent = .claude, in surfaceID: UUID = UUID()
+  ) -> AgentOverview.Item {
     .init(
       worktreeID: "/tmp/repo/wt",
       repositoryID: "/tmp/repo",
-      agent: AgentStatus(agent: .claude, surfaceID: UUID(), state: state(status, since))
+      agent: AgentStatus(agent: agent, surfaceID: surfaceID, state: state(status, since))
     )
   }
 
@@ -73,6 +75,22 @@ struct ActivityStatusTests {
     // `done` was looked at, so it is no longer listed.
     #expect(overview.next(after: done) == doneLater)
     #expect(AgentOverview().next(after: nil) == nil)
+  }
+
+  @Test func aTabWithTwoAgentsIsOneStop() {
+    let shared = UUID()
+    let (claude, codex) = (item(.waiting, 1, in: shared), item(.waiting, 2, agent: .codex, in: shared))
+    let (failed, done) = (item(.failed, 1), item(.finished, 5))
+    let sharedDone = item(.finished, 1, agent: .pi, in: shared)
+    let overview = AgentOverview(items: [claude, codex, sharedDone, failed, done])
+
+    #expect(overview.attentionCount == 3)
+    #expect(overview.next(after: claude) == failed)
+    #expect(overview.next(after: failed) == done)
+    #expect(overview.next(after: done) == claude)
+    #expect(overview.previous(before: claude) == done)
+    #expect(overview.previous(before: done) == failed)
+    #expect(overview.previous(before: failed) == claude)
   }
 
   @Test func previousIsTheSameOrderBackwards() {
