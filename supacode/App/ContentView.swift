@@ -26,8 +26,10 @@ struct ContentView: View {
 
   var body: some View {
     return NavigationSplitView(columnVisibility: $leftSidebarVisibility) {
-      SidebarView(store: repositoriesStore, terminalManager: terminalManager)
-        .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 400)
+      SidebarView(appStore: store, store: repositoriesStore, terminalManager: terminalManager)
+        .navigationSplitViewColumnWidth(min: 220, ideal: 344, max: 480)
+        // Only a hidden sidebar needs the system's button: the way back for the pointer.
+        .toolbar(removing: leftSidebarVisibility == .detailOnly ? nil : .sidebarToggle)
         .safeAreaInset(edge: .bottom, spacing: 0) {
           SidebarBottomCardView(store: store)
         }
@@ -194,13 +196,15 @@ private struct CommandPaletteOverlayHost: View {
     let paletteStore = store.scope(state: \.commandPalette, action: \.commandPalette)
     return CommandPalettePanelHost(
       store: paletteStore,
-      items: CommandPaletteFeature.items(
-        in: paletteStore.mode,
-        from: repositoriesStore.state,
-        ghosttyCommands: ghosttyShortcuts.commandPaletteEntries,
-        scripts: store.allScripts,
-        runningScriptIDs: store.runningScriptIDs
-      ),
+      // Closed, it must neither build the items nor observe what they are made of.
+      items: paletteStore.isPresented
+        ? CommandPaletteFeature.items(
+          in: paletteStore.mode,
+          from: repositoriesStore.state,
+          ghosttyCommands: ghosttyShortcuts.commandPaletteEntries,
+          scripts: store.allScripts,
+          runningScriptIDs: store.runningScriptIDs
+        ) : [],
       isPresented: paletteStore.isPresented
     )
   }

@@ -1,12 +1,13 @@
 import ComposableArchitecture
-import Sharing
 import SupacodeSettingsShared
 import SwiftUI
 
 struct SidebarView: View {
+  let appStore: StoreOf<AppFeature>
   @Bindable var store: StoreOf<RepositoriesFeature>
   let terminalManager: WorktreeTerminalManager
-  @Shared(.settingsFile) private var settingsFile
+  @Environment(\.kitMetrics) private var metrics
+  @State private var isNarrow = false
 
   var body: some View {
     let state = store.state
@@ -15,14 +16,10 @@ struct SidebarView: View {
     // observation-track every row and fan per-leaf ticks out to the whole List.
     let archiveTargets = state.sidebarSelectionSlice.archiveTargets
     let deleteTargets = state.sidebarSelectionSlice.deleteTargets
-    let openRepo = AppShortcuts.openRepository.effective(from: settingsFile.global.shortcutOverrides)
 
     return SidebarPaneContent(store: store, terminalManager: terminalManager)
       .safeAreaInset(edge: .top, spacing: 0) {
-        VStack(spacing: 0) {
-          SidebarTopBar(store: store)
-          SidebarFilterLine(store: store)
-        }
+        SidebarFilterLine(store: appStore, repositoriesStore: store)
       }
       .safeAreaInset(edge: .bottom, spacing: 0) {
         VStack(spacing: 0) {
@@ -30,41 +27,14 @@ struct SidebarView: View {
           SidebarMessagesView(store: store)
         }
       }
+      // Changes only when the width crosses the limit, not on every step of a drag.
+      .onGeometryChange(for: Bool.self) { [limit = metrics.scaled(250)] in
+        $0.size.width < limit
+      } action: {
+        isNarrow = $0
+      }
       .toolbar {
-        ToolbarItem(placement: .primaryAction) {
-          Menu {
-            Button {
-              store.send(.setOpenPanelPresented(true))
-            } label: {
-              Label("Local Repository or Folder…", systemImage: "laptopcomputer")
-            }
-            .help("Add a local repository or folder (\(openRepo?.display ?? "none"))")
-            Button {
-              store.send(.requestAddRemoteRepository)
-            } label: {
-              Label("Remote Repository or Folder…", systemImage: "wifi")
-            }
-            .help("Add a repository or folder on an SSH host")
-            Divider()
-            Button {
-              store.send(.requestCloneRepository)
-            } label: {
-              Label("Clone Repository…", systemImage: "square.and.arrow.down.on.square")
-            }
-            .help("Clone a remote repository into a local folder")
-          } label: {
-            Label {
-              Text("Add…")
-            } icon: {
-              Image(systemName: "folder.badge.plus")
-                .offset(y: -1)
-                .accessibilityHidden(true)
-            }
-          }
-          .menuIndicator(.hidden)
-          .labelStyle(.iconOnly)
-          .help("Add Repository, Folder, or Remote")
-        }
+        SidebarTopBar(store: appStore, repositoriesStore: store, isNarrow: isNarrow)
       }
       .sheet(item: $store.scope(state: \.remoteConnectionForm, action: \.remoteConnectionForm)) { formStore in
         RemoteConnectionFormView(store: formStore)
