@@ -1758,8 +1758,10 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
       $0.$sidebar.withLock { sidebar in
         sidebar.reorder(bucket: .pinned, in: RepositoryID(repoA), to: [worktreeA2.id, worktreeA1.id])
       }
-      RepositoriesFeature.syncSidebar(&$0)
+      // Also the caches: the numbers of the pinned worktrees follow their order.
+      $0.reconcileSidebarForTesting()
     }
+    #expect(store.state.sidebarStructure.numberedRowIDs == [worktreeA2.id, worktreeA1.id, worktreeB1.id])
   }
 
   @Test func loadRepositoriesFailureKeepsPreviousState() async {

@@ -80,6 +80,8 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     } withDependencies: {
       $0.uuid = .incrementing
+      // The question about deleting limits how long Git may take.
+      $0.continuousClock = TestClock()
       $0.gitClient.deletionDetails = { worktree, _ in DeletionDetails(checkedOutBranch: worktree.name) }
     }
     store.exhaustivity = .off
