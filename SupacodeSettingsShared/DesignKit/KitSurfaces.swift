@@ -118,7 +118,7 @@ public struct KitMenuRow<End: View>: View {
         Spacer(minLength: metrics.scaled(12))
         HStack(spacing: metrics.scaled(6)) {
           end
-          if let key { Text(key).kitFont(.mono) }
+          if let key { KitKeyHint.text(key).kitFont(.mono) }
         }
         .foregroundStyle(!isEnabled ? theme.text3 : isOver ? theme.text : theme.text2)
       }
