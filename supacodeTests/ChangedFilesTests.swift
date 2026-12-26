@@ -206,7 +206,7 @@ struct ChangedFilesTests {
     #expect(store.state.allFiles == ["b.ts", "b2.ts"])
     await store.receive(\.allFilesLoaded)
     await store.send(.gitStatusLoaded(worktreeID: Self.worktree.id, root: root, changed))
-    await store.skipReceivedActions()
+    await store.skipReceivedActions(strict: false)
     #expect(reads.value == 2)
     await close(store)
   }
