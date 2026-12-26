@@ -51,6 +51,7 @@ struct WorktreeCreationPromptParentTests {
       RepositoriesFeature()
     } withDependencies: {
       $0.uuid = .incrementing
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
     }
     store.exhaustivity = .off
     return store
@@ -192,6 +193,7 @@ struct WorktreeCreationPromptParentTests {
       RepositoriesFeature()
     } withDependencies: {
       $0.uuid = .incrementing
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.gitClient.localBranchNames = { _ in [] }
       $0.gitClient.isValidBranchName = { _, _ in true }
       $0.gitClient.isBareRepository = { _ in false }

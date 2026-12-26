@@ -965,6 +965,7 @@ struct AppFeatureDeeplinkTests {
     let store = TestStore(initialState: initialState) {
       AppFeature()
     }
+    store.dependencies.uuid = .incrementing
     store.exhaustivity = .off
 
     await withKnownIssue("TCA @Presents dismiss tracking") {
