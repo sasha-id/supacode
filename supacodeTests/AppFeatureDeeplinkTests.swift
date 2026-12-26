@@ -819,16 +819,12 @@ struct AppFeatureDeeplinkTests {
 
   private func cancelLinkQuestion(_ store: TestStoreOf<AppFeature>) async {
     await store.send(.deeplinkInputConfirmation(.presented(.cancelTapped)))
-    await withKnownIssue("TCA @Presents dismiss tracking", isIntermittent: true) {
-      await store.receive(\.deeplinkInputConfirmation.delegate.cancel)
-    }
+    await store.receive(\.deeplinkInputConfirmation.delegate.cancel)
   }
 
   private func confirmLinkQuestion(_ store: TestStoreOf<AppFeature>) async {
     await store.send(.deeplinkInputConfirmation(.presented(.runTapped)))
-    await withKnownIssue("TCA @Presents dismiss tracking", isIntermittent: true) {
-      await store.receive(\.deeplinkInputConfirmation.delegate.confirm)
-    }
+    await store.receive(\.deeplinkInputConfirmation.delegate.confirm)
   }
 
   @Test(.dependencies) func archiveScriptChangedUnderTheQuestionAsksAgain() async {
@@ -1608,16 +1604,14 @@ struct AppFeatureDeeplinkTests {
     }
     store.exhaustivity = .off
 
-    await withKnownIssue("TCA @Presents dismiss tracking") {
-      await store.send(
-        .deeplinkInputConfirmation(
-          .presented(
-            .delegate(
-              .confirm))
-        )
-      ) {
-        $0.deeplinkInputConfirmation = nil
-      }
+    await store.send(
+      .deeplinkInputConfirmation(
+        .presented(
+          .delegate(
+            .confirm))
+      )
+    ) {
+      $0.deeplinkInputConfirmation = nil
     }
     await store.finish()
 
@@ -1914,16 +1908,14 @@ struct AppFeatureDeeplinkTests {
     }
     store.exhaustivity = .off
 
-    await withKnownIssue("TCA @Presents dismiss tracking") {
-      await store.send(
-        .deeplinkInputConfirmation(
-          .presented(
-            .delegate(
-              .confirm))
-        )
-      ) {
-        $0.deeplinkInputConfirmation = nil
-      }
+    await store.send(
+      .deeplinkInputConfirmation(
+        .presented(
+          .delegate(
+            .confirm))
+      )
+    ) {
+      $0.deeplinkInputConfirmation = nil
     }
     let hasSplit = sent.value.contains(where: {
       if case .splitSurface = $0 { return true }
@@ -2236,16 +2228,14 @@ struct AppFeatureDeeplinkTests {
     }
     store.exhaustivity = .off
 
-    await withKnownIssue("TCA @Presents dismiss tracking") {
-      await store.send(
-        .deeplinkInputConfirmation(
-          .presented(
-            .delegate(
-              .confirm))
-        )
-      ) {
-        $0.deeplinkInputConfirmation = nil
-      }
+    await store.send(
+      .deeplinkInputConfirmation(
+        .presented(
+          .delegate(
+            .confirm))
+      )
+    ) {
+      $0.deeplinkInputConfirmation = nil
     }
     #expect(
       sent.value.contains(
@@ -2272,10 +2262,8 @@ struct AppFeatureDeeplinkTests {
     }
     store.exhaustivity = .off
 
-    await withKnownIssue("TCA @Presents dismiss tracking") {
-      await store.send(.deeplinkInputConfirmation(.presented(.delegate(.cancel)))) {
-        $0.deeplinkInputConfirmation = nil
-      }
+    await store.send(.deeplinkInputConfirmation(.presented(.delegate(.cancel)))) {
+      $0.deeplinkInputConfirmation = nil
     }
     #expect(sent.value.isEmpty)
   }
@@ -2299,16 +2287,14 @@ struct AppFeatureDeeplinkTests {
     }
     store.exhaustivity = .off
 
-    await withKnownIssue("TCA @Presents dismiss tracking") {
-      await store.send(
-        .deeplinkInputConfirmation(
-          .presented(
-            .delegate(
-              .confirm))
-        )
-      ) {
-        $0.deeplinkInputConfirmation = nil
-      }
+    await store.send(
+      .deeplinkInputConfirmation(
+        .presented(
+          .delegate(
+            .confirm))
+      )
+    ) {
+      $0.deeplinkInputConfirmation = nil
     }
     #expect(sent.value.isEmpty)
   }
@@ -2441,18 +2427,16 @@ struct AppFeatureDeeplinkTests {
     }
     store.exhaustivity = .off
 
-    await withKnownIssue("TCA @Presents dismiss tracking") {
-      await store.send(
-        .deeplinkInputConfirmation(
-          .presented(
-            .delegate(
-              .confirm
-            )
+    await store.send(
+      .deeplinkInputConfirmation(
+        .presented(
+          .delegate(
+            .confirm
           )
         )
-      ) {
-        $0.deeplinkInputConfirmation = nil
-      }
+      )
+    ) {
+      $0.deeplinkInputConfirmation = nil
     }
     #expect(
       sent.value.contains(
@@ -3576,10 +3560,8 @@ struct AppFeatureDeeplinkTests {
     }
     store.exhaustivity = .off
 
-    await withKnownIssue("TCA @Presents dismiss tracking") {
-      await store.send(.deeplinkInputConfirmation(.presented(.delegate(.cancel)))) {
-        $0.deeplinkInputConfirmation = nil
-      }
+    await store.send(.deeplinkInputConfirmation(.presented(.delegate(.cancel)))) {
+      $0.deeplinkInputConfirmation = nil
     }
     await store.finish()
 
@@ -3609,16 +3591,14 @@ struct AppFeatureDeeplinkTests {
     }
     store.exhaustivity = .off
 
-    await withKnownIssue("TCA @Presents dismiss tracking") {
-      await store.send(
-        .deeplinkInputConfirmation(
-          .presented(
-            .delegate(
-              .confirm))
-        )
-      ) {
-        $0.deeplinkInputConfirmation = nil
-      }
+    await store.send(
+      .deeplinkInputConfirmation(
+        .presented(
+          .delegate(
+            .confirm))
+      )
+    ) {
+      $0.deeplinkInputConfirmation = nil
     }
     await store.finish()
 
@@ -3822,6 +3802,10 @@ struct AppFeatureDeeplinkTests {
     }
     var settings = SettingsFeature.State()
     settings.automatedActionPolicy = policy
+    // As `repositoriesChanged` sends them: the settings open no page of a repository they do not know.
+    settings.repositorySummaries = repositories.repositories.map {
+      SettingsRepositorySummary(id: $0.id.rawValue, name: $0.name, rootURL: $0.rootURL)
+    }
     let store = TestStore(
       initialState: AppFeature.State(
         repositories: repositories,
@@ -4062,13 +4046,17 @@ struct AppFeatureDeeplinkTests {
     #expect(terminated.value)
   }
 
-  @Test(.dependencies) func requestQuitInAutoModeWithBusyAgentShowsAlert() async {
+  @Test(.dependencies, arguments: [AgentPresenceFeature.Activity.busy, .compacting, .awaitingInput, .error])
+  func requestQuitInAutoModeWithBusyAgentShowsAlert(activity: AgentPresenceFeature.Activity) async {
     let worktree = makeWorktree()
+    let surface = UUID()
+    var presence = AgentPresenceFeature.State()
+    presence.bySurface[surface] = [.claude]
+    presence.records[.init(agent: .claude, surfaceID: surface)] = .init(activity: activity, pids: [42])
     var repositoriesState = makeRepositoriesState(worktree: worktree)
     repositoriesState.reconcileSidebarForTesting()
-    repositoriesState.sidebarItems[id: worktree.id]?.agentSnapshot.agents = [
-      .init(agent: .claude, activity: .busy)
-    ]
+    repositoriesState.sidebarItems[id: worktree.id]?.agentSnapshot = presence.rowSnapshot(across: [surface])
+    let terminated = LockIsolated(false)
     let store = TestStore(
       initialState: AppFeature.State(
         repositories: repositoriesState,
@@ -4077,6 +4065,7 @@ struct AppFeatureDeeplinkTests {
     ) {
       AppFeature()
     } withDependencies: {
+      $0.appLifecycleClient.terminate = { terminated.setValue(true) }
       $0.terminalClient.hasInflightBlockingScripts = { false }
     }
     store.exhaustivity = .off
@@ -4085,6 +4074,7 @@ struct AppFeatureDeeplinkTests {
     await store.finish()
 
     #expect(store.state.quitQuestion != nil)
+    #expect(!terminated.value)
   }
 
   @Test(.dependencies) func requestQuitInAutoModeWithPendingLifecycleShowsAlert() async {

@@ -929,17 +929,15 @@ struct AppFeatureCommandAckTests {
           worktree.id, repositoryID: "/tmp/repo", selectionWasRemoved: false, nextSelection: nil)
       )
     )
-    await withKnownIssue("TCA @Presents dismiss tracking") {
-      await store.send(
-        .deeplinkInputConfirmation(
-          .presented(
-            .delegate(
-              .confirm
-            )
+    await store.send(
+      .deeplinkInputConfirmation(
+        .presented(
+          .delegate(
+            .confirm
           )
         )
       )
-    }
+    )
     await store.finish()
 
     await store.skipReceivedActions(strict: false)
@@ -1188,17 +1186,15 @@ struct AppFeatureCommandAckTests {
     #expect(store.state.deeplinkInputConfirmation != nil)
 
     tabExists.withValue { $0 = false }
-    await withKnownIssue("TCA @Presents dismiss tracking") {
-      await store.send(
-        .deeplinkInputConfirmation(
-          .presented(
-            .delegate(
-              .confirm
-            )
+    await store.send(
+      .deeplinkInputConfirmation(
+        .presented(
+          .delegate(
+            .confirm
           )
         )
       )
-    }
+    )
     await store.finish()
 
     let response = readPipeJSON(closeReadFD)
@@ -1690,11 +1686,9 @@ struct AppFeatureCommandAckTests {
     #expect(store.state.pendingCommandAcks.isEmpty)
 
     // Confirming re-dispatches with bypass and holds the ack until the archive lands.
-    await withKnownIssue("TCA @Presents dismiss tracking") {
-      await store.send(
-        .deeplinkInputConfirmation(
-          .presented(.delegate(.confirm))))
-    }
+    await store.send(
+      .deeplinkInputConfirmation(
+        .presented(.delegate(.confirm))))
     await store.receive(\.repositories.archiveWorktreeApplied)
     await store.finish()
 
@@ -1718,9 +1712,7 @@ struct AppFeatureCommandAckTests {
         source: .socket, responseFD: writeFD, timeoutSeconds: 0))
     #expect(store.state.deeplinkInputConfirmation?.responseFD == writeFD)
 
-    await withKnownIssue("TCA @Presents dismiss tracking") {
-      await store.send(.deeplinkInputConfirmation(.presented(.delegate(.cancel))))
-    }
+    await store.send(.deeplinkInputConfirmation(.presented(.delegate(.cancel))))
     await store.finish()
 
     #expect(store.state.pendingCommandAcks.isEmpty)
@@ -2161,7 +2153,11 @@ struct AppFeatureCommandAckTests {
   @Test(.dependencies, arguments: [false, true])
   func aGoneWorktreeLosesItsLayoutWithTheResolvedRemoteHost(isArchived: Bool) async {
     let host = RemoteHost(alias: "build-box")
-    let worktree = makeWorktree()
+    // A worktree of a remote repository always knows its host.
+    let local = makeWorktree()
+    let worktree = Worktree(
+      id: local.id, name: local.name, detail: local.detail, workingDirectory: local.workingDirectory,
+      repositoryRootURL: local.repositoryRootURL, host: host)
     let repository = Repository(
       id: "/tmp/repo",
       rootURL: URL(fileURLWithPath: "/tmp/repo"),

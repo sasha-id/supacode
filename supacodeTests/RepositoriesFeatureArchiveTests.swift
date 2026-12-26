@@ -691,7 +691,9 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     let archived = store.state.sidebar.sections[repository.id]?.buckets[.archived]?.items
     #expect(archived?[worktrees[0].id]?.archivedAt == dates[0])
     #expect(archived?[worktrees[1].id]?.archivedAt == dates[1])
-    await store.skipInFlightEffects()
+    // The message went with the tap, and its timer too.
+    #expect(store.state.messages.isEmpty)
+    await store.finish()
   }
 
   // MARK: - Auto-Delete Expired Archived Worktrees
@@ -749,8 +751,11 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
       RepositoriesFeature()
     } withDependencies: {
       $0.date = .constant(now)
+      // Deleting makes one, for the message that a branch was kept.
+      $0.uuid = .incrementing
       $0.gitClient.isGitRepository = { _ in true }
       $0.gitClient.worktrees = { _ in [main, expired] }
+      $0.gitClient.removeWorktree = { worktree, _ in worktree.workingDirectory }
     }
     store.exhaustivity = .off
 
@@ -758,7 +763,9 @@ struct RepositoriesFeatureArchiveTests: RepositoriesFeatureTestSupport {
     await store.receive(\.repositoriesLoaded)
     if sweepsExpired {
       await store.receive(\.autoDeleteExpiredArchivedWorktrees)
-      await store.skipInFlightEffects()
+      await store.receive(\.deleteSidebarItemConfirmed)
+      // Its deletion may have ended by now.
+      await store.skipInFlightEffects(strict: false)
     } else {
       await store.finish()
       await store.skipReceivedActions()
