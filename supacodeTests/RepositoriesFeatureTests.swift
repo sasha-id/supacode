@@ -2935,12 +2935,15 @@ struct RepositoriesFeatureTests {
     let repository = makeRepository(id: "/tmp/repo", worktrees: [worktree])
     let store = TestStore(initialState: makeState(repositories: [repository])) {
       RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.gitClient.deletionLosses = { _, _, _ in WorktreeDeletionLosses(deletedBranches: 1) }
     }
 
     let target = RepositoriesFeature.DeleteWorktreeTarget(
       worktreeID: worktree.id, repositoryID: repository.id)
     let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Delete worktree?")
+      TextState("Delete owl?")
     } actions: {
       ButtonState(
         role: .destructive,
@@ -2955,7 +2958,8 @@ struct RepositoriesFeatureTests {
       TextState("This deletes the worktree directory and its local branch.")
     }
 
-    await store.send(.requestDeleteSidebarItems([target])) {
+    await store.send(.requestDeleteSidebarItems([target]))
+    await store.receive(\.deletionLossesLoaded) {
       $0.alert = expectedAlert
     }
   }
@@ -2997,6 +3001,9 @@ struct RepositoriesFeatureTests {
 
     let store = TestStore(initialState: makeState(repositories: [repository])) {
       RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.gitClient.deletionLosses = { _, _, _ in WorktreeDeletionLosses(deletedBranches: 1) }
     }
 
     let targets = [
@@ -3005,9 +3012,10 @@ struct RepositoriesFeatureTests {
       RepositoriesFeature.DeleteWorktreeTarget(
         worktreeID: feature.id, repositoryID: repository.id),
     ]
-    await store.send(.requestDeleteSidebarItems(targets)) {
+    await store.send(.requestDeleteSidebarItems(targets))
+    await store.receive(\.deletionLossesLoaded) {
       $0.alert = AlertState {
-        TextState("Delete worktree?")
+        TextState("Delete feature?")
       } actions: {
         ButtonState(
           role: .destructive,
@@ -3033,6 +3041,11 @@ struct RepositoriesFeatureTests {
     ]
     let store = TestStore(initialState: makeState(repositories: [repository])) {
       RepositoriesFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.gitClient.deletionLosses = { _, _, _ in
+        WorktreeDeletionLosses(changedFiles: 1, unpushedCommits: 2, deletedBranches: 2)
+      }
     }
 
     let expectedAlert = AlertState<RepositoriesFeature.Alert> {
@@ -3048,10 +3061,13 @@ struct RepositoriesFeatureTests {
         TextState("Cancel")
       }
     } message: {
-      TextState("This deletes 2 worktree directories and their local branches.")
+      TextState(
+        "owl, hawk. 1 changed file and 2 unpushed commits will be lost. "
+          + "This deletes 2 worktree directories and 2 local branches.")
     }
 
-    await store.send(.requestDeleteSidebarItems(targets)) {
+    await store.send(.requestDeleteSidebarItems(targets))
+    await store.receive(\.deletionLossesLoaded) {
       $0.alert = expectedAlert
     }
   }

@@ -29,6 +29,7 @@ enum GitOperation: String {
   case branchDelete = "branch_delete"
   case branchRename = "branch_rename"
   case lineChanges = "line_changes"
+  case deletionLosses = "deletion_losses"
   case remoteInfo = "remote_info"
   case remoteList = "remote_list"
   case fetchOrigin = "fetch_origin"
@@ -77,6 +78,19 @@ nonisolated struct SupacodeWorktreeLockMetadata: Codable, Sendable, Equatable {
   let version: String?
   let build: String?
   let createdAt: Int64?
+}
+
+/// What deleting a set of worktrees destroys.
+nonisolated struct WorktreeDeletionLosses: Equatable, Sendable {
+  var changedFiles = 0
+  var unpushedCommits = 0
+  var deletedBranches = 0
+
+  static func += (lhs: inout Self, rhs: Self) {
+    lhs.changedFiles += rhs.changedFiles
+    lhs.unpushedCommits += rhs.unpushedCommits
+    lhs.deletedBranches += rhs.deletedBranches
+  }
 }
 
 struct GitClient {
@@ -1181,6 +1195,53 @@ struct GitClient {
       return nil
     }
     return GitStatusSnapshot.parse(porcelainV2: output)
+  }
+
+  /// Counts what deleting `worktrees` of one repository loses. Every HEAD counts,
+  /// so commits on a detached one do too, and branches deleted together don't
+  /// keep each other's commits. Throws rather than undercounting.
+  nonisolated func deletionLosses(
+    of worktrees: [Worktree], in repoRoot: URL, deleteBranches: Bool
+  ) async throws -> WorktreeDeletionLosses {
+    let branchNames = try await (deleteBranches ? localBranchNames(for: repoRoot) : [])
+    // Matches by name like `removeWorktree`, which also deletes the branch named
+    // after a detached worktree's directory.
+    let branches = Set(worktrees.map(\.name)).filter { branchNames.contains($0.lowercased()) }.sorted()
+    var losses = WorktreeDeletionLosses(deletedBranches: branches.count)
+    var tips = branches.map { "refs/heads/\($0)" }
+    try await withThrowingTaskGroup(of: (changedFiles: Int, head: String).self) { group in
+      // An attached orphan has only its branch left; a detached one fails below.
+      for worktree in worktrees where !(worktree.isMissing && worktree.isAttached) {
+        group.addTask {
+          let path = worktree.workingDirectory.path(percentEncoded: false)
+          let head = try await runGit(
+            operation: .deletionLosses,
+            arguments: ["--no-optional-locks", "-C", path, "rev-parse", "--verify", "HEAD"]
+          )
+          guard let status = await fileStatus(at: worktree.workingDirectory) else {
+            throw GitClientError.commandFailed(command: "git status", message: "")
+          }
+          return (
+            status.statuses.values.count(where: \.hasVisibleChange),
+            head.trimmingCharacters(in: .whitespacesAndNewlines)
+          )
+        }
+      }
+      for try await result in group {
+        losses.changedFiles += result.changedFiles
+        tips.append(result.head)
+      }
+    }
+    let output = try await runGit(
+      operation: .deletionLosses,
+      arguments: ["--no-optional-locks", "-C", repoRoot.path(percentEncoded: false), "rev-list", "--count"]
+        + tips + ["--not"] + branches.map { "--exclude=\($0)" } + ["--branches", "--remotes"]
+    )
+    guard let count = Int(output.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+      throw GitClientError.commandFailed(command: "git rev-list --count", message: output)
+    }
+    losses.unpushedCommits = count
+    return losses
   }
 
   // Mutations pin the C locale so a lock-contention failure classifies by its

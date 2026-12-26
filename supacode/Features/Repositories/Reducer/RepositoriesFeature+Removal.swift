@@ -306,6 +306,65 @@ extension RepositoriesFeature {
     }
   }
 
+  func confirmationAlertForWorktreeDeletion(
+    _ targets: [DeleteWorktreeTarget],
+    losses: WorktreeDeletionLosses?,
+    state: State
+  ) -> AlertState<Alert> {
+    @Shared(.settingsFile) var settingsFile
+    let deletesBranches = settingsFile.global.deleteBranchOnDeleteWorktree
+    let worktrees = targets.compactMap { state.deletable($0)?.worktree }
+    let count = worktrees.count
+    // A HEAD detached while the app runs renames the row to "HEAD".
+    let names = worktrees.map { $0.name == "HEAD" ? $0.workingDirectory.lastPathComponent : $0.name }
+    let attachedCount = worktrees.count(where: \.isAttached)
+    let branchCount = deletesBranches ? losses?.deletedBranches ?? attachedCount : 0
+
+    var sentences: [String] = []
+    if count > 1 {
+      let more = count > 3 ? " and \(count - 3) more" : ""
+      sentences.append(names.prefix(3).joined(separator: ", ") + more + ".")
+    }
+    if let losses {
+      let lost = [(losses.changedFiles, "changed file"), (losses.unpushedCommits, "unpushed commit")]
+        .filter { $0.0 > 0 }
+        .map { "\($0.0) \($0.1)\($0.0 == 1 ? "" : "s")" }
+      if !lost.isEmpty { sentences.append(lost.joined(separator: " and ") + " will be lost.") }
+    } else {
+      sentences.append("Changes could not be checked and may be lost.")
+    }
+    let entries =
+      worktrees.allSatisfy(\.isMissing)
+      ? (count == 1 ? "the orphan worktree entry" : "\(count) orphan worktree entries")
+      : (count == 1 ? "the worktree directory" : "\(count) worktree directories")
+    let branches = count == 1 ? "its local branch" : "\(branchCount) local branch\(branchCount == 1 ? "" : "es")"
+    let branchCopy =
+      if branchCount > 0 {
+        " and \(branches)"
+      } else if !deletesBranches, attachedCount > 0 {
+        count == 1 ? " but keeps the local branch" : " but keeps their local branches"
+      } else {
+        ""
+      }
+    sentences.append("This deletes \(entries)\(branchCopy).")
+
+    return AlertState {
+      TextState(count == 1 ? "Delete \(names[0])?" : "Delete \(count) worktrees?")
+    } actions: {
+      ButtonState(
+        role: .destructive,
+        action: .confirmDeleteSidebarItems(targets, disposition: .gitWorktreeDelete)
+      ) {
+        TextState(count == 1 ? "Delete worktree" : "Delete \(count) worktrees")
+      }
+      ButtonState(role: .cancel) {
+        TextState("Cancel")
+      }
+    } message: {
+      TextState(sentences.joined(separator: " "))
+    }
+  }
+
   func confirmationAlertForRepositoryRemoval(
     repositoryID: Repository.ID,
     state: State
@@ -314,6 +373,9 @@ extension RepositoriesFeature {
       return nil
     }
     let isGitRepository = repository.isGitRepository
+    let kind = isGitRepository ? "repository" : "folder"
+    let remoteMessage =
+      "This removes the \(kind) from Supacode, with its name, color and pins. The files on the server stay."
     return AlertState {
       TextState(isGitRepository ? "Remove repository?" : "Remove folder?")
     } actions: {
@@ -325,10 +387,12 @@ extension RepositoriesFeature {
       }
     } message: {
       TextState(
-        isGitRepository
-          ? "This removes the repository from Supacode. "
-            + "The repository and its worktrees stay on disk."
-          : "This removes the folder from Supacode. The folder stays on disk."
+        repository.host != nil
+          ? remoteMessage
+          : isGitRepository
+            ? "This removes the repository from Supacode. "
+              + "The repository and its worktrees stay on disk."
+            : "This removes the folder from Supacode. The folder stays on disk."
       )
     }
   }
@@ -348,5 +412,19 @@ extension RepositoriesFeature {
     } message: {
       TextState(message)
     }
+  }
+}
+
+extension RepositoriesFeature.State {
+  /// The repository and worktree behind `target`, or `nil` once either is gone or busy.
+  func deletable(
+    _ target: RepositoriesFeature.DeleteWorktreeTarget
+  ) -> (repository: Repository, worktree: Worktree)? {
+    guard removingRepositoryIDs[target.repositoryID] == nil,
+      let repository = repositories[id: target.repositoryID],
+      let worktree = repository.worktrees[id: target.worktreeID],
+      (sidebarItems[id: worktree.id]?.lifecycle ?? .idle) == .idle
+    else { return nil }
+    return (repository, worktree)
   }
 }

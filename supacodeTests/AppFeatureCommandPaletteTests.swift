@@ -534,12 +534,15 @@ struct AppFeatureCommandPaletteTests {
       )
     ) {
       AppFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.gitClient.deletionLosses = { _, _, _ in WorktreeDeletionLosses(deletedBranches: 1) }
     }
 
     let target = RepositoriesFeature.DeleteWorktreeTarget(
       worktreeID: worktree.id, repositoryID: repository.id)
     let expectedAlert = AlertState<RepositoriesFeature.Alert> {
-      TextState("Delete worktree?")
+      TextState("Delete wt-1?")
     } actions: {
       ButtonState(
         role: .destructive,
@@ -555,7 +558,8 @@ struct AppFeatureCommandPaletteTests {
     }
 
     await store.send(.commandPalette(.delegate(.removeWorktree(worktree.id, repository.id))))
-    await store.receive(\.repositories.requestDeleteSidebarItems) {
+    await store.receive(\.repositories.requestDeleteSidebarItems)
+    await store.receive(\.repositories.deletionLossesLoaded) {
       $0.repositories.alert = expectedAlert
     }
   }
