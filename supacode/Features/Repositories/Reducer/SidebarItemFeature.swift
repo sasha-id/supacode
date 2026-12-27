@@ -85,7 +85,12 @@ struct SidebarItemFeature {
 
     var addedLines: Int?
     var removedLines: Int?
-    var pullRequest: ForgePullRequest?
+    /// Kept while another branch is checked out. Read `pullRequest`.
+    var lastPullRequest: ForgePullRequest?
+    var pullRequest: ForgePullRequest? {
+      get { WorktreePullRequestDisplay(worktreeName: branchName, pullRequest: lastPullRequest).pullRequest }
+      set { lastPullRequest = newValue }
+    }
 
     var runningScripts: IdentifiedArrayOf<RunningScript> = []
 

@@ -136,8 +136,9 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
         + "Not archived, Claude Code is working")
   }
 
-  @Test(.dependencies, arguments: [MergedWorktreeAction.archive, .delete])
-  func aLateMergeOfThePreviousBranchDoesNothing(action: MergedWorktreeAction) async {
+  /// A change of the settings during the look drops the snapshot.
+  @Test(.dependencies, arguments: [MergedWorktreeAction.archive, .delete], [true, false])
+  func aLateMergeOfThePreviousBranchDoesNothing(action: MergedWorktreeAction, hasSnapshot: Bool) async {
     let repoRoot = "/tmp/merged-late"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let feature = makeWorktree(
@@ -146,7 +147,9 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, feature])
     var state = makeState(repositories: [repository])
     state.mergedWorktreeAction = action
-    state.inFlightPullRequestBranchSnapshotsByRepositoryID = [repository.id: [feature.id: "feature"]]
+    if hasSnapshot {
+      state.inFlightPullRequestBranchSnapshotsByRepositoryID = [repository.id: [feature.id: "feature"]]
+    }
     state.reconcileSidebarForTesting()
     let checks = LockIsolated(0)
     let store = TestStore(initialState: state) {
@@ -172,6 +175,36 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     #expect(checks.value == 0)
     #expect(store.state.messages.isEmpty)
     #expect(store.state.sidebarItems[id: feature.id]?.pullRequest == nil)
+  }
+
+  @Test(.dependencies) func aMergeIsNotNewAfterAnotherBranchAndBack() async {
+    let repoRoot = "/tmp/merged-and-back"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let feature = makeWorktree(
+      id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot,
+      createdAt: Date(timeIntervalSince1970: 900_000))
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, feature])
+    let merged = makePullRequest(
+      state: .merged, headRefName: "feature", mergedAt: Date(timeIntervalSince1970: 950_000))
+    var state = makeState(repositories: [repository])
+    state.githubIntegrationAvailability = .disabled
+    state.mergedWorktreeAction = .archive
+    state.reconcileSidebarForTesting()
+    state.sidebarItems[id: feature.id]?.pullRequest = merged
+    let store = TestStore(initialState: state) { RepositoriesFeature() }
+    store.exhaustivity = .off
+
+    await store.send(.worktreeBranchNameLoaded(worktreeID: feature.id, name: "next"))
+    #expect(store.state.sidebarItems[id: feature.id]?.pullRequest == nil)
+    await store.send(.worktreeBranchNameLoaded(worktreeID: feature.id, name: "feature"))
+    #expect(store.state.sidebarItems[id: feature.id]?.pullRequest == merged)
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id, pullRequestsByWorktreeID: [feature.id: merged]))
+    await store.finish()
+    await store.skipReceivedActions(strict: false)
+    #expect(!store.state.isWorktreeArchived(feature.id))
+    #expect(store.state.messages.isEmpty)
   }
 
   @Test(.dependencies) func anotherBranchTakesThePullRequestOffTheRow() async {

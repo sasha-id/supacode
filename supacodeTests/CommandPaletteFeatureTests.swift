@@ -641,7 +641,7 @@ private func makePullRequest(
     updatedAt: nil,
     mergedAt: nil,
     url: "https://example.com/pull/1",
-    headRefName: "feature",
+    headRefName: "feature/tiles",
     baseRefName: "main",
     commitsCount: 1,
     authorLogin: "khoi",

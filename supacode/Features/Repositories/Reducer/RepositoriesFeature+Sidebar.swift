@@ -65,8 +65,6 @@ extension RepositoriesFeature {
           }
         }
         item.name = worktree.name
-        // It belongs to the branch that was checked out before.
-        if item.branchName != worktree.name { item.pullRequest = nil }
         item.branchName = worktree.name
         item.subtitle = worktree.detail.isEmpty ? nil : worktree.detail
         item.workingDirectory = worktree.workingDirectory

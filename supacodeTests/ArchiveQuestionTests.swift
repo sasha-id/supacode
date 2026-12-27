@@ -183,6 +183,22 @@ struct ArchiveQuestionTests: RepositoriesFeatureTestSupport {
     #expect(store.state.archiveQuestion?.items.first?.question?.command == "make distclean")
   }
 
+  @Test(.dependencies) func asksAgainWhenAnotherBranchWasCheckedOut() async {
+    let store = makeStore(["owl"]) { state in
+      state.githubIntegrationAvailability = .disabled
+      work(.working, in: "owl", &state)
+    }
+    await store.send(.requestArchiveWorktree(worktree("owl").id, RepositoryID(Self.root)))
+    await store.send(.worktreeBranchNameLoaded(worktreeID: worktree("owl").id, name: "fox"))
+    await store.send(.archiveQuestion(.presented(.archiveTapped(idleOnly: false))))
+    await store.receive(\.archiveQuestion.delegate.archive)
+    #expect(store.state.archiveQuestion?.hasChanged == true)
+    #expect(store.state.archiveQuestion?.title == "Archive fox?")
+    await store.finish()
+    await store.skipReceivedActions(strict: false)
+    #expect(!store.state.isWorktreeArchived(worktree("owl").id))
+  }
+
   @Test(.dependencies) func archivesTheIdleOnes() async {
     let store = makeStore(["owl", "fox", "elk"]) { state in
       work(.waiting, in: "owl", &state)

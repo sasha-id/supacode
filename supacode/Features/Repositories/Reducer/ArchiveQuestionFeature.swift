@@ -86,7 +86,8 @@ extension ArchiveQuestionFeature.State {
   func goesBeyond(_ shown: Self, for ids: Set<Worktree.ID>) -> Bool {
     items.contains { item in
       guard ids.contains(item.id), let now = item.question else { return false }
-      guard let before = shown.items.first(where: { $0.id == item.id })?.question else { return true }
+      let same = shown.items.first { $0.id == item.id && $0.worktree.name == item.worktree.name }
+      guard let before = same?.question else { return true }
       return now.goesBeyond(before)
     }
   }
