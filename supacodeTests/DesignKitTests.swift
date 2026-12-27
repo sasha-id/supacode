@@ -247,6 +247,36 @@ struct DesignKitTests {
     }
   }
 
+  @Test func menuIconsStayTemplatesBelowTheTintOfTheWindow() throws {
+    // Without the flag they are black, also in a dark menu.
+    let content = Color.clear.contentShape(.rect)
+      .contextMenu {
+        Button {
+        } label: {
+          Label("Copy", kitIcon: .copy)
+        }
+        Menu {
+          Button("Path") {}
+        } label: {
+          Label("Open With", kitIcon: .window)
+        }
+      }
+      .kitTheme(nil)
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: .borderless, backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    let host = NSHostingView(rootView: content)
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    let click = try #require(
+      NSEvent.mouseEvent(
+        with: .rightMouseDown, location: NSPoint(x: 50, y: 50), modifierFlags: [], timestamp: 0,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    let menu = try #require(host.menu(for: click))
+    #expect(menu.items.map(\.title) == ["Copy", "Open With"])
+    #expect(menu.items.allSatisfy { $0.image?.isTemplate == true })
+  }
+
   @Test func arcsBendTheDrawnWay() {
     let circle = KitSVGPath.parse("M8 2.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11z").boundingRect
     #expect(abs(circle.minX - 2.5) < 0.01 && abs(circle.maxX - 13.5) < 0.01)

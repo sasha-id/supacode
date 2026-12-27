@@ -152,7 +152,7 @@ public struct KitIcon: View {
   public static func image(_ name: Name) -> NSImage {
     if let image = images[name] { return image }
     let path = Name.paths[name]?.cgPath
-    let image = NSImage(size: NSSize(width: 16, height: 16), flipped: true) { _ in
+    let image = KitTemplateImage(size: NSSize(width: 16, height: 16), flipped: true) { _ in
       guard let path, let context = NSGraphicsContext.current?.cgContext else { return false }
       context.addPath(path)
       context.setLineWidth(name == .more ? 2 : 1.2)
@@ -161,9 +161,17 @@ public struct KitIcon: View {
       context.strokePath()
       return true
     }
-    image.isTemplate = true
     images[name] = image
     return image
+  }
+}
+
+/// Always a template. Below a `tint`, SwiftUI gives a menu a copy that is none; that colours symbols, but leaves any
+/// other image black.
+private nonisolated final class KitTemplateImage: NSImage, @unchecked Sendable {
+  override var isTemplate: Bool {
+    get { true }
+    set {}
   }
 }
 
