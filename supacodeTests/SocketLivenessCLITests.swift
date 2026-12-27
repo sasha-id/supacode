@@ -31,7 +31,7 @@ struct SocketLivenessCLITests {
     }
 
     let run = try await Self.runCLI(
-      arguments: ["worktree", "list", "--timeout", "30"],
+      arguments: ["worktree", "list", "--timeout", "\(HangGuard.seconds)"],
       environment: ["SUPACODE_SOCKET_PATH": socketPath]
     )
 

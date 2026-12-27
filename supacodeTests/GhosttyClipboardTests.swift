@@ -85,7 +85,8 @@ private final class ClipboardTerminal {
   func programReceives(_ text: String) async -> Bool { await poll { self.input.contains(text) } }
 
   func poll(_ condition: () -> Bool) async -> Bool {
-    for _ in 0..<400 {
+    let deadline = ContinuousClock.now + HangGuard.duration
+    while ContinuousClock.now < deadline {
       if condition() { return true }
       await withCheckedContinuation { continuation in
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { continuation.resume() }

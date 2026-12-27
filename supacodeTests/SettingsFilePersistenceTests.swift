@@ -88,7 +88,7 @@ struct PersistenceQueueTests {
         #expect(throws: Never.self) { try result.get() }
       }
     )
-    #expect(started.wait(timeout: .now() + 5) == .success)
+    #expect(started.wait(timeout: .now() + .seconds(HangGuard.seconds)) == .success)
     for value in 2...3 {
       queue.save(
         coalescing: key, operation: { writes.withLock { $0.append(value) } },

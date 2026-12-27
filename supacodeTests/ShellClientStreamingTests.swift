@@ -250,7 +250,7 @@ struct ShellClientStreamingTests {
     try? pipe.fileHandleForWriting.close()
 
     let data = await ShellClient.readToEndOrDeadline(
-      from: pipe.fileHandleForReading, deadlineSeconds: 60)
+      from: pipe.fileHandleForReading, deadlineSeconds: UInt64(HangGuard.seconds))
     #expect(data == payload)
   }
 }

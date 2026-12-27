@@ -88,7 +88,7 @@ struct AgentEmitterTransportTests {
       continuation.yield(Captured(id: id, metadata: metadata, surfaceID: surfaceID))
     }
     let watchdog = Task {
-      try? await Task.sleep(for: .seconds(10))
+      try? await Task.sleep(for: HangGuard.duration)
       continuation.finish()
     }
     return (signals, watchdog)

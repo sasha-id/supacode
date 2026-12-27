@@ -970,14 +970,14 @@ struct RemotePathClassificationTests {
   @Test func resolveRemotePathReturnsRemoteCanonicalPath() async {
     let host = RemoteHost(alias: "devbox")
     let resolved = await RepositoriesFeature.resolveRemotePath(
-      "~/proj", host: host, shell: stubShell(stdout: "/home/me/proj\n"))
+      "~/proj", host: host, shell: stubShell(stdout: "/home/me/proj\n"), clock: TestClock())
     #expect(resolved == .success("/home/me/proj"))
   }
 
   @Test func resolveRemotePathSaysWhyThereIsNone() async {
     let host = RemoteHost(alias: "devbox")
     func resolve(_ path: String, _ shell: ShellClient) async -> Result<String, RemoteConnectionProblem> {
-      await RepositoriesFeature.resolveRemotePath(path, host: host, shell: shell)
+      await RepositoriesFeature.resolveRemotePath(path, host: host, shell: shell, clock: TestClock())
     }
     #expect(await resolve("  ", stubShell(stdout: "/x")) == .failure(.noFolder))
     #expect(await resolve("~/proj", stubShell(stdout: "Welcome\nsupacode-nodir\n")) == .failure(.noFolder))
@@ -1005,7 +1005,8 @@ struct RemotePathClassificationTests {
     // A login shell prints dotfile chatter before the probe's `pwd -P` output;
     // the resolved path is the last line, not the banner.
     let resolved = await RepositoriesFeature.resolveRemotePath(
-      "~/proj", host: host, shell: stubShell(stdout: "Welcome to devbox!\nmotd line 2\n/home/me/proj\n"))
+      "~/proj", host: host, shell: stubShell(stdout: "Welcome to devbox!\nmotd line 2\n/home/me/proj\n"),
+      clock: TestClock())
     #expect(resolved == .success("/home/me/proj"))
   }
 

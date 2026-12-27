@@ -353,7 +353,7 @@ private final class FakeZmxDaemon {
   /// Mirrors a real daemon: a connection gets no Output before it sends Tail.
   /// A silent client fails the read timeout and is dropped.
   private static func awaitTail(_ clientFD: Int32) -> Bool {
-    var timeout = timeval(tv_sec: 5, tv_usec: 0)
+    var timeout = timeval(tv_sec: HangGuard.seconds, tv_usec: 0)
     _ = setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
     var request = [UInt8](repeating: 0, count: ZmxIPCFrameDecoder.headerSize)
     return recv(clientFD, &request, request.count, MSG_WAITALL) == request.count
@@ -371,7 +371,7 @@ private final class FakeZmxDaemon {
 /// Generous so a saturated CI machine cannot starve a passing run into a
 /// timeout; only a failing run ever waits this long.
 private enum ZmxTestBudget {
-  static let signalTimeout: TimeInterval = 30
+  static let signalTimeout = TimeInterval(HangGuard.seconds)
 }
 
 @MainActor

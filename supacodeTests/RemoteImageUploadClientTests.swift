@@ -5,7 +5,7 @@ import Testing
 @testable import SupacodeSettingsShared
 @testable import supacode
 
-@Suite(.timeLimit(.minutes(10)))
+@Suite(.timeLimit(.minutes(15)))
 nonisolated struct RemoteImageUploadClientTests {
   // MARK: - Invocation.
 

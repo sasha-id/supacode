@@ -556,7 +556,7 @@ struct WorktreeTerminalManagerAckTests {
     let record = LayoutRecord(layout: singleTabLayout(contentID: contentID))
     harness.store.send(.terminals(.layoutsHydrated(LayoutsFile(worktrees: ["build-box/srv/app": record]))))
 
-    await harness.manager.terminateAllSessions()
+    await harness.manager.terminateAllSessions(killBudget: HangGuard.duration)
     #expect(killed.value == ["build-box", ZmxSessionID.make(surfaceID: contentID)])
   }
 

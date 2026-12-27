@@ -96,7 +96,8 @@ private final class RenderedTerminal {
   }
 
   func poll(_ condition: () -> Bool) async -> Bool {
-    for _ in 0..<200 {
+    let deadline = ContinuousClock.now + HangGuard.duration
+    while ContinuousClock.now < deadline {
       if condition() { return true }
       await settle()
     }

@@ -471,7 +471,7 @@ struct WorktreeEnvironmentTests {
 
     // Wait for the runner to emit 133;C, execute `true`, and emit 133;D
     // before it blocks on `exec tail`; the deadline only guards a regression.
-    let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+    let deadline = ContinuousClock.now + HangGuard.duration
     while ContinuousClock.now < deadline {
       let text = String(data: captured.value, encoding: .utf8) ?? ""
       if text.contains("\u{1B}]133;C\u{07}"), text.contains("\u{1B}]133;D;0\u{07}") { break }
