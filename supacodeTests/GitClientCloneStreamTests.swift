@@ -87,15 +87,24 @@ struct GitCloneCredentialRedactionTests {
     #expect(GitClient.cloneCredentials(of: "https://:secret@host/x.git") == [":secret"])
     #expect(GitClient.cloneCredentials(of: "ssh://:secret@host/x.git") == [":secret"])
     #expect(GitClient.cloneCredentials(of: "https://host/x.git?sig=a%2Fb|c&t=1#top") == ["?sig=a%2Fb|c&t=1"])
-    #expect(GitClient.cloneCredentials(of: "https://u:p@ss@host/x.git?sig=abc") == ["u:p@ss", "?sig=abc"])
+    #expect(GitClient.cloneCredentials(of: "https://u:p@ss@host/x.git?sig=abc") == ["?sig=abc", "u:p@ss"])
     // Nothing to hide, and nothing that would match everywhere.
     #expect(GitClient.cloneCredentials(of: "https://:@host/x.git?") == [])
     #expect(GitClient.cloneCredentials(of: "https://token:@host/x.git") == ["token"])
   }
 
+  @Test func aUserWithinTheQueryDoesNotKeepTheSignature() {
+    let url = "https://git@host/x?service=git-upload-pack&sig=abc"
+    #expect(GitClient.redacting(url, credentials: GitClient.cloneCredentials(of: url)) == "https://***@host/x***")
+  }
+
   @Test(arguments: [
     "https://ghp_secrettoken@github.com/org/repo.git", "https://:ghp_secrettoken@github.com/org/repo.git",
     "https://github.com/org/repo.git?X-Signature=ghp_secrettoken",
+    // The user stands in the query too, or both start alike, with either the longer one.
+    "https://upload@github.com/org/repo.git?service=git-upload-pack&sig=ghp_secrettoken",
+    "https://ghp_secrettoken@github.com/org/repo.git?t=ghp_secrettoken",
+    "https://sig:ghp_secrettoken@github.com/org/repo.git?sig",
   ])
   func redactsCredentialInStreamedLinesAndWrappedErrorDespiteUrlNormalization(credURL: String) async {
     let token = "ghp_secrettoken"
