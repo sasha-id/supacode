@@ -1181,9 +1181,10 @@ struct GitClient {
     return trimmed
   }
 
-  /// What of a clone url nobody may read, raw as git echoes it: `token`, `user:password`, and the whole query, which
-  /// can be a signature. An http(s) bare user is a token; an ssh user (`git@host`) is just a login name, and redacting it
-  /// would mangle `git` and the host in surfaced output.
+  /// What of a clone url nobody may read, raw as git echoes it: `token`, `user:password`,
+  /// and the whole query, which can be a signature. An http(s) bare user is a token; an ssh
+  /// user (`git@host`) is just a login name, and redacting it would mangle `git` and the
+  /// host in surfaced output.
   nonisolated static func cloneCredentials(of url: String) -> [String] {
     let parts = /^\s*([A-Za-z][A-Za-z0-9+.\-]*):\/\/(?:([^\/?#]*)@)?[^?#]*(\?[^#]+)?/
     guard let match = url.firstMatch(of: parts) else { return [] }
