@@ -46,7 +46,6 @@ final class WorktreeContentHost {
   @ObservationIgnored var onRemoteImagePasteStatus: ((RemoteImagePaste.Status) -> Void)?
   @ObservationIgnored var onSetupScriptConsumed: (() -> Void)?
   @ObservationIgnored var onSurfacesClosed: ((Set<UUID>) -> Void)?
-  @ObservationIgnored var onSurfacesHibernated: ((Set<UUID>) -> Void)?
   @ObservationIgnored var onDormancyChanged: (() -> Void)?
   @ObservationIgnored var onAgentHookEvent: ((AgentHookEvent) -> Void)?
   @ObservationIgnored var onProgramStatus: ((UUID, ProgramStatusReport) -> Void)?
@@ -1321,12 +1320,13 @@ final class WorktreeContentHost {
     for tabID in blockingScripts.keys where tab(withID: tabID) == nil {
       handleBlockingScriptTabClosed(tabID: tabID)
     }
+    if !removed.isEmpty { emitTaskStatusIfChanged() }
     let dormant = Set(current.filter { isDormantSurface($0) })
     let hibernated = dormant.subtracting(lastDormantContentIDs)
     let woken = lastDormantContentIDs.subtracting(dormant).intersection(current)
     lastDormantContentIDs = dormant
     if !hibernated.isEmpty {
-      handleSurfacesHibernated(hibernated)
+      handleSurfacesHibernated()
     }
     for surfaceID in woken {
       handleSurfaceWoken(surfaceID)
@@ -1365,8 +1365,7 @@ final class WorktreeContentHost {
 
   /// A content hibernated: keep its counter and dedupe state, cancel nothing
   /// but the held OSC (the dormant watcher re-ingests).
-  func handleSurfacesHibernated(_ surfaceIDs: Set<UUID>) {
-    onSurfacesHibernated?(surfaceIDs)
+  func handleSurfacesHibernated() {
     reconcileDormantWatchers()
     for tabID in Array(lastTabProgressDisplays.keys) {
       emitTabProgressDisplay(for: tabID)

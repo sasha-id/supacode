@@ -1,3 +1,4 @@
+import Clocks
 import ComposableArchitecture
 import DependenciesTestSupport
 import Foundation
@@ -28,14 +29,15 @@ struct WorktreeTerminalManagerSignalTests {
 
   /// A layout with one terminal in `worktreeID`, as it is after hydration: no host and no live content.
   private func makeHarness(
-    _ worktreeID: Worktree.ID, configure: (inout AppFeature.State, UUID) -> Void = { _, _ in }
+    _ worktreeID: Worktree.ID, clock: any Clock<Duration> = ContinuousClock(),
+    configure: (inout AppFeature.State, UUID) -> Void = { _, _ in }
   ) -> Harness {
     let server = AgentHookSocketServer(
       socketPathOverride: "/tmp/supacode-tests/\(UUID().uuidString)")
     let manager = withDependencies {
       $0.zmxClient = .noop
     } operation: {
-      WorktreeTerminalManager(runtime: GhosttyRuntime(), socketServer: server)
+      WorktreeTerminalManager(runtime: GhosttyRuntime(), socketServer: server, clock: clock)
     }
     let surface = UUID()
     let paneID = PaneID()
@@ -43,7 +45,7 @@ struct WorktreeTerminalManagerSignalTests {
       id: TabID(rawValue: surface), title: "Tab",
       content: ContentSnapshot(
         id: ContentID(rawValue: surface),
-        state: .terminal(TerminalContentState(workingDirectory: nil))))
+        state: .terminal(TerminalContentState(workingDirectory: nil, launch: LaunchOverride(bypassZmx: true)))))
     var state = AppFeature.State()
     state.terminals.layouts = [
       LayoutFeature.State(
@@ -60,6 +62,8 @@ struct WorktreeTerminalManagerSignalTests {
       $0.uuid = .incrementing
       $0.date = .constant(Date(timeIntervalSince1970: 1_000_000))
       $0.contentRuntime = ContentRuntime()
+      $0.terminalClient.markLayoutsDirty = { _ in }
+      $0.terminalClient.send = { _ in }
     }
     manager.appStore = store
     return Harness(manager: manager, server: server, store: store, surface: surface)
@@ -95,7 +99,7 @@ struct WorktreeTerminalManagerSignalTests {
     let report = try #require(await firstReport(events))
     #expect(report.pid == 42)
     #expect(harness.manager.hostIfExists(for: worktree.id) == nil)
-    harness.store.send(.terminalEvent(.agentHookEventReceived(report)))
+    await harness.store.send(.terminalEvent(.agentHookEventReceived(report))).finish()
     let status = harness.store.withState {
       $0.repositories.sidebarItems[id: worktree.id]?.activity.status
     }
@@ -103,6 +107,24 @@ struct WorktreeTerminalManagerSignalTests {
     harness.store.send(.repositories(.requestArchiveWorktree(worktree.id, repository.id)))
     #expect(harness.store.withState { $0.repositories.archiveQuestion?.title } == "Archive owl?")
     #expect(!harness.store.withState { $0.repositories.isWorktreeArchived(worktree.id) })
+  }
+
+  @Test(.dependencies, .timeLimit(.minutes(1)))
+  func anAgentThatFinishesAsItsWorktreeIsOpenedIsNotLeftWorking() async throws {
+    let clock = TestClock()
+    let worktree = makeWorktree(at: "\(Self.root)/owl")
+    let harness = makeHarness(worktree.id, clock: clock)
+    defer { harness.server.shutdown() }
+    let events = harness.manager.eventStream()
+
+    harness.server.onContextSignal?("claude", "event=idle;pid=42", harness.surface)
+    // Its terminal has no live surface yet, so it counts as one that hibernates.
+    _ = harness.manager.host(for: worktree)
+    try #require(harness.manager.pendingIdleHookCountForTesting == 1)
+
+    await clock.advance(by: .milliseconds(400))
+    let report = try #require(await firstReport(events))
+    #expect(report.eventName == .idle)
   }
 
   @Test(.dependencies, .timeLimit(.minutes(1)))

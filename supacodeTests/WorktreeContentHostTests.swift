@@ -156,6 +156,30 @@ struct WorktreeContentHostTests {
     #expect(reports == (usesZmx ? [working] : [working, .clear]))
   }
 
+  @Test func progressIsToldAgainAfterABusyTabClosed() {
+    let views = [makeSurfaceView(id: UUID()), makeSurfaceView(id: UUID())]
+    let runtime = ContentRuntime()
+    for view in views {
+      #expect(runtime.provision(makeContent(view), at: .fallback))
+      view.bridge.state.progressState = GHOSTTY_PROGRESS_STATE_INDETERMINATE
+    }
+    defer { for view in views { runtime.remove(ContentID(rawValue: view.id), tombstone: false) } }
+    let host = makeHost(layout: singleTabLayout(contentID: views[0].id), runtime: runtime)
+    var statuses: [WorktreeTaskStatus] = []
+    host.onTaskStatusChanged = { statuses.append($0) }
+    host.reconcileContentLifecycle()
+    host.updateRunningState(for: TabID(rawValue: views[0].id))
+
+    let empty = PaneLayout()
+    host.layout = { empty }
+    host.reconcileContentLifecycle()
+    let next = singleTabLayout(contentID: views[1].id)
+    host.layout = { next }
+    host.updateRunningState(for: TabID(rawValue: views[1].id))
+
+    #expect(statuses == [.running, .idle, .running])
+  }
+
   @Test func submittedInputIsPastedThenReturnIsPressedOutsideThePaste() {
     let view = makeSurfaceView(id: UUID())
     let content = makeContent(view)

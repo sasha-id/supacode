@@ -811,9 +811,6 @@ final class WorktreeTerminalManager {
       // follows; fall back to the theme background here.
       self?.refreshFocusedSurfaceBackground()
     }
-    // Hibernation keeps the zmx sessions and presence records; only the pending
-    // idle-debounce tasks for the torn-down surfaces need cancelling.
-    host.onSurfacesHibernated = { [weak self] ids in self?.cancelPendingIdleHooks(forSurfaceIDs: ids) }
     // A hibernate / wake leaves the surface set unchanged, so re-emit the row
     // projection here or the sidebar sleep marker never tracks dormancy.
     host.onDormancyChanged = { [weak self] in self?.emitProjection(for: worktree.id) }
