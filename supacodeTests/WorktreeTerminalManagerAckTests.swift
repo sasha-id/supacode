@@ -487,6 +487,40 @@ struct WorktreeTerminalManagerAckTests {
     #expect(flips == [true, false])
   }
 
+  @Test(.dependencies) func readingSeveralMessagesSendsTheRowOnce() async throws {
+    let harness = makeHarness()
+    let surfaceID = UUID()
+    let host = harness.manager.host(for: harness.worktree)
+    host.registerSurfaceState(for: surfaceID)
+    func append(_ title: String) {
+      withDependencies {
+        $0.date = .constant(Date(timeIntervalSince1970: 0))
+      } operation: {
+        host.appendNotification(title: title, body: "", surfaceID: surfaceID)
+      }
+    }
+    for title in ["1", "2", "3"] { append(title) }
+    let seen = Set(host.notifications.map(\.id))
+    // Said after the click.
+    append("late")
+    var iterator = harness.manager.eventStream().makeAsyncIterator()
+
+    harness.manager.markNotificationsRead(worktreeID: harness.worktree.id, notificationIDs: seen)
+    // Ends the collection below.
+    harness.manager.handleCommand(.removeWorktreeLayout(worktreeID: harness.worktree.id, remoteHost: nil))
+
+    var unread: [[String]] = []
+    while let event = await iterator.next() {
+      if case .worktreeProjectionChanged(_, let row) = event {
+        unread.append(row.notifications.filter { !$0.isRead }.map(\.title))
+      }
+      if case .worktreeStateTornDown = event { break }
+    }
+    // The first is what a new listener gets.
+    #expect(unread == [["late", "3", "2", "1"], ["late"]])
+    #expect(host.surfaceStates[surfaceID]?.unseenNotificationCount == 1)
+  }
+
   @Test(.dependencies) func removingAWorktreeLayoutRetractsItsSurfacesFromPresence() async {
     let harness = makeHarness()
     let contentID = UUID()

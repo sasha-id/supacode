@@ -360,7 +360,6 @@ struct SidebarStructureInputs: Equatable {
     let branchName: String
     let isMainWorktree: Bool
     let lifecycle: SidebarItemFeature.State.Lifecycle
-    let activity: ActivityState
 
     init(_ state: SidebarItemFeature.State) {
       self.id = state.id
@@ -370,11 +369,12 @@ struct SidebarStructureInputs: Equatable {
       self.branchName = state.branchName
       self.isMainWorktree = state.isMainWorktree
       self.lifecycle = state.lifecycle
-      self.activity = state.activity
     }
   }
 
   let rows: [Row]
+  /// Apart from the rows: these move one only through the groups at the top.
+  private var activities: [ActivityState]
   let unreadFirstRowIDs: Set<SidebarItemID>
   let repositories: IdentifiedArrayOf<Repository>
   let repositoryRoots: [URL]
@@ -384,7 +384,8 @@ struct SidebarStructureInputs: Equatable {
   let isGitEnvironmentBlocked: Bool
   let isInitialLoadComplete: Bool
   let pendingWorktrees: [PendingWorktree]
-  let sidebar: SidebarState
+  /// Not the whole `SidebarState`: it also holds the open worktree, and opening another one moves no row.
+  let sections: OrderedDictionary<Repository.ID, SidebarState.Section>
   let sidebarGrouping: SidebarGrouping
   let nestWorktreesByBranch: Bool
   let groupsAtTop: Set<SidebarStructure.HighlightKind>
@@ -395,6 +396,7 @@ struct SidebarStructureInputs: Equatable {
 
   init(state: RepositoriesFeature.State, sectionSort: SidebarSectionSort, isPinnedClosed: Bool) {
     self.rows = state.sidebarItems.map(Row.init)
+    self.activities = state.sidebarItems.map(\.activity)
     self.unreadFirstRowIDs = state.unreadFirstRowIDs()
     self.repositories = state.repositories
     self.repositoryRoots = state.repositoryRoots
@@ -403,7 +405,7 @@ struct SidebarStructureInputs: Equatable {
     self.isGitEnvironmentBlocked = state.gitEnvironmentError != nil
     self.isInitialLoadComplete = state.isInitialLoadComplete
     self.pendingWorktrees = state.pendingWorktrees
-    self.sidebar = state.sidebar
+    self.sections = state.sidebar.sections
     self.sidebarGrouping = state.sidebarGrouping
     self.nestWorktreesByBranch = state.sidebarNestWorktreesByBranch
     self.groupsAtTop = state.groupsAtTop
@@ -413,12 +415,19 @@ struct SidebarStructureInputs: Equatable {
     self.renaming = state.renaming
   }
 
+  /// Whether nothing but the activity of rows differs.
+  func isSameExceptActivity(as other: Self) -> Bool {
+    var other = other
+    other.activities = activities
+    return self == other
+  }
+
   /// Whether the headings and shortened names built from `other` still hold. False for every status an agent reports.
   func hasSameNames(as other: Self) -> Bool {
     isInitialLoadComplete == other.isInitialLoadComplete
       && repositories == other.repositories
       && pendingWorktrees == other.pendingWorktrees
-      && sidebar.sections == other.sidebar.sections
+      && sections == other.sections
       && rows.elementsEqual(other.rows) {
         $0.id == $1.id && $0.repositoryID == $1.repositoryID && $0.branchName == $1.branchName
           && $0.lifecycle == $1.lifecycle
@@ -454,12 +463,22 @@ extension RepositoriesFeature.State {
     let inputs = SidebarStructureInputs(state: self, sectionSort: sectionSort, isPinnedClosed: isPinnedClosed)
     let last = sidebarStructureInputs.last
     guard last != inputs else { return }
+    let items = listedSidebarItems()
+    let hoists = highlightHoists(of: items)
     sidebarStructureInputs.last = inputs
-    let new = computeSidebarStructure(
-      sectionSort: sectionSort,
-      isPinnedClosed: isPinnedClosed,
-      keepingNamesOf: last.map(inputs.hasSameNames) == true ? sidebarStructure : nil
-    )
+    var new = sidebarStructure
+    if last.map(inputs.isSameExceptActivity) == true,
+      hoists.map(\.section) == sidebarStructure.sections.filter(\.isHighlight)
+    {
+      showStatuses(of: items, in: &new)
+    } else {
+      new = computeSidebarStructure(
+        sectionSort: sectionSort,
+        isPinnedClosed: isPinnedClosed,
+        keepingNamesOf: last.map(inputs.hasSameNames) == true ? sidebarStructure : nil,
+        hoists: hoists
+      )
+    }
     if new != sidebarStructure {
       sidebarStructure = new
     }
@@ -634,8 +653,7 @@ extension RepositoriesFeature.Action {
       .repositoryExpansionChanged, .branchNestExpansionChanged,
       .setAllSidebarGroupsExpanded,
       .setMoveNotifiedWorktreeToTop, .setStatusFilter,
-      .worktreeLineChangesLoaded,
-      .consumeTerminalFocus:
+      .worktreeLineChangesLoaded:
       return .sidebarStructure
 
     // Reorders rewrite the bucket order the selection slice's rows are walked
@@ -772,7 +790,7 @@ extension RepositoriesFeature.Action {
       // always follows `.gitEnvironmentChanged`, so this needs no invalidation.
       .gitEnvironmentChanged,
       .openRepositories, .repositoryRootsResolved,
-      .consumePendingSidebarReveal,
+      .consumePendingSidebarReveal, .consumeTerminalFocus,
       .createRandomWorktree,
       .promptedWorktreeCreationDataLoaded, .promptedWorktreeBranchesLoaded,
       .startPromptedWorktreeCreation,
@@ -885,7 +903,8 @@ extension RepositoriesFeature.State {
   func computeSidebarStructure(
     sectionSort: SidebarSectionSort = .default,
     isPinnedClosed: Bool = false,
-    keepingNamesOf previous: SidebarStructure? = nil
+    keepingNamesOf previous: SidebarStructure? = nil,
+    hoists: [HighlightHoist]? = nil
   ) -> SidebarStructure {
     if !isInitialLoadComplete, repositories.isEmpty {
       return SidebarStructure(
@@ -898,7 +917,7 @@ extension RepositoriesFeature.State {
     }
 
     let items = listedSidebarItems()
-    let hoists = highlightHoists(of: items)
+    let hoists = hoists ?? highlightHoists(of: items)
     let hoistedIDs = hoists.flatMap(\.rowIDs)
     let hoisted = Set(hoistedIDs)
     // A filtered sidebar is the one list of matches, without repositories.
@@ -911,7 +930,7 @@ extension RepositoriesFeature.State {
       )
       : RepositorySectionsBuild(sections: [], reorderableRepositoryIDs: [])
     let sections: [SidebarStructure.Section] =
-      hoists.map { .highlight(kind: $0.kind, rowIDs: $0.rowIDs) } + repoSections.sections
+      hoists.map(\.section) + repoSections.sections
     let hotkeySlots = visibleSlots(
       hoistedIDs: isPinnedClosed ? hoists.filter { $0.kind != .pinned }.flatMap(\.rowIDs) : hoistedIDs,
       hoisted: hoisted,
@@ -922,14 +941,12 @@ extension RepositoriesFeature.State {
     let numberedIDs = (statusFilter == .all ? sections.flatMap(\.rowIDs) : sidebarStructure.numberedRowIDs)
       .filter(pinned.contains).prefix(AppShortcuts.worktreeSelection.count)
     let headingByID = previous?.headingByID ?? repositoryHeadings()
-    let missing = Dictionary(grouping: items.filter { $0.activity.status == .missing }, by: \.repositoryID)
 
     var structure = SidebarStructure(
       sections: sections,
       hoistedRowIDs: hoisted,
       hotkeySlots: hotkeySlots,
       numberedRowIDs: Array(numberedIDs),
-      missingRowIDs: missing.filter { $0.value.count > 1 }.mapValues { $0.map(\.id) },
       repositoryHighlightByID: repositoryHighlights(for: hoistedIDs),
       reorderableRepositoryIDs: repoSections.reorderableRepositoryIDs,
       headingByID: headingByID,
@@ -937,10 +954,17 @@ extension RepositoriesFeature.State {
       isPinnedClosed: isPinnedClosed,
       isFiltered: statusFilter != .all
     )
+    showStatuses(of: items, in: &structure)
+    return structure
+  }
+
+  /// Everything a status changes in the structure without moving a row.
+  private func showStatuses(of items: [SidebarItemFeature.State], in structure: inout SidebarStructure) {
+    let missing = Dictionary(grouping: items.filter { $0.activity.status == .missing }, by: \.repositoryID)
+    structure.missingRowIDs = missing.filter { $0.value.count > 1 }.mapValues { $0.map(\.id) }
     let status = { (id: Worktree.ID) in sidebarItems[id: id]?.activity.status }
     structure.scrollMarks = structure.scrollMarks(in: structure.listSections, status: status)
     structure.topScrollMarks = structure.scrollMarks(in: structure.topSections, status: status)
-    return structure
   }
 
   private func repositoryHeadings() -> [Repository.ID: SidebarRepositoryHeading] {
@@ -978,6 +1002,8 @@ extension RepositoriesFeature.State {
   struct HighlightHoist {
     let kind: SidebarStructure.HighlightKind
     let rowIDs: [Worktree.ID]
+
+    var section: SidebarStructure.Section { .highlight(kind: kind, rowIDs: rowIDs) }
   }
 
   /// The groups that are switched on. A worktree is in the one for its status,

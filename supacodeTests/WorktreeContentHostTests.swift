@@ -382,7 +382,7 @@ struct WorktreeContentHostTests {
 
     append((0...199).map { "N\($0)" }, to: host, surfaceID: surfaceID)
     let read = try #require(host.notifications.first { $0.title == "N50" })
-    host.markNotificationRead(id: read.id)
+    host.markNotificationsRead(ids: [read.id])
     append(["N200"], to: host, surfaceID: surfaceID)
 
     #expect(host.notifications.count == 200)
@@ -398,7 +398,7 @@ struct WorktreeContentHostTests {
     host.registerSurfaceState(for: surfaceID)
     append(["Read", "Unread"], to: host, surfaceID: surfaceID)
     let read = try #require(host.notifications.first { $0.title == "Read" })
-    host.markNotificationRead(id: read.id)
+    host.markNotificationsRead(ids: [read.id])
 
     host.dismissReadNotifications(ofSurfaces: [UUID()])
     #expect(host.notifications.count == 2)
