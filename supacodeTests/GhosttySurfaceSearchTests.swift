@@ -278,7 +278,8 @@ struct GhosttySurfaceSearchTests {
   }
 
   private func wait(in window: NSWindow, until condition: () -> Bool) async {
-    for _ in 0..<200 where !condition() {
+    let deadline = ContinuousClock.now + HangGuard.duration
+    while ContinuousClock.now < deadline, !condition() {
       window.contentView?.layoutSubtreeIfNeeded()
       await withCheckedContinuation { continuation in
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(10)) { continuation.resume() }

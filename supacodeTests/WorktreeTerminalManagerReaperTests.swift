@@ -124,7 +124,7 @@ struct WorktreeTerminalManagerReaperTests {
       .init(name: untrackedSession, clients: 3),
     ])
 
-    await manager.terminateAllSessions()
+    await manager.terminateAllSessions(killBudget: HangGuard.duration)
 
     #expect(killed.value == [trackedSession])
   }
@@ -178,7 +178,7 @@ struct WorktreeTerminalManagerReaperTests {
     let live = ChromeTabContent(id: contentID, workingDirectory: "/moved")
     #expect(ContentRuntime.liveValue.provision(live, at: .fallback))
 
-    await manager.terminateAllSessions()
+    await manager.terminateAllSessions(killBudget: HangGuard.duration)
     // What `applicationWillTerminate` writes, once no content is left alive.
     manager.cancelPendingLayoutSaves()
     manager.saveAllLayoutSnapshots()

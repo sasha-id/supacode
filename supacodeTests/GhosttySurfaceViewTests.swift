@@ -552,10 +552,9 @@ struct GhosttySurfaceViewTests {
   /// Polls the screen until every needle has been echoed, then returns its rows.
   private static func screenLines(
     _ surface: ghostty_surface_t,
-    containingAll needles: [String],
-    timeout: Duration = .seconds(10)
+    containingAll needles: [String]
   ) async -> [String]? {
-    let deadline = ContinuousClock.now.advanced(by: timeout)
+    let deadline = ContinuousClock.now + HangGuard.duration
     while ContinuousClock.now < deadline {
       let contents = readText(surface, tag: GHOSTTY_POINT_SCREEN)
       if needles.allSatisfy(contents.contains) {
@@ -1432,7 +1431,8 @@ private final class CapturedMouseTerminal {
     let surface = try #require(view.surface)
     window.contentView = view.hostedView()
     window.contentView?.layoutSubtreeIfNeeded()
-    for _ in 0..<200 where !ghostty_surface_mouse_captured(surface) { await wait(0.025) }
+    let deadline = ContinuousClock.now + HangGuard.duration
+    while ContinuousClock.now < deadline, !ghostty_surface_mouse_captured(surface) { await wait(0.025) }
     try #require(ghostty_surface_mouse_captured(surface))
   }
 
@@ -1493,7 +1493,8 @@ private final class CapturedMouseTerminal {
 
   /// Whether the left and middle button events the program has read so far become exactly `expected`.
   func programReceives(_ expected: [String]) async -> Bool {
-    for _ in 0..<80 {
+    let deadline = ContinuousClock.now + HangGuard.duration
+    while ContinuousClock.now < deadline {
       let reports = ((try? String(contentsOf: input, encoding: .utf8)) ?? "").split(separator: "\u{1b}[<")
       let events = reports.compactMap { report -> String? in
         let phase = report.hasSuffix("m") ? "release" : "press"

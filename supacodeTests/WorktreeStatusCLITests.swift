@@ -209,7 +209,7 @@ struct WorktreeStatusCLITests {
       #expect(resources.value.isEmpty)
 
       _ = try await cli(["worktree", verb, "-w", "named%2Fworktree"]).succeeding()
-      #expect(commands.value == ["supacode://worktree/named%2Fworktree/\(verb)?timeout=30"])
+      #expect(commands.value == ["supacode://worktree/named%2Fworktree/\(verb)?timeout=\(HangGuard.seconds)"])
 
       let help = try await Self.runCLI(arguments: ["help", "worktree", verb], socketPath: "")
       #expect(help.succeeding().contains("Worktree ID (required)."))
@@ -221,7 +221,7 @@ struct WorktreeStatusCLITests {
     let commands = LockIsolated<[String]>([])
     try await withFixture(rows: [], commands: commands) { cli, _, _ in
       _ = try await cli(["worktree", "unarchive"]).succeeding()
-      #expect(commands.value == ["supacode://worktree/own%2Fworktree/unarchive?timeout=30"])
+      #expect(commands.value == ["supacode://worktree/own%2Fworktree/unarchive?timeout=\(HangGuard.seconds)"])
     }
   }
 
@@ -297,10 +297,8 @@ struct WorktreeStatusCLITests {
     let output = Pipe()
     let error = Pipe()
     process.executableURL = executableURL
-    // Well under the CLI's default, but generous enough that a busy main actor
-    // (the fixture answers on it) does not read as a timeout. `.timeLimit` is
-    // the real backstop against a fixture that never answers.
-    process.arguments = arguments.first == "help" ? arguments : arguments + ["--timeout", "30"]
+    // The fixture answers on the main actor, which can be busy for minutes.
+    process.arguments = arguments.first == "help" ? arguments : arguments + ["--timeout", "\(HangGuard.seconds)"]
     process.environment = ProcessInfo.processInfo.environment.merging(
       ["SUPACODE_SOCKET_PATH": socketPath, "SUPACODE_WORKTREE_ID": "own%2Fworktree"],
       uniquingKeysWith: { _, fixture in fixture }

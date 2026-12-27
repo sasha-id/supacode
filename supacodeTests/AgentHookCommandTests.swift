@@ -1354,7 +1354,7 @@ struct AgentHookCommandTests {
     // The hook is acked from the accept thread and exits before the handler has
     // hopped to the main actor, so the signals land after the process is gone.
     let watchdog = Task {
-      try? await Task.sleep(for: .seconds(10))
+      try? await Task.sleep(for: HangGuard.duration)
       arrivedContinuation.finish()
     }
     for await _ in arrived {}
@@ -1405,7 +1405,7 @@ struct AgentHookCommandTests {
     // A held-open pipe has no host deadline to kill the hook, so bound it here or a
     // regression in the stdin capture hangs the suite instead of failing it.
     let watchdog = Task {
-      try? await Task.sleep(for: .seconds(closesStdin ? 30 : 5))
+      try? await Task.sleep(for: HangGuard.duration)
       if process.isRunning { process.terminate() }
     }
     for await _ in exited {}

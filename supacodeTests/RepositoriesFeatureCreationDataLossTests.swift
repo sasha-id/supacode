@@ -117,8 +117,8 @@ struct RepositoriesFeatureCreationDataLossTests {
         fetchOrigin: false
       )
     )
-    await store.receive(\.createRandomWorktreeFailed, timeout: .seconds(60))
-    await store.finish(timeout: .seconds(60))
+    await store.receive(\.createRandomWorktreeFailed, timeout: HangGuard.duration)
+    await store.finish(timeout: HangGuard.duration)
 
     #expect(FileManager.default.fileExists(atPath: uncommitted.path(percentEncoded: false)))
   }
@@ -148,8 +148,8 @@ struct RepositoriesFeatureCreationDataLossTests {
           path: sandbox.root.appending(path: "elsewhere").path(percentEncoded: false))
       )
     )
-    await store.receive(\.createRandomWorktreeFailed, timeout: .seconds(60))
-    await store.finish(timeout: .seconds(60))
+    await store.receive(\.createRandomWorktreeFailed, timeout: HangGuard.duration)
+    await store.finish(timeout: HangGuard.duration)
 
     #expect(FileManager.default.fileExists(atPath: keep.path(percentEncoded: false)))
   }
@@ -192,9 +192,9 @@ struct RepositoriesFeatureCreationDataLossTests {
         fetchOrigin: false
       )
     )
-    await store.receive(\.createRandomWorktreeFailed, timeout: .seconds(60))
-    await store.receive(\.repositoriesLoaded, timeout: .seconds(60))
-    await store.finish(timeout: .seconds(60))
+    await store.receive(\.createRandomWorktreeFailed, timeout: HangGuard.duration)
+    await store.receive(\.repositoriesLoaded, timeout: HangGuard.duration)
+    await store.finish(timeout: HangGuard.duration)
 
     let created = sandbox.baseDirectory.appending(path: "feature", directoryHint: .isDirectory)
     #expect(FileManager.default.fileExists(atPath: created.path(percentEncoded: false)))
@@ -223,8 +223,8 @@ struct RepositoriesFeatureCreationDataLossTests {
         fetchOrigin: false
       )
     )
-    await store.receive(\.createRandomWorktreeFailed, timeout: .seconds(60))
-    await store.finish(timeout: .seconds(60))
+    await store.receive(\.createRandomWorktreeFailed, timeout: HangGuard.duration)
+    await store.finish(timeout: HangGuard.duration)
 
     #expect(FileManager.default.fileExists(atPath: keep.path(percentEncoded: false)))
   }
@@ -244,8 +244,8 @@ struct RepositoriesFeatureCreationDataLossTests {
     await store.send(createFeature(in: sandbox, pendingID: pendingID))
     if isCancelled { await store.send(.cancelPendingWorktree(pendingID)) }
     release.finish()
-    await store.receive(\.createRandomWorktreeFailed, timeout: .seconds(60))
-    await store.finish(timeout: .seconds(60))
+    await store.receive(\.createRandomWorktreeFailed, timeout: HangGuard.duration)
+    await store.finish(timeout: HangGuard.duration)
 
     #expect(store.state.messages.first?.detail?.contains("already exists") == (isCancelled ? nil : true))
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false)).isEmpty)
@@ -282,8 +282,8 @@ struct RepositoriesFeatureCreationDataLossTests {
         in: sandbox, pendingID: pendingID, placement: WorktreePlacementOverride(name: "mine", path: nil)))
     if isCancelled { await store.send(.cancelPendingWorktree(pendingID)) }
     release.finish()
-    await store.receive(\.createRandomWorktreeFailed, timeout: .seconds(60))
-    await store.finish(timeout: .seconds(60))
+    await store.receive(\.createRandomWorktreeFailed, timeout: HangGuard.duration)
+    await store.finish(timeout: HangGuard.duration)
 
     #expect(FileManager.default.fileExists(atPath: uncommitted.path(percentEncoded: false)) == hasWorktree)
     #expect(try await branchExists("feature", in: sandbox))
@@ -356,8 +356,8 @@ struct RepositoriesFeatureCreationDataLossTests {
     )
     await store.send(.cancelPendingWorktree(pendingID))
     cancelledContinuation.finish()
-    await store.receive(\.createRandomWorktreeFailed, timeout: .seconds(60))
-    await store.finish(timeout: .seconds(60))
+    await store.receive(\.createRandomWorktreeFailed, timeout: HangGuard.duration)
+    await store.finish(timeout: HangGuard.duration)
 
     #expect(FileManager.default.fileExists(atPath: uncommitted.path(percentEncoded: false)))
     #expect(try await branchExists("feature", in: sandbox))
@@ -392,7 +392,7 @@ struct RepositoriesFeatureCreationDataLossTests {
         repositoryID: repositoryID, nameSource: .explicit("Feature"),
         baseRefSource: .repositorySetting, fetchOrigin: false, pendingID: retryID))
     continuation.finish(throwing: GitClientError.commandFailed(command: "wt sw", message: "boom"))
-    await store.finish(timeout: .seconds(60))
+    await store.finish(timeout: HangGuard.duration)
     await store.skipReceivedActions()
 
     #expect(started.value == ["feature"])
@@ -451,8 +451,8 @@ struct RepositoriesFeatureCreationDataLossTests {
     let store = makeReuseStore(sandbox)
 
     await store.send(reuseExisting(in: sandbox))
-    await store.receive(\.createRandomWorktreeSucceeded, timeout: .seconds(60))
-    await store.finish(timeout: .seconds(60))
+    await store.receive(\.createRandomWorktreeSucceeded, timeout: HangGuard.duration)
+    await store.finish(timeout: HangGuard.duration)
 
     let created = sandbox.baseDirectory.appending(path: "existing").path(percentEncoded: false)
     let head = try await Sandbox.git(["-C", created, "symbolic-ref", "HEAD"])
@@ -478,8 +478,8 @@ struct RepositoriesFeatureCreationDataLossTests {
     await store.send(reuseExisting(in: sandbox, pendingID: pendingID))
     await store.send(.cancelPendingWorktree(pendingID))
     cancelledContinuation.finish()
-    await store.receive(\.createRandomWorktreeSucceeded, timeout: .seconds(60))
-    await store.finish(timeout: .seconds(60))
+    await store.receive(\.createRandomWorktreeSucceeded, timeout: HangGuard.duration)
+    await store.finish(timeout: HangGuard.duration)
 
     let created = sandbox.baseDirectory.appending(path: "existing").path(percentEncoded: false)
     #expect(!FileManager.default.fileExists(atPath: created))
@@ -497,8 +497,8 @@ struct RepositoriesFeatureCreationDataLossTests {
 
     for _ in 1...2 {
       await store.send(reuseExisting(in: sandbox))
-      await store.receive(\.createRandomWorktreeFailed, timeout: .seconds(60))
-      await store.finish(timeout: .seconds(60))
+      await store.receive(\.createRandomWorktreeFailed, timeout: HangGuard.duration)
+      await store.finish(timeout: HangGuard.duration)
       // The retry is refused before git runs, so nothing follows its failure.
       await store.skipReceivedActions(strict: false)
     }
@@ -524,8 +524,8 @@ struct RepositoriesFeatureCreationDataLossTests {
     let store = makeReuseStore(sandbox)
 
     await store.send(reuseExisting(in: sandbox))
-    await store.receive(\.createRandomWorktreeFailed, timeout: .seconds(60))
-    await store.finish(timeout: .seconds(60))
+    await store.receive(\.createRandomWorktreeFailed, timeout: HangGuard.duration)
+    await store.finish(timeout: HangGuard.duration)
 
     #expect(store.state.messages.first?.detail?.contains("already exists") == true)
     let contents = try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))
@@ -562,8 +562,8 @@ struct RepositoriesFeatureCreationDataLossTests {
       await store.send(.cancelPendingWorktree(pendingID))
     }
     readyContinuation.finish()
-    await store.receive(\.createRandomWorktreeFailed, timeout: .seconds(60))
-    await store.finish(timeout: .seconds(60))
+    await store.receive(\.createRandomWorktreeFailed, timeout: HangGuard.duration)
+    await store.finish(timeout: HangGuard.duration)
 
     #expect(store.state.messages.first?.detail?.contains("already checked out") == (isCancelled ? nil : true))
     #expect(FileManager.default.fileExists(atPath: uncommitted.path(percentEncoded: false)))
@@ -584,8 +584,8 @@ struct RepositoriesFeatureCreationDataLossTests {
     }
 
     await store.send(reuseExisting(in: sandbox))
-    await store.receive(\.createRandomWorktreeFailed, timeout: .seconds(60))
-    await store.finish(timeout: .seconds(60))
+    await store.receive(\.createRandomWorktreeFailed, timeout: HangGuard.duration)
+    await store.finish(timeout: HangGuard.duration)
 
     #expect(try await !branchExists("existing", in: sandbox))
   }

@@ -377,7 +377,7 @@ nonisolated struct ForegroundSSHProcessLookupTests {
     var chunk = [UInt8](repeating: 0, count: 256)
     while output.split(separator: "ready", omittingEmptySubsequences: false).count < 3 {
       var descriptor = pollfd(fd: controller, events: Int16(POLLIN), revents: 0)
-      try #require(poll(&descriptor, 1, 10_000) == 1, "the stand-in never read the terminal")
+      try #require(poll(&descriptor, 1, Int32(HangGuard.seconds * 1_000)) == 1, "the stand-in never read the terminal")
       let count = read(controller, &chunk, chunk.count)
       try #require(count > 0)
       output += String(bytes: chunk[..<count], encoding: .utf8) ?? ""

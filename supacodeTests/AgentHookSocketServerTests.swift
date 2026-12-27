@@ -194,7 +194,7 @@ struct AgentHookSocketServerTests {
     #expect(write(descriptors[1], message, message.utf8.count) == message.utf8.count)
     close(descriptors[1])
 
-    let payload = AgentHookSocketServer.readPayload(from: descriptors[0], deadline: .now + .seconds(60))
+    let payload = AgentHookSocketServer.readPayload(from: descriptors[0], deadline: .now + HangGuard.duration)
     #expect(payload.flatMap { String(bytes: $0, encoding: .utf8) } == message)
   }
 
@@ -340,7 +340,7 @@ struct AgentHookSocketServerTests {
       continuation.yield(CapturedSignal(id: id, metadata: metadata, surfaceID: surface))
     }
     let watchdog = Task {
-      try? await Task.sleep(for: .seconds(10))
+      try? await Task.sleep(for: HangGuard.duration)
       continuation.finish()
     }
     defer { watchdog.cancel() }
