@@ -60,17 +60,42 @@ extension RepositoriesFeature {
     order.deletesBranch = settingsFile.global.deleteBranchOnDeleteWorktree
     let client = gitClient(for: order.worktree)
     return .run { [order] send in
+      var order = order
       do {
-        let verdict = try await client.deletionVerdict(order)
-        if case .unsavedWork(let work) = verdict {
+        var verdict = try await client.deletionVerdict(order)
+        if order.mergedBranch == nil, case .unsavedWork(let work?) = verdict, work.unpushedCommits.count > 0 {
+          do {
+            order.mergedCommit = try await mergedCommit(of: order.worktree)
+          } catch {
+            // Offline, nothing is known about a merge: the next check asks again.
+            if case .failed = PullRequestLookup.Outcome(error) { return }
+          }
+          if order.mergedCommit != nil { verdict = try await client.deletionVerdict(order) }
+        }
+        switch verdict {
+        case .unsavedWork(let work):
           await send(.automaticDeletionKept(order, repositoryID, detail: DeletionDetails.whyKept(work)))
-        } else if verdict != .otherBranch {
+        case .proceed(let checked, _, _) where checked.isMissing:
+          // Its disk may only be unplugged.
+          await send(.automaticDeletionKept(order, repositoryID, detail: "Not deleted, its folder is missing"))
+        case .proceed, .moreLosses:
           await send(.deleteSidebarItemConfirmed(order.worktree.id, repositoryID, order: order))
+        case .otherBranch: break
         }
       } catch {
         await send(.automaticDeletionKept(order, repositoryID, detail: error.localizedDescription))
       }
     }
+  }
+
+  /// Asked for here, because archived rows are left out when pull requests are loaded.
+  private func mergedCommit(of worktree: Worktree) async throws -> String? {
+    let root = worktree.repositoryRootURL
+    guard worktree.host == nil, let forgeID = await forgeRegistry.resolveForgeID(root, nil),
+      let forge = forgeRegistry.client(forgeID), let project = await forge.resolveProject(root)
+    else { return nil }
+    let pullRequest = try await forge.fetchSummaries(project, [worktree.name])[worktree.name]
+    return pullRequest?.state == .merged ? pullRequest?.headCommitID : nil
   }
 
   private func accept(_ period: AutoDeletePeriod, state: inout State) -> Effect<Action> {

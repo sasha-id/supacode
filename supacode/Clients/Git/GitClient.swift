@@ -1440,7 +1440,7 @@ struct GitClient {
     }
     if order.isAutomatic {
       let work = try? await unsavedWork(
-        in: worktree, deletedBranches: deletesBranch ? [worktree.name] : [], mergedCommit: order.mergedCommit)
+        in: worktree, deletesBranch: deletesBranch, mergedCommit: order.mergedCommit)
       guard let work, work.isEmpty, !work.hasUncheckedSubmodules else { return .unsavedWork(work) }
     }
     // The question already said so when another branch was checked out.
@@ -1450,31 +1450,30 @@ struct GitClient {
       keptBranch: wasToGo && !deletesBranch && commit != nil ? worktree.name : nil)
   }
 
-  /// What an automatic deletion must not take: the losses without the ignored files and the merged commits.
-  /// `hasUncheckedSubmodules` stays set only where a submodule has commits no remote has.
+  /// What an automatic deletion must not take: the losses without the ignored files. `hasUncheckedSubmodules` stays
+  /// set only where a submodule has commits no remote has.
   nonisolated private func unsavedWork(
-    in worktree: Worktree, deletedBranches: [String], mergedCommit: String?
+    in worktree: Worktree, deletesBranch: Bool, mergedCommit: String?
   ) async throws -> DeletionDetails {
-    var work = try await deletionDetails(of: worktree, deletedBranches: deletedBranches)
+    var work = try await deletionDetails(of: worktree, deletedBranches: [])
     work.ignored = .init()
-    // After a squash or rebase merge no other branch has the merged commits. Git fails where the merged commit was
-    // never fetched, and then all of them count.
-    if work.unpushedCommits.count > 0, let tip = work.commit, let mergedCommit,
-      let beyond = try? await runGit(
+    if let tip = work.commit, deletesBranch || work.checkedOutBranch == nil {
+      // Not on another local branch, which the next automatic deletion can take. The HEAD of a bare repository is such
+      // a branch too. A merged commit that was never fetched is left out.
+      let root = worktree.repositoryRootURL
+      let mainHead = try await isBareRepository(for: root) ? [] : ["main-worktree/HEAD"]
+      let commits = try await runGit(
         operation: .deletionLosses,
-        arguments: [
-          "-C", worktree.repositoryRootURL.path(percentEncoded: false), "rev-list", tip, "--not", mergedCommit, "--",
-        ])
-    {
-      let ids = Set(beyond.split(separator: "\n").map(String.init))
-      work.unpushedCommits = .init(work.unpushedCommits.ids.filter(ids.contains))
+        arguments: ["-C", root.path(percentEncoded: false), "rev-list", "--ignore-missing", tip, "--not"]
+          + mainHead + [mergedCommit].compactMap(\.self) + ["--remotes", "--tags", "--"])
+      work.unpushedCommits = .init(commits.split(separator: "\n").map(String.init))
     }
     if work.hasUncheckedSubmodules {
       let commits = try await runGit(
         operation: .deletionLosses,
         arguments: [
           "-C", worktree.workingDirectory.path(percentEncoded: false), "submodule", "--quiet", "foreach",
-          "--recursive", "git rev-list --max-count=1 --all HEAD --not --remotes --tags",
+          "--recursive", "git rev-list --max-count=1 --all HEAD --not --remotes",
         ])
       work.hasUncheckedSubmodules = !commits.isEmpty
     }

@@ -694,15 +694,11 @@ extension RepositoriesFeature {
         repositoriesLogger.info("Auto-deleting \(targets.count) expired archived worktree(s).")
         return .merge(
           targets.map { worktree, repositoryID in
-            if let approved = state.approvedExpiries[worktree.id] {
+            // Approved for this one deletion: when its script fails, the next check looks again.
+            if let approved = state.approvedExpiries.removeValue(forKey: worktree.id) {
               return .send(.deleteSidebarItemConfirmed(worktree.id, repositoryID, order: approved))
             }
-            let pullRequest = state.sidebarItems[id: worktree.id]?.pullRequest
-            return deleteAutomatically(
-              DeletionOrder(
-                worktree: worktree, mergedCommit: pullRequest?.state == .merged ? pullRequest?.headCommitID : nil,
-                isAutomatic: true),
-              in: repositoryID)
+            return deleteAutomatically(DeletionOrder(worktree: worktree, isAutomatic: true), in: repositoryID)
           }
         )
 

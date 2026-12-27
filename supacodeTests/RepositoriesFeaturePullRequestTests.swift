@@ -235,8 +235,45 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     await store.skipInFlightEffects(strict: false)
   }
 
-  /// Archived after a squash merge: its commits are merged, whatever no branch has.
-  @Test(.dependencies) func anExpiredWorktreeKnowsItsMergedCommit() async {
+  /// Squash merged, so no branch has its commits, and archived rows have no pull request data.
+  @Test(.dependencies) func anExpiredWorktreeAsksWhetherItsCommitsAreMerged() async {
+    let isOnline = LockIsolated(false)
+    let merged = makePullRequest(state: .merged, headRefName: "feature", headCommitID: "c0ffee")
+    let (store, feature) = makeExpiredStore(
+      project: GithubRemoteInfo(host: "github.com", owner: "a", repo: "b")
+    ) {
+      if !isOnline.value { throw GithubCLIError.commandFailed("no network") }
+      return ["feature": merged]
+    }
+    // Nothing is known, so nothing is decided.
+    await store.send(.autoDeleteExpiredArchivedWorktrees)
+    await store.finish()
+    await store.skipReceivedActions(strict: false)
+    #expect(store.state.messages.isEmpty)
+    #expect(
+      store.state.sidebar.archivedWorktrees.map(\.archivedAt) == [Date(timeIntervalSince1970: 0)])
+    #expect(store.state.isWorktreeArchived(feature))
+
+    isOnline.setValue(true)
+    await store.send(.autoDeleteExpiredArchivedWorktrees)
+    await store.receive(\.worktreeDeleted)
+    #expect(store.state.messages.isEmpty)
+    await store.skipInFlightEffects(strict: false)
+  }
+
+  @Test(.dependencies) func anExpiredWorktreeWithoutACodeHostDoesNotWait() async {
+    let (store, feature) = makeExpiredStore(project: nil) { [:] }
+    await store.send(.autoDeleteExpiredArchivedWorktrees)
+    await store.receive(\.automaticDeletionKept)
+    await store.finish()
+    #expect(store.state.isWorktreeArchived(feature))
+    #expect(store.state.messages.first?.detail == "Not deleted, 1 commit only here")
+  }
+
+  /// One archived worktree, "feature", with a commit only the merged commit "c0ffee" accounts for.
+  private func makeExpiredStore(
+    project: GithubRemoteInfo?, pullRequests: @escaping @Sendable () throws -> [String: ForgePullRequest]
+  ) -> (TestStoreOf<RepositoriesFeature>, Worktree.ID) {
     let repoRoot = "/tmp/expired-merged"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let feature = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
@@ -249,22 +286,23 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
         item: .init(archivedAt: Date(timeIntervalSince1970: 0)))
     }
     state.reconcileSidebarForTesting()
-    state.sidebarItems[id: feature.id]?.pullRequest = makePullRequest(
-      state: .merged, headRefName: "feature", headCommitID: "c0ffee")
-    let orders = LockIsolated<[DeletionOrder]>([])
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
       $0.date = .constant(Date(timeIntervalSince1970: 1_000_000))
+      $0.uuid = .incrementing
+      $0.githubCLI.resolveRemoteInfo = { _ in project }
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in try pullRequests() }
+      $0.gitClient.remoteInfo = { _ in nil }
+      $0.gitClient.removeWorktree = { worktree, _ in worktree.workingDirectory }
       $0.gitClient.deletionVerdict = { order in
-        orders.withValue { $0.append(order) }
-        return .unsavedWork(nil)
+        order.mergedCommit == "c0ffee"
+          ? .proceed(order.worktree, deletesBranch: true, keptBranch: nil)
+          : .unsavedWork(DeletionDetails(unpushedCommits: .init(["d"])))
       }
     }
     store.exhaustivity = .off
-    await store.send(.autoDeleteExpiredArchivedWorktrees)
-    await store.receive(\.automaticDeletionKept)
-    #expect(orders.value.map(\.mergedCommit) == ["c0ffee"])
+    return (store, feature.id)
   }
 
   @Test(.dependencies) func mergedDeleteNeverStartsTheScriptOnAnotherBranch() async {
