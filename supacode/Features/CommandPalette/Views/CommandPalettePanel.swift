@@ -131,9 +131,9 @@ final class CommandPalettePanelHostView: NSView {
     // observer.
     guard let anchorWindow = (NSApp.keyWindow as? PaneWindow) ?? window else { return }
     let panel = self.panel ?? makePanel()
-    // Fresh hosting view on every present so `CommandPaletteOverlayView.task`
-    // re-runs and re-asserts first responder on the query field. The panel and
-    // its observer are reused, but `orderOut` alone never re-fires the task.
+    // Fresh hosting view on every present, so the query field arrives in the
+    // window again and takes the keyboard. The panel and its observer are reused,
+    // but `orderOut` alone never makes the field arrive again.
     let hostingView = NSHostingView(
       rootView: CommandPaletteOverlayView(store: store, content: content, theme: theme)
     )
@@ -151,6 +151,9 @@ final class CommandPalettePanelHostView: NSView {
       anchorWindow.addChildWindow(panel, ordered: .above)
     }
     installKeyMonitorIfNeeded()
+    // A reused window of the same size is not laid out by itself before the field asks for the keyboard,
+    // and a field that does not exist yet never gets it.
+    panel.layoutIfNeeded()
     panel.makeKeyAndOrderFront(nil)
   }
 
@@ -321,8 +324,8 @@ final class CommandPalettePanelHostView: NSView {
   }
 
   private func hidePanel() {
-    // Drop the hosting view so the next present builds a fresh one (re-running
-    // the focus task); the panel and its observer are kept for reuse.
+    // Drop the hosting view so the next present builds a fresh one (whose
+    // field takes the keyboard); the panel and its observer are kept for reuse.
     removeKeyMonitor()
     hostingView = nil
     shade?.removeFromSuperview()
