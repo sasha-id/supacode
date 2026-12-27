@@ -14,7 +14,6 @@ Supacode is a macOS terminal emulator that for running multiple coding agents in
 
 - **TCA (swift-composable-architecture)**: App state, reducers, side effects
 - **GhosttyKit**: Terminal emulator (built from Zig source in ThirdParty/ghostty)
-- **Sparkle**: Auto-update framework
 - **swift-dependencies**: Dependency injection for TCA clients
 
 ## Code Guidelines

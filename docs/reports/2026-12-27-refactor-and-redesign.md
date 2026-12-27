@@ -1,8 +1,8 @@
 # Refactor and redesign — final report
 
-**Date:** 2026-12-27 · **Range:** `a54074f1..971fa6bc` · **Scope:** new interface, safety fixes, speed, terminal engine upgrade
+**Date:** 2026-12-27 · **Range:** `a54074f1..50311237` · **Scope:** new interface, safety fixes, speed, terminal engine upgrade
 
-The new interface is in the code. In the measured build, launch, close, split and switching are 25 to 53 % faster than before. Memory shows no proven difference. The last eight commits were not measured.
+The new interface is in the code. In the measured build, launch, close, split and switching are 25 to 53 % faster than before. Memory shows no proven difference. The last commits were not measured.
 
 **Before installing:** quit the old app with "Quit and Terminate Sessions". The new zmx cannot take over sessions of the old one. Old tabs would be blank, their programs would keep running unseen, and the new app could not end them.
 
@@ -14,6 +14,7 @@ The new interface is in the code. In the measured build, launch, close, split an
 - **Tabs and panes:** one status mark per tab, a count of what the tab strip cannot show, a frame around each pane. A tab whose program ended stays and offers the next step.
 - **Switcher, palette, bell, menu bar and Dock:** they list agents and worktrees by state.
 - **Changed files, pull request pane, settings and dialogs** are redesigned. Settings have a search.
+- A failed command shows the program's own reason instead of the command line.
 - Panes without the keyboard are no longer dimmed by default. Your Ghostty config can still dim them.
 - Agents that report their own state (OSC 7501) are now understood.
 
@@ -26,6 +27,7 @@ The new interface is in the code. In the measured build, launch, close, split an
 - Quitting from the Dock asks like Cmd-Q does. Logout is never blocked.
 - Programs cannot read the clipboard without consent.
 - A failed worktree creation does not delete folders it did not create.
+- When a clone fails, passwords and queries in its address are hidden.
 - `supacode worktree delete` and `archive` need `-w`. `supacode tab send` is new and needs `-t`.
 
 **Engine and services.**
@@ -96,7 +98,7 @@ The key-handled difference is also smaller than one screen frame.
 
 - The Release build crashed at every launch.
 - A filter bar in the sidebar made launch, closing and worktree switching slower.
-- The command palette took no text from its second opening. See "Not verified".
+- The command palette took no text from its second opening. Confirmed fixed in a running build: 5 of 5 openings, also in "Go to Worktree" and over Settings.
 
 ## Left out on purpose
 
@@ -119,18 +121,20 @@ The key-handled difference is also smaller than one screen frame.
 | Limit | When it shows |
 | --- | --- |
 | **Automatic deletes do not check for losses** (uncommitted files, unpushed commits). The old version did not either. | Only if "delete after merge" or deleting archived worktrees after a period is switched on. Both are off by default. **Open decision.** |
-| Menu commands of the window may stay grey after Cancel. Cause not proven. | After Cancel in a question or in the quit dialog. |
 | A restored remote tab opens in the repository root, because Ghostty does not report the remote folder. | Reopening a remote tab. |
 | A remote session of a repository that is not loaded may survive stopping all sessions. | "Terminate All" or "Quit and Stop All" with such a repository. |
 | The setup script does not run for worktrees on another computer. | Creating a remote worktree. |
 | A pull request can read as merged while it only entered the merge queue. | Merging with `gh` on a repository with a merge queue. |
+| Cmd-W closes the window when "Close Tab" is not available. The same before this work. | Pressing Cmd-W at such a moment. |
+| A signed query in a saved remote's address can appear in the error. | A fetch from that remote fails. |
+| Two GitLab warnings log the tool's whole answer. | Those warnings are logged. |
+| The reason of a failed merge is cut off. | The sidebar is at its narrowest. |
 | A failure can read only "Empty output". | Git fails without printing anything. |
 | A SwiftUI AttributeGraph cycle is logged. The old version has it too. | Changing which worktree is visible. |
 | Older Ghostty behaviour: a message can reach the wrong terminal, and some messages leak. | Rare: a closed terminal's address is reused. |
 | Closing a pane still frees the terminal on the main thread, about 45 ms. | Every close. |
 | Creating the colour panel at launch costs 70 to 85 ms. | Every launch. |
 | No tests for input methods, dead keys or terminal key equivalents. | A change to terminal input could break them unnoticed. |
-| `AGENTS.md` still lists Sparkle as a dependency. | Reading the file. |
 
 ## Would Rust help?
 
@@ -140,13 +144,12 @@ The key-handled difference is also smaller than one screen frame.
 4. The speed still to win can be won in Swift.
 5. A wish for a Linux or Windows version would change the answer.
 
-The timing shares are estimates from profiles of earlier builds.
+A later study of 12 areas of the code came to the same answer. The timing shares are estimates from profiles of earlier builds.
 
 ## Not verified
 
-- **The final code's speed.** The measured build is eight commits older than `971fa6bc`.
-- **Continuous integration on `971fa6bc`** had not finished when this was written. The last recorded full run, on `4c5af25c`, passed 4779 tests and failed 2 on 30-second waits on a slow runner. Those waits were raised afterwards.
-- **The command palette fix** was not confirmed in a running build.
+- **The final code's speed.** The measured build, `850a7701`, is older than the final code, `50311237`.
+- **Continuous integration on the final code.** The last complete run before this report was on `971fa6bc`: 4,786 tests passed, 0 failed.
 - **A full working day with real agents.**
 - **Updating while old sessions still run.**
 - **Checks by hand:** the menu bar panel, the sidebar sort menu, the file "…" menu, Restart and lost SSH in an ended tab, quick `--input` into a sleeping tab, and that Return does not delete when the Delete button has keyboard focus.
