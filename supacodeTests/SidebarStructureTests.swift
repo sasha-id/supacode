@@ -1260,7 +1260,9 @@ struct SidebarStructureTests {
       }
       state.reconcileSidebarForTesting()
       #expect(state.sidebarStructure.hotkeySlots.first?.id == pinned)
-      #expect(state.sidebarStructure.scrollMarks.map(\.status) == [.waiting])
+      // Pinned scrolls by itself, so its mark is not beside the list.
+      #expect(state.sidebarStructure.pinnedScrollMarks == [KitScrollMark(position: 0.5, status: .waiting)])
+      #expect(state.sidebarStructure.scrollMarks.isEmpty)
 
       @Shared(.sidebarPinnedClosed) var isPinnedClosed
       $isPinnedClosed.withLock { $0 = true }
@@ -1270,7 +1272,6 @@ struct SidebarStructureTests {
       #expect(!state.sidebarStructure.hotkeySlots.map(\.id).contains(pinned))
       // Its number still leads there.
       #expect(state.sidebarStructure.numberedRowIDs == [pinned])
-      #expect(state.sidebarStructure.scrollMarks.isEmpty)
       // Nor is it a target beside others.
       state.sidebarSelectedWorktreeIDs = [pinned, "/tmp/repo/quiet"]
       state.applyCacheRecomputes(.sidebarSelectionSlice)
@@ -1281,28 +1282,39 @@ struct SidebarStructureTests {
     }
   }
 
-  @Test func numbersAreFirstNinePinned() async {
+  @Test func numbersFollowThePinnedRowsFromTopToBottom() async {
     var state = makeState([
       "j": .idle, "i": .waiting, "h": .idle, "g": .idle, "f": .failed, "e": .idle, "d": .idle, "c": .idle,
       "b": .working, "a": .idle, "loose": .idle,
     ])
-    // The person's own order, which is not that of the names below "Pinned".
     let pins = ["j", "i", "h", "g", "f", "e", "d", "c", "b", "a"].map { WorktreeID("/tmp/repo/\($0)") }
     state.$sidebar.withLock { sidebar in
       for id in pins.reversed() { sidebar.pin(worktree: id, in: "/tmp/repo") }
     }
     state.reconcileSidebarForTesting()
 
-    #expect(state.sidebarStructure.numberedRowIDs == Array(pins.prefix(9)))
-    #expect(state.sidebarStructure.sections.first == .highlight(kind: .needsYou, rowIDs: [pins[1]]))
+    // Pinned by name, then the pinned ones that stand further down: i waits, f failed, b works and is the tenth.
+    let numbered = ["a", "c", "d", "e", "g", "h", "j", "i", "f"].map { WorktreeID("/tmp/repo/\($0)") }
+    #expect(state.sidebarStructure.numberedRowIDs == numbered)
+    #expect(state.sidebarStructure.pinnedRowIDs == Array(numbered.prefix(7)))
+    // Reveal in Sidebar scrolls the area where the row is.
+    #expect(state.sidebarStructure.isPinned(pins[9]))
+    #expect(!state.sidebarStructure.isPinned(pins[1]))
+    #expect(state.sidebarStructure.listSections.first == .highlight(kind: .needsYou, rowIDs: [pins[1]]))
+    // Next and previous walk the same order.
+    #expect(state.sidebarStructure.hotkeySlots.map(\.id).filter(numbered.contains) == numbered)
 
     let store = TestStore(initialState: state) { RepositoriesFeature() }
     store.exhaustivity = .off
     await store.send(.selectWorktreeAtHotkeySlot(1))
     await store.receive(\.selectWorktree)
-    #expect(store.state.selectedWorktreeID == pins[1])
+    #expect(store.state.selectedWorktreeID == numbered[1])
+    await store.send(.selectNextWorktree)
+    await store.receive(\.selectWorktree)
+    #expect(store.state.selectedWorktreeID == numbered[2])
     await store.send(.setStatusFilter(.failed))
-    #expect(store.state.sidebarStructure.numberedRowIDs == Array(pins.prefix(9)))
+    #expect(store.state.sidebarStructure.pinnedRowIDs.isEmpty)
+    #expect(store.state.sidebarStructure.numberedRowIDs == numbered)
   }
 
   @Test func aPinWithoutARowHasNoNumber() {
