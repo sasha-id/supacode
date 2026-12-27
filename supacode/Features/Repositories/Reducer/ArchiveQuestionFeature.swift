@@ -2,7 +2,7 @@ import ComposableArchitecture
 import Foundation
 import SupacodeSettingsShared
 
-/// The question before archiving worktrees, asked only when an agent or a script would be stopped.
+/// The question before archiving worktrees, asked only when an agent, a script or a busy program would be stopped.
 @Reducer
 struct ArchiveQuestionFeature {
   struct Item: Equatable, Identifiable {
@@ -15,14 +15,15 @@ struct ArchiveQuestionFeature {
     var repositoryName: String?
 
     var id: Worktree.ID { target.worktreeID }
-    var isBusy: Bool { !subject.agents.isEmpty || !subject.stoppedScripts.isEmpty }
+    var isBusy: Bool { !subject.agents.isEmpty || !subject.stoppedScripts.isEmpty || subject.showsProgress }
     var question: DeeplinkQuestion? { DeeplinkQuestion.text(for: .archive, subject: subject) }
 
     /// "Claude Code needs you, “npm run dev” is running".
     var summary: String? {
       let agents = DeletionLossesView.agentLines(subject.agents).map(\.title)
       let scripts = subject.stoppedScripts.map { "“\(DeeplinkQuestion.oneLine($0.displayName))” is running" }
-      return isBusy ? (agents + scripts).joined(separator: ", ") : nil
+      let program = subject.showsProgress ? ["A program is running"] : []
+      return isBusy ? (agents + scripts + program).joined(separator: ", ") : nil
     }
   }
 
@@ -105,6 +106,8 @@ extension ArchiveQuestionFeature.State {
     var stopped: [String] = []
     if agents > 0 { stopped.append("\(agents.word) agent\(agents == 1 ? "" : "s")") }
     if scripts > 0 { stopped.append("\(scripts.word) script\(scripts == 1 ? "" : "s")") }
+    // Their number is not known.
+    if items.contains(where: \.subject.showsProgress) { stopped.append("running programs") }
     var sentence = stopped.isEmpty ? "" : stopped.joined(separator: " and ") + " would be stopped. "
     if let first = sentence.first { sentence.replaceSubrange(...sentence.startIndex, with: first.uppercased()) }
     let stays = DeeplinkQuestion.filesStay(items.first?.subject.keptFor, count: items.count)

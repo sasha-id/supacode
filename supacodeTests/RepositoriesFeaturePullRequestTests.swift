@@ -59,8 +59,8 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     )
   }
 
-  @Test(.dependencies, arguments: [MergedWorktreeAction.archive, .delete])
-  func aMergedWorktreeWithWorkInItStays(action: MergedWorktreeAction) async {
+  @Test(.dependencies, arguments: [MergedWorktreeAction.archive, .delete], [true, false])
+  func aMergedWorktreeWithWorkInItStays(action: MergedWorktreeAction, isAgent: Bool) async {
     let repoRoot = "/tmp/merged-while-working"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
     let feature = makeWorktree(
@@ -73,9 +73,13 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     let surface = UUID()
     state.sidebarItems[id: feature.id]?.pullRequest = makePullRequest(state: .open, headRefName: "feature")
     state.sidebarItems[id: feature.id]?.surfaceIDs = [surface]
-    state.sidebarItems[id: feature.id]?.agentSnapshot.statuses = [
-      AgentStatus(agent: .claude, surfaceID: surface, state: ActivityState(.working))
-    ]
+    if isAgent {
+      state.sidebarItems[id: feature.id]?.agentSnapshot.statuses = [
+        AgentStatus(agent: .claude, surfaceID: surface, state: ActivityState(.working))
+      ]
+    } else {
+      state.sidebarItems[id: feature.id]?.isProgressBusy = true
+    }
     let store = TestStore(initialState: state) {
       RepositoriesFeature()
     } withDependencies: {
@@ -94,7 +98,8 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     await store.receive(\.showMessage)
     #expect(store.state.messages.map(\.title) == ["feature was merged"])
     let kept = action == .delete ? "Not deleted" : "Not archived"
-    #expect(store.state.messages.first?.detail == "\(kept), Claude Code is working")
+    #expect(
+      store.state.messages.first?.detail == "\(kept): \(isAgent ? "Claude Code is working" : "A program is running")")
     // Said once: the pull request was merged already the next time it is loaded.
     await store.send(loaded)
     await store.finish()

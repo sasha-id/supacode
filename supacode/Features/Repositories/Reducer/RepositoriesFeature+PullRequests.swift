@@ -767,7 +767,7 @@ extension RepositoriesFeature {
     return .run { _ in urlOpener.open(url) }
   }
 
-  /// Automation asks nobody. So a merged worktree stays where an agent or a script would be stopped, and this says it.
+  /// Automation asks nobody. So a merged worktree stays where a running program would be stopped, and this says it.
   private func keptAfterMerge(
     _ worktree: Worktree, _ repositoryID: Repository.ID, _ action: MergedWorktreeAction, state: State
   ) -> SidebarMessage? {
@@ -776,7 +776,7 @@ extension RepositoriesFeature {
     return SidebarMessage(
       id: .init(action == .delete ? "delete" : "archive", worktree.id), kind: .failure,
       title: "\(DeeplinkQuestion.oneLine(worktree.name)) was merged",
-      detail: "Not \(action == .delete ? "deleted" : "archived"), \(work)",
+      detail: "Not \(action == .delete ? "deleted" : "archived"): \(work)",
       action: action == .delete
         ? .delete(.init(worktreeID: worktree.id, repositoryID: repositoryID))
         : .archive(target))

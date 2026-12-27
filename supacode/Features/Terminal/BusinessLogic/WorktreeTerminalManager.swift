@@ -231,12 +231,31 @@ final class WorktreeTerminalManager {
     // knows the surface. Attribution stays with the surface id either way: the
     // OSC leg gets it from the receiving surface, this one from the envelope.
     server.onContextSignal = { [weak self] id, metadata, surfaceID in
-      guard let host = self?.hosts.values.first(where: { $0.isKnownSurface(surfaceID) }) else {
-        terminalLogger.debug("Dropped socket context signal for unknown surface \(surfaceID)")
+      guard let self else { return }
+      guard let host = self.hosts.values.first(where: { $0.isKnownSurface(surfaceID) }) else {
+        self.handlePresenceSignalWithoutHost(surfaceID: surfaceID, id: id, metadata: metadata)
         return
       }
       host.handleContextSignal(surfaceID: surfaceID, id: id, metadata: metadata)
     }
+  }
+
+  /// A restored worktree has no host until it is opened, while its agents run on in their sessions. The hydrated
+  /// layout knows their surfaces, so what they report still counts.
+  private func handlePresenceSignalWithoutHost(surfaceID: UUID, id: String, metadata: String) {
+    let contentID = ContentID(rawValue: surfaceID)
+    let worktreeID = appStore?.withState { state in
+      state.terminals.layouts.first { $0.layout.tab(containingContent: contentID) != nil }?.id
+    }
+    guard let worktreeID,
+      case .success(let event) = AgentSignal.presenceEvent(
+        id: id, metadata: metadata, surfaceID: surfaceID, surfaceExists: true,
+        carriesLocalPID: remoteHost(of: worktreeID) == nil)
+    else {
+      terminalLogger.debug("Dropped socket context signal for surface \(surfaceID) without a host")
+      return
+    }
+    dispatchHookEvent(event)
   }
 
   /// Holds `.idle` for a debounce window so PostToolUse / PreToolUse storms don't flap downstream UI.
