@@ -373,9 +373,8 @@ struct SidebarStructureInputs: Equatable {
   }
 
   let rows: [Row]
-  /// Only counts, marks and missing folders follow these: what they do to the order is in `statusGroups`.
-  private var statuses: [ActivityStatus]
-  let statusGroups: [SidebarStructure.HighlightKind: [SidebarItemID]]
+  /// Apart from the rows: these move one only through the groups at the top.
+  private var activities: [ActivityState]
   let unreadFirstRowIDs: Set<SidebarItemID>
   let repositories: IdentifiedArrayOf<Repository>
   let repositoryRoots: [URL]
@@ -397,8 +396,7 @@ struct SidebarStructureInputs: Equatable {
 
   init(state: RepositoriesFeature.State, sectionSort: SidebarSectionSort, isPinnedClosed: Bool) {
     self.rows = state.sidebarItems.map(Row.init)
-    self.statuses = state.sidebarItems.map(\.activity.status)
-    self.statusGroups = state.statusGroups(of: state.listedSidebarItems())
+    self.activities = state.sidebarItems.map(\.activity)
     self.unreadFirstRowIDs = state.unreadFirstRowIDs()
     self.repositories = state.repositories
     self.repositoryRoots = state.repositoryRoots
@@ -417,10 +415,10 @@ struct SidebarStructureInputs: Equatable {
     self.renaming = state.renaming
   }
 
-  /// Whether every row stands where the structure built from `other` puts it, whatever its status is now.
-  func hasSamePlaces(as other: Self) -> Bool {
+  /// Whether nothing but the activity of rows differs.
+  func isSameExceptActivity(as other: Self) -> Bool {
     var other = other
-    other.statuses = statuses
+    other.activities = activities
     return self == other
   }
 
@@ -465,15 +463,20 @@ extension RepositoriesFeature.State {
     let inputs = SidebarStructureInputs(state: self, sectionSort: sectionSort, isPinnedClosed: isPinnedClosed)
     let last = sidebarStructureInputs.last
     guard last != inputs else { return }
+    let items = listedSidebarItems()
+    let hoists = highlightHoists(of: items)
     sidebarStructureInputs.last = inputs
     var new = sidebarStructure
-    if last.map(inputs.hasSamePlaces) == true {
-      showStatuses(of: listedSidebarItems(), in: &new)
+    if last.map(inputs.isSameExceptActivity) == true,
+      hoists.map(\.section) == sidebarStructure.sections.filter(\.isHighlight)
+    {
+      showStatuses(of: items, in: &new)
     } else {
       new = computeSidebarStructure(
         sectionSort: sectionSort,
         isPinnedClosed: isPinnedClosed,
-        keepingNamesOf: last.map(inputs.hasSameNames) == true ? sidebarStructure : nil
+        keepingNamesOf: last.map(inputs.hasSameNames) == true ? sidebarStructure : nil,
+        hoists: hoists
       )
     }
     if new != sidebarStructure {
@@ -900,7 +903,8 @@ extension RepositoriesFeature.State {
   func computeSidebarStructure(
     sectionSort: SidebarSectionSort = .default,
     isPinnedClosed: Bool = false,
-    keepingNamesOf previous: SidebarStructure? = nil
+    keepingNamesOf previous: SidebarStructure? = nil,
+    hoists: [HighlightHoist]? = nil
   ) -> SidebarStructure {
     if !isInitialLoadComplete, repositories.isEmpty {
       return SidebarStructure(
@@ -913,7 +917,7 @@ extension RepositoriesFeature.State {
     }
 
     let items = listedSidebarItems()
-    let hoists = highlightHoists(of: items)
+    let hoists = hoists ?? highlightHoists(of: items)
     let hoistedIDs = hoists.flatMap(\.rowIDs)
     let hoisted = Set(hoistedIDs)
     // A filtered sidebar is the one list of matches, without repositories.
@@ -926,7 +930,7 @@ extension RepositoriesFeature.State {
       )
       : RepositorySectionsBuild(sections: [], reorderableRepositoryIDs: [])
     let sections: [SidebarStructure.Section] =
-      hoists.map { .highlight(kind: $0.kind, rowIDs: $0.rowIDs) } + repoSections.sections
+      hoists.map(\.section) + repoSections.sections
     let hotkeySlots = visibleSlots(
       hoistedIDs: isPinnedClosed ? hoists.filter { $0.kind != .pinned }.flatMap(\.rowIDs) : hoistedIDs,
       hoisted: hoisted,
@@ -998,18 +1002,25 @@ extension RepositoriesFeature.State {
   struct HighlightHoist {
     let kind: SidebarStructure.HighlightKind
     let rowIDs: [Worktree.ID]
+
+    var section: SidebarStructure.Section { .highlight(kind: kind, rowIDs: rowIDs) }
   }
 
   /// The groups that are switched on. A worktree is in the one for its status,
   /// else in Pinned, else in its repository. With a filter: only that group,
   /// also when it is empty, so the sidebar can say that nothing matches.
   private func highlightHoists(of items: [SidebarItemFeature.State]) -> [HighlightHoist] {
-    var rowIDs = statusGroups(of: items)
     if let kind = SidebarStructure.HighlightKind(filter: statusFilter) {
-      let ids = rowIDs[kind] ?? []
+      let ids = longestFirst(items, in: statusFilter)
       return [HighlightHoist(kind: kind, rowIDs: kind == .working ? unreadFirst(ids) : ids)]
     }
-    if groupsAtTop.contains(.pinned) {
+    let groups = groupsAtTop
+    var rowIDs: [SidebarStructure.HighlightKind: [Worktree.ID]] = [:]
+    for filter in StatusFilter.allCases {
+      guard let kind = SidebarStructure.HighlightKind(filter: filter), groups.contains(kind) else { continue }
+      rowIDs[kind] = longestFirst(items, in: filter)
+    }
+    if groups.contains(.pinned) {
       let placed = Set(rowIDs.values.joined())
       let pinned = SidebarHighlightOrdering.byName(
         orderedHighlightPinnedIDs().compactMap { id in
@@ -1024,21 +1035,6 @@ extension RepositoriesFeature.State {
       guard let ids = rowIDs[kind], !ids.isEmpty else { return nil }
       return HighlightHoist(kind: kind, rowIDs: ids)
     }
-  }
-
-  /// The rows of each status that has a group now, or of the one that is filtered for; unread ones are not yet first.
-  fileprivate func statusGroups(
-    of items: [SidebarItemFeature.State]
-  ) -> [SidebarStructure.HighlightKind: [Worktree.ID]] {
-    let groups = groupsAtTop
-    var rowIDs: [SidebarStructure.HighlightKind: [Worktree.ID]] = [:]
-    for filter in StatusFilter.allCases {
-      guard let kind = SidebarStructure.HighlightKind(filter: filter),
-        statusFilter == .all ? groups.contains(kind) : filter == statusFilter
-      else { continue }
-      rowIDs[kind] = longestFirst(items, in: filter)
-    }
-    return rowIDs
   }
 
   /// The order is kept among the unread ones and among the others.

@@ -122,10 +122,11 @@ struct SidebarStructureInputsTests {
       #expect(state.sidebarStructure == .empty)
       #expect(state.statusCounts[.working] == 1)
 
+      state.sidebarItems[id: Self.worktreeID]?.isProgressBusy = false
       state.showAtTop([.pinned, .working])
       state.recomputeSidebarStructureIfChanged()
       state.sidebarStructure = .empty
-      state.sidebarItems[id: Self.worktreeID]?.isProgressBusy = false
+      state.sidebarItems[id: Self.worktreeID]?.isProgressBusy = true
       state.recomputeSidebarStructureIfChanged()
       #expect(state.sidebarStructure != .empty)
     }

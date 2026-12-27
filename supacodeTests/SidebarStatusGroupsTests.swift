@@ -585,7 +585,26 @@ struct SidebarStatusGroupsTests {
     #expect(state.sidebarStructure.hoistedRowIDs == [id("c")])
   }
 
-  @Test func openingAnotherWorktreeComputesNothingAgain() async {
+  @Test func onlyAnActivityChangeLooksAtTheGroupsAndOnce() {
+    var state = mixedState()
+    // Whoever compares the groups with these sees a difference and builds the structure again.
+    state.sidebarStructure.sections = []
+    state.sidebarItems[id: id("b")]?.hasUnseenNotifications = true
+    state.sidebarItems[id: id("b")]?.addedLines = 7
+    state.applyCacheRecomputes([.sidebarStructure, .agentOverview])
+    #expect(state.sidebarStructure.sections.isEmpty)
+
+    set(.finished, since: 6, on: "b", in: &state)
+    state.applyCacheRecomputes([.sidebarStructure, .agentOverview])
+    #expect(groups(state).last == .highlight(kind: .working, rowIDs: [id("c")]))
+
+    // The full computation takes the groups it is given instead of working them out a second time.
+    let given = state.computeSidebarStructure(hoists: [.init(kind: .working, rowIDs: [id("a")])])
+    #expect(given.sections.first == .highlight(kind: .working, rowIDs: [id("a")]))
+  }
+
+  @Test(arguments: [false, true])
+  func openingAnotherWorktreeComputesNothingAgain(byClickInTheList isClick: Bool) async {
     var state = mixedState()
     state.selection = .worktree(id("a"))
     state.sidebarSelectedWorktreeIDs = [id("a")]
@@ -594,7 +613,10 @@ struct SidebarStatusGroupsTests {
     let store = TestStore(initialState: state) { RepositoriesFeature() }
     store.exhaustivity = .off
 
-    await store.send(.selectWorktree(id("c"), focusTerminal: true))
+    await store.send(
+      isClick
+        ? .selectionChanged([.worktree(id("c"))], focusTerminal: true)
+        : .selectWorktree(id("c"), focusTerminal: true))
     await store.skipReceivedActions()
     // What the app stores when the selection changes.
     state.$sidebar.withLock { $0.focusedWorktreeID = id("c") }
