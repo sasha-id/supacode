@@ -144,10 +144,11 @@ struct PullRequestMergeReadinessTests {
     #expect(!verdict.canMerge)
   }
 
-  @Test(arguments: [
-    (7 * 86_400 + 60, "Merged 7 days ago"), (86_400, "Merged 1 day ago"), (7200, "Merged 2h ago"),
-    (5, "Merged just now"),
-  ] as [(Int, String)])
+  @Test(
+    arguments: [
+      (7 * 86_400 + 60, "Merged 7 days ago"), (86_400, "Merged 1 day ago"), (7200, "Merged 2h ago"),
+      (5, "Merged just now"),
+    ] as [(Int, String)])
   func mergedSaysWhen(seconds: Int, title: String) {
     let verdict = PullRequestVerdict(
       pullRequest: makePullRequest(state: .merged, mergedAt: now.addingTimeInterval(-Double(seconds))), now: now)
@@ -194,6 +195,12 @@ struct PullRequestMergeReadinessTests {
     let signedOut = "To get started with GitHub CLI, please run:  gh auth login"
     #expect(PullRequestLookup.Outcome(GithubCLIError.commandFailed(signedOut)) == .signedOut)
     #expect(PullRequestLookup.Outcome(GitLabCLIError.commandFailed("401 Unauthorized")) == .signedOut)
+    // Said on one stream, while the other has something else.
+    let mixed = "glab: request failed\n{\"message\":\"401 Unauthorized\"}"
+    #expect(
+      PullRequestLookup.Outcome(GitLabCLIError.commandFailed("glab: request failed", allOutput: mixed)) == .signedOut)
+    #expect(
+      PullRequestLookup.Outcome(GithubCLIError.commandFailed("gh: request failed", allOutput: mixed)) == .signedOut)
     #expect(PullRequestLookup.Outcome(GithubCLIError.unavailable) == .noTool)
     let raw = PullRequestLookup.Outcome(GithubCLIError.commandFailed("Command failed: gh api graphql -f query=…"))
     #expect(raw == .failed("The code host did not give a usable answer."))

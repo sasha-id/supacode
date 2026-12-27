@@ -36,12 +36,9 @@ nonisolated enum GitEnvironmentError: Equatable, Sendable {
 
   private static func diagnosticText(from error: Error) -> String {
     if let shellError = error as? ShellClientError {
-      return shellError.stdout + "\n" + shellError.stderr
+      return shellError.allOutput
     }
-    if let gitError = error as? GitClientError, case .commandFailed(_, let message) = gitError {
-      return message
-    }
-    return error.localizedDescription
+    return (error as? GitClientError)?.output ?? error.localizedDescription
   }
 }
 

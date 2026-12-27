@@ -6,13 +6,20 @@ private nonisolated let gitlabLogger = SupaLogger("GitLabCLI")
 
 nonisolated enum GitLabCLIError: LocalizedError, Equatable {
   case unavailable
-  case commandFailed(String)
+  /// The text is for people, `allOutput` for `output`.
+  case commandFailed(String, allOutput: String? = nil)
+
+  /// Everything the tool said, to tell failures apart.
+  var output: String? {
+    guard case .commandFailed(let message, let allOutput) = self else { return nil }
+    return allOutput ?? message
+  }
 
   var errorDescription: String? {
     switch self {
     case .unavailable:
       return "GitLab CLI is not available"
-    case .commandFailed(let message):
+    case .commandFailed(let message, _):
       return message
     }
   }
@@ -394,8 +401,9 @@ nonisolated private func runGlab(
     throw error
   } catch {
     if let shellError = error as? ShellClientError {
-      gitlabLogger.warning("exit_code=\(shellError.exitCode) command=\(command)")
-      throw GitLabCLIError.commandFailed(shellError.output ?? "Command failed: \(command)")
+      gitlabLogger.warning("exit_code=\(shellError.exitCode) command=\(arguments.prefix(2).joined(separator: " "))")
+      throw GitLabCLIError.commandFailed(
+        shellError.output ?? "Command failed: \(command)", allOutput: shellError.allOutput)
     }
     throw GitLabCLIError.commandFailed(error.localizedDescription)
   }

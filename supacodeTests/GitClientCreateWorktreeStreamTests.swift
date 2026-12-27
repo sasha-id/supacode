@@ -463,14 +463,16 @@ struct GitClientUpstreamTests {
     )
   }
 
-  @Test func unsetUpstreamBranchSwallowsMissingUpstreamFailures() async throws {
+  @Test(arguments: [true, false])
+  func unsetUpstreamBranchSwallowsMissingUpstreamFailures(isOnStderr: Bool) async throws {
+    let reason = "fatal: branch 'feature' has no upstream information"
     let log = InvocationLog()
     let client = GitClient(
       shell: Self.shell(log: log) { _ in
         throw ShellClientError(
           command: "git branch --unset-upstream feature",
-          stdout: "",
-          stderr: "fatal: branch 'feature' has no upstream information",
+          stdout: isOnStderr ? "" : reason,
+          stderr: isOnStderr ? reason : "warning: slow disk",
           exitCode: 128
         )
       }
