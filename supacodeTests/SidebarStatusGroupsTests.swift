@@ -1,6 +1,7 @@
 import ComposableArchitecture
 import Foundation
 import IdentifiedCollections
+import OrderedCollections
 import Testing
 
 @testable import SupacodeSettingsShared
@@ -269,6 +270,41 @@ struct SidebarStatusGroupsTests {
       #expect(state.groupsAtTop == [.failed, .pinned, .working])
       #expect(defaults.object(forKey: "sidebarGroupFailedRows") as? Bool == true)
       #expect(defaults.object(forKey: "sidebarGroupNeedsYouRows") as? Bool == false)
+    }
+  }
+
+  @Test func draggingCountsWithoutTheMainWorktree() async throws {
+    let main = Worktree(
+      id: "/tmp/repo", name: "main", detail: "", workingDirectory: Self.root, repositoryRootURL: Self.root)
+    let others = repository(["pin-a", "pin-b", "a", "b"])
+    let all = Repository(
+      id: Self.repositoryID, rootURL: Self.root, name: "repo",
+      worktrees: IdentifiedArray(uniqueElements: [main] + others.worktrees.elements))
+    // The main worktree can be stored first in either: pinned last it goes to the top, and so it does when unpinned.
+    for bucket in [SidebarBucket.pinned, .unpinned] {
+      var state = RepositoriesFeature.State(reconciledRepositories: [all])
+      state.isInitialLoadComplete = true
+      state.showAtTop([])
+      state.$sidebar.withLock { sidebar in
+        sidebar.sections[Self.repositoryID] = .init()
+        sidebar.insert(worktree: main.id, in: Self.repositoryID, bucket: bucket)
+        for name in ["pin-a", "pin-b"] { sidebar.insert(worktree: id(name), in: Self.repositoryID, bucket: .pinned) }
+        for name in ["a", "b"] { sidebar.insert(worktree: id(name), in: Self.repositoryID, bucket: .unpinned) }
+      }
+      #expect(state.sidebar.sections[Self.repositoryID]?.buckets[bucket]?.items.keys.first == main.id)
+      state.reconcileSidebarForTesting()
+      let store = TestStore(initialState: state) { RepositoriesFeature() }
+      store.exhaustivity = .off
+
+      for slot in [SidebarItemGroup.Slot.pinnedTail, .unpinnedTail] {
+        let groups = store.state.sidebarStructure.sections.flatMap { section in
+          if case .repository(_, let groups) = section { groups } else { [SidebarItemGroup]() }
+        }
+        let group = try #require(groups.first { $0.slot == slot })
+        // The last one above the other.
+        await store.send(try #require(group.move(IndexSet(integer: 1), to: 0, in: store.state)))
+      }
+      #expect(repositoryRowIDs(store.state) == [main.id, id("pin-b"), id("pin-a"), id("b"), id("a")])
     }
   }
 

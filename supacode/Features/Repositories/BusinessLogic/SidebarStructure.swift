@@ -1377,6 +1377,24 @@ extension SidebarItemGroup {
     }
   }
 
+  /// The action for a drag inside this group. Counts in the same list as the reducer, which leaves the main worktree
+  /// out even where it is stored among the pinned or the others.
+  func move(
+    _ offsets: IndexSet, to destination: Int, in state: RepositoriesFeature.State
+  ) -> RepositoriesFeature.Action? {
+    guard moveBehavior != .disabled, let repository = state.repositories[id: repositoryID] else { return nil }
+    let isPinned = slot == .pinnedTail
+    let fullIDs =
+      isPinned ? state.orderedPinnedWorktreeIDs(in: repository) : state.orderedUnpinnedWorktreeIDs(in: repository)
+    guard
+      let move = Self.translateFilteredMove(
+        offsets: offsets, destination: destination, visibleIDs: rowIDs, fullIDs: fullIDs)
+    else { return nil }
+    return isPinned
+      ? .pinnedWorktreesMoved(repositoryID: repositoryID, move.offsets, move.destination)
+      : .unpinnedWorktreesMoved(repositoryID: repositoryID, move.offsets, move.destination)
+  }
+
   /// SwiftUI emits `.onMove` offsets/destination against the *visible* rows
   /// (the post-hoisting filter). The reducer's `pinnedWorktreesMoved` /
   /// `unpinnedWorktreesMoved` mutates the *full* bucket. Translate visible
