@@ -272,6 +272,11 @@ struct WorktreeCreationPromptFeature {
       }
     Reduce { state, action in
       switch action {
+      case .binding(\.showAdvancedOptions):
+        // What is wrong stays in sight.
+        if state.folderProblem != nil || state.upstreamProblem != nil { state.showAdvancedOptions = true }
+        return .none
+
       case .binding:
         return .none
 

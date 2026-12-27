@@ -22,7 +22,7 @@ struct MenuBarNotificationsMenu: View {
           .kitFont(.body, weight: .semibold)
           .padding([.horizontal, .top], metrics.space2)
       } else {
-        MenuBarAgentList(list: list, onOpen: open)
+        MenuBarAgentList(store: store, list: list, onOpen: open)
       }
       if let rest = list.restText {
         Text(rest)
@@ -115,6 +115,7 @@ struct MenuBarNotificationsMenu: View {
 /// The agents, which scroll once they outgrow the screen, so the commands below stay in reach.
 private struct MenuBarAgentList: View {
   @Environment(\.kitTheme) private var theme
+  let store: StoreOf<AppFeature>
   let list: AgentList
   let onOpen: (AgentList.Entry) -> Void
   // The menu bar window proposes no height, so the list must carry an explicit
@@ -141,7 +142,8 @@ private struct MenuBarAgentList: View {
     if !entries.isEmpty {
       Section {
         ForEach(entries) { entry in
-          AgentListRow(entry: entry) { onOpen(entry) }
+          let layout = entry.hasSiblings ? store.terminals.layouts[id: entry.worktreeID]?.layout : nil
+          AgentListRow(entry: entry, tab: layout?.place(of: ContentID(rawValue: entry.surfaceID))) { onOpen(entry) }
         }
       } header: {
         KitHeading(title, count: entries.count, isOpaque: false).background(theme.raised)

@@ -404,7 +404,7 @@ extension DeletionQuestionFeature.State {
       sentences.append(
         "\(branches.word.capitalized) local \(branches == 1 ? "branch is" : "branches are") deleted too; "
           + "the others stay.")
-    } else if !losing.isEmpty || agents > 0 {
+    } else {
       sentences.append(
         "The \(branches.word) local branches are deleted too, because each is checked out in its worktree.")
     }

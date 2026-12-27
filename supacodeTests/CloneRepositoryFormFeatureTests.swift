@@ -45,6 +45,16 @@ struct CloneRepositoryFormFeatureTests {
     #expect(state.parsedDepth == 5)
   }
 
+  @Test func advancedStaysOpenWhileTheDepthIsWrong() async {
+    let store = TestStore(initialState: CloneRepositoryFormFeature.State(depth: "0", showAdvancedOptions: true)) {
+      CloneRepositoryFormFeature()
+    }
+    await store.send(.set(\.showAdvancedOptions, false))
+    #expect(store.state.showAdvancedOptions)
+    await store.send(.set(\.depth, "1")) { $0.depth = "1" }
+    await store.send(.set(\.showAdvancedOptions, false)) { $0.showAdvancedOptions = false }
+  }
+
   @Test func onlyAnAddressOfARepositoryIsTakenFromTheClipboard() async {
     let store = TestStore(initialState: CloneRepositoryFormFeature.State()) { CloneRepositoryFormFeature() }
     for text in ["https://example.com/news", "git status", "https://a.example/x.git and more", ""] {

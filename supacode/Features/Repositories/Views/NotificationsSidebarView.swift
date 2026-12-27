@@ -243,7 +243,7 @@ private struct AgentEntryRow: View {
     let layout = entry.hasSiblings ? terminalManager.appStore?.terminals.layouts[id: entry.worktreeID]?.layout : nil
     AgentListRow(
       entry: entry,
-      tabNumber: layout.flatMap(tabNumber),
+      tab: layout?.place(of: ContentID(rawValue: entry.surfaceID)),
       // As many as fit without pushing the other agents out of view.
       noteLines: 2,
       isSelected: isWorktreeSelected && (!entry.hasSiblings || isOpenTab(in: layout)),
@@ -251,14 +251,6 @@ private struct AgentEntryRow: View {
       markRead: markRead,
       show: show
     )
-  }
-
-  /// The number the tab shows in its pane.
-  private func tabNumber(in layout: PaneLayout) -> Int? {
-    guard let (pane, tab) = layout.tab(containingContent: ContentID(rawValue: entry.surfaceID)),
-      let index = pane.tabs.index(id: tab.id)
-    else { return nil }
-    return index + 1
   }
 
   private func isOpenTab(in layout: PaneLayout?) -> Bool {
@@ -272,7 +264,8 @@ struct AgentListRow: View {
   @Environment(\.kitMetrics) private var metrics
   @State private var isHovered = false
   let entry: AgentList.Entry
-  var tabNumber: Int?
+  /// Tells the agents of one worktree apart.
+  var tab: String?
   var noteLines = 1
   var isSelected = false
   var isFocused = false
@@ -310,7 +303,7 @@ struct AgentListRow: View {
       KitRow(
         entry.title,
         mark: .status(entry.state.status),
-        subtitle: entry.place(tab: tabNumber),
+        subtitle: entry.place(tab: tab),
         note: entry.question,
         noteLines: noteLines,
         // The button takes the age's place.

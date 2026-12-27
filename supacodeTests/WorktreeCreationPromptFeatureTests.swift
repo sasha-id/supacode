@@ -262,6 +262,23 @@ struct WorktreeCreationPromptFeatureTests {
     }
   }
 
+  @Test func advancedStaysOpenWhileAFieldInItIsWrong() async {
+    var state = makeState()
+    state.showAdvancedOptions = true
+    state.worktreeNameOverride = ".."
+    state.branches = BranchList(GitBranchInventory(localBranches: ["main"]))
+    let store = TestStore(initialState: state) { WorktreeCreationPromptFeature() }
+
+    await store.send(.set(\.showAdvancedOptions, false))
+    #expect(store.state.showAdvancedOptions)
+    await store.send(.set(\.worktreeNameOverride, "")) { $0.worktreeNameOverride = "" }
+    await store.send(.upstreamSelected(.branch("gone"))) { $0.selectedUpstream = .branch("gone") }
+    await store.send(.set(\.showAdvancedOptions, false))
+    #expect(store.state.showAdvancedOptions)
+    await store.send(.upstreamSelected(.automatic)) { $0.selectedUpstream = .automatic }
+    await store.send(.set(\.showAdvancedOptions, false)) { $0.showAdvancedOptions = false }
+  }
+
   @Test func nameValidationErrorAcceptsValidLeafAndEmpty() {
     #expect(WorktreePlacementOverride.nameValidationError(nil) == nil)
     #expect(WorktreePlacementOverride.nameValidationError("   ") == nil)

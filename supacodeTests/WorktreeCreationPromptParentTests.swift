@@ -79,6 +79,36 @@ struct WorktreeCreationPromptParentTests {
     #expect(state.newWorktreeRepositoryID == expected)
   }
 
+  @Test(.dependencies) func repositoriesWithTheSameNameAreToldApart() async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.promptForWorktreeCreation = true }
+    let host = RemoteHost(alias: "box", username: "me", port: 2222)
+    let otherPort = RemoteHost(alias: "box", username: "me", port: 2223)
+    let expected: [(location: RepositoryLocation, title: String)] = [
+      (.local(URL(fileURLWithPath: "/tmp/work/client/web")), "web (work/client/web)"),
+      (.local(URL(fileURLWithPath: "/tmp/home/client/web")), "web (home/client/web)"),
+      (.local(URL(fileURLWithPath: "/tmp/docs")), "docs"),
+      (.remote(host, path: "/srv/web"), "web on me@box:2222"),
+      (.remote(otherPort, path: "/srv/web"), "web on me@box:2223 (srv/web)"),
+      (.remote(otherPort, path: "/opt/web"), "web on me@box:2223 (opt/web)"),
+    ]
+    let repositories = expected.map {
+      Repository(
+        location: $0.location, kind: .git, name: URL(fileURLWithPath: $0.location.path).lastPathComponent,
+        worktrees: [])
+    }
+    let state = RepositoriesFeature.State(reconciledRepositories: repositories)
+    let store = makeStore(initialState: state)
+    store.dependencies.gitClient.automaticWorktreeBaseRef = { _ in "origin/main" }
+    store.dependencies.gitClient.remoteNames = { _ in ["origin"] }
+    store.dependencies.gitClient.branchInventory = { _, _ in GitBranchInventory() }
+    await store.send(.createRandomWorktreeInRepository(repositories[0].id))
+    let titles = Dictionary(
+      uniqueKeysWithValues: (store.state.worktreeCreationPrompt?.repositories ?? []).map { ($0.id, $0.title) })
+    #expect(repositories.map { titles[$0.id] } == expected.map(\.title))
+    await store.skipInFlightEffects(strict: false)
+  }
+
   @Test func submitThreadsUpstreamThroughToTheCreatedWorktree() async {
     struct SetUpstreamInvocation: Equatable {
       let branch: String
