@@ -60,6 +60,8 @@ extension RepositoriesFeature {
           return record.disposition
         }()
         let order = order ?? DeletionOrder(worktree: worktree)
+        // Unarchived while the automatic delete looked at it.
+        if order.isAutomatic, order.mergedBranch == nil, !state.isWorktreeArchived(worktreeID) { return .none }
         guard let script = worktree.currentScript(\.deleteScript) else {
           if let folderIntent {
             // Empty script: finish the folder flow immediately,
@@ -211,7 +213,9 @@ extension RepositoriesFeature {
                 await MainActor.run {
                   send(.sidebarItems(.element(id: worktree.id, action: .lifecycleChanged(.idle))))
                 }
-                if verdict == .moreLosses {
+                if case .unsavedWork(let work) = verdict {
+                  await send(.automaticDeletionKept(order, repository.id, detail: DeletionDetails.whyKept(work)))
+                } else if verdict == .moreLosses {
                   let target = DeleteWorktreeTarget(worktreeID: worktree.id, repositoryID: repository.id)
                   await send(.requestDeleteSidebarItems([target], origin: order.origin, hasChanged: true))
                 } else {

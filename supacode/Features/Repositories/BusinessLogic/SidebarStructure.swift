@@ -780,7 +780,7 @@ extension RepositoriesFeature.Action {
       .requestArchiveWorktree, .requestArchiveWorktrees,
       .archiveWorktreeConfirmed,
       .requestDeleteSidebarItems, .deletionRefused, .deleteSidebarItemConfirmed,
-      .deleteWorktreeFailed,
+      .automaticDeletionKept, .deleteWorktreeFailed,
       .requestDeleteRepository, .requestRemoveFailedRepository, .removalQuestion,
       .refreshGithubIntegrationAvailability,
       .githubIntegrationAvailabilityUpdated,

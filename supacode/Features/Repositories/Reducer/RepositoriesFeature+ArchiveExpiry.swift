@@ -33,10 +33,69 @@ extension RepositoriesFeature {
         }
         return accept(period, state: &state)
 
+      case .automaticDeletionKept(let order, let repositoryID, let detail):
+        let isMerged = order.mergedBranch != nil
+        let id = order.worktree.id
+        guard state.worktree(for: id) != nil, isMerged || state.isWorktreeArchived(id) else { return .none }
+        // Or every check would say it again.
+        if !isMerged { state.restartArchivePeriod(of: id, in: repositoryID, at: now) }
+        state.show(
+          .failure(
+            "\(DeeplinkQuestion.oneLine(order.worktree.name)) \(isMerged ? "was merged" : "stays archived")",
+            id: .init("delete", id), detail: detail,
+            action: .delete(.init(worktreeID: id, repositoryID: repositoryID))))
+        return .none
+
       default:
         return .none
       }
     }
+  }
+
+  /// For a deletion nobody is asked about. It looks first, because the delete script must not run where the worktree
+  /// stays.
+  func deleteAutomatically(_ order: DeletionOrder, in repositoryID: Repository.ID) -> Effect<Action> {
+    @Shared(.settingsFile) var settingsFile
+    var order = order
+    order.deletesBranch = settingsFile.global.deleteBranchOnDeleteWorktree
+    let client = gitClient(for: order.worktree)
+    return .run { [order] send in
+      var order = order
+      do {
+        var verdict = try await client.deletionVerdict(order)
+        if order.mergedBranch == nil, case .unsavedWork(let work?) = verdict, work.unpushedCommits.count > 0 {
+          do {
+            order.mergedCommit = try await mergedCommit(of: order.worktree)
+          } catch {
+            // Offline, nothing is known about a merge: the next check asks again.
+            if case .failed = PullRequestLookup.Outcome(error) { return }
+          }
+          if order.mergedCommit != nil { verdict = try await client.deletionVerdict(order) }
+        }
+        switch verdict {
+        case .unsavedWork(let work):
+          await send(.automaticDeletionKept(order, repositoryID, detail: DeletionDetails.whyKept(work)))
+        case .proceed(let checked, _, _) where checked.isMissing:
+          // Its disk may only be unplugged.
+          await send(.automaticDeletionKept(order, repositoryID, detail: "Not deleted, its folder is missing"))
+        case .proceed, .moreLosses:
+          await send(.deleteSidebarItemConfirmed(order.worktree.id, repositoryID, order: order))
+        case .otherBranch: break
+        }
+      } catch {
+        await send(.automaticDeletionKept(order, repositoryID, detail: error.localizedDescription))
+      }
+    }
+  }
+
+  /// Asked for here, because archived rows are left out when pull requests are loaded.
+  private func mergedCommit(of worktree: Worktree) async throws -> String? {
+    let root = worktree.repositoryRootURL
+    guard worktree.host == nil, let forgeID = await forgeRegistry.resolveForgeID(root, nil),
+      let forge = forgeRegistry.client(forgeID), let project = await forge.resolveProject(root)
+    else { return nil }
+    let pullRequest = try await forge.fetchSummaries(project, [worktree.name])[worktree.name]
+    return pullRequest?.state == .merged ? pullRequest?.headCommitID : nil
   }
 
   private func accept(_ period: AutoDeletePeriod, state: inout State) -> Effect<Action> {
@@ -70,5 +129,17 @@ extension RepositoriesFeature.State {
     _ = $sidebar.withLock { sidebar in
       sidebar.sections[repositoryID]?.buckets[.archived]?.items[worktreeID]?.archivedAt = now
     }
+  }
+}
+
+extension DeletionDetails {
+  /// "Not deleted, 3 uncommitted changes, 1 commit only here".
+  static func whyKept(_ work: Self?) -> String {
+    guard let work else { return "Not deleted, it could not be checked for unsaved work" }
+    var parts = ["Not deleted"]
+    if work.changedFiles.count > 0 { parts.append(work.changedFiles.count.counted("uncommitted change")) }
+    if work.unpushedCommits.count > 0 { parts.append("\(work.unpushedCommits.count.counted("commit")) only here") }
+    if work.hasUncheckedSubmodules { parts.append("unpushed commits in a submodule") }
+    return parts.joined(separator: ", ")
   }
 }

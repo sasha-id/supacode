@@ -556,6 +556,159 @@ struct DeletionQuestionTests {
     #expect(store.state.approvedExpiries.isEmpty)
   }
 
+  // MARK: - The automatic delete
+
+  @Test(.dependencies) func anExpiredWorktreeWithUnsavedWorkStaysArchived() async {
+    @Shared(.repositorySettings(Self.root)) var settings
+    $settings.withLock { $0.deleteScript = "make clean" }
+    let looks = LockIsolated(0)
+    let removals = LockIsolated(0)
+    let store = makeStore(
+      ["old"], archivedDaysAgo: ["old": 10], removals: removals,
+      verdict: { _ in
+        looks.withValue { $0 += 1 }
+        return .unsavedWork(DeletionDetails(changedFiles: .init(["a", "b", "c"]), unpushedCommits: .init(["d"])))
+      })
+    await store.send(.setAutoDeleteArchivedWorktreesAfterDays(.sevenDays))
+    await store.receive(\.automaticDeletionKept)
+    #expect(store.state.messages.map(\.title) == ["old stays archived"])
+    #expect(store.state.messages.first?.detail == "Not deleted, 3 uncommitted changes, 1 commit only here")
+    #expect(store.state.messages.first?.action == .delete(target("old")))
+    #expect(store.state.isWorktreeArchived(worktree("old").id))
+    // The delete script did not start.
+    #expect(store.state.deletionOrders.isEmpty)
+    #expect(store.state.sidebarItems[id: worktree("old").id]?.lifecycle == .idle)
+
+    // Closed, it stays closed at the next check.
+    await store.send(.dismissMessage(.init("delete", worktree("old").id)))
+    await store.send(.autoDeleteExpiredArchivedWorktrees)
+    await store.finish()
+    #expect(store.state.messages.isEmpty)
+    #expect(looks.value == 1)
+    #expect(removals.value == 0)
+  }
+
+  @Test(.dependencies) func anExpiredWorktreeGitCannotReadStaysArchived() async {
+    let removals = LockIsolated(0)
+    let store = makeStore(
+      ["old"], archivedDaysAgo: ["old": 10], removals: removals, verdict: { _ in throw CheckFailed() })
+    await store.send(.setAutoDeleteArchivedWorktreesAfterDays(.sevenDays))
+    await store.receive(\.automaticDeletionKept)
+    #expect(store.state.messages.map(\.title) == ["old stays archived"])
+    await store.send(.dismissMessage(.init("delete", worktree("old").id)))
+    await store.send(.autoDeleteExpiredArchivedWorktrees)
+    await store.finish()
+    #expect(store.state.messages.isEmpty)
+    #expect(removals.value == 0)
+  }
+
+  @Test(.dependencies) func anExpiredWorktreeWithoutUnsavedWorkIsDeleted() async {
+    let removals = LockIsolated(0)
+    let orders = LockIsolated<[DeletionOrder]>([])
+    let store = makeStore(
+      ["old", "new"], archivedDaysAgo: ["old": 10, "new": 1], removals: removals,
+      verdict: { order in
+        orders.withValue { $0.append(order) }
+        return .proceed(order.worktree, deletesBranch: true, keptBranch: nil)
+      })
+    await store.send(.setAutoDeleteArchivedWorktreesAfterDays(.sevenDays))
+    await store.receive(\.worktreeDeleted)
+    #expect(removals.value == 1)
+    // Looked at before the delete starts and right before it deletes.
+    #expect(orders.value.map(\.worktree.name) == ["old", "old"])
+    #expect(orders.value.map(\.isAutomatic) == [true, true])
+    await store.skipInFlightEffects(strict: false)
+  }
+
+  @Test(.dependencies) func aWorktreeUnarchivedMeanwhileIsNotDeleted() async {
+    let removals = LockIsolated(0)
+    let store = makeStore(["back"], removals: removals)
+    await store.send(
+      .deleteSidebarItemConfirmed(
+        worktree("back").id, "/tmp/losses-repo", order: DeletionOrder(worktree: worktree("back"), isAutomatic: true)))
+    await store.finish()
+    await store.skipReceivedActions(strict: false)
+    #expect(removals.value == 0)
+    #expect(store.state.sidebarItems[id: worktree("back").id]?.lifecycle == .idle)
+  }
+
+  /// Such as on a disk that is not plugged in.
+  @Test(.dependencies) func anExpiredWorktreeWithoutItsFolderStaysArchived() async {
+    let removals = LockIsolated(0)
+    let missing = worktree("old", isMissing: true)
+    let store = makeStore(
+      ["old"], archivedDaysAgo: ["old": 10], removals: removals,
+      verdict: { _ in .proceed(missing, deletesBranch: true, keptBranch: nil) })
+    await store.send(.setAutoDeleteArchivedWorktreesAfterDays(.sevenDays))
+    await store.receive(\.automaticDeletionKept)
+    await store.finish()
+    #expect(removals.value == 0)
+    #expect(store.state.isWorktreeArchived(worktree("old").id))
+    #expect(store.state.messages.first?.detail == "Not deleted, its folder is missing")
+  }
+
+  @Test(.dependencies) func aFolderTheDeleteScriptRemovedIsNoReasonToStay() async {
+    let removals = LockIsolated(0)
+    let missing = worktree("login-fix", isMissing: true)
+    let store = makeStore(
+      ["login-fix"], removals: removals,
+      verdict: { _ in .proceed(missing, deletesBranch: true, keptBranch: nil) })
+    await store.send(
+      .deleteWorktreeApply(
+        worktree("login-fix").id, "/tmp/losses-repo",
+        DeletionOrder(worktree: worktree("login-fix"), mergedBranch: "login-fix", isAutomatic: true)))
+    await store.receive(\.worktreeDeleted)
+    #expect(removals.value == 1)
+    await store.skipInFlightEffects(strict: false)
+  }
+
+  /// What came after the approval was never approved.
+  @Test(.dependencies) func anApprovalCountsForOneDeletion() async {
+    @Shared(.repositorySettings(Self.root)) var settings
+    $settings.withLock { $0.deleteScript = "make clean" }
+    let orders = LockIsolated<[DeletionOrder]>([])
+    let store = makeStore(
+      ["old"], archivedDaysAgo: ["old": 10],
+      verdict: { order in
+        orders.withValue { $0.append(order) }
+        return .unsavedWork(DeletionDetails(changedFiles: .init(["new.swift"])))
+      })
+    await store.send(.shorterArchivePeriodRequested(.sevenDays))
+    await store.receive(\.expiryQuestion.lossesChecked)
+    await store.send(.expiryQuestion(.presented(.deleteTapped)))
+    await store.receive(\.delegate.archivePeriodAccepted)
+    await store.send(.setAutoDeleteArchivedWorktreesAfterDays(.sevenDays))
+    await store.receive(\.delegate.runBlockingScript)
+    #expect(store.state.deletionOrders[worktree("old").id]?.confirmed != nil)
+
+    // Its tab was closed.
+    await store.send(.deleteScriptCompleted(worktreeID: worktree("old").id, exitCode: nil, tabId: nil))
+    await store.send(.autoDeleteExpiredArchivedWorktrees)
+    await store.receive(\.automaticDeletionKept)
+    #expect(orders.value.map(\.isAutomatic) == [true])
+    #expect(orders.value.map(\.confirmed) == [nil])
+    #expect(store.state.deletionOrders.isEmpty)
+    #expect(store.state.isWorktreeArchived(worktree("old").id))
+    await store.finish()
+  }
+
+  /// Such as after its delete script made files.
+  @Test(.dependencies) func aMergedWorktreeWithUnsavedWorkStaysAfterItsScript() async {
+    let removals = LockIsolated(0)
+    let store = makeStore(["login-fix"], removals: removals, verdict: { _ in .unsavedWork(nil) })
+    await store.send(
+      .deleteWorktreeApply(
+        worktree("login-fix").id, "/tmp/losses-repo",
+        DeletionOrder(worktree: worktree("login-fix"), mergedBranch: "login-fix", isAutomatic: true)))
+    await store.receive(\.automaticDeletionKept)
+    await store.finish()
+    #expect(removals.value == 0)
+    #expect(store.state.deletionQuestion == nil)
+    #expect(store.state.sidebarItems[id: worktree("login-fix").id]?.lifecycle == .idle)
+    #expect(store.state.messages.map(\.title) == ["login-fix was merged"])
+    #expect(store.state.messages.first?.detail == "Not deleted, it could not be checked for unsaved work")
+  }
+
   private func expectUnknown(_ question: DeletionQuestionFeature.State?) {
     #expect(
       question?.text == "Supacode could not check this worktree. "
@@ -627,6 +780,7 @@ struct DeletionQuestionTests {
       if let verdict { $0.gitClient.deletionVerdict = verdict }
       $0.date = .constant(Self.now)
       $0.gitClient.deletionDetails = details
+      $0.gitClient.remoteInfo = { _ in nil }
       $0.gitClient.removeWorktree = { worktree, _ in
         removals.withValue { $0 += 1 }
         return worktree.workingDirectory
@@ -924,6 +1078,129 @@ struct GitClientDeletionLossesTests {
     }
   }
 
+  // MARK: - The automatic delete
+
+  @Test func automaticDeletionTakesAMergedWorktree() async throws {
+    try await withRepository { repo in
+      let topic = try await repo.addWorktree("topic", ["-b", "topic"])
+      try await repo.commit("work", in: topic)
+      try await repo.git(["push", "origin", "topic"], in: topic)
+      // Ignored files do not stop it.
+      try repo.write(".env", in: topic)
+      try repo.write("build.log", in: topic)
+      let order = try await repo.automaticOrder(topic, mergedBranch: "topic")
+      let deleted = DeletionVerdict.proceed(topic, deletesBranch: true, keptBranch: nil)
+      #expect(try await GitClient().deletionVerdict(for: order) == deleted)
+
+      // Squashed, and its branch deleted on the remote: only the merged pull request still knows its commits.
+      try await repo.commit("work, squashed", in: repo.worktree("main"))
+      try await repo.git(["push", "origin", "main"], in: repo.worktree("main"))
+      try await repo.git(["push", "origin", "--delete", "topic"], in: topic)
+      #expect(try await GitClient().deletionVerdict(for: order) == deleted)
+    }
+  }
+
+  @Test(arguments: ["README.md", "new/untracked.txt"])
+  func automaticDeletionKeepsUncommittedChanges(file: String) async throws {
+    try await withRepository { repo in
+      let topic = try await repo.addWorktree("topic", ["-b", "topic"])
+      try repo.write(file, in: topic)
+      for mergedBranch in ["topic", nil] {
+        let order = try await repo.automaticOrder(topic, mergedBranch: mergedBranch)
+        let work = try await repo.unsavedWork(order)
+        #expect(work?.changedFiles == .init([file]))
+        #expect(work?.unpushedCommits.count == 0)
+      }
+    }
+  }
+
+  @Test func automaticDeletionKeepsCommitsAfterTheMergedOne() async throws {
+    try await withRepository { repo in
+      let topic = try await repo.addWorktree("topic", ["-b", "topic"])
+      try await repo.commit("merged", in: topic)
+      var order = try await repo.automaticOrder(topic, mergedBranch: "topic")
+      try await repo.commit("after the merge", in: topic)
+      #expect(try await repo.unsavedWork(order)?.unpushedCommits.count == 1)
+      // A merged commit that was never fetched proves nothing.
+      order.mergedCommit = String(repeating: "1", count: 40)
+      #expect(try await repo.unsavedWork(order)?.unpushedCommits.count == 2)
+      // The branch stays, and its commits with it.
+      order.deletesBranch = false
+      #expect(
+        try await GitClient().deletionVerdict(for: order) == .proceed(topic, deletesBranch: false, keptBranch: nil))
+    }
+  }
+
+  /// Both can expire, and then neither branch keeps the commit for the other.
+  @Test func automaticDeletionKeepsACommitTwoLocalBranchesShare() async throws {
+    try await withRepository { repo in
+      let first = try await repo.addWorktree("first", ["-b", "first"])
+      try await repo.commit("shared", in: first)
+      let second = try await repo.addWorktree("second", ["-b", "second", "first"])
+      for worktree in [first, second] {
+        let order = try await repo.automaticOrder(worktree, mergedBranch: nil)
+        #expect(try await repo.unsavedWork(order)?.unpushedCommits.count == 1)
+      }
+
+      // Without a remote, what the main worktree has checked out is safe.
+      try await repo.git(["merge", "--ff-only", "first"], in: repo.worktree("main"))
+      try await repo.git(["remote", "remove", "origin"], in: first)
+      for worktree in [first, second] {
+        let order = try await repo.automaticOrder(worktree, mergedBranch: nil)
+        #expect(
+          try await GitClient().deletionVerdict(for: order) == .proceed(worktree, deletesBranch: true, keptBranch: nil))
+      }
+    }
+  }
+
+  /// The HEAD of a bare repository can be the very branch that goes.
+  @Test func automaticDeletionKeepsTheBranchABareRepositoryNames() async throws {
+    try await withRepository { repo in
+      let bare = repo.worktree("origin.git")
+      try await repo.git(["worktree", "add", "../trunk", "main"], in: bare)
+      try await repo.git(["branch", "-m", "main", "trunk"], in: bare)
+      try await repo.git(["symbolic-ref", "HEAD", "refs/heads/trunk"], in: bare)
+      let trunk = Worktree(
+        location: .local(workingDirectory: repo.base.appending(path: "trunk"), repositoryRoot: bare.workingDirectory),
+        kind: .git, name: "trunk", detail: "")
+      let work = try await repo.unsavedWork(DeletionOrder(worktree: trunk, isAutomatic: true))
+      #expect(work?.unpushedCommits.count == 1)
+    }
+  }
+
+  @Test func automaticDeletionKeepsWhatGitCannotRead() async throws {
+    try await withRepository { repo in
+      let topic = try await repo.addWorktree("topic", ["-b", "topic"])
+      let order = try await repo.automaticOrder(topic, mergedBranch: "topic")
+      try "broken".write(
+        to: repo.base.appending(path: "main/.git/worktrees/topic/index"), atomically: true, encoding: .utf8)
+      #expect(try await GitClient().deletionVerdict(for: order) == .unsavedWork(nil))
+    }
+  }
+
+  @Test func automaticDeletionKeepsCommitsOnlyASubmoduleHas() async throws {
+    try await withRepository { repo in
+      let vendor = try await repo.addWorktree("vendor", ["-b", "vendor"])
+      let origin = repo.base.appending(path: "origin.git").path(percentEncoded: false)
+      try await repo.git(
+        ["-c", "protocol.file.allow=always", "submodule", "add", "-b", "main", origin, "lib"], in: vendor)
+      try await repo.commit("add lib", in: vendor)
+      let clean = try await repo.automaticOrder(vendor, mergedBranch: "vendor")
+      #expect(
+        try await GitClient().deletionVerdict(for: clean) == .proceed(vendor, deletesBranch: true, keptBranch: nil))
+
+      // Merged with a commit of the submodule nobody pushed.
+      try await repo.commit("only here", in: repo.worktree("vendor/lib"))
+      // A tag there goes with the submodule.
+      try await repo.git(["tag", "local"], in: repo.worktree("vendor/lib"))
+      try await repo.git(["add", "lib"], in: vendor)
+      try await repo.commit("move lib", in: vendor)
+      let work = try await repo.unsavedWork(try await repo.automaticOrder(vendor, mergedBranch: "vendor"))
+      #expect(work?.isEmpty == true)
+      #expect(work?.hasUncheckedSubmodules == true)
+    }
+  }
+
   private func expectRefusal(of order: DeletionOrder, naming reason: String) async {
     do {
       let verdict = try await GitClient().deletionVerdict(for: order)
@@ -997,6 +1274,20 @@ private struct LossesRepository {
     return DeletionOrder(
       worktree: worktree,
       confirmed: try await GitClient().deletionDetails(of: worktree, deletedBranches: branches))
+  }
+
+  /// What the app orders by itself; the merged pull request ended with the commit that is checked out now.
+  func automaticOrder(_ worktree: Worktree, mergedBranch: String?) async throws -> DeletionOrder {
+    let commit = try await GitClient().deletionDetails(of: worktree, deletedBranches: []).commit
+    return DeletionOrder(
+      worktree: worktree, mergedBranch: mergedBranch, mergedCommit: mergedBranch == nil ? nil : commit,
+      isAutomatic: true)
+  }
+
+  /// `nil` where the deletion goes ahead, or git could not read it.
+  func unsavedWork(_ order: DeletionOrder) async throws -> DeletionDetails? {
+    guard case .unsavedWork(let work) = try await GitClient().deletionVerdict(for: order) else { return nil }
+    return work
   }
 
   func git(_ arguments: [String], in worktree: Worktree) async throws {

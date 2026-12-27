@@ -185,6 +185,126 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     #expect(orders.value.map(\.mergedBranch) == ["merged", "merged"])
   }
 
+  @Test(.dependencies) func aMergedWorktreeWithUnsavedWorkStays() async {
+    let repoRoot = "/tmp/merged-with-changes"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let feature = makeWorktree(
+      id: "\(repoRoot)/feature", name: "feature/x", repoRoot: repoRoot,
+      createdAt: Date(timeIntervalSince1970: 900_000))
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, feature])
+    @Shared(.repositorySettings(repository.rootURL)) var repositorySettings
+    $repositorySettings.withLock { $0.deleteScript = "echo cleaning" }
+    var state = makeState(repositories: [repository])
+    state.mergedWorktreeAction = .delete
+    state.reconcileSidebarForTesting()
+    let orders = LockIsolated<[DeletionOrder]>([])
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.uuid = .incrementing
+      $0.continuousClock = TestClock()
+      $0.gitClient.deletionVerdict = { order in
+        orders.withValue { $0.append(order) }
+        return .unsavedWork(DeletionDetails(changedFiles: .init(["a", "b", "c"])))
+      }
+    }
+    store.exhaustivity = .off
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [
+          feature.id: makePullRequest(
+            state: .merged, headRefName: "feature/x", mergedAt: Date(timeIntervalSince1970: 950_000),
+            headCommitID: "c0ffee")
+        ]))
+    await store.receive(\.automaticDeletionKept)
+    await store.finish()
+    await store.skipReceivedActions(strict: false)
+    #expect(orders.value.map(\.mergedCommit) == ["c0ffee"])
+    #expect(orders.value.map(\.isAutomatic) == [true])
+    // The delete script did not start.
+    #expect(store.state.deletionOrders.isEmpty)
+    #expect(store.state.sidebarItems[id: feature.id]?.lifecycle == .idle)
+    #expect(store.state.messages.map(\.title) == ["feature/x was merged"])
+    #expect(store.state.messages.first?.detail == "Not deleted, 3 uncommitted changes")
+
+    guard let message = store.state.messages.first else { return }
+    await store.send(.messageActionTapped(message.id))
+    await store.receive(\.requestDeleteSidebarItems)
+    #expect(store.state.deletionQuestion?.title == "Delete feature/x?")
+    await store.skipInFlightEffects(strict: false)
+  }
+
+  /// Squash merged, so no branch has its commits, and archived rows have no pull request data.
+  @Test(.dependencies) func anExpiredWorktreeAsksWhetherItsCommitsAreMerged() async {
+    let isOnline = LockIsolated(false)
+    let merged = makePullRequest(state: .merged, headRefName: "feature", headCommitID: "c0ffee")
+    let (store, feature) = makeExpiredStore(
+      project: GithubRemoteInfo(host: "github.com", owner: "a", repo: "b")
+    ) {
+      if !isOnline.value { throw GithubCLIError.commandFailed("no network") }
+      return ["feature": merged]
+    }
+    // Nothing is known, so nothing is decided.
+    await store.send(.autoDeleteExpiredArchivedWorktrees)
+    await store.finish()
+    await store.skipReceivedActions(strict: false)
+    #expect(store.state.messages.isEmpty)
+    #expect(
+      store.state.sidebar.archivedWorktrees.map(\.archivedAt) == [Date(timeIntervalSince1970: 0)])
+    #expect(store.state.isWorktreeArchived(feature))
+
+    isOnline.setValue(true)
+    await store.send(.autoDeleteExpiredArchivedWorktrees)
+    await store.receive(\.worktreeDeleted)
+    #expect(store.state.messages.isEmpty)
+    await store.skipInFlightEffects(strict: false)
+  }
+
+  @Test(.dependencies) func anExpiredWorktreeWithoutACodeHostDoesNotWait() async {
+    let (store, feature) = makeExpiredStore(project: nil) { [:] }
+    await store.send(.autoDeleteExpiredArchivedWorktrees)
+    await store.receive(\.automaticDeletionKept)
+    await store.finish()
+    #expect(store.state.isWorktreeArchived(feature))
+    #expect(store.state.messages.first?.detail == "Not deleted, 1 commit only here")
+  }
+
+  /// One archived worktree, "feature", with a commit only the merged commit "c0ffee" accounts for.
+  private func makeExpiredStore(
+    project: GithubRemoteInfo?, pullRequests: @escaping @Sendable () throws -> [String: ForgePullRequest]
+  ) -> (TestStoreOf<RepositoriesFeature>, Worktree.ID) {
+    let repoRoot = "/tmp/expired-merged"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let feature = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, feature])
+    var state = makeState(repositories: [repository])
+    state.autoDeleteArchivedWorktreesAfterDays = .sevenDays
+    state.$sidebar.withLock { sidebar in
+      sidebar.insert(
+        worktree: feature.id, in: repository.id, bucket: .archived,
+        item: .init(archivedAt: Date(timeIntervalSince1970: 0)))
+    }
+    state.reconcileSidebarForTesting()
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 1_000_000))
+      $0.uuid = .incrementing
+      $0.githubCLI.resolveRemoteInfo = { _ in project }
+      $0.githubCLI.batchPullRequests = { _, _, _, _ in try pullRequests() }
+      $0.gitClient.remoteInfo = { _ in nil }
+      $0.gitClient.removeWorktree = { worktree, _ in worktree.workingDirectory }
+      $0.gitClient.deletionVerdict = { order in
+        order.mergedCommit == "c0ffee"
+          ? .proceed(order.worktree, deletesBranch: true, keptBranch: nil)
+          : .unsavedWork(DeletionDetails(unpushedCommits: .init(["d"])))
+      }
+    }
+    store.exhaustivity = .off
+    return (store, feature.id)
+  }
+
   @Test(.dependencies) func mergedDeleteNeverStartsTheScriptOnAnotherBranch() async {
     let repoRoot = "/tmp/switched-branch-repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
