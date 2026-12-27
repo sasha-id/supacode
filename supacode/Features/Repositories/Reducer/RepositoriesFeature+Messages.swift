@@ -63,13 +63,16 @@ extension RepositoriesFeature.State {
       ?? worktree.name
   }
 
-  /// Why Show leads nowhere: what it names can be gone since.
+  /// Why the button leads nowhere: what it names can be gone since.
   fileprivate func reasonNotToShow(_ action: SidebarMessage.Action) -> String? {
     switch action {
     case .showTab(let id, _), .showWorktree(let id):
       if worktree(for: id) == nil { return "This worktree is not in the sidebar now." }
       let isArchived = isWorktreeArchived(id) && sidebarItems[id: id]?.lifecycle != .deletingScript
       return isArchived ? "This worktree is archived." : nil
+    case .archive(let target, let mergedBranch):
+      guard let branch = worktree(for: target.worktreeID)?.name, branch != mergedBranch else { return nil }
+      return "Another branch is checked out in this worktree now. Nothing was archived."
     default:
       return nil
     }
@@ -169,7 +172,7 @@ extension RepositoriesFeature {
       return .send(.setStatusFilter(.failed))
     case .editCreation(let worktreeID):
       return .send(.reopenFailedCreation(worktreeID))
-    case .archive(let target):
+    case .archive(let target, _):
       return .send(.requestArchiveWorktree(target.worktreeID, target.repositoryID))
     case .delete(let target):
       return .send(.requestDeleteSidebarItems([target]))
