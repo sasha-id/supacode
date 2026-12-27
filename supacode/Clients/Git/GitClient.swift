@@ -1192,7 +1192,8 @@ struct GitClient {
     var user = match.2.map(String.init) ?? ""
     if user.hasSuffix(":") { user.removeLast() }
     if !isHTTP, !user.contains(":") { user = "" }
-    return [user, match.3.map(String.init) ?? ""].filter { !$0.isEmpty }
+    // The query first: it can contain the user, and would no longer match once that is replaced. The user holds no `?`.
+    return [match.3.map(String.init) ?? "", user].filter { !$0.isEmpty }
   }
 
   /// Replace `credentials` with `***` in `text`. Matches the bare credential substring so it survives git's url
