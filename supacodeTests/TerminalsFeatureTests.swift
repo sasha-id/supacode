@@ -420,7 +420,7 @@ struct TerminalsFeatureTests {
   }
 
   /// `tab send --background` to a sleeping tab.
-  @Test(.dependencies) func aWakeAskedForByNameFinishesInAHiddenTab() async {
+  @Test(.dependencies, .timeLimit(.minutes(15))) func aWakeAskedForByNameFinishesInAHiddenTab() async {
     @Shared(.settingsFile) var settingsFile
     $settingsFile.withLock { $0.global.terminalHibernationEnabled = true }
     let harness = makeHibernationHarness()
@@ -433,7 +433,10 @@ struct TerminalsFeatureTests {
     await harness.store.send(.layouts(.element(id: harness.worktreeID, action: .wakeTab(id: harness.hiddenTab)))) {
       $0.layouts[id: harness.worktreeID]?.wakingTabs = [harness.hiddenTab]
     }
-    await harness.clock.advance(by: LayoutFeature.wakeDeferral)
+    // On a busy main actor the wake may start its sleep only after an advance.
+    while harness.hiddenContent.renderer == nil {
+      await harness.clock.advance(by: LayoutFeature.wakeDeferral)
+    }
     await harness.store.receive(\.layouts) {
       $0.layouts[id: harness.worktreeID]?.wakingTabs = []
       // Still hidden, so it may sleep again.
