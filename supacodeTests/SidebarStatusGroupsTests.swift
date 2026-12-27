@@ -626,7 +626,6 @@ struct SidebarStatusGroupsTests {
     let projection = WorktreeRowProjection(
       surfaceIDs: [UUID()], isProgressBusy: false, hasUnseenNotifications: false, notifications: [])
     await store.send(.sidebarItems(.element(id: id("c"), action: .terminalProjectionChanged(projection))))
-    await store.skipReceivedActions()
 
     #expect(store.state.selectedWorktreeID == id("c"))
     #expect(store.state.sidebar.focusedWorktreeID == id("c"))
