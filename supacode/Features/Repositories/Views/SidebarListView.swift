@@ -7,9 +7,8 @@ import SwiftUI
 struct SidebarListView: View {
   @Bindable var store: StoreOf<RepositoriesFeature>
   let terminalManager: WorktreeTerminalManager
-  private enum Area { case pinned, list }
-  @FocusState private var focusedArea: Area?
-  @State private var pinnedSelection = SidebarPinnedSelection()
+  @FocusState private var focusedArea: SidebarArea?
+  @State private var topSelection = SidebarTopSelection()
   @State private var isNarrow = false
   @Environment(\.kitMetrics) private var metrics
   @Shared(.settingsFile) private var settingsFile
@@ -24,10 +23,10 @@ struct SidebarListView: View {
     let state = store.state
     let structure = state.sidebarStructure
     let currentSelections = state.sidebarSelections
-    let pinnedRowIDs = structure.pinnedRowIDs
+    let topRowIDs = structure.topRowIDs
     let sections = structure.listSections
-    // The list never hears of a selected pinned row: it would keep it beside its own.
-    let listSelections = currentSelections.subtracting(pinnedRowIDs.map(SidebarSelection.worktree))
+    // The list never hears of a selected row above it: it would keep it beside its own.
+    let listSelections = currentSelections.subtracting(topRowIDs.map(SidebarSelection.worktree))
     let selection = Binding<Set<SidebarSelection>>(
       get: { listSelections },
       set: { newValue in
@@ -46,7 +45,7 @@ struct SidebarListView: View {
       shortcutHintByID[rowID] = AppShortcuts.worktreeSelectionShortcutDisplay(atSlot: index, overrides: overrides)
     }
 
-    let selectedArea: Area = state.selectedWorktreeID.map(structure.openPinnedRowIDs.contains) == true ? .pinned : .list
+    let openArea: SidebarArea = state.selectedWorktreeID.map(structure.openTopRowIDs.contains) == true ? .top : .list
     let isSidebarFocused = focusedArea != nil
     let context = SidebarListContext(
       nameTailByID: structure.nameTailByID,
@@ -56,7 +55,6 @@ struct SidebarListView: View {
       renaming: state.renaming
     )
     let raisedSectionIDs = structure.raisedSectionIDs
-    let groupAboveDivider = structure.groupAboveDivider
     let isFiltered = state.statusFilter != .all
     let narrowWidth = metrics.scaled(280)
     let isFailureSelected = { (section: SidebarStructure.Section) in
@@ -65,28 +63,27 @@ struct SidebarListView: View {
     let isEmpty = state.hasNoRepositories
 
     return ScrollViewReader { scrollProxy in
-      SidebarPinnedLayout {
-        if !pinnedRowIDs.isEmpty {
-          SidebarPinnedArea(
-            rowIDs: pinnedRowIDs, context: context.restricted(to: pinnedRowIDs),
-            repositoryHighlightByID: structure.repositoryHighlightByID, marks: structure.pinnedScrollMarks,
-            isClosed: structure.isPinnedClosed, isNarrow: isNarrow, store: store, click: clickPinned
+      SidebarTopLayout {
+        if !topRowIDs.isEmpty {
+          SidebarTopArea(
+            sections: structure.topSections, context: context.restricted(to: topRowIDs),
+            repositoryHighlightByID: structure.repositoryHighlightByID, marks: structure.topScrollMarks,
+            isPinnedClosed: structure.isPinnedClosed, isNarrow: isNarrow,
+            nextAgentKey: AppShortcuts.jumpToLatestUnread.effective(from: overrides)?.display,
+            store: store, click: clickTop
           )
           .equatable()
           .focusable()
-          .focused($focusedArea, equals: .pinned)
+          .focused($focusedArea, equals: .top)
           .focusEffectDisabled()
           .onKeyPress { handle($0) }
           .dropDestination(for: URL.self) { urls, _ in openFolders(urls) }
         }
         VStack(spacing: 0) {
-          if case .highlight(.needsYou, let rowIDs) = sections.first, !rowIDs.isEmpty {
+          if case .highlight(let kind, let rowIDs) = sections.first, !rowIDs.isEmpty {
             // Above the list and not in it, so it stays while the rows scroll.
             SidebarGroupHeading(
-              kind: .needsYou,
-              count: rowIDs.count,
-              nextAgentKey: AppShortcuts.jumpToLatestUnread.effective(from: overrides)?.display,
-              isFiltered: isFiltered
+              kind: kind, count: rowIDs.count, nextAgentKey: nil, isFiltered: isFiltered
             )
             .padding(.horizontal, metrics.space2)
           }
@@ -98,8 +95,6 @@ struct SidebarListView: View {
                 repositoryHighlightByID: section.isHighlight ? structure.repositoryHighlightByID : [:],
                 context: context.restricted(to: section.rowIDs),
                 isRaised: raisedSectionIDs.contains(section.id),
-                hasDivider: groupAboveDivider.map { section.id == .highlight($0) } ?? false,
-                isFiltered: isFiltered,
                 isNarrow: isNarrow,
                 newWorktreeKey: AppShortcuts.newWorktree.effective(from: overrides)?.display,
                 isFailureSelected: isFailureSelected(section),
@@ -179,9 +174,10 @@ struct SidebarListView: View {
         // Only as far as needed; a row in view stays where it is.
         scrollProxy.scrollTo(rowID)
       }
-      .onChange(of: selectedArea) { _, area in
+      .onChange(of: openArea) { _, area in
         // Also when the worktree is unpinned or archived, or "Pinned" is closed, and its row is gone.
-        if focusedArea != nil { focusedArea = area }
+        let focus = SidebarArea.focus(from: focusedArea, openWorktreeIn: area, isRenaming: store.renaming != nil)
+        if focus != focusedArea { focusedArea = focus }
       }
       .onGeometryChange(for: Bool.self) { proxy in
         proxy.size.width < narrowWidth
@@ -205,13 +201,13 @@ struct SidebarListView: View {
     }
   }
 
-  /// A click in "Pinned". The list handles its own.
-  private func clickPinned(_ rowID: Worktree.ID) {
+  /// A click above the list. The list handles its own.
+  private func clickTop(_ rowID: Worktree.ID) {
     let modifiers = NSApp.currentEvent?.modifierFlags.intersection([.command, .shift]) ?? []
     let selected = store.state.sidebarSelections
-    let next = pinnedSelection.click(
-      rowID, modifiers: modifiers, selected: selected, in: store.sidebarStructure.pinnedRowIDs)
-    focusedArea = .pinned
+    let next = topSelection.click(
+      rowID, modifiers: modifiers, selected: selected, in: store.sidebarStructure.openTopRowIDs)
+    focusedArea = .top
     if next != selected { store.send(.selectionChanged(next, focusTerminal: modifiers.isEmpty)) }
   }
 
@@ -226,11 +222,11 @@ struct SidebarListView: View {
     let selected = store.state.sidebarSelections
     let structure = store.sidebarStructure
     guard
-      let next = pinnedSelection.arrow(isUp: key == .upArrow, extends: extends, selected: selected, in: structure)
+      let next = topSelection.arrow(isUp: key == .upArrow, extends: extends, selected: selected, in: structure)
     else { return false }
     if next != selected { store.send(.selectionChanged(next, focusTerminal: !extends)) }
-    let marked = structure.pinnedRowIDs.filter { next.contains(.worktree($0)) }
-    if extends, let rowID = pinnedSelection.end(of: marked) { scrollTo(rowID) }
+    let marked = structure.openTopRowIDs.filter { next.contains(.worktree($0)) }
+    if extends, let rowID = topSelection.end(of: marked) { scrollTo(rowID) }
     return true
   }
 
@@ -347,7 +343,7 @@ struct SidebarListView: View {
     // Give SwiftUI time to materialize newly expanded section rows before scrolling.
     await Task.yield()
     await Task.yield()
-    focusedArea = store.sidebarStructure.isPinned(pendingSidebarReveal.worktreeID) ? .pinned : .list
+    focusedArea = store.sidebarStructure.openTopRowIDs.contains(pendingSidebarReveal.worktreeID) ? .top : .list
     withAnimation(.easeOut(duration: 0.2)) {
       scrollProxy.scrollTo(pendingSidebarReveal.worktreeID, anchor: .center)
     }
@@ -417,8 +413,6 @@ private struct SidebarSectionDispatcher: View {
   let repositoryHighlightByID: [Repository.ID: SidebarHighlightRepoTag]
   let context: SidebarListContext
   let isRaised: Bool
-  let hasDivider: Bool
-  let isFiltered: Bool
   let isNarrow: Bool
   let newWorktreeKey: String?
   let isFailureSelected: Bool
@@ -432,17 +426,17 @@ private struct SidebarSectionDispatcher: View {
     case .placeholder:
       SidebarPlaceholderView(store: store)
         .moveDisabled(true)
-    case .highlight(let kind, let rowIDs):
-      SidebarHighlightSection(
-        kind: kind,
-        rowIDs: rowIDs,
-        context: context,
-        repositoryHighlightByID: repositoryHighlightByID,
-        hasDivider: hasDivider,
-        isFiltered: isFiltered,
-        isNarrow: isNarrow,
-        store: store
-      )
+    case .highlight(_, let rowIDs):
+      Section {
+        ForEach(rowIDs, id: \.self) { rowID in
+          SidebarHighlightRow(
+            rowID: rowID, context: context.row(rowID), repositoryHighlightByID: repositoryHighlightByID,
+            isDimmed: false, isNarrow: isNarrow, store: store
+          )
+        }
+      } header: {
+        EmptyView()
+      }
       .moveDisabled(true)
     case .failedRepository(let repositoryID, let rootURL, let customTitle, let color, _):
       SidebarUnavailableRepositorySection(

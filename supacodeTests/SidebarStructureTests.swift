@@ -1184,26 +1184,32 @@ struct SidebarStructureTests {
 
   @Test func onlyRowsThatNeedThePersonAreMarked() {
     var state = makeState(["a": .waiting, "b": .failed, "c": .working, "d": .idle])
-    // Needs you 22 (its heading is above the list), Failed 25 + 22, Working 25 + 22, repository 25 + 2 * 22.
-    let height: CGFloat = 185
-    let failedRow: CGFloat = 22 + 25 + 11
+    // Above the list: Needs you 25 + 22, Failed 25 + 22, Working 25 + 22.
     #expect(
-      state.sidebarStructure.scrollMarks == [
-        KitScrollMark(position: 11 / height, status: .waiting),
-        KitScrollMark(position: failedRow / height, status: .failed),
+      state.sidebarStructure.topScrollMarks == [
+        KitScrollMark(position: (25 + 11) / 141, status: .waiting),
+        KitScrollMark(position: (25 + 22 + 25 + 11) / 141, status: .failed),
       ])
+    #expect(state.sidebarStructure.scrollMarks.isEmpty)
 
     state.showAtTop([.pinned, .working])
     state.sidebarItems[id: "/tmp/repo/c"]?.agentSnapshot.statuses = []
     state.recomputeSidebarStructureIfChanged()
     // The heading, then main, a, b, c, d.
+    #expect(state.sidebarStructure.topScrollMarks.isEmpty)
     #expect(state.sidebarStructure.scrollMarks.map(\.status) == [.waiting, .failed])
     let waitingRow: CGFloat = 25 + 22 + 11
     let listHeight: CGFloat = 25 + 5 * 22
     #expect(state.sidebarStructure.scrollMarks.first?.position == waitingRow / listHeight)
+
+    // The heading of a filter stands above the list.
+    state.statusFilter = .failed
+    state.recomputeSidebarStructureIfChanged()
+    #expect(state.sidebarStructure.topScrollMarks.isEmpty)
+    #expect(state.sidebarStructure.scrollMarks == [KitScrollMark(position: 0.5, status: .failed)])
   }
 
-  @Test func aLineAndLittleGapsSeparateTheSections() {
+  @Test func theGroupsStandAboveTheListAndLittleGapsInIt() {
     let quiet = makeState(repositories: [
       makeRepository(path: "/tmp/one"), makeRepository(path: "/tmp/two"),
       Repository(
@@ -1214,15 +1220,17 @@ struct SidebarStructureTests {
           })),
     ])
     #expect(quiet.computeSidebarStructure().raisedSectionIDs == [.repository("/tmp/three")])
-    #expect(quiet.computeSidebarStructure().groupAboveDivider == nil)
+    #expect(quiet.computeSidebarStructure().topSections.isEmpty)
 
     let busy = makeState(["a": .waiting, "b": .working]).sidebarStructure
-    #expect(busy.groupAboveDivider == .working)
+    #expect(busy.topSections.map(\.id) == [.highlight(.needsYou), .highlight(.working)])
+    #expect(busy.listSections.map(\.id) == [.repository("/tmp/repo")])
     #expect(busy.raisedSectionIDs.isEmpty)
 
     var filtered = makeState(["a": .waiting])
     filtered.statusFilter = .waiting
-    #expect(filtered.computeSidebarStructure().groupAboveDivider == nil)
+    #expect(filtered.computeSidebarStructure().topSections.isEmpty)
+    #expect(filtered.computeSidebarStructure().listSections.map(\.id) == [.highlight(.needsYou)])
   }
 
   @Test func aStatusChangeKeepsTheNamesAndARenameDoesNot() {
@@ -1260,8 +1268,8 @@ struct SidebarStructureTests {
       }
       state.reconcileSidebarForTesting()
       #expect(state.sidebarStructure.hotkeySlots.first?.id == pinned)
-      // Pinned scrolls by itself, so its mark is not beside the list.
-      #expect(state.sidebarStructure.pinnedScrollMarks == [KitScrollMark(position: 0.5, status: .waiting)])
+      // The groups scroll by themselves, so the mark is not beside the list.
+      #expect(state.sidebarStructure.topScrollMarks == [KitScrollMark(position: (25 + 11) / 47, status: .waiting)])
       #expect(state.sidebarStructure.scrollMarks.isEmpty)
 
       @Shared(.sidebarPinnedClosed) var isPinnedClosed
@@ -1272,6 +1280,8 @@ struct SidebarStructureTests {
       #expect(!state.sidebarStructure.hotkeySlots.map(\.id).contains(pinned))
       // Its number still leads there.
       #expect(state.sidebarStructure.numberedRowIDs == [pinned])
+      #expect(state.sidebarStructure.topScrollMarks.isEmpty)
+      #expect(state.sidebarStructure.openTopRowIDs.isEmpty)
       // Nor is it a target beside others.
       state.sidebarSelectedWorktreeIDs = [pinned, "/tmp/repo/quiet"]
       state.applyCacheRecomputes(.sidebarSelectionSlice)
@@ -1296,11 +1306,9 @@ struct SidebarStructureTests {
     // Pinned by name, then the pinned ones that stand further down: i waits, f failed, b works and is the tenth.
     let numbered = ["a", "c", "d", "e", "g", "h", "j", "i", "f"].map { WorktreeID("/tmp/repo/\($0)") }
     #expect(state.sidebarStructure.numberedRowIDs == numbered)
-    #expect(state.sidebarStructure.pinnedRowIDs == Array(numbered.prefix(7)))
-    // Reveal in Sidebar scrolls the area where the row is.
+    #expect(state.sidebarStructure.topRowIDs == numbered + [pins[8]])
     #expect(state.sidebarStructure.isPinned(pins[9]))
     #expect(!state.sidebarStructure.isPinned(pins[1]))
-    #expect(state.sidebarStructure.listSections.first == .highlight(kind: .needsYou, rowIDs: [pins[1]]))
     // Next and previous walk the same order.
     #expect(state.sidebarStructure.hotkeySlots.map(\.id).filter(numbered.contains) == numbered)
 
@@ -1313,7 +1321,7 @@ struct SidebarStructureTests {
     await store.receive(\.selectWorktree)
     #expect(store.state.selectedWorktreeID == numbered[2])
     await store.send(.setStatusFilter(.failed))
-    #expect(store.state.sidebarStructure.pinnedRowIDs.isEmpty)
+    #expect(store.state.sidebarStructure.topRowIDs.isEmpty)
     #expect(store.state.sidebarStructure.numberedRowIDs == numbered)
   }
 
