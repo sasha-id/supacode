@@ -89,8 +89,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
   /// `SUPACODE_FILE_PATH`. Empty uses the system default app. A hook, never in the script menu.
   public var openFileScript: String
   public var richAgentNotificationsEnabled: Bool
-  /// Lifts worktrees whose agent waits or failed into groups at the top of the sidebar.
-  public var showAgentsThatNeedYouAtTop: Bool
   /// Inside Pinned and Working, worktrees with unread notifications come first.
   public var moveNotifiedWorktreeToTop: Bool
   public var confirmQuitMode: ConfirmQuitMode
@@ -163,7 +161,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     globalScripts: [],
     openFileScript: "",
     richAgentNotificationsEnabled: true,
-    showAgentsThatNeedYouAtTop: true,
     moveNotifiedWorktreeToTop: false,
     confirmQuitMode: .auto,
     confirmCloseSurface: true,
@@ -202,7 +199,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     globalScripts: [ScriptDefinition] = [],
     openFileScript: String = "",
     richAgentNotificationsEnabled: Bool = true,
-    showAgentsThatNeedYouAtTop: Bool = true,
     moveNotifiedWorktreeToTop: Bool = false,
     confirmQuitMode: ConfirmQuitMode = .auto,
     confirmCloseSurface: Bool = true,
@@ -243,7 +239,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     self.globalScripts = globalScripts
     self.openFileScript = openFileScript
     self.richAgentNotificationsEnabled = richAgentNotificationsEnabled
-    self.showAgentsThatNeedYouAtTop = showAgentsThatNeedYouAtTop
     self.moveNotifiedWorktreeToTop = moveNotifiedWorktreeToTop
     self.confirmQuitMode = confirmQuitMode
     self.confirmCloseSurface = confirmCloseSurface
@@ -401,9 +396,6 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
     richAgentNotificationsEnabled =
       try container.decodeIfPresent(Bool.self, forKey: .richAgentNotificationsEnabled)
       ?? Self.default.richAgentNotificationsEnabled
-    showAgentsThatNeedYouAtTop =
-      try container.decodeIfPresent(Bool.self, forKey: .showAgentsThatNeedYouAtTop)
-      ?? Self.default.showAgentsThatNeedYouAtTop
     moveNotifiedWorktreeToTop =
       try container.decodeIfPresent(Bool.self, forKey: .moveNotifiedWorktreeToTop)
       ?? Self.default.moveNotifiedWorktreeToTop

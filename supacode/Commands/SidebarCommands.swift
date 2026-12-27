@@ -80,6 +80,7 @@ struct SidebarCommands: Commands {
         Toggle("Group Worktrees by Prefix", isOn: Binding($nestWorktreesByBranch))
           .help("Put worktrees whose names start the same, such as feature/, below one heading")
       }
+      SidebarGroupToggles()
     }
   }
 }

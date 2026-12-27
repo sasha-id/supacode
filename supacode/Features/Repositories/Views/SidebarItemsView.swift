@@ -33,7 +33,10 @@ private struct SidebarItemGroupView: View {
       ForEach(group.rows) { row in
         rowView(row, moveMode: .conditional)
       }
-      .onMove(perform: moveRows)
+      .onMove { offsets, destination in
+        guard let move = group.move(offsets, to: destination, in: store.state) else { return }
+        store.send(move)
+      }
     } else {
       ForEach(group.rows) { row in
         rowView(row, moveMode: .alwaysDisabled)
@@ -63,37 +66,6 @@ private struct SidebarItemGroupView: View {
         isCollapsed: isCollapsed,
         store: store
       )
-    }
-  }
-
-  private func moveRows(_ offsets: IndexSet, _ destination: Int) {
-    // `rowIDs` here is the post-hoisting visible list; the full bucket lives
-    // on `sidebar.sections`. Translate against the full order so hoisted
-    // siblings keep their relative positions across the move.
-    let target: (repositoryID: Repository.ID, bucket: SidebarBucket)
-    switch group.moveBehavior {
-    case .disabled: return
-    case .pinned(let id): target = (id, .pinned)
-    case .unpinned(let id): target = (id, .unpinned)
-    }
-    guard
-      let fullKeys = store.state.sidebar.sections[target.repositoryID]?
-        .buckets[target.bucket]?.items.keys
-    else { return }
-    guard
-      let translated = SidebarItemGroup.translateFilteredMove(
-        offsets: offsets,
-        destination: destination,
-        visibleIDs: group.rowIDs,
-        fullIDs: Array(fullKeys)
-      )
-    else { return }
-    switch group.moveBehavior {
-    case .disabled: return
-    case .pinned(let id):
-      store.send(.pinnedWorktreesMoved(repositoryID: id, translated.offsets, translated.destination))
-    case .unpinned(let id):
-      store.send(.unpinnedWorktreesMoved(repositoryID: id, translated.offsets, translated.destination))
     }
   }
 }

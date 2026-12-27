@@ -223,6 +223,7 @@ struct AppFeatureArchivedSelectionTests {
     ] = AgentPresenceFeature.PresenceRecord(activity: .awaitingInput, pids: [42])
     let sentCommands = LockIsolated<[TerminalClient.Command]>([])
 
+    appState.repositories.showAtTop([.needsYou])
     let store = TestStore(initialState: appState) {
       AppFeature()
     } withDependencies: {

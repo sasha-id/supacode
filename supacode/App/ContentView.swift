@@ -85,6 +85,10 @@ struct ContentView: View {
     .onChange(of: repositoriesStore.renaming != nil) { _, isRenaming in
       if isRenaming { leftSidebarVisibility = .all }
     }
+    .onChange(of: repositoriesStore.groupsAtTop) { _, _ in
+      // Here and not in the list, which is gone while the sidebar is hidden or shows the notifications.
+      store.send(.repositories(.sidebarNestByBranchChanged), animation: .easeOut(duration: 0.2))
+    }
     .focusedSceneAction(
       \.toggleLeftSidebarAction, enabled: true, token: leftSidebarVisibility == .detailOnly
     ) { toggleSidebar() }

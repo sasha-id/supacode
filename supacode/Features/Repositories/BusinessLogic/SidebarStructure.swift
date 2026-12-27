@@ -117,13 +117,13 @@ struct SidebarRepositoryHeading: Equatable, Sendable {
 /// `RepositoriesFeature.State.sidebarStructure`; the view walks `sections`
 /// and does no layout calculation itself.
 struct SidebarStructure: Equatable, Sendable {
-  enum HighlightKind: String, Equatable, Sendable {
+  /// In display order.
+  nonisolated enum HighlightKind: String, CaseIterable, Sendable {
     case needsYou
     case failed
+    case finished
     case pinned
     case working
-    /// Only while the sidebar is filtered to finished worktrees.
-    case finished
 
     init?(filter: StatusFilter) {
       switch filter {
@@ -369,7 +369,7 @@ struct SidebarStructureInputs: Equatable {
   let sidebar: SidebarState
   let sidebarGrouping: SidebarGrouping
   let nestWorktreesByBranch: Bool
-  let showAgentsThatNeedYouAtTop: Bool
+  let groupsAtTop: Set<SidebarStructure.HighlightKind>
   let statusFilter: StatusFilter
   let sectionSort: SidebarSectionSort
   let isPinnedClosed: Bool
@@ -388,7 +388,7 @@ struct SidebarStructureInputs: Equatable {
     self.sidebar = state.sidebar
     self.sidebarGrouping = state.sidebarGrouping
     self.nestWorktreesByBranch = state.sidebarNestWorktreesByBranch
-    self.showAgentsThatNeedYouAtTop = state.showAgentsThatNeedYouAtTop
+    self.groupsAtTop = state.groupsAtTop
     self.statusFilter = state.statusFilter
     self.sectionSort = sectionSort
     self.isPinnedClosed = isPinnedClosed
@@ -615,7 +615,7 @@ extension RepositoriesFeature.Action {
       .sidebarSectionSortChanged,
       .repositoryExpansionChanged, .branchNestExpansionChanged,
       .setAllSidebarGroupsExpanded,
-      .setShowAgentsThatNeedYouAtTop, .setMoveNotifiedWorktreeToTop, .setStatusFilter,
+      .setMoveNotifiedWorktreeToTop, .setStatusFilter,
       .worktreeLineChangesLoaded,
       .consumeTerminalFocus:
       return .sidebarStructure
@@ -718,8 +718,8 @@ extension RepositoriesFeature.Action {
     // Titles and colours reach the rows, the repository tags and the notification groups.
     case .setWorktreeAppearance, .setColor, .commitRename:
       return .allSidebar
-    // The first opens what hides the row and holds it in its place, the second lets it go.
-    case .beginRename, .cancelRename, .collapseOtherRepositories:
+    // The first two open what hides the row; a rename also holds it in its place until it ends.
+    case .revealSelectedWorktreeInSidebar, .beginRename, .cancelRename, .collapseOtherRepositories:
       return .sidebarStructure
     // Ends the failure of a script; the agents answer for themselves.
     case .agentStatus(.markWorktreesRead):
@@ -754,7 +754,6 @@ extension RepositoriesFeature.Action {
       // always follows `.gitEnvironmentChanged`, so this needs no invalidation.
       .gitEnvironmentChanged,
       .openRepositories, .repositoryRootsResolved,
-      .revealSelectedWorktreeInSidebar,
       .consumePendingSidebarReveal,
       .createRandomWorktree,
       .promptedWorktreeCreationDataLoaded, .promptedWorktreeBranchesLoaded,
@@ -881,7 +880,7 @@ extension RepositoriesFeature.State {
     }
 
     let items = listedSidebarItems()
-    let hoists = highlightHoists(of: items, filter: statusFilter, needsYouAtTop: showAgentsThatNeedYouAtTop)
+    let hoists = highlightHoists(of: items)
     let hoistedIDs = hoists.flatMap(\.rowIDs)
     let hoisted = Set(hoistedIDs)
     // A filtered sidebar is the one list of matches, without repositories.
@@ -951,41 +950,46 @@ extension RepositoriesFeature.State {
     return tails
   }
 
+  /// The groups that are switched on, for the unfiltered sidebar.
+  var groupsAtTop: Set<SidebarStructure.HighlightKind> {
+    Set(groupSwitches.filter(\.value.wrappedValue).keys)
+  }
+
   /// One group at the top of the sidebar, in display order.
   struct HighlightHoist {
     let kind: SidebarStructure.HighlightKind
     let rowIDs: [Worktree.ID]
   }
 
-  /// Needs you, Failed, Pinned, Working. A worktree is in the first that fits
-  /// its status, and only a quiet one is in Pinned. With a filter: only that
-  /// group, also when it is empty, so the sidebar can say that nothing matches.
-  func highlightHoists(
-    of items: [SidebarItemFeature.State],
-    filter: StatusFilter = .all,
-    needsYouAtTop: Bool = true
-  ) -> [HighlightHoist] {
-    if let kind = SidebarStructure.HighlightKind(filter: filter) {
-      let ids = longestFirst(items, in: filter)
+  /// The groups that are switched on. A worktree is in the one for its status,
+  /// else in Pinned, else in its repository. With a filter: only that group,
+  /// also when it is empty, so the sidebar can say that nothing matches.
+  private func highlightHoists(of items: [SidebarItemFeature.State]) -> [HighlightHoist] {
+    if let kind = SidebarStructure.HighlightKind(filter: statusFilter) {
+      let ids = longestFirst(items, in: statusFilter)
       return [HighlightHoist(kind: kind, rowIDs: kind == .working ? unreadFirst(ids) : ids)]
     }
-    let needsYou = needsYouAtTop ? longestFirst(items, in: .waiting) : []
-    let failed = needsYouAtTop ? longestFirst(items, in: .failed) : []
-    let working = longestFirst(items, in: .working)
-    let placed = Set(needsYou + failed + working)
-    let pinned = SidebarHighlightOrdering.byName(
-      orderedHighlightPinnedIDs().compactMap { id in
-        guard !placed.contains(id), let item = sidebarItems[id: id] else { return nil }
-        return .init(id: id, branchName: item.branchName)
-      }
-    )
-    return [
-      HighlightHoist(kind: .needsYou, rowIDs: needsYou),
-      HighlightHoist(kind: .failed, rowIDs: failed),
-      HighlightHoist(kind: .pinned, rowIDs: unreadFirst(pinned)),
-      HighlightHoist(kind: .working, rowIDs: unreadFirst(working)),
-    ]
-    .filter { !$0.rowIDs.isEmpty }
+    let groups = groupsAtTop
+    var rowIDs: [SidebarStructure.HighlightKind: [Worktree.ID]] = [:]
+    for filter in StatusFilter.allCases {
+      guard let kind = SidebarStructure.HighlightKind(filter: filter), groups.contains(kind) else { continue }
+      rowIDs[kind] = longestFirst(items, in: filter)
+    }
+    if groups.contains(.pinned) {
+      let placed = Set(rowIDs.values.joined())
+      let pinned = SidebarHighlightOrdering.byName(
+        orderedHighlightPinnedIDs().compactMap { id in
+          guard !placed.contains(id), let item = sidebarItems[id: id] else { return nil }
+          return .init(id: id, branchName: item.branchName)
+        }
+      )
+      rowIDs[.pinned] = unreadFirst(pinned)
+    }
+    rowIDs[.working] = rowIDs[.working].map(unreadFirst)
+    return SidebarStructure.HighlightKind.allCases.compactMap { kind in
+      guard let ids = rowIDs[kind], !ids.isEmpty else { return nil }
+      return HighlightHoist(kind: kind, rowIDs: ids)
+    }
   }
 
   /// The order is kept among the unread ones and among the others.
@@ -1006,16 +1010,16 @@ extension RepositoriesFeature.State {
     let unread = sidebarItems.elements.filter(\.hasUnseenNotifications)
     guard !unread.isEmpty else { return [] }
     let archived = archivedWorktreeIDSet
-    let pinned = statusFilter == .all ? Set(orderedHighlightPinnedIDs()) : []
+    let groups = groupsAtTop
+    let pinned = statusFilter == .all && groups.contains(.pinned) ? Set(orderedHighlightPinnedIDs()) : []
     let shown = unread.filter { item in
       let status = shownActivity(of: item).status
-      if StatusFilter.working.includes(status) {
+      let group = StatusFilter.allCases.first { $0 != .all && $0.includes(status) }
+        .flatMap(SidebarStructure.HighlightKind.init(filter:))
+      if group == .working, groups.contains(.working) || statusFilter == .working {
         return !archived.contains(item.id) || item.lifecycle == .deletingScript
       }
-      let isHoisted =
-        showAgentsThatNeedYouAtTop
-        && (StatusFilter.waiting.includes(status) || StatusFilter.failed.includes(status))
-      return pinned.contains(item.id) && !isHoisted
+      return pinned.contains(item.id) && group.map(groups.contains) != true
     }
     return Set(shown.map(\.id))
   }
@@ -1371,6 +1375,24 @@ extension SidebarItemGroup {
       let rhsName = state.sidebarItems[id: rhs]?.branchName ?? rhs.rawValue
       return SidebarHighlightOrdering.branchNameOrdersBefore(lhsName, id: lhs, rhsName, id: rhs)
     }
+  }
+
+  /// The action for a drag inside this group. Counts in the same list as the reducer, which leaves the main worktree
+  /// out even where it is stored among the pinned or the others.
+  func move(
+    _ offsets: IndexSet, to destination: Int, in state: RepositoriesFeature.State
+  ) -> RepositoriesFeature.Action? {
+    guard moveBehavior != .disabled, let repository = state.repositories[id: repositoryID] else { return nil }
+    let isPinned = slot == .pinnedTail
+    let fullIDs =
+      isPinned ? state.orderedPinnedWorktreeIDs(in: repository) : state.orderedUnpinnedWorktreeIDs(in: repository)
+    guard
+      let move = Self.translateFilteredMove(
+        offsets: offsets, destination: destination, visibleIDs: rowIDs, fullIDs: fullIDs)
+    else { return nil }
+    return isPinned
+      ? .pinnedWorktreesMoved(repositoryID: repositoryID, move.offsets, move.destination)
+      : .unpinnedWorktreesMoved(repositoryID: repositoryID, move.offsets, move.destination)
   }
 
   /// SwiftUI emits `.onMove` offsets/destination against the *visible* rows

@@ -6,12 +6,16 @@ import SupacodeSettingsShared
 import SwiftUI
 
 struct AgentsSettingsView: View {
-  static let searchEntries: [SettingsSearchEntry] = [
+  static let searchEntries =
+    entries
+    + SidebarStructure.HighlightKind.allCases.map { kind in
+      entry(kind.settingID, "\(kind.title) at the top of the sidebar", ["show", "pin", "group", "sort", kind.note])
+    }
+
+  private static let entries: [SettingsSearchEntry] = [
     entry(
       "agentIntegrations", "Agent integrations",
       ["install", "uninstall", "hooks", "skills"] + SkillAgent.allCasesByDisplayName.map(\.displayName)),
-    entry(
-      "showAgentsThatNeedYouAtTop", "Show agents that need you at the top of the sidebar", ["failed", "order", "sort"]),
     entry("commandLineTool", "supacode command", ["cli", "command line", "install", "terminal"]),
     entry("commandReference", "Commands and links", ["cli", "deeplink", "supacode://", "reference", "help"]),
     entry(
@@ -24,6 +28,8 @@ struct AgentsSettingsView: View {
   }
 
   @Environment(\.openWindow) private var openWindow
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
   @Bindable var store: StoreOf<SettingsFeature>
 
   var body: some View {
@@ -56,16 +62,18 @@ struct AgentsSettingsView: View {
     }
   }
 
-  private var sidebar: some View {
-    KitSettingsSection("Sidebar") {
-      let label = "Show agents that need you at the top of the sidebar"
-      SettingsRow(
-        label, id: "showAgentsThatNeedYouAtTop",
-        note: "Also agents that failed. Off: these worktrees stay in their normal place and keep their status icon."
-      ) {
-        Toggle(label, isOn: $store.showAgentsThatNeedYouAtTop).toggleStyle(.kitSwitch)
+  @ViewBuilder private var sidebar: some View {
+    KitSettingsSection("Show at the top of the sidebar") {
+      ForEach(SidebarStructure.HighlightKind.allCases, id: \.self) { kind in
+        SettingsRow(kind.title, id: kind.settingID, note: kind.note) {
+          SidebarGroupToggle(kind: kind).toggleStyle(.kitSwitch)
+        }
       }
     }
+    Text("A change of status moves a worktree only while its group is on. Its status icon shows it in any place.")
+      .kitFont(.small)
+      .foregroundStyle(theme.text2)
+      .padding(.top, metrics.space1)
   }
 
   private var permissions: some View {
@@ -81,6 +89,10 @@ struct AgentsSettingsView: View {
       }
     }
   }
+}
+
+extension SidebarStructure.HighlightKind {
+  fileprivate var settingID: String { "sidebarGroup.\(rawValue)" }
 }
 
 /// The agents with an integration, and one row for all others.

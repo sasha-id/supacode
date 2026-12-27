@@ -127,7 +127,11 @@ extension RepositoriesFeature.State {
       statusFilter = .all
       return
     }
-    if isHiddenByFilter(rowID) { statusFilter = .all }
+    if isHiddenByFilter(rowID) {
+      statusFilter = .all
+      // Where the row stands without the filter decides what to open below.
+      recomputeSidebarStructureIfChanged()
+    }
     @Shared(.sidebarPinnedClosed) var isPinnedClosed
     if isPinnedClosed, sidebarStructure.isPinned(rowID) { $isPinnedClosed.withLock { $0 = false } }
     if !sidebarStructure.hoistedRowIDs.contains(rowID), let row = sidebarItems[id: rowID] {

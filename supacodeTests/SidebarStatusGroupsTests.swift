@@ -1,6 +1,7 @@
 import ComposableArchitecture
 import Foundation
 import IdentifiedCollections
+import OrderedCollections
 import Testing
 
 @testable import SupacodeSettingsShared
@@ -44,6 +45,7 @@ struct SidebarStatusGroupsTests {
       for name in pinned { sidebar.insert(worktree: id(name), in: Self.repositoryID, bucket: .pinned) }
     }
     for (name, status) in statuses { set(status.0, since: status.1, on: name, in: &state) }
+    state.showAtTop([.needsYou, .failed, .pinned, .working])
     state.reconcileSidebarForTesting()
     return state
   }
@@ -158,7 +160,7 @@ struct SidebarStatusGroupsTests {
 
     // Without the group for it, a pinned worktree that waits stands in Pinned.
     state.sidebarItems[id: id("pin-waiting")]?.hasUnseenNotifications = false
-    state.showAgentsThatNeedYouAtTop = false
+    state.showAtTop([.pinned, .working])
     let ungrouped = inputs()
     state.sidebarItems[id: id("pin-waiting")]?.hasUnseenNotifications = true
     #expect(inputs() != ungrouped)
@@ -176,22 +178,190 @@ struct SidebarStatusGroupsTests {
     #expect(groups(state) == [.highlight(kind: .working, rowIDs: [id("work-2"), id("work-1")])])
   }
 
-  @Test func switchedOffTheyStayInTheirNormalPlace() {
-    var state = makeState(
-      ["waiting": (.waiting, 1), "failed": (.failed, 1), "pin": (.waiting, 1), "working": (.working, 1)],
-      pinned: ["pin"]
+  @Test func everyWorktreeStandsInOnePlaceWhateverIsSwitchedOn() {
+    typealias Kind = SidebarStructure.HighlightKind
+    let kinds: [(ActivityStatus, Kind?)] = [
+      (.waiting, .needsYou), (.failed, .failed), (.finished, .finished), (.working, .working), (.idle, nil),
+    ]
+    let names = kinds.flatMap { ["\($0.0)", "pin-\($0.0)"] }
+    let state = makeState(
+      [
+        "waiting": (.waiting, 1), "failed": (.failed, 1), "finished": (.finished, 1), "working": (.working, 1),
+        "idle": (.idle, 0), "pin-waiting": (.waiting, 2), "pin-failed": (.failed, 2),
+        "pin-finished": (.finished, 2), "pin-working": (.working, 2), "pin-idle": (.idle, 0),
+      ],
+      pinned: names.filter { $0.hasPrefix("pin-") }
     )
-    state.showAgentsThatNeedYouAtTop = false
-    state.applyPostReduceCacheRecomputes()
 
+    for mask in 0..<(1 << Kind.allCases.count) {
+      let switchedOn = Set(Kind.allCases.enumerated().filter { mask & (1 << $0.offset) != 0 }.map(\.element))
+      var state = state
+      state.showAtTop(switchedOn)
+      state.applyPostReduceCacheRecomputes()
+
+      let shown = state.sidebarStructure.sections.flatMap(\.rowIDs)
+      #expect(shown.count == names.count && Set(shown) == Set(names.map(id)), "\(switchedOn)")
+      #expect(state.sidebarStructure.hotkeySlots.map(\.id) == shown, "\(switchedOn)")
+      for (status, kind) in kinds {
+        let group = kind.flatMap { switchedOn.contains($0) ? $0 : nil }
+        #expect(place(of: "\(status)", in: state) == group, "\(switchedOn)")
+        #expect(
+          place(of: "pin-\(status)", in: state) == group ?? (switchedOn.contains(.pinned) ? .pinned : nil),
+          "\(switchedOn)")
+      }
+      // Pinned ones come first in the repository.
+      let isPinned = repositoryRowIDs(state).map { $0.rawValue.contains("/pin-") }
+      #expect(isPinned == isPinned.filter { $0 } + isPinned.filter { !$0 }, "\(switchedOn)")
+
+      state.statusFilter = .working
+      state.applyPostReduceCacheRecomputes()
+      #expect(groups(state) == [.highlight(kind: .working, rowIDs: [id("working"), id("pin-working")])])
+    }
+  }
+
+  /// The group the worktree stands in; nil in its repository.
+  private func place(of name: String, in state: RepositoriesFeature.State) -> SidebarStructure.HighlightKind? {
+    for case .highlight(let kind, let rowIDs) in state.sidebarStructure.sections where rowIDs.contains(id(name)) {
+      return kind
+    }
+    return nil
+  }
+
+  @Test func finishedStandsAfterFailed() {
+    var state = makeState(
+      ["done-new": (.finished, 5), "done-old": (.finished, 2), "failed": (.failed, 1), "pin": (.idle, 0)],
+      pinned: ["pin", "done-new"])
+    #expect(place(of: "done-old", in: state) == nil)
+
+    state.showAtTop(Set(SidebarStructure.HighlightKind.allCases))
+    state.applyPostReduceCacheRecomputes()
     #expect(
       groups(state) == [
+        .highlight(kind: .failed, rowIDs: [id("failed")]),
+        .highlight(kind: .finished, rowIDs: [id("done-old"), id("done-new")]),
         .highlight(kind: .pinned, rowIDs: [id("pin")]),
-        .highlight(kind: .working, rowIDs: [id("working")]),
-      ]
-    )
-    #expect(Set(repositoryRowIDs(state)) == [id("waiting"), id("failed")])
-    #expect(state.statusCounts[.waiting] == 2)
+      ])
+  }
+
+  @Test func onlyPinnedStandsAtTheTopUnlessChosen() {
+    let defaults = UserDefaults.inMemory
+    withDependencies {
+      $0.defaultAppStorage = defaults
+    } operation: {
+      #expect(RepositoriesFeature.State().groupsAtTop == [.pinned])
+    }
+  }
+
+  @Test func earlierChoicesStillCount() {
+    let defaults = UserDefaults.inMemory
+    withDependencies {
+      $0.defaultAppStorage = defaults
+    } operation: {
+      defaults.set(true, forKey: "sidebarGroupActiveRows")
+      defaults.set(false, forKey: "sidebarGroupPinnedRows")
+      #expect(RepositoriesFeature.State().groupsAtTop == [.working])
+    }
+  }
+
+  @Test func aStatusMovesNoRowUnlessItsGroupIsOn() {
+    var state = makeState(
+      ["a": (.idle, 0), "b": (.idle, 0), "pin-a": (.idle, 0), "pin-b": (.idle, 0)], pinned: ["pin-a", "pin-b"])
+    state.showAtTop([.pinned])
+    state.applyPostReduceCacheRecomputes()
+    let quiet = state.sidebarStructure.sections
+
+    for status in [ActivityStatus.working, .waiting, .failed, .finished, .idle] {
+      for name in ["b", "pin-b"] { set(status, since: 1, on: name, in: &state) }
+      state.applyPostReduceCacheRecomputes()
+      #expect(state.sidebarStructure.sections == quiet, "\(status)")
+    }
+  }
+
+  @Test func draggingCountsWithoutTheMainWorktree() async throws {
+    let main = Worktree(
+      id: "/tmp/repo", name: "main", detail: "", workingDirectory: Self.root, repositoryRootURL: Self.root)
+    let others = repository(["pin-a", "pin-b", "a", "b"])
+    let all = Repository(
+      id: Self.repositoryID, rootURL: Self.root, name: "repo",
+      worktrees: IdentifiedArray(uniqueElements: [main] + others.worktrees.elements))
+    // The main worktree can be stored first in either: pinned last it goes to the top, and so it does when unpinned.
+    for bucket in [SidebarBucket.pinned, .unpinned] {
+      var state = RepositoriesFeature.State(reconciledRepositories: [all])
+      state.isInitialLoadComplete = true
+      state.showAtTop([])
+      state.$sidebar.withLock { sidebar in
+        sidebar.sections[Self.repositoryID] = .init()
+        sidebar.insert(worktree: main.id, in: Self.repositoryID, bucket: bucket)
+        for name in ["pin-a", "pin-b"] { sidebar.insert(worktree: id(name), in: Self.repositoryID, bucket: .pinned) }
+        for name in ["a", "b"] { sidebar.insert(worktree: id(name), in: Self.repositoryID, bucket: .unpinned) }
+      }
+      #expect(state.sidebar.sections[Self.repositoryID]?.buckets[bucket]?.items.keys.first == main.id)
+      state.reconcileSidebarForTesting()
+      let store = TestStore(initialState: state) { RepositoriesFeature() }
+      store.exhaustivity = .off
+
+      for slot in [SidebarItemGroup.Slot.pinnedTail, .unpinnedTail] {
+        let groups = store.state.sidebarStructure.sections.flatMap { section in
+          if case .repository(_, let groups) = section { groups } else { [SidebarItemGroup]() }
+        }
+        let group = try #require(groups.first { $0.slot == slot })
+        // The last one above the other.
+        await store.send(try #require(group.move(IndexSet(integer: 1), to: 0, in: store.state)))
+      }
+      #expect(repositoryRowIDs(store.state) == [main.id, id("pin-b"), id("pin-a"), id("b"), id("a")])
+    }
+  }
+
+  @Test func aSwitchAloneBuildsTheListAgain() {
+    var state = makeState(["work": (.working, 1), "quiet": (.idle, 0)])
+    let grouped = state.sidebarStructure
+    state.showAtTop([.needsYou, .failed, .pinned])
+    state.applyPostReduceCacheRecomputes()
+    #expect(groups(state).isEmpty)
+
+    state.showAtTop([.needsYou, .failed, .pinned, .working])
+    state.applyPostReduceCacheRecomputes()
+    #expect(state.sidebarStructure == grouped)
+  }
+
+  @Test func unreadCountsForAWorkingRowOnlyWhereItIsOrdered() {
+    var state = makeState(
+      ["work": (.working, 1), "pin-work": (.working, 2), "pin": (.idle, 0)], pinned: ["pin", "pin-work"])
+    state.moveNotifiedWorktreeToTop = true
+    state.showAtTop([.needsYou, .failed, .pinned])
+    func inputs() -> SidebarStructureInputs {
+      SidebarStructureInputs(state: state, sectionSort: .manual, isPinnedClosed: false)
+    }
+    let before = inputs()
+
+    state.sidebarItems[id: id("work")]?.hasUnseenNotifications = true
+    #expect(inputs() == before)
+    state.sidebarItems[id: id("pin-work")]?.hasUnseenNotifications = true
+    #expect(inputs() != before)
+    state.applyPostReduceCacheRecomputes()
+    #expect(groups(state) == [.highlight(kind: .pinned, rowIDs: [id("pin-work"), id("pin")])])
+  }
+
+  @Test func renamingAFilteredRowOpensPinnedWhereItStands() async {
+    await withDependencies {
+      $0.defaultInMemoryStorage = InMemoryStorage()
+    } operation: {
+      @Shared(.sidebarPinnedClosed) var isPinnedClosed
+      $isPinnedClosed.withLock { $0 = true }
+      var state = makeState(["pin": (.working, 1), "quiet": (.idle, 0)], pinned: ["pin"])
+      state.showAtTop([.needsYou, .failed, .pinned])
+      state.statusFilter = .failed
+      state.applyPostReduceCacheRecomputes()
+      let store = TestStore(initialState: state) { RepositoriesFeature() }
+      store.exhaustivity = .off
+
+      await store.send(.beginRename(.worktree(id("pin"), Self.repositoryID)))
+
+      #expect(store.state.statusFilter == .all)
+      #expect(!isPinnedClosed)
+      #expect(!store.state.sidebarStructure.isPinnedClosed)
+      #expect(store.state.sidebarStructure.isPinned(id("pin")))
+    }
   }
 
   // MARK: - Filter.

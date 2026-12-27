@@ -70,7 +70,7 @@ private struct SidebarStatusFilter: View {
   }
 }
 
-/// Writes the same two settings as the View menu.
+/// Writes the same settings as the View menu.
 private struct SidebarSortMenu: View {
   @Shared(.sidebarNestWorktreesByBranch) private var nestWorktreesByBranch: Bool
   @Shared(.sidebarSectionSort) private var sectionSort: SidebarSectionSort
@@ -84,6 +84,7 @@ private struct SidebarSortMenu: View {
       Section("Worktrees") {
         Toggle("Group by Prefix", isOn: Binding($nestWorktreesByBranch))
       }
+      SidebarGroupToggles()
     }
   }
 }
