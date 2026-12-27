@@ -2023,9 +2023,8 @@ final class WorktreeTerminalManager {
     hosts[worktreeID]?.tabID(containing: surfaceID)
   }
 
-  func markNotificationRead(worktreeID: Worktree.ID, notificationID: UUID) {
-    hosts[worktreeID]?.markNotificationRead(id: notificationID)
-    emitProjection(for: worktreeID)
+  func markNotificationsRead(worktreeID: Worktree.ID, notificationIDs: Set<UUID>) {
+    hosts[worktreeID]?.markNotificationsRead(ids: notificationIDs)
   }
 
   /// Indicator and projection updates propagate via each state's notification

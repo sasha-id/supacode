@@ -373,12 +373,13 @@ final class WorktreeContentHost {
     emitNotificationStateChanged()
   }
 
-  func markNotificationRead(id notificationID: WorktreeTerminalNotification.ID) {
-    guard let index = notifications.firstIndex(where: { $0.id == notificationID }),
-      !notifications[index].isRead
-    else { return }
-    notifications[index].isRead = true
-    decrementUnseenCount(notifications[index].surfaceID)
+  func markNotificationsRead(ids: Set<WorktreeTerminalNotification.ID>) {
+    let unread = notifications.indices.filter { !notifications[$0].isRead && ids.contains(notifications[$0].id) }
+    guard !unread.isEmpty else { return }
+    for index in unread {
+      notifications[index].isRead = true
+      decrementUnseenCount(notifications[index].surfaceID)
+    }
     emitNotificationStateChanged()
   }
 
