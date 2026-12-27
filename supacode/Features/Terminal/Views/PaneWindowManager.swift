@@ -659,6 +659,11 @@ private struct WindowedPaneRootView: View {
         .onChange(of: Self.title(for: pane, runtime: runtime)) { _, title in
           updateWindowTitle(title)
         }
+        // `WorktreeLayoutView` does this for the selected worktree only.
+        .onChange(of: pane.selectedTab?.content.id) {
+          guard windowIsKey() else { return }
+          manager.hostIfExists(for: worktreeID)?.focusSelectedTab()
+        }
         .focusedSceneAction(
           \.newTerminalAction,
           enabled: pane.selectedTab != nil,

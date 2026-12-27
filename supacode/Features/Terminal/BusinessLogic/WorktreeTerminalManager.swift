@@ -473,9 +473,15 @@ final class WorktreeTerminalManager {
       let focusedPane = layout.focusedPaneID.flatMap({ layout.panes[id: $0] }),
       !focusedPane.tabs.isEmpty
     else { return }
-    let target = focusedPane.tabs[min(max(index, 1), focusedPane.tabs.count) - 1]
-    sendLayout(worktree.id, .wakeTab(id: target.id))
-    sendLayout(worktree.id, .selectTab(id: target.id))
+    wakeAndSelect(focusedPane.tabs[min(max(index, 1), focusedPane.tabs.count) - 1], in: worktree.id)
+  }
+
+  /// A live tab gets no wake: each action re-derives the whole layout.
+  private func wakeAndSelect(_ tab: TabItem, in worktreeID: Worktree.ID) {
+    if ContentRuntime.liveValue.renderer(for: tab.content.id) == nil {
+      sendLayout(worktreeID, .wakeTab(id: tab.id))
+    }
+    sendLayout(worktreeID, .selectTab(id: tab.id))
   }
 
   /// Selects the next (or previous) tab in the focused pane, wrapping around.
@@ -488,9 +494,7 @@ final class WorktreeTerminalManager {
     else { return }
     let count = focusedPane.tabs.count
     let targetIndex = forward ? (index + 1) % count : (index - 1 + count) % count
-    let target = focusedPane.tabs[targetIndex]
-    sendLayout(worktree.id, .wakeTab(id: target.id))
-    sendLayout(worktree.id, .selectTab(id: target.id))
+    wakeAndSelect(focusedPane.tabs[targetIndex], in: worktree.id)
   }
 
   private func focusSurface(in worktree: Worktree, tabID: TabID, surfaceID: UUID, input: String?) {
@@ -956,17 +960,19 @@ final class WorktreeTerminalManager {
     runBlockingScript(in: host.worktree, kind: .script(script), script: script.command, focusing: true)
   }
 
-  /// Starts a new shell in the folder of an ended tab. A session of it that still waits on this Mac ends first; one on
-  /// the host stays, and the new connection attaches to it.
+  /// Starts an ended tab again. After a lost connection the session that still waits on this Mac ends first; one on the
+  /// host stays, and the new connection attaches to it. A tab that ended right away may only have lost its zmx client,
+  /// so nothing is killed: zmx attaches to a session that runs on and starts a new shell when there is none.
   func restartEndedTab(_ tabID: TabID, worktreeID: Worktree.ID) {
     guard let host = hosts[worktreeID], let contentID = host.tab(withID: tabID)?.content.id,
-      host.ending(of: contentID) != nil, restartingTabs.insert(tabID).inserted
+      let ending = host.ending(of: contentID), restartingTabs.insert(tabID).inserted
     else { return }
     sendLayout(worktreeID, .selectTab(id: tabID))
     commitLiveState(of: contentID, worktreeID: worktreeID)
-    sessionsToKillLocalOnly.insert(contentID.rawValue)
+    let killsSession = if case .endedRightAway = ending { false } else { true }
+    if killsSession { sessionsToKillLocalOnly.insert(contentID.rawValue) }
     Task { @MainActor [weak self] in
-      await self?.killSession(for: contentID, worktreeID: worktreeID)
+      if killsSession { await self?.killSession(for: contentID, worktreeID: worktreeID) }
       guard let self else { return }
       self.restartingTabs.remove(tabID)
       guard host.tab(withID: tabID)?.content.id == contentID else { return }

@@ -157,11 +157,13 @@ struct TerminalsFeature {
         timerCleanup = .cancel(id: HibernationTimerID.tab(tabID))
       }
     }
+    // A wake asked for by name (`tab send --background`) goes on in a hidden tab.
+    let requestedWake: Set<TabID> = if case .wakeTab(let tabID) = action { [tabID] } else { [] }
     let hibernation =
       scope == .structural
       ? reconcileHibernation(
         &state, affectedWorktrees: [worktreeID], previousTabs: previousTabs,
-        onlyTab: completedHibernation)
+        onlyTab: completedHibernation, keepingWakes: requestedWake)
       : .none
     return .concatenate(
       timerCleanup,
@@ -308,7 +310,7 @@ extension TerminalsFeature {
     previousTabs: Set<TabID> = [],
     onlyTab: TabID? = nil,
     pendingHibernation: Set<TabID> = [],
-    pendingWakeCancellation: Set<TabID> = []
+    keepingWakes: Set<TabID> = []
   ) -> Effect<Action> {
     let previousRetained = Set(state.recentWorktreeIDs)
     let candidates = state.recentWorktreeIDs.map { id in
@@ -373,7 +375,7 @@ extension TerminalsFeature {
             // spawn a surface nobody shows and nothing recency-retains; drop it
             // before the spawn lands. Scrubbing through N hibernated worktrees
             // then costs N-1 cancellations instead of N-1 full spawns.
-            if layout.wakingTabs.contains(tab.id), !pendingWakeCancellation.contains(tab.id) {
+            if layout.wakingTabs.contains(tab.id), !keepingWakes.contains(tab.id) {
               effects.append(.send(.layouts(.element(id: layout.id, action: .cancelWake(id: tab.id)))))
             }
             guard enabled, !state.hibernationArmedTabs.contains(tab.id) else { continue }
@@ -565,7 +567,7 @@ extension TerminalsFeature {
     // re-arm newly uncovered, temporarily ineligible content in other layouts.
     let reconciliation = reconcileHibernation(
       &state, pendingHibernation: pendingHibernation,
-      pendingWakeCancellation: pendingWakeCancellation)
+      keepingWakes: pendingWakeCancellation)
     if !pendingHibernation.isEmpty {
       Self.logger.info("Memory pressure: hibernating \(pendingHibernation.count) hidden tabs.")
     }

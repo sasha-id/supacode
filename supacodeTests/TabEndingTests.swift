@@ -110,7 +110,8 @@ struct TabEndingTests {
     #expect(harness.ending == .endedRightAway(exitCode: 127))
     #expect(harness.content.terminalChrome.status == .failed)
     #expect(!harness.content.isHibernatable)
-    #expect(harness.content.work == .none)
+    // Its zmx session may live on, so closing asks.
+    #expect(harness.content.work == .connectionLost)
 
     // Ghostty asks at every key.
     harness.view.bridge.onCloseRequest?(false)
@@ -254,9 +255,9 @@ struct TabEndingTests {
       workingDirectory: URL(fileURLWithPath: "/tmp/repo/wt-again"),
       repositoryRootURL: URL(fileURLWithPath: "/tmp/repo"))
 
-    @MainActor init() {
+    @MainActor init(zmxClient: ZmxClient = .noop) {
       manager = withDependencies {
-        $0.zmxClient = .noop
+        $0.zmxClient = zmxClient
       } operation: {
         WorktreeTerminalManager(runtime: GhosttyRuntime())
       }
@@ -287,8 +288,16 @@ struct TabEndingTests {
     }
   }
 
-  @Test(.dependencies, .timeLimit(.minutes(15))) func restartStartsANewShellInTheSameFolderAndTab() async throws {
-    let harness = ManagerHarness()
+  /// zmx attaches to a session that runs on, and starts a new shell when there is none.
+  @Test(
+    .dependencies, .timeLimit(.minutes(15)),
+    arguments: [(TabEnding.connectionLost(since: .distantPast), true), (.endedRightAway(exitCode: 1), false)])
+  func restartStartsTheSameTabAgainInItsFolder(_ ending: TabEnding, killsSession: Bool) async throws {
+    let killed = LockIsolated<[String]>([])
+    var zmxClient = ZmxClient.noop
+    zmxClient.isBundled = { true }
+    zmxClient.killSession = { id in killed.withValue { $0.append(id) } }
+    let harness = ManagerHarness(zmxClient: zmxClient)
     let id = UUID()
     harness.manager.handleCommand(.createTab(harness.worktree, runSetupScriptIfNew: false, id: id))
     defer { harness.removeContents() }
@@ -297,7 +306,7 @@ struct TabEndingTests {
     _ = await requests.next()
     let contentID = ContentID(rawValue: id)
     let chrome = ContentRuntime.liveValue.content(for: contentID)?.chrome as? TerminalTabChrome
-    try #require(chrome).ending = .connectionLost(since: .distantPast)
+    try #require(chrome).ending = ending
 
     harness.manager.restartEndedTab(TabID(rawValue: id), worktreeID: harness.worktree.id)
 
@@ -307,6 +316,7 @@ struct TabEndingTests {
     }
     #expect(restarted?.tabID == TabID(rawValue: id))
     #expect(restarted?.contentID == contentID)
+    #expect(killed.value == (killsSession ? [ZmxSessionID.make(surfaceID: id)] : []))
     #expect(
       restarted?.content == .terminal(TerminalContentState(workingDirectory: "/tmp/repo/wt-again/src")))
   }

@@ -334,6 +334,73 @@ struct WorktreeContentHostTests {
     #expect(window.firstResponder === view)
   }
 
+  /// ⌘T in a pane's own window while the main window shows another worktree.
+  @Test(arguments: [false, true]) func aPaneWindowGetsTheKeyboardWithoutItsWorktreeSelected(
+    _ isTypingInAField: Bool
+  ) async throws {
+    let view = makeSurfaceView(id: UUID())
+    let content = makeContent(view)
+    let runtime = ContentRuntime()
+    let layout = singleTabLayout(contentID: view.id)
+    let host = makeHost(layout: layout, runtime: runtime)
+    host.focusSelectedTab()
+
+    let window = AlwaysKeyWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+      styleMask: .borderless, backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    let root = try #require(window.contentView)
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+    root.addSubview(field)
+    if isTypingInAField { #expect(window.makeFirstResponder(field)) }
+    #expect(runtime.provision(content, at: .fallback))
+    root.addSubview(view)
+    defer {
+      window.contentView = nil
+      runtime.remove(content.id, tombstone: false)
+    }
+
+    // In the main window's tree it stays without the keyboard.
+    host.applySurfaceActivity()
+    await Task.megaYield()
+    #expect(host.pendingFocusClaim)
+    #expect(window.firstResponder !== view)
+
+    host.windowedPaneIDs = { Set(layout.panes.ids) }
+    host.applySurfaceActivity()
+    await Task.megaYield()
+    #expect(!host.pendingFocusClaim)
+    #expect((window.firstResponder === view) == !isTypingInAField)
+  }
+
+  /// Every structural layout change runs this, so a tab must not cost a search through all tabs.
+  @Test func lifecycleReconcileReadsTheLayoutEquallyOftenForAnyNumberOfTabs() {
+    func reads(tabCount: Int) -> Int {
+      let tabs = (0..<tabCount).map { index in
+        TabItem(
+          id: TabID(), title: "Tab \(index)",
+          content: ContentSnapshot(
+            id: ContentID(),
+            state: .terminal(TerminalContentState(workingDirectory: nil, launch: LaunchOverride(bypassZmx: true)))))
+      }
+      let paneID = PaneID()
+      let layout = PaneLayout(
+        tree: SplitTree(view: paneID),
+        panes: [Pane(id: paneID, tabs: IdentifiedArray(uniqueElements: tabs), selectedTabID: tabs[0].id)],
+        focusedPaneID: paneID)
+      let host = makeHost(layout: layout)
+      host.reconcileContentLifecycle()
+      var reads = 0
+      host.layout = {
+        reads += 1
+        return layout
+      }
+      host.reconcileContentLifecycle()
+      return reads
+    }
+    #expect(reads(tabCount: 40) == reads(tabCount: 2))
+  }
+
   /// A new tab opened while Find is in use: that find bar goes with its own tab.
   @Test func aLateFocusTakesTheKeyboardFromTheFindBarOfAnotherTerminal() throws {
     let view = makeSurfaceView(id: UUID())
