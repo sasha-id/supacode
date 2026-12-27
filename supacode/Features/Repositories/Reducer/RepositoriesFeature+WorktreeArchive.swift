@@ -383,7 +383,7 @@ extension RepositoriesFeature {
     }
   }
 
-  /// Archives at once where nothing runs, and asks where an agent or a script would be stopped.
+  /// Archives at once where nothing runs, and asks where a running program would be stopped.
   func askOrArchive(_ targets: [ArchiveWorktreeTarget], state: inout State) -> Effect<Action> {
     let question = ArchiveQuestionFeature.State(targets: targets, in: state)
     guard !question.busy.isEmpty else { return archive(question.items.map(\.target)) }
