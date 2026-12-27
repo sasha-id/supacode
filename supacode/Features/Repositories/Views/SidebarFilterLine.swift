@@ -73,6 +73,7 @@ private struct SidebarStatusFilter: View {
 /// Writes the same two settings as the View menu.
 private struct SidebarSortMenu: View {
   @Shared(.sidebarNestWorktreesByBranch) private var nestWorktreesByBranch: Bool
+  @Shared(.sidebarGroupActiveRows) private var groupActiveRows: Bool
   @Shared(.sidebarSectionSort) private var sectionSort: SidebarSectionSort
 
   var body: some View {
@@ -83,6 +84,7 @@ private struct SidebarSortMenu: View {
       .pickerStyle(.inline)
       Section("Worktrees") {
         Toggle("Group by Prefix", isOn: Binding($nestWorktreesByBranch))
+        Toggle("Group Working at the Top", isOn: Binding($groupActiveRows))
       }
     }
   }

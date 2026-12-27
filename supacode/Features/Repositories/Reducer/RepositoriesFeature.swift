@@ -242,6 +242,7 @@ struct RepositoriesFeature {
     /// State so the reducer's hotkey / arrow navigation walks the same
     /// trie-filtered row list the sidebar actually renders.
     @Shared(.sidebarNestWorktreesByBranch) var sidebarNestWorktreesByBranch: Bool
+    @Shared(.sidebarGroupActiveRows) var sidebarGroupActiveRows: Bool
     /// Single source of truth the sidebar view renders against. Recomputed
     /// inside the reducer (see `recomputeSidebarStructureIfChanged()`) so
     /// `SidebarListView.body` is a dumb iterator. The Equatable diff guard

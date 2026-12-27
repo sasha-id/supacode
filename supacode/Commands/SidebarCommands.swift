@@ -11,6 +11,7 @@ struct SidebarCommands: Commands {
   @FocusedValue(\.toggleNotificationsPaneAction) private var toggleNotificationsPaneAction
   @Shared(.settingsFile) private var settingsFile
   @Shared(.sidebarNestWorktreesByBranch) private var nestWorktreesByBranch: Bool
+  @Shared(.sidebarGroupActiveRows) private var groupActiveRows: Bool
   @Shared(.sidebarSectionSort) private var sectionSort: SidebarSectionSort
 
   var body: some Commands {
@@ -79,6 +80,8 @@ struct SidebarCommands: Commands {
         .help("Order repositories and folders in the sidebar")
         Toggle("Group Worktrees by Prefix", isOn: Binding($nestWorktreesByBranch))
           .help("Put worktrees whose names start the same, such as feature/, below one heading")
+        Toggle("Group Working at the Top", isOn: Binding($groupActiveRows))
+          .help("Put worktrees with a working agent in one group at the top of the sidebar")
       }
     }
   }

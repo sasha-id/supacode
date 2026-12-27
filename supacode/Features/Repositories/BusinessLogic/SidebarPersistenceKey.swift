@@ -95,6 +95,11 @@ nonisolated extension SharedReaderKey where Self == AppStorageKey<Bool>.Default 
   static var sidebarNestWorktreesByBranch: Self {
     Self[.appStorage("sidebarNestWorktreesByBranch"), default: false]
   }
+
+  /// "Group Working at the Top". Off, working worktrees stay in Pinned or in their repository.
+  static var sidebarGroupActiveRows: Self {
+    Self[.appStorage("sidebarGroupActiveRows"), default: true]
+  }
 }
 
 nonisolated extension SharedReaderKey

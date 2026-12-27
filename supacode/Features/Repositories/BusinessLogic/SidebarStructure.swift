@@ -369,6 +369,7 @@ struct SidebarStructureInputs: Equatable {
   let sidebar: SidebarState
   let sidebarGrouping: SidebarGrouping
   let nestWorktreesByBranch: Bool
+  let groupActiveRows: Bool
   let showAgentsThatNeedYouAtTop: Bool
   let statusFilter: StatusFilter
   let sectionSort: SidebarSectionSort
@@ -388,6 +389,7 @@ struct SidebarStructureInputs: Equatable {
     self.sidebar = state.sidebar
     self.sidebarGrouping = state.sidebarGrouping
     self.nestWorktreesByBranch = state.sidebarNestWorktreesByBranch
+    self.groupActiveRows = state.sidebarGroupActiveRows
     self.showAgentsThatNeedYouAtTop = state.showAgentsThatNeedYouAtTop
     self.statusFilter = state.statusFilter
     self.sectionSort = sectionSort
@@ -881,7 +883,8 @@ extension RepositoriesFeature.State {
     }
 
     let items = listedSidebarItems()
-    let hoists = highlightHoists(of: items, filter: statusFilter, needsYouAtTop: showAgentsThatNeedYouAtTop)
+    let hoists = highlightHoists(
+      of: items, filter: statusFilter, needsYouAtTop: showAgentsThatNeedYouAtTop, workingAtTop: sidebarGroupActiveRows)
     let hoistedIDs = hoists.flatMap(\.rowIDs)
     let hoisted = Set(hoistedIDs)
     // A filtered sidebar is the one list of matches, without repositories.
@@ -963,7 +966,8 @@ extension RepositoriesFeature.State {
   func highlightHoists(
     of items: [SidebarItemFeature.State],
     filter: StatusFilter = .all,
-    needsYouAtTop: Bool = true
+    needsYouAtTop: Bool = true,
+    workingAtTop: Bool = true
   ) -> [HighlightHoist] {
     if let kind = SidebarStructure.HighlightKind(filter: filter) {
       let ids = longestFirst(items, in: filter)
@@ -971,7 +975,7 @@ extension RepositoriesFeature.State {
     }
     let needsYou = needsYouAtTop ? longestFirst(items, in: .waiting) : []
     let failed = needsYouAtTop ? longestFirst(items, in: .failed) : []
-    let working = longestFirst(items, in: .working)
+    let working = workingAtTop ? longestFirst(items, in: .working) : []
     let placed = Set(needsYou + failed + working)
     let pinned = SidebarHighlightOrdering.byName(
       orderedHighlightPinnedIDs().compactMap { id in
@@ -1009,7 +1013,7 @@ extension RepositoriesFeature.State {
     let pinned = statusFilter == .all ? Set(orderedHighlightPinnedIDs()) : []
     let shown = unread.filter { item in
       let status = shownActivity(of: item).status
-      if StatusFilter.working.includes(status) {
+      if StatusFilter.working.includes(status), sidebarGroupActiveRows || statusFilter == .working {
         return !archived.contains(item.id) || item.lifecycle == .deletingScript
       }
       let isHoisted =

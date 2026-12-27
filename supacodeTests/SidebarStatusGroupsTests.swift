@@ -194,6 +194,58 @@ struct SidebarStatusGroupsTests {
     #expect(state.statusCounts[.waiting] == 2)
   }
 
+  @Test func workingStaysInItsNormalPlaceWhenNotGrouped() async {
+    var state = makeState(
+      [
+        "waiting": (.waiting, 1), "work": (.working, 1), "pin-work": (.working, 2), "pin": (.idle, 0),
+        "quiet": (.idle, 0),
+      ],
+      pinned: ["pin", "pin-work"]
+    )
+    let waiting = SidebarStructure.Section.highlight(kind: .needsYou, rowIDs: [id("waiting")])
+    let grouped = state.sidebarStructure
+    #expect(groups(state).contains(.highlight(kind: .working, rowIDs: [id("work"), id("pin-work")])))
+
+    // The toggle alone builds the list again, in both directions.
+    state.$sidebarGroupActiveRows.withLock { $0 = false }
+    state.applyPostReduceCacheRecomputes()
+    #expect(groups(state) == [waiting, .highlight(kind: .pinned, rowIDs: [id("pin"), id("pin-work")])])
+    #expect(Set(repositoryRowIDs(state)) == [id("work"), id("quiet")])
+    // Next and previous walk the rows as they stand.
+    #expect(
+      state.sidebarStructure.hotkeySlots.map(\.id)
+        == [id("waiting"), id("pin"), id("pin-work")] + repositoryRowIDs(state))
+
+    let store = TestStore(initialState: state) { RepositoriesFeature() }
+    await store.send(.setStatusFilter(.working)) {
+      $0.statusFilter = .working
+      $0.applyPostReduceCacheRecomputes(.sidebarStructure)
+    }
+    #expect(groups(store.state) == [.highlight(kind: .working, rowIDs: [id("work"), id("pin-work")])])
+
+    state.$sidebarGroupActiveRows.withLock { $0 = true }
+    state.applyPostReduceCacheRecomputes()
+    #expect(state.sidebarStructure == grouped)
+  }
+
+  @Test func unreadCountsForAWorkingRowOnlyWhereItIsOrdered() {
+    var state = makeState(
+      ["work": (.working, 1), "pin-work": (.working, 2), "pin": (.idle, 0)], pinned: ["pin", "pin-work"])
+    state.moveNotifiedWorktreeToTop = true
+    state.$sidebarGroupActiveRows.withLock { $0 = false }
+    func inputs() -> SidebarStructureInputs {
+      SidebarStructureInputs(state: state, sectionSort: .manual, isPinnedClosed: false)
+    }
+    let before = inputs()
+
+    state.sidebarItems[id: id("work")]?.hasUnseenNotifications = true
+    #expect(inputs() == before)
+    state.sidebarItems[id: id("pin-work")]?.hasUnseenNotifications = true
+    #expect(inputs() != before)
+    state.applyPostReduceCacheRecomputes()
+    #expect(groups(state) == [.highlight(kind: .pinned, rowIDs: [id("pin-work"), id("pin")])])
+  }
+
   // MARK: - Filter.
 
   @Test func aFilterShowsOnlyItsMatches() async {
