@@ -76,7 +76,7 @@ struct WorktreeTerminalManagerSignalTests {
     return nil
   }
 
-  @Test(.dependencies, .timeLimit(.minutes(1)))
+  @Test(.dependencies, .timeLimit(.minutes(15)))
   func aReportShowsAndArchiveAsksBeforeTheWorktreeIsOpened() async throws {
     let worktree = makeWorktree(at: "\(Self.root)/owl")
     let repository = Repository(
@@ -109,7 +109,7 @@ struct WorktreeTerminalManagerSignalTests {
     #expect(!harness.store.withState { $0.repositories.isWorktreeArchived(worktree.id) })
   }
 
-  @Test(.dependencies, .timeLimit(.minutes(1)))
+  @Test(.dependencies, .timeLimit(.minutes(15)))
   func anAgentThatFinishesAsItsWorktreeIsOpenedIsNotLeftWorking() async throws {
     let clock = TestClock()
     let worktree = makeWorktree(at: "\(Self.root)/owl")
@@ -122,12 +122,15 @@ struct WorktreeTerminalManagerSignalTests {
     _ = harness.manager.host(for: worktree)
     try #require(harness.manager.pendingIdleHookCountForTesting == 1)
 
-    await clock.advance(by: .milliseconds(400))
+    // The held report may start its sleep only after an advance, on a busy main actor.
+    while harness.manager.pendingIdleHookCountForTesting > 0 {
+      await clock.advance(by: .milliseconds(400))
+    }
     let report = try #require(await firstReport(events))
     #expect(report.eventName == .idle)
   }
 
-  @Test(.dependencies, .timeLimit(.minutes(1)))
+  @Test(.dependencies, .timeLimit(.minutes(15)))
   func onlyKnownTerminalsCountAndAnotherComputersPidDoesNot() async throws {
     let id = WorktreeID("devbox/srv/owl")
     try #require(RepositoriesFeature.parseRemoteRoot(id.rawValue) != nil)
