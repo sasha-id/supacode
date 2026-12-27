@@ -185,6 +185,88 @@ struct RepositoriesFeaturePullRequestTests: RepositoriesFeatureTestSupport {
     #expect(orders.value.map(\.mergedBranch) == ["merged", "merged"])
   }
 
+  @Test(.dependencies) func aMergedWorktreeWithUnsavedWorkStays() async {
+    let repoRoot = "/tmp/merged-with-changes"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let feature = makeWorktree(
+      id: "\(repoRoot)/feature", name: "feature/x", repoRoot: repoRoot,
+      createdAt: Date(timeIntervalSince1970: 900_000))
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, feature])
+    @Shared(.repositorySettings(repository.rootURL)) var repositorySettings
+    $repositorySettings.withLock { $0.deleteScript = "echo cleaning" }
+    var state = makeState(repositories: [repository])
+    state.mergedWorktreeAction = .delete
+    state.reconcileSidebarForTesting()
+    let orders = LockIsolated<[DeletionOrder]>([])
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.uuid = .incrementing
+      $0.continuousClock = TestClock()
+      $0.gitClient.deletionVerdict = { order in
+        orders.withValue { $0.append(order) }
+        return .unsavedWork(DeletionDetails(changedFiles: .init(["a", "b", "c"])))
+      }
+    }
+    store.exhaustivity = .off
+    await store.send(
+      .repositoryPullRequestsLoaded(
+        repositoryID: repository.id,
+        pullRequestsByWorktreeID: [
+          feature.id: makePullRequest(
+            state: .merged, headRefName: "feature/x", mergedAt: Date(timeIntervalSince1970: 950_000),
+            headCommitID: "c0ffee")
+        ]))
+    await store.receive(\.automaticDeletionKept)
+    await store.finish()
+    await store.skipReceivedActions(strict: false)
+    #expect(orders.value.map(\.mergedCommit) == ["c0ffee"])
+    #expect(orders.value.map(\.isAutomatic) == [true])
+    // The delete script did not start.
+    #expect(store.state.deletionOrders.isEmpty)
+    #expect(store.state.sidebarItems[id: feature.id]?.lifecycle == .idle)
+    #expect(store.state.messages.map(\.title) == ["feature/x was merged"])
+    #expect(store.state.messages.first?.detail == "Not deleted, 3 uncommitted changes")
+
+    guard let message = store.state.messages.first else { return }
+    await store.send(.messageActionTapped(message.id))
+    await store.receive(\.requestDeleteSidebarItems)
+    #expect(store.state.deletionQuestion?.title == "Delete feature/x?")
+    await store.skipInFlightEffects(strict: false)
+  }
+
+  /// Archived after a squash merge: its commits are merged, whatever no branch has.
+  @Test(.dependencies) func anExpiredWorktreeKnowsItsMergedCommit() async {
+    let repoRoot = "/tmp/expired-merged"
+    let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)
+    let feature = makeWorktree(id: "\(repoRoot)/feature", name: "feature", repoRoot: repoRoot)
+    let repository = makeRepository(id: repoRoot, worktrees: [mainWorktree, feature])
+    var state = makeState(repositories: [repository])
+    state.autoDeleteArchivedWorktreesAfterDays = .sevenDays
+    state.$sidebar.withLock { sidebar in
+      sidebar.insert(
+        worktree: feature.id, in: repository.id, bucket: .archived,
+        item: .init(archivedAt: Date(timeIntervalSince1970: 0)))
+    }
+    state.reconcileSidebarForTesting()
+    state.sidebarItems[id: feature.id]?.pullRequest = makePullRequest(
+      state: .merged, headRefName: "feature", headCommitID: "c0ffee")
+    let orders = LockIsolated<[DeletionOrder]>([])
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 1_000_000))
+      $0.gitClient.deletionVerdict = { order in
+        orders.withValue { $0.append(order) }
+        return .unsavedWork(nil)
+      }
+    }
+    store.exhaustivity = .off
+    await store.send(.autoDeleteExpiredArchivedWorktrees)
+    await store.receive(\.automaticDeletionKept)
+    #expect(orders.value.map(\.mergedCommit) == ["c0ffee"])
+  }
+
   @Test(.dependencies) func mergedDeleteNeverStartsTheScriptOnAnotherBranch() async {
     let repoRoot = "/tmp/switched-branch-repo"
     let mainWorktree = makeWorktree(id: repoRoot, name: "main", repoRoot: repoRoot)

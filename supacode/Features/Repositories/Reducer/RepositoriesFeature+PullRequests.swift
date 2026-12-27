@@ -252,7 +252,9 @@ extension RepositoriesFeature {
               archiveWorktreeIDs.append(worktreeID)
             case .delete:
               deletions.append(
-                DeletionOrder(worktree: worktree, mergedBranch: branchSnapshot[worktreeID] ?? worktree.name))
+                DeletionOrder(
+                  worktree: worktree, mergedBranch: branchSnapshot[worktreeID] ?? worktree.name,
+                  mergedCommit: pullRequest?.headCommitID, isAutomatic: true))
             case .ignore:
               break
             }
@@ -264,18 +266,7 @@ extension RepositoriesFeature {
           dispatchIDs: dispatchIDs,
           pullRequestsByWorktreeID: pullRequestsByWorktreeID
         )
-        let deleteEffects = deletions.map { order -> Effect<Action> in
-          let client = gitClient(for: order.worktree)
-          return .run { send in
-            do {
-              // Looked at here too: the delete script must not run on another branch than the merged one.
-              guard try await client.deletionVerdict(order) != .otherBranch else { return }
-              await send(.deleteSidebarItemConfirmed(order.worktree.id, repositoryID, order: order))
-            } catch {
-              await send(.deleteWorktreeFailed(error.localizedDescription, worktreeID: order.worktree.id))
-            }
-          }
-        }
+        let deleteEffects = deletions.map { deleteAutomatically($0, in: repositoryID) }
         let effects: [Effect<Action>] =
           rowEffects
           + [detailEffect]
@@ -645,7 +636,7 @@ extension RepositoriesFeature {
       case .autoDeleteExpiredArchivedWorktrees:
         guard let period = state.autoDeleteArchivedWorktreesAfterDays else { return .none }
         let cutoff = period.cutoff(at: now)
-        var targets: [(Worktree.ID, Repository.ID)] = []
+        var targets: [(Worktree, Repository.ID)] = []
         // Folder-synthetic archived entries can't be produced by
         // any current user path (context-menu / shortcut / deeplink
         // all reject folder archives). If one leaks into persisted
@@ -697,14 +688,21 @@ extension RepositoriesFeature {
             )
             continue
           }
-          targets.append((worktreeID, repository.id))
+          targets.append((worktree, repository.id))
         }
         guard !targets.isEmpty else { return .none }
         repositoriesLogger.info("Auto-deleting \(targets.count) expired archived worktree(s).")
         return .merge(
-          targets.map { worktreeID, repositoryID in
-            .send(
-              .deleteSidebarItemConfirmed(worktreeID, repositoryID, order: state.approvedExpiries[worktreeID]))
+          targets.map { worktree, repositoryID in
+            if let approved = state.approvedExpiries[worktree.id] {
+              return .send(.deleteSidebarItemConfirmed(worktree.id, repositoryID, order: approved))
+            }
+            let pullRequest = state.sidebarItems[id: worktree.id]?.pullRequest
+            return deleteAutomatically(
+              DeletionOrder(
+                worktree: worktree, mergedCommit: pullRequest?.state == .merged ? pullRequest?.headCommitID : nil,
+                isAutomatic: true),
+              in: repositoryID)
           }
         )
 

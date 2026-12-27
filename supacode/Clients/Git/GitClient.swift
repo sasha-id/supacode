@@ -155,6 +155,10 @@ nonisolated struct DeletionOrder: Equatable, Sendable {
   var confirmed: DeletionDetails?
   /// Set by the automatic delete after a merge, which is about this branch only.
   var mergedBranch: String?
+  /// The last commit of the pull request that was merged. What it contains is not lost.
+  var mergedCommit: String?
+  /// Set where no person ordered it. It never takes unsaved work.
+  var isAutomatic = false
   var origin: DeletionOrigin?
 }
 
@@ -162,6 +166,8 @@ nonisolated enum DeletionVerdict: Equatable, Sendable {
   /// `keptBranch` stays although it was to go, because it is not what was confirmed.
   case proceed(Worktree, deletesBranch: Bool, keptBranch: String?)
   case moreLosses
+  /// An automatic deletion would lose this, `nil` where it could not be read.
+  case unsavedWork(DeletionDetails?)
   /// The merged branch is not the one checked out any more.
   case otherBranch
 }
@@ -1432,11 +1438,47 @@ struct GitClient {
         now.commit == commit, confirmed.covers(now)
       else { return .moreLosses }
     }
+    if order.isAutomatic {
+      let work = try? await unsavedWork(
+        in: worktree, deletedBranches: deletesBranch ? [worktree.name] : [], mergedCommit: order.mergedCommit)
+      guard let work, work.isEmpty, !work.hasUncheckedSubmodules else { return .unsavedWork(work) }
+    }
     // The question already said so when another branch was checked out.
     let wasToGo = wantsBranch && (order.confirmed.map { $0.checkedOutBranch == worktree.name } ?? true)
     return .proceed(
       worktree, deletesBranch: deletesBranch,
       keptBranch: wasToGo && !deletesBranch && commit != nil ? worktree.name : nil)
+  }
+
+  /// What an automatic deletion must not take: the losses without the ignored files and the merged commits.
+  /// `hasUncheckedSubmodules` stays set only where a submodule has commits no remote has.
+  nonisolated private func unsavedWork(
+    in worktree: Worktree, deletedBranches: [String], mergedCommit: String?
+  ) async throws -> DeletionDetails {
+    var work = try await deletionDetails(of: worktree, deletedBranches: deletedBranches)
+    work.ignored = .init()
+    // After a squash or rebase merge no other branch has the merged commits. Git fails where the merged commit was
+    // never fetched, and then all of them count.
+    if work.unpushedCommits.count > 0, let tip = work.commit, let mergedCommit,
+      let beyond = try? await runGit(
+        operation: .deletionLosses,
+        arguments: [
+          "-C", worktree.repositoryRootURL.path(percentEncoded: false), "rev-list", tip, "--not", mergedCommit, "--",
+        ])
+    {
+      let ids = Set(beyond.split(separator: "\n").map(String.init))
+      work.unpushedCommits = .init(work.unpushedCommits.ids.filter(ids.contains))
+    }
+    if work.hasUncheckedSubmodules {
+      let commits = try await runGit(
+        operation: .deletionLosses,
+        arguments: [
+          "-C", worktree.workingDirectory.path(percentEncoded: false), "submodule", "--quiet", "foreach",
+          "--recursive", "git rev-list --max-count=1 --all HEAD --not --remotes --tags",
+        ])
+      work.hasUncheckedSubmodules = !commits.isEmpty
+    }
+    return work
   }
 
   /// The branch and commit in the folder; where it is missing, its branch.

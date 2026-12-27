@@ -512,6 +512,8 @@ struct RepositoriesFeature {
     case deletionRefused(DeletionOrigin)
     case deleteSidebarItemConfirmed(
       Worktree.ID, Repository.ID, background: Bool = false, order: DeletionOrder? = nil)
+    /// The automatic delete left a worktree alone; `detail` says why.
+    case automaticDeletionKept(DeletionOrder, Repository.ID, detail: String)
     case deleteScriptCompleted(worktreeID: Worktree.ID, exitCode: Int?, tabId: TabID?)
     case deleteWorktreeApply(Worktree.ID, Repository.ID, DeletionOrder? = nil)
     case worktreeDeleted(
@@ -1327,7 +1329,8 @@ struct RepositoriesFeature {
         // type-checker's complexity limit.
         return .none
 
-      case .deleteSidebarItemConfirmed, .deleteScriptCompleted, .deleteWorktreeApply, .worktreeDeleted,
+      case .deleteSidebarItemConfirmed, .automaticDeletionKept, .deleteScriptCompleted, .deleteWorktreeApply,
+        .worktreeDeleted,
         .repositoriesMoved, .pinnedWorktreesMoved, .unpinnedWorktreesMoved, .deleteWorktreeFailed,
         .requestDeleteRepository, .requestRemoveFailedRepository, .removeFailedRepository, .removalQuestion,
         .confirmDeleteSidebarItems, .confirmDeleteRepository, .repositoryRemovalCompleted, .repositoriesRemoved:
