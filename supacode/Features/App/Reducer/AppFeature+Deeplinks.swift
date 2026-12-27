@@ -210,7 +210,8 @@ extension AppFeature {
         upstream: WorktreeUpstreamPreference(deeplinkValue: upstream), fetchOrigin: fetchOrigin,
         worktreeName: worktreeName, worktreePath: worktreePath,
         responseFD: responseFD, timeoutSeconds: timeoutSeconds, state: &state,
-        background: background, pin: pin, reuseExistingBranch: reuseExistingBranch, linkToAsk: asks ? deeplink : nil)
+        background: background, pin: pin, reuseExistingBranch: reuseExistingBranch, linkToAsk: asks ? deeplink : nil,
+        allowed: isConfirmed ? deeplinkQuestion(for: deeplink, state: state) : nil)
     case .settings(let section):
       return handleSettingsDeeplink(section: section, state: &state)
     case .settingsRepo(let repositoryID):
@@ -250,7 +251,8 @@ extension AppFeature {
     background: Bool = false,
     pin: Bool = false,
     reuseExistingBranch: Bool = false,
-    linkToAsk: Deeplink? = nil
+    linkToAsk: Deeplink? = nil,
+    allowed: DeeplinkQuestion? = nil
   ) -> Effect<Action> {
     guard let repository = state.repositories.repositories[id: repositoryID] else {
       deeplinkLogger.warning("Repository not found: \(repositoryID)")
@@ -322,7 +324,8 @@ extension AppFeature {
         .send(
           .repositories(
             .createRandomWorktreeInRepository(
-              repositoryID, upstream: upstream, pendingID: pendingID, background: background, pin: pin
+              repositoryID, upstream: upstream, pendingID: pendingID, background: background, pin: pin,
+              linkQuestion: allowed
             )
           )
         ),
@@ -347,6 +350,7 @@ extension AppFeature {
             pendingID: pendingID,
             background: background,
             pin: pin,
+            linkQuestion: allowed
           )
         )
       ),

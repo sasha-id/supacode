@@ -289,6 +289,31 @@ struct RepositoriesFeatureCreationDataLossTests {
     #expect(try await branchExists("feature", in: sandbox))
   }
 
+  /// The checkout hook stands for whoever works in the worktree while its creation still runs.
+  @Test(.dependencies) func aCancelledCreationKeepsFilesMadeSince() async throws {
+    let sandbox = try await Sandbox()
+    defer { sandbox.cleanup() }
+    useSandboxBase(sandbox)
+    let hook = sandbox.repoURL.appending(path: ".git/hooks/post-checkout")
+    try FileManager.default.createDirectory(at: hook.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try "#!/bin/sh\necho precious > notes.txt\n".write(to: hook, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path(percentEncoded: false))
+    let store = makeReuseStore(sandbox)
+    let pendingID = WorktreeID("\(WorktreeID.pendingPrefix)cancelled-work")
+    let release = holdNameCheck(of: store)
+
+    await store.send(createFeature(in: sandbox, pendingID: pendingID))
+    await store.send(.cancelPendingWorktree(pendingID))
+    release.finish()
+    await store.receive(\.createRandomWorktreeSucceeded, timeout: HangGuard.duration)
+    await store.receive(\.showMessage, timeout: HangGuard.duration)
+    await store.finish(timeout: HangGuard.duration)
+
+    let notes = sandbox.baseDirectory.appending(path: "feature/notes.txt").path(percentEncoded: false)
+    #expect(FileManager.default.fileExists(atPath: notes))
+    #expect(store.state.messages.first?.title == "Cancelled worktree kept")
+  }
+
   private func createFeature(
     in sandbox: Sandbox, pendingID: Worktree.ID, placement: WorktreePlacementOverride? = nil
   ) -> RepositoriesFeature.Action {

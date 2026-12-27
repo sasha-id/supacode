@@ -443,7 +443,8 @@ struct RepositoriesFeature {
       reuseExistingBranch: Bool = false,
       pendingID: Worktree.ID? = nil,
       background: Bool = false,
-      pin: Bool = false
+      pin: Bool = false,
+      linkQuestion: DeeplinkQuestion? = nil
     )
     case promptedWorktreeCreationDataLoaded(
       repositoryID: Repository.ID,
