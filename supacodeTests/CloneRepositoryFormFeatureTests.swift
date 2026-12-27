@@ -71,6 +71,11 @@ struct CloneRepositoryFormFeatureTests {
       RepositoryClone.failureText(
         GitClientError.commandFailed(command: "git clone", message: "stderr:\n\(message)"), progress: progress)
     }
+    #expect(
+      RepositoryClone.failureText(
+        GitClientError.commandFailed(
+          command: "git clone", message: "warning", allOutput: "warning\nConnection refused"), progress: nil)
+        == "The server did not answer.")
     let noAccess = "There is no repository at this address, or you have no access to it."
     #expect(text("remote: Repository not found.\nfatal: repository 'https://a.example/x.git/' not found") == noAccess)
     #expect(text("git@a.example: Permission denied (publickey).") == noAccess)

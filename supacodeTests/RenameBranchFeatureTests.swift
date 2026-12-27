@@ -206,6 +206,14 @@ struct RenameBranchFeatureTests {
     )
   }
 
+  @Test func friendlyErrorReadsWhatIsNotShown() {
+    let err = GitClientError.commandFailed(
+      command: "git branch -m", message: "warning: slow disk",
+      allOutput: "warning: slow disk\nfatal: a branch named 'main' already exists")
+    #expect(
+      RenameBranchFeature.friendlyRenameError(from: err, target: "main") == "A branch named 'main' already exists.")
+  }
+
   @Test func friendlyErrorMaps_checkedOutElsewhere() {
     let err = GitClientError.commandFailed(
       command: "git branch -m",

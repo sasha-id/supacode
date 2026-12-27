@@ -303,6 +303,20 @@ struct GitClientSupaignoreTests {
     #expect(committed == nil)
   }
 
+  @Test func committedSupaignoreIsNilWhenTheOtherStreamSaysAbsent() async throws {
+    let shell = ShellClient(
+      run: { _, _, _ in
+        throw ShellClientError(
+          command: "git", stdout: "fatal: path 'supaignore' does not exist in 'HEAD'", stderr: "warning: slow disk",
+          exitCode: 128)
+      },
+      runLoginImpl: { _, _, _, _ in ShellOutput(stdout: "", stderr: "", exitCode: 0) }
+    )
+    let committed = try await GitClient(shell: shell)
+      .committedSupaignore(for: URL(fileURLWithPath: "/tmp/repo"), baseRef: "HEAD")
+    #expect(committed == nil)
+  }
+
   @Test func effectivePatternsRejectsAnIneffectiveFilter() {
     // Blank and comment-only blobs can't build the payload, so `.resolved` can
     // never carry a filter that excludes nothing while suppressing the wt copy.

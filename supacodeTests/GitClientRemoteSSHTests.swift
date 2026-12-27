@@ -175,15 +175,17 @@ struct GitClientRemoteSSHTests {
     }
   }
 
-  @Test func removeWorktreeOverSSHTreatsAlreadyGoneAsSuccess() async throws {
+  @Test(arguments: [true, false])
+  func removeWorktreeOverSSHTreatsAlreadyGoneAsSuccess(isOnStderr: Bool) async throws {
+    let reason = "fatal: '/repo/wt' is not a working tree"
     // An entry already removed on the host is idempotent success, not a failure.
     let host = RemoteHost(alias: "devbox")
     let base = ShellClient(
       run: { _, _, _ in
         throw ShellClientError(
           command: "ssh",
-          stdout: "",
-          stderr: "fatal: '/repo/wt' is not a working tree",
+          stdout: isOnStderr ? "" : reason,
+          stderr: isOnStderr ? reason : "Welcome to devbox",
           exitCode: 128
         )
       },

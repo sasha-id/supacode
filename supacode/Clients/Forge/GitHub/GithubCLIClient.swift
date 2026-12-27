@@ -708,10 +708,7 @@ nonisolated private func fetchPullRequestsChunk(
 // GHES < 3.8 rejects the `mergeQueueEntry` selection with a "Field 'mergeQueueEntry' doesn't exist"
 // GraphQL error. Matching both tokens avoids a needless re-fetch on an error that merely echoes the name.
 nonisolated private func isUnknownMergeQueueFieldError(_ error: Error) -> Bool {
-  guard case GithubCLIError.commandFailed(let message) = error else {
-    return false
-  }
-  let lowered = message.lowercased()
+  guard let lowered = (error as? GithubCLIError)?.output?.lowercased() else { return false }
   return lowered.contains("mergequeueentry") && lowered.contains("doesn't exist")
 }
 
@@ -846,8 +843,10 @@ nonisolated private func runGh(
       if isGatewayTimeoutStderr(shellError.stderr) {
         throw GithubCLIError.gatewayTimeout
       }
-      SupaLogger("GithubCLI").warning("exit_code=\(shellError.exitCode) command=\(command)")
-      throw GithubCLIError.commandFailed(shellError.output ?? "Command failed: \(command)")
+      SupaLogger("GithubCLI").warning(
+        "exit_code=\(shellError.exitCode) command=\(arguments.prefix(2).joined(separator: " "))")
+      throw GithubCLIError.commandFailed(
+        shellError.output ?? "Command failed: \(command)", allOutput: shellError.allOutput)
     }
     throw GithubCLIError.commandFailed(error.localizedDescription)
   }

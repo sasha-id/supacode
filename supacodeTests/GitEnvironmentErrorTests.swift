@@ -28,6 +28,21 @@ struct GitEnvironmentErrorTests {
     #expect(GitEnvironmentError(classifying: error) == .xcodeLicenseNotAccepted)
   }
 
+  @Test func classifiesWhatStandsOnTheOtherStream() async {
+    let shellError = ShellClientError(
+      command: "git", stdout: "You have not agreed to the Xcode license agreements.",
+      stderr: "/Users/me/.zshrc:3: command not found: nvm", exitCode: 69)
+    let shell = ShellClient(
+      run: { _, _, _ in throw shellError },
+      runLoginImpl: { _, _, _, _ in throw shellError }
+    )
+    let error = await #expect(throws: GitClientError.self) {
+      try await GitClient(shell: shell).renameBranch(from: "a", to: "b", for: URL(fileURLWithPath: "/tmp/repo"))
+    }
+    #expect(error?.localizedDescription == "/Users/me/.zshrc:3: command not found: nvm")
+    #expect(error.flatMap { GitEnvironmentError(classifying: $0) } == .xcodeLicenseNotAccepted)
+  }
+
   @Test func classifiesAdminPrivilegeLicenseVariant() {
     // A phrasing that omits "agreed to" but still routes through `xcodebuild
     // -license`, the invariant the detector keys on.

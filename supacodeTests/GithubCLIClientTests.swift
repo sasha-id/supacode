@@ -147,7 +147,12 @@ struct GithubCLIClientTests {
     }
   }
 
-  @Test func batchPullRequestsRetriesWithoutMergeQueueFieldWhenRejected() async throws {
+  /// An older server answers with the error on stdout, and `gh` can have something else to say.
+  @Test(arguments: [
+    ("", "gh: Field 'mergeQueueEntry' doesn't exist on type 'PullRequest'"),
+    (#"{"errors":[{"message":"Field 'mergeQueueEntry' doesn't exist on type 'PullRequest'"}]}"#, "gh: exit status 1"),
+  ])
+  func batchPullRequestsRetriesWithoutMergeQueueFieldWhenRejected(stdout: String, stderr: String) async throws {
     // GHES < 3.8 rejects `mergeQueueEntry`; the fetch must retry without it so PR state still loads.
     let probe = GithubBatchShellProbe()
     let shell = ShellClient(
@@ -169,8 +174,8 @@ struct GithubCLIClientTests {
           await probe.endGhCall()
           throw ShellClientError(
             command: "gh api graphql",
-            stdout: "",
-            stderr: "gh: Field 'mergeQueueEntry' doesn't exist on type 'PullRequest'",
+            stdout: stdout,
+            stderr: stderr,
             exitCode: 1
           )
         }
@@ -876,7 +881,7 @@ struct GithubCLIClientTests {
     do {
       _ = try await client.authStatus()
       Issue.record("Expected authStatus to throw")
-    } catch GithubCLIError.commandFailed(let message) {
+    } catch GithubCLIError.commandFailed(let message, _) {
       // No JSON payload -> the shell-pollution hypothesis, not a raw error.
       #expect(message == GithubCLIOutput.noPayloadMessage)
     } catch {
@@ -890,7 +895,7 @@ struct GithubCLIClientTests {
     do {
       _ = try await client.authStatus()
       Issue.record("Expected authStatus to throw")
-    } catch GithubCLIError.commandFailed(let message) {
+    } catch GithubCLIError.commandFailed(let message, _) {
       // Found JSON but it failed to decode -> the version-incompatibility hypothesis.
       #expect(message == GithubCLIOutput.undecodableMessage)
     } catch {
@@ -981,7 +986,7 @@ struct GithubCLIClientTests {
     do {
       _ = try await client.authStatus()
       Issue.record("Expected authStatus to throw")
-    } catch GithubCLIError.commandFailed(let message) {
+    } catch GithubCLIError.commandFailed(let message, _) {
       #expect(message == GithubCLIOutput.noPayloadMessage)
     } catch {
       Issue.record("Unexpected error type: \(error.localizedDescription)")

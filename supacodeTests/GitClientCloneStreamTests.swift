@@ -63,32 +63,45 @@ struct GitCloneHumanishNameTests {
 
 struct GitCloneCredentialRedactionTests {
   @Test func extractsUserinfoForUserPasswordAndTokenForms() {
-    #expect(GitClient.cloneCredentials(of: "https://user:token@github.com/org/repo.git") == "user:token")
-    #expect(GitClient.cloneCredentials(of: "https://ghp_secrettoken@github.com/org/repo.git") == "ghp_secrettoken")
+    #expect(GitClient.cloneCredentials(of: "https://user:token@github.com/org/repo.git") == ["user:token"])
+    #expect(GitClient.cloneCredentials(of: "https://ghp_secrettoken@github.com/org/repo.git") == ["ghp_secrettoken"])
   }
 
   @Test func extractsNilForCredentiallessUrls() {
-    #expect(GitClient.cloneCredentials(of: "https://github.com/org/repo.git") == nil)
-    #expect(GitClient.cloneCredentials(of: "git@github.com:org/repo.git") == nil)
+    #expect(GitClient.cloneCredentials(of: "https://github.com/org/repo.git") == [])
+    #expect(GitClient.cloneCredentials(of: "git@github.com:org/repo.git") == [])
   }
 
   @Test func treatsSshLoginNameAsNonSecret() {
     // An ssh url's user (`git@host`) is a login name, not a credential; redacting
     // it would mangle `git` / the host in surfaced output.
-    #expect(GitClient.cloneCredentials(of: "ssh://git@github.com/org/repo.git") == nil)
-    #expect(GitClient.cloneCredentials(of: "ssh://git@host:2222/org/repo.git") == nil)
+    #expect(GitClient.cloneCredentials(of: "ssh://git@github.com/org/repo.git") == [])
+    #expect(GitClient.cloneCredentials(of: "ssh://git@host:2222/org/repo.git") == [])
     // An explicit password is a secret even over ssh.
-    #expect(GitClient.cloneCredentials(of: "ssh://user:secret@host/org/repo.git") == "user:secret")
+    #expect(GitClient.cloneCredentials(of: "ssh://user:secret@host/org/repo.git") == ["user:secret"])
     // http(s) bare user is a token; an http password is still a secret.
-    #expect(GitClient.cloneCredentials(of: "http://user:pass@host/x.git") == "user:pass")
+    #expect(GitClient.cloneCredentials(of: "http://user:pass@host/x.git") == ["user:pass"])
   }
 
-  @Test func redactsCredentialInStreamedLinesAndWrappedErrorDespiteUrlNormalization() async {
+  @Test func extractsAPasswordWithoutAUserAndASignature() {
+    #expect(GitClient.cloneCredentials(of: "https://:secret@host/x.git") == [":secret"])
+    #expect(GitClient.cloneCredentials(of: "ssh://:secret@host/x.git") == [":secret"])
+    #expect(GitClient.cloneCredentials(of: "https://host/x.git?sig=a%2Fb|c&t=1#top") == ["?sig=a%2Fb|c&t=1"])
+    #expect(GitClient.cloneCredentials(of: "https://u:p@ss@host/x.git?sig=abc") == ["u:p@ss", "?sig=abc"])
+    // Nothing to hide, and nothing that would match everywhere.
+    #expect(GitClient.cloneCredentials(of: "https://:@host/x.git?") == [])
+    #expect(GitClient.cloneCredentials(of: "https://token:@host/x.git") == ["token"])
+  }
+
+  @Test(arguments: [
+    "https://ghp_secrettoken@github.com/org/repo.git", "https://:ghp_secrettoken@github.com/org/repo.git",
+    "https://github.com/org/repo.git?X-Signature=ghp_secrettoken",
+  ])
+  func redactsCredentialInStreamedLinesAndWrappedErrorDespiteUrlNormalization(credURL: String) async {
     let token = "ghp_secrettoken"
-    let credURL = "https://\(token)@github.com/org/repo.git"
     // git normalizes the echoed url (here a trailing slash), so an exact-url
     // match would miss it; the substring match must still redact the token.
-    let echoedURL = "https://\(token)@github.com/org/repo.git/"
+    let echoedURL = "\(credURL)/"
     let shell = ShellClient(
       run: { _, _, _ in ShellOutput(stdout: "", stderr: "", exitCode: 0) },
       runLoginImpl: { _, _, _, _ in ShellOutput(stdout: "", stderr: "", exitCode: 0) },
@@ -100,7 +113,7 @@ struct GitCloneCredentialRedactionTests {
           continuation.finish(
             throwing: ShellClientError(
               command: "git clone \(credURL)",
-              stdout: "",
+              stdout: "remote: \(echoedURL)",
               stderr: "fatal: Authentication failed for '\(echoedURL)'",
               exitCode: 128
             )
@@ -110,6 +123,7 @@ struct GitCloneCredentialRedactionTests {
     )
     var streamedText = ""
     var thrownMessage = ""
+    var thrownDetails = ""
     do {
       for try await event in GitClient(shell: shell).clone(
         repositoryURL: credURL,
@@ -121,9 +135,11 @@ struct GitCloneCredentialRedactionTests {
       }
     } catch {
       thrownMessage = error.localizedDescription
+      thrownDetails = "\(error)"
     }
     #expect(!streamedText.contains(token))
     #expect(!thrownMessage.contains(token))
+    #expect(!thrownDetails.contains(token))
     #expect(thrownMessage.contains("github.com"))
   }
 }
