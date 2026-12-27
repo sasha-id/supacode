@@ -1258,6 +1258,19 @@ extension RepositoriesFeature {
     let cleanupClient = gitClient(for: worktree)
     return .run { send in
       do {
+        // It can have been opened from the sidebar since. Its commits are checked below.
+        let order = DeletionOrder(worktree: worktree, deletesBranch: false, isAutomatic: true)
+        if case .unsavedWork(let work) = try await cleanupClient.deletionVerdict(order) {
+          await send(
+            .showMessage(
+              .failure(
+                "Cancelled worktree kept", id: .init("clean up", worktree.id), subject: .init(worktree.name),
+                detail: "\(DeletionDetails.whyKept(work)). Delete it in the sidebar if you don't need it."
+              ))
+          )
+          await send(.reloadRepositories(animated: false))
+          return
+        }
         // A reused branch stays, so its own commits are no reason to keep the worktree.
         let losesCommits = keepsBranch ? false : try await cleanupClient.branchHasOwnCommits(worktree)
         guard !losesCommits else {
@@ -1266,19 +1279,6 @@ extension RepositoriesFeature {
               .failure(
                 "Cancelled worktree kept", id: .init("clean up", worktree.id),
                 detail: "\(worktree.name) already has its own commits. Delete it in the sidebar if you don't need them."
-              ))
-          )
-          await send(.reloadRepositories(animated: false))
-          return
-        }
-        // It can have been opened from the sidebar since. Its commits were checked above.
-        let order = DeletionOrder(worktree: worktree, deletesBranch: false, isAutomatic: true)
-        if case .unsavedWork(let work) = try await cleanupClient.deletionVerdict(order) {
-          await send(
-            .showMessage(
-              .failure(
-                "Cancelled worktree kept", id: .init("clean up", worktree.id), subject: .init(worktree.name),
-                detail: "\(DeletionDetails.whyKept(work)). Delete it in the sidebar if you don't need it."
               ))
           )
           await send(.reloadRepositories(animated: false))

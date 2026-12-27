@@ -106,7 +106,7 @@ extension AppFeature {
         state.deeplinkInputConfirmation = nil
         let command = isolateCommandFailure(responseFD: pendingFD, state: &state) { state in
           guard case .worktree(let worktreeID, let action, let background) = shown.link else {
-            return handleDeeplink(shown.link, state: &state, isConfirmed: true)
+            return handleDeeplink(shown.link, state: &state, answered: shown.question)
           }
           // The initial deeplink dispatch already ran the select (or deliberately
           // skipped it when backgrounded). Re-dispatch only the action effect.
@@ -175,10 +175,10 @@ extension AppFeature {
     responseFD: Int32? = nil,
     timeoutSeconds: Int = defaultCommandTimeoutSeconds,
     state: inout State,
-    isConfirmed: Bool = false
+    answered: DeeplinkQuestion? = nil
   ) -> Effect<Action> {
     // Commands from the terminal open and create without a question; a link never does.
-    let asks = source == .urlScheme && !isConfirmed
+    let asks = source == .urlScheme && answered == nil
     switch deeplink {
     case .open:
       return .run { @MainActor _ in NSApplication.shared.surfaceMainWindow() }
@@ -211,7 +211,7 @@ extension AppFeature {
         worktreeName: worktreeName, worktreePath: worktreePath,
         responseFD: responseFD, timeoutSeconds: timeoutSeconds, state: &state,
         background: background, pin: pin, reuseExistingBranch: reuseExistingBranch, linkToAsk: asks ? deeplink : nil,
-        allowed: isConfirmed ? deeplinkQuestion(for: deeplink, state: state) : nil)
+        allowed: answered)
     case .settings(let section):
       return handleSettingsDeeplink(section: section, state: &state)
     case .settingsRepo(let repositoryID):
