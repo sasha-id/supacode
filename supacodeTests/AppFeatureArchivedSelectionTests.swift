@@ -386,6 +386,45 @@ struct AppFeatureArchivedSelectionTests {
     #expect(sentCommands.value == [.setImagePasteAgents(surfaceID: surfaceID, agents: [.claude])])
   }
 
+  /// Its new view knows no agents, and pasting an image into Claude asks for them.
+  @Test(.dependencies) func aWokenTabLearnsItsImagePasteAgentsAgain() async {
+    let surfaceID = UUID()
+    let worktreeID = Worktree.ID("/tmp/repo/wt-woken")
+    let paneID = PaneID()
+    let tab = TabItem(
+      id: TabID(), title: "Tab",
+      content: ContentSnapshot(
+        id: ContentID(rawValue: surfaceID), state: .terminal(TerminalContentState(workingDirectory: nil))))
+    var appState = AppFeature.State(
+      repositories: RepositoriesFeature.State(),
+      settings: SettingsFeature.State()
+    )
+    appState.terminals.layouts = [
+      LayoutFeature.State(
+        id: worktreeID,
+        layout: PaneLayout(
+          tree: SplitTree(view: paneID), panes: [Pane(id: paneID, tabs: [tab], selectedTabID: tab.id)],
+          focusedPaneID: paneID))
+    ]
+    appState.agentPresence.bySurface[surfaceID] = [.claude]
+    let sentCommands = LockIsolated<[TerminalClient.Command]>([])
+    let store = TestStore(initialState: appState) {
+      AppFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.contentRuntime = ContentRuntime()
+      $0.terminalClient.send = { command in
+        sentCommands.withValue { $0.append(command) }
+      }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.terminals(.layouts(.element(id: worktreeID, action: .runtime(.wakeCompleted(tab: tab.id))))))
+    await store.finish()
+
+    #expect(sentCommands.value == [.setImagePasteAgents(surfaceID: surfaceID, agents: [.claude])])
+  }
+
   @Test(.dependencies) func agentExitFansOutEmptyImagePasteAgentsToStopRouting() async {
     // A surface whose agent went away carries no `bySurface` entry; the fan-out must
     // push the empty set so Cmd+V stops routing to Claude's native paste.

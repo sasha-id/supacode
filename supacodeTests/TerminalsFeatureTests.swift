@@ -419,6 +419,64 @@ struct TerminalsFeatureTests {
     await harness.store.finish()
   }
 
+  /// `tab send --background` to a sleeping tab.
+  @Test(.dependencies) func aWakeAskedForByNameFinishesInAHiddenTab() async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.terminalHibernationEnabled = true }
+    let harness = makeHibernationHarness()
+    harness.hiddenContent.hibernate()
+    await harness.store.send(.selectedWorktreeChanged(harness.worktreeID)) {
+      $0.selectedWorktreeID = harness.worktreeID
+      $0.recentWorktreeIDs = [harness.worktreeID]
+    }
+    let layout = harness.store.state.layouts[id: harness.worktreeID]?.layout
+    await harness.store.send(.layouts(.element(id: harness.worktreeID, action: .wakeTab(id: harness.hiddenTab)))) {
+      $0.layouts[id: harness.worktreeID]?.wakingTabs = [harness.hiddenTab]
+    }
+    await harness.clock.advance(by: LayoutFeature.wakeDeferral)
+    await harness.store.receive(\.layouts) {
+      $0.layouts[id: harness.worktreeID]?.wakingTabs = []
+      // Still hidden, so it may sleep again.
+      $0.hibernationArmedTabs = [harness.hiddenTab]
+    }
+    #expect(harness.hiddenContent.renderer != nil)
+    #expect(harness.store.state.layouts[id: harness.worktreeID]?.layout == layout)
+    $settingsFile.withLock { $0.global.terminalHibernationEnabled = false }
+    await harness.store.send(.hibernationPolicyChanged) {
+      $0.hibernationArmedTabs = []
+    }
+    await harness.store.finish()
+  }
+
+  @Test(.dependencies) func aWakeAskedForByNameIsCancelledOnceItsTabWasShownAndLeft() async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.terminalHibernationEnabled = false }
+    let harness = makeHibernationHarness()
+    harness.hiddenContent.hibernate()
+    await harness.store.send(.selectedWorktreeChanged(harness.worktreeID)) {
+      $0.selectedWorktreeID = harness.worktreeID
+      $0.recentWorktreeIDs = [harness.worktreeID]
+    }
+    await harness.store.send(.layouts(.element(id: harness.worktreeID, action: .wakeTab(id: harness.hiddenTab)))) {
+      $0.layouts[id: harness.worktreeID]?.wakingTabs = [harness.hiddenTab]
+    }
+    await harness.store.send(.layouts(.element(id: harness.worktreeID, action: .selectTab(id: harness.hiddenTab)))) {
+      $0.layouts[id: harness.worktreeID]?.layout.panes[id: harness.paneID]?.selectedTabID = harness.hiddenTab
+      $0.wakeRequestedTabs = [harness.hiddenTab]
+    }
+    await harness.store.receive(\.layouts)
+    await harness.store.send(.layouts(.element(id: harness.worktreeID, action: .selectTab(id: harness.selectedTab)))) {
+      $0.layouts[id: harness.worktreeID]?.layout.panes[id: harness.paneID]?.selectedTabID = harness.selectedTab
+      $0.wakeRequestedTabs = []
+    }
+    await harness.store.receive(\.layouts) {
+      $0.layouts[id: harness.worktreeID]?.wakingTabs = []
+    }
+    await harness.clock.advance(by: LayoutFeature.wakeDeferral)
+    #expect(harness.hiddenContent.renderer == nil)
+    await harness.store.finish()
+  }
+
   @Test(.dependencies) func memoryPressureCancelsAPendingWakeOnAHiddenTab() async {
     @Shared(.settingsFile) var settingsFile
     $settingsFile.withLock { $0.global.terminalHibernationEnabled = true }

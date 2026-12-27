@@ -200,8 +200,12 @@ final class TerminalContent: TabContent {
   var work: TabWork {
     guard !terminalChrome.isReadOnly else { return .none }
     if let ending = terminalChrome.ending {
-      if case .connectionLost = ending { return .connectionLost }
-      return .none
+      switch ending {
+      case .connectionLost: return .connectionLost
+      // Only the zmx client ended for certain; its session may run on.
+      case .endedRightAway where usesZmx: return .connectionLost
+      case .endedRightAway, .script: return .none
+      }
     }
     let agent = terminalChrome.agent
     if let interrupted = agent?.interrupted { return .agent(interrupted) }
