@@ -8,22 +8,24 @@ import Testing
 
 @testable import supacode
 
-/// Every layout action re-derives the whole layout, so switching tabs sends as few as it can.
+/// Switching tabs only selects; the reducer wakes the tab when it sleeps and shows.
 @MainActor
 struct WorktreeTerminalManagerTabSelectionTests {
   private final class LiveContent: TabContent {
     let id = ContentID()
     let kind: ContentKind = .terminal
     private(set) var renderer: NSView?
+    var starts = true
 
-    func startSession(at geometry: ContentGeometry) { renderer = NSView() }
+    func startSession(at geometry: ContentGeometry) { if starts { renderer = NSView() } }
     func hibernate() { renderer = nil }
     func snapshot() -> ContentSnapshot {
       ContentSnapshot(id: id, state: .terminal(TerminalContentState(workingDirectory: nil)))
     }
   }
 
-  @Test(.dependencies) func switchingTabsWakesOnlyASleepingTab() throws {
+  /// `inOwnWindow`: the pane floats while the main window shows another worktree.
+  @Test(.dependencies, arguments: [false, true]) func switchingTabsWakesOnlyASleepingTab(inOwnWindow: Bool) async {
     let worktree = Worktree(
       id: WorktreeID("/tmp/repo/wt-switch"), name: "wt", detail: "",
       workingDirectory: URL(fileURLWithPath: "/tmp/repo/wt-switch"),
@@ -42,6 +44,9 @@ struct WorktreeTerminalManagerTabSelectionTests {
           panes: [Pane(id: paneID, tabs: IdentifiedArray(uniqueElements: tabs), selectedTabID: tabs[0].id)],
           focusedPaneID: paneID))
     ]
+    state.terminals.selectedWorktreeID = inOwnWindow ? WorktreeID("/tmp/repo/other") : worktree.id
+    if inOwnWindow { state.terminals.layouts[id: worktree.id]?.windowedPaneIDs = [paneID] }
+    let clock = TestClock()
     let actions = LockIsolated<[LayoutFeature.Action]>([])
     let store = Store(initialState: state) {
       Reduce<AppFeature.State, AppFeature.Action> { _, action in
@@ -50,7 +55,7 @@ struct WorktreeTerminalManagerTabSelectionTests {
       }
       AppFeature()
     } withDependencies: {
-      $0.continuousClock = TestClock()
+      $0.continuousClock = clock
       $0.contentRuntime = .liveValue
       $0[ContentSessionKiller.self] = ContentSessionKiller(kill: { _, _ in })
     }
@@ -66,8 +71,17 @@ struct WorktreeTerminalManagerTabSelectionTests {
     #expect(actions.value == [.selectTab(id: tabs[1].id), .selectTab(id: tabs[0].id)])
 
     contents[1].hibernate()
+    contents[1].starts = false
+    actions.setValue([])
+    manager.handleCommand(.selectTab(worktree, tabID: tabs[1].id))
+    #expect(actions.value == [.selectTab(id: tabs[1].id), .wakeTab(id: tabs[1].id)])
+
+    // The wake fails: selecting the tab again leaves its Retry button.
+    await clock.advance(by: LayoutFeature.wakeDeferral)
+    await Task.megaYield()
     actions.setValue([])
     manager.handleCommand(.selectTabAtIndex(worktree, index: 2))
-    #expect(Array(actions.value.prefix(2)) == [.wakeTab(id: tabs[1].id), .selectTab(id: tabs[1].id)])
+    #expect(actions.value == [.selectTab(id: tabs[1].id)])
+    #expect(store.withState { $0.terminals.layouts[id: worktree.id]?.wakeFailedTabs } == [tabs[1].id])
   }
 }

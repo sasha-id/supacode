@@ -404,7 +404,6 @@ final class WorktreeTerminalManager {
       let delivery = host(for: worktree).sendInput(input, toTab: tabID, focusing: focusing)
       emit(.tabInputSent(requestID: requestID, delivery: delivery))
     case .selectTab(let worktree, let tabID):
-      sendLayout(worktree.id, .wakeTab(id: tabID))
       sendLayout(worktree.id, .selectTab(id: tabID))
       host(for: worktree).focusSelectedTab()
     case .selectTabAtIndex(let worktree, let index):
@@ -473,15 +472,8 @@ final class WorktreeTerminalManager {
       let focusedPane = layout.focusedPaneID.flatMap({ layout.panes[id: $0] }),
       !focusedPane.tabs.isEmpty
     else { return }
-    wakeAndSelect(focusedPane.tabs[min(max(index, 1), focusedPane.tabs.count) - 1], in: worktree.id)
-  }
-
-  /// A live tab gets no wake: each action re-derives the whole layout.
-  private func wakeAndSelect(_ tab: TabItem, in worktreeID: Worktree.ID) {
-    if ContentRuntime.liveValue.renderer(for: tab.content.id) == nil {
-      sendLayout(worktreeID, .wakeTab(id: tab.id))
-    }
-    sendLayout(worktreeID, .selectTab(id: tab.id))
+    let target = focusedPane.tabs[min(max(index, 1), focusedPane.tabs.count) - 1]
+    sendLayout(worktree.id, .selectTab(id: target.id))
   }
 
   /// Selects the next (or previous) tab in the focused pane, wrapping around.
@@ -494,7 +486,7 @@ final class WorktreeTerminalManager {
     else { return }
     let count = focusedPane.tabs.count
     let targetIndex = forward ? (index + 1) % count : (index - 1 + count) % count
-    wakeAndSelect(focusedPane.tabs[targetIndex], in: worktree.id)
+    sendLayout(worktree.id, .selectTab(id: focusedPane.tabs[targetIndex].id))
   }
 
   private func focusSurface(in worktree: Worktree, tabID: TabID, surfaceID: UUID, input: String?) {

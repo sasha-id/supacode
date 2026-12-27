@@ -369,7 +369,6 @@ final class PaneWindowManager {
     case .beginRename(let tabID):
       terminalManager.sendLayout(worktreeID, .beginTabRename(id: tabID))
     case .selectTab(let tabID):
-      terminalManager.sendLayout(worktreeID, .wakeTab(id: tabID))
       terminalManager.sendLayout(worktreeID, .selectTab(id: tabID))
     case .runScript:
       terminalManager.appStore?.send(.runScript)
