@@ -60,7 +60,11 @@ final class PresenceTestHarness {
   }
 
   private func reduce(_ action: AgentPresenceFeature.Action) {
-    _ = reducer.reduce(into: &state, action: action)
+    withDependencies {
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
+    } operation: {
+      _ = reducer.reduce(into: &state, action: action)
+    }
   }
 
   /// Inlines the off-main liveness check so tests can settle the sweep in one tick.

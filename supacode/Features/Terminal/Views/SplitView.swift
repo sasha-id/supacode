@@ -1,9 +1,9 @@
 import AppKit
+import SupacodeSettingsShared
 import SwiftUI
 
 struct SplitView<L: View, R: View>: View {
   let direction: SplitDirection
-  let dividerColor: Color
   let resizeIncrements: CGSize
   let left: L
   let right: R
@@ -14,8 +14,9 @@ struct SplitView<L: View, R: View>: View {
   // `SplitTree.Split.ratio`; a plain value, not a closure binding, so the
   // children re-evaluate only when the ratio actually changes.
   let ratio: Double
-  private let splitterVisibleSize: CGFloat = 1
-  private let splitterInvisibleSize: CGFloat = 6
+  // The gap between two panes, and the whole of it can be dragged.
+  private let splitterVisibleSize: CGFloat = 6
+  private let splitterInvisibleSize: CGFloat = 0
 
   var body: some View {
     GeometryReader { geo in
@@ -33,8 +34,7 @@ struct SplitView<L: View, R: View>: View {
         SplitDivider(
           direction: direction,
           visibleSize: splitterVisibleSize,
-          invisibleSize: splitterInvisibleSize,
-          color: dividerColor
+          invisibleSize: splitterInvisibleSize
         )
         .position(splitterPoint)
         .gesture(dragGesture(geo.size))
@@ -48,7 +48,6 @@ struct SplitView<L: View, R: View>: View {
   init(
     _ direction: SplitDirection,
     ratio: Double,
-    dividerColor: Color,
     resizeIncrements: CGSize = .init(width: 1, height: 1),
     @ViewBuilder left: (() -> L),
     @ViewBuilder right: (() -> R),
@@ -57,7 +56,6 @@ struct SplitView<L: View, R: View>: View {
   ) {
     self.direction = direction
     self.ratio = ratio
-    self.dividerColor = dividerColor
     self.resizeIncrements = resizeIncrements
     self.left = left()
     self.right = right()
@@ -79,43 +77,43 @@ struct SplitView<L: View, R: View>: View {
       }
   }
 
-  private func leftRect(for size: CGSize) -> CGRect {
+  func leftRect(for size: CGSize) -> CGRect {
     var result = CGRect(x: 0, y: 0, width: size.width, height: size.height)
     switch direction {
     case .horizontal:
       result.size.width *= CGFloat(ratio)
-      result.size.width -= splitterVisibleSize / 2
+      result.size.width = max(0, result.size.width - splitterVisibleSize / 2)
       result.size.width -= result.size.width.truncatingRemainder(dividingBy: resizeIncrements.width)
     case .vertical:
       result.size.height *= CGFloat(ratio)
-      result.size.height -= splitterVisibleSize / 2
+      result.size.height = max(0, result.size.height - splitterVisibleSize / 2)
       result.size.height -= result.size.height.truncatingRemainder(
         dividingBy: resizeIncrements.height)
     }
     return result
   }
 
-  private func rightRect(for size: CGSize, leftRect: CGRect) -> CGRect {
+  func rightRect(for size: CGSize, leftRect: CGRect) -> CGRect {
     var result = CGRect(x: 0, y: 0, width: size.width, height: size.height)
     switch direction {
     case .horizontal:
       result.origin.x += leftRect.size.width
-      result.origin.x += splitterVisibleSize / 2
-      result.size.width -= result.origin.x
+      result.origin.x += splitterVisibleSize
+      result.size.width = max(0, size.width - result.origin.x)
     case .vertical:
       result.origin.y += leftRect.size.height
-      result.origin.y += splitterVisibleSize / 2
-      result.size.height -= result.origin.y
+      result.origin.y += splitterVisibleSize
+      result.size.height = max(0, size.height - result.origin.y)
     }
     return result
   }
 
-  private func splitterPoint(for size: CGSize, leftRect: CGRect) -> CGPoint {
+  func splitterPoint(for size: CGSize, leftRect: CGRect) -> CGPoint {
     switch direction {
     case .horizontal:
-      return CGPoint(x: leftRect.size.width, y: size.height / 2)
+      return CGPoint(x: leftRect.size.width + splitterVisibleSize / 2, y: size.height / 2)
     case .vertical:
-      return CGPoint(x: size.width / 2, y: leftRect.size.height)
+      return CGPoint(x: size.width / 2, y: leftRect.size.height + splitterVisibleSize / 2)
     }
   }
 
@@ -123,13 +121,18 @@ struct SplitView<L: View, R: View>: View {
     let direction: SplitDirection
     let visibleSize: CGFloat
     let invisibleSize: CGFloat
-    let color: Color
+    @Environment(\.kitTheme) private var theme
     @State private var isHovered = false
     var body: some View {
       ZStack {
         Rectangle()
-          .fill(color)
+          .fill(theme.frame)
           .frame(width: visibleWidth, height: visibleHeight)
+        if isHovered {
+          Rectangle()
+            .fill(theme.text2)
+            .frame(width: direction == .horizontal ? 2 : nil, height: direction == .vertical ? 2 : nil)
+        }
       }
       .frame(width: hitboxWidth, height: hitboxHeight)
       .contentShape(.rect)

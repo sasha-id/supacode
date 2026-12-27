@@ -18,7 +18,7 @@ struct AgentPresenceFeatureTests {
 
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: getpid())))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true) == Set([.claude]))
+    #expect(harness.state.agents(forSurface: surfaceID) == Set([.claude]))
   }
   @Test func ompSessionStartRegistersAgentForSurface() {
     var harness = Harness()
@@ -27,7 +27,7 @@ struct AgentPresenceFeatureTests {
 
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .omp, surfaceID: surfaceID, pid: pid)))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true) == Set([.omp]))
+    #expect(harness.state.agents(forSurface: surfaceID) == Set([.omp]))
     let key = AgentPresenceFeature.PresenceKey(agent: .omp, surfaceID: surfaceID)
     #expect(harness.state.records[key]?.pids == [pid])
   }
@@ -38,7 +38,7 @@ struct AgentPresenceFeatureTests {
 
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .grok, surfaceID: surfaceID, pid: pid)))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true) == Set([.grok]))
+    #expect(harness.state.agents(forSurface: surfaceID) == Set([.grok]))
     let key = AgentPresenceFeature.PresenceKey(agent: .grok, surfaceID: surfaceID)
     #expect(harness.state.records[key]?.pids == [pid])
   }
@@ -53,7 +53,7 @@ struct AgentPresenceFeatureTests {
 
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID)))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true) == Set([.claude]))
+    #expect(harness.state.agents(forSurface: surfaceID) == Set([.claude]))
     let key = AgentPresenceFeature.PresenceKey(agent: .claude, surfaceID: surfaceID)
     #expect(harness.state.records[key]?.pids.isEmpty == true)
   }
@@ -101,30 +101,21 @@ struct AgentPresenceFeatureTests {
     #expect(harness.state.hasError(in: [surfaceID]))
   }
 
-  @Test func sessionStartClearsStickyError() {
+  @Test func aNewProcessClearsStickyError() {
     var harness = Harness()
     let surfaceID = UUID()
     let pid = getpid()
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: pid)))
     harness.send(.hookEventReceived(makeEvent(.error, agent: .claude, surfaceID: surfaceID, pid: pid)))
 
-    // A restart re-fires session_start for the same (surface, pid).
-    harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: pid)))
+    harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: 1)))
 
     #expect(!harness.state.hasError(in: [surfaceID]))
   }
 
-  @Test func pidlessSessionStartClearsStickyState() {
-    // Over SSH the presence OSC carries no pid, so the restart must still clear a
-    // sticky error and end a compaction that finished while we weren't looking.
+  @Test func pidlessSessionStartEndsACompaction() {
     var harness = Harness()
     let surfaceID = UUID()
-    harness.send(.hookEventReceived(makeEvent(.error, agent: .claude, surfaceID: surfaceID)))
-    #expect(harness.state.hasError(in: [surfaceID]))
-
-    harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID)))
-    #expect(!harness.state.hasError(in: [surfaceID]))
-
     harness.send(.hookEventReceived(makeEvent(.compacting, agent: .claude, surfaceID: surfaceID)))
     #expect(harness.state.isCompacting(in: [surfaceID]))
 
@@ -132,19 +123,205 @@ struct AgentPresenceFeatureTests {
     #expect(!harness.state.isCompacting(in: [surfaceID]))
   }
 
-  @Test func clearAttentionResetsErroredAndAwaitingSurfaces() {
+  // MARK: - Status.
+
+  private static func state(_ status: ActivityStatus, _ since: TimeInterval) -> ActivityState {
+    ActivityState(status, since: Date(timeIntervalSince1970: since))
+  }
+
+  @Test func aTurnThatEndsIsFinishedUntilTheUserLooks() {
     var harness = Harness()
-    let errored = UUID()
-    let awaiting = UUID()
-    harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: errored, pid: getpid())))
-    harness.send(.hookEventReceived(makeEvent(.error, agent: .claude, surfaceID: errored, pid: getpid())))
-    harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: awaiting, pid: getpid())))
-    harness.send(.hookEventReceived(makeEvent(.awaitingInput, agent: .claude, surfaceID: awaiting, pid: getpid())))
+    harness.report(.sessionStart, at: 0)
+    #expect(harness.status == Self.state(.idle, 0))
+    harness.report(.busy, at: 10)
+    #expect(harness.status == Self.state(.working, 10))
+    harness.report(.idle, at: 20)
+    #expect(harness.status == Self.state(.finished, 20))
 
-    harness.send(.clearAttention(surfaces: [errored, awaiting]))
+    harness.send(.viewed(surfaceID: UUID()))
+    #expect(harness.status == Self.state(.finished, 20))
+    // Idle since the turn ended, not since the user looked.
+    harness.send(.viewed(surfaceID: Harness.surfaceID))
+    #expect(harness.status == Self.state(.idle, 20))
+  }
 
-    #expect(!harness.state.hasError(in: [errored]))
-    #expect(harness.state.agents(across: [awaiting], badgesEnabled: true).first?.awaitingInput == false)
+  @Test func aTurnThatEndsWhileTheUserLooksIsIdle() {
+    var harness = Harness()
+    harness.report(.sessionStart, at: 0)
+    harness.report(.busy, at: 10)
+    harness.report(.idle, at: 20, isViewed: true)
+    #expect(harness.status == Self.state(.idle, 20))
+  }
+
+  @Test(arguments: [
+    (AgentHookEvent.EventName.awaitingInput, ActivityStatus.waiting), (.error, .failed),
+  ])
+  func waitingAndFailedEndWhenTheAgentContinuesNotByLooking(
+    event: AgentHookEvent.EventName, status: ActivityStatus
+  ) {
+    var harness = Harness()
+    harness.report(.sessionStart, at: 0)
+    harness.report(event, at: 10)
+    harness.send(.viewed(surfaceID: Harness.surfaceID))
+    #expect(harness.status == Self.state(status, 10))
+
+    harness.report(.busy, at: 20)
+    #expect(harness.status == Self.state(.working, 20))
+  }
+
+  @Test func compactingInsideATurnKeepsTheStartOfTheWork() {
+    var harness = Harness()
+    harness.report(.sessionStart, at: 0)
+    harness.report(.busy, at: 10)
+    harness.report(.compacting, at: 20)
+    #expect(harness.status == Self.state(.working, 10))
+    // Claude's `SessionStart` after a compaction ends no turn.
+    harness.report(.sessionStart, at: 30)
+    #expect(harness.status == Self.state(.idle, 30))
+  }
+
+  @Test(arguments: [AgentHookEvent.EventName.awaitingInput, .error, .busy])
+  func aRepeatedStateKeepsItsStart(event: AgentHookEvent.EventName) {
+    var harness = Harness()
+    harness.report(.sessionStart, at: 0)
+    harness.report(event, at: 10)
+    let before = harness.state
+    harness.report(event, at: 70)
+    #expect(harness.state == before)
+  }
+
+  @Test func aRepeatedIdleDoesNotFinishAgain() {
+    var harness = Harness()
+    harness.report(.sessionStart, at: 0)
+    harness.report(.busy, at: 10)
+    harness.report(.idle, at: 20)
+    harness.send(.viewed(surfaceID: Harness.surfaceID))
+    harness.report(.idle, at: 80)
+    #expect(harness.status == Self.state(.idle, 20))
+  }
+
+  @Test(arguments: [AgentHookEvent.EventName.awaitingInput, .error])
+  func aRepeatedStateDoesNotComeBackAfterItWasRead(event: AgentHookEvent.EventName) {
+    var harness = Harness()
+    harness.report(.sessionStart, at: 0)
+    harness.report(event, at: 10)
+    harness.send(.markRead(surfaces: [Harness.surfaceID]))
+    #expect(harness.status == Self.state(.idle, 10))
+    #expect(
+      harness.state.agents(across: [Harness.surfaceID]).map(\.activity) == [.idle])
+
+    harness.report(event, at: 70)
+    #expect(harness.status == Self.state(.idle, 10))
+  }
+
+  @Test(arguments: [
+    (AgentHookEvent.EventName.awaitingInput, ActivityStatus.waiting), (.error, .failed),
+  ])
+  func aDifferentStateInBetweenBringsItBack(
+    event: AgentHookEvent.EventName, status: ActivityStatus
+  ) {
+    var harness = Harness()
+    harness.report(.sessionStart, at: 0)
+    for (between, time) in [(AgentHookEvent.EventName.busy, 10.0), (.idle, 40)] {
+      harness.report(event, at: time)
+      harness.send(.markRead(surfaces: [Harness.surfaceID]))
+      harness.report(between, at: time + 10)
+      harness.report(event, at: time + 20)
+      #expect(harness.status == Self.state(status, time + 20))
+      harness.report(.busy, at: time + 25)
+    }
+  }
+
+  @Test func aFailedTurnFinishesNothing() {
+    var harness = Harness()
+    harness.report(.sessionStart, at: 0)
+    harness.report(.error, at: 10)
+    harness.report(.idle, at: 20)
+    #expect(harness.status == Self.state(.failed, 10))
+    harness.send(.markRead(surfaces: [Harness.surfaceID]))
+    harness.report(.idle, at: 30)
+    #expect(harness.status == Self.state(.idle, 10))
+  }
+
+  @Test(arguments: [AgentHookEvent.EventName.awaitingInput, .error, .busy], [getpid(), nil])
+  func aRepeatedSessionStartIsNoReset(event: AgentHookEvent.EventName, pid: pid_t?) {
+    var harness = Harness()
+    harness.report(.sessionStart, at: 0, pid: pid)
+    harness.report(event, at: 10, pid: pid)
+    let shown = harness.state
+    harness.report(.sessionStart, at: 70, pid: pid)
+    #expect(harness.state == shown)
+
+    harness.send(.markRead(surfaces: [Harness.surfaceID]))
+    let read = harness.state
+    harness.report(.sessionStart, at: 130, pid: pid)
+    harness.report(event, at: 130, pid: pid)
+    #expect(harness.state == read)
+  }
+
+  @Test(arguments: [AgentHookEvent.EventName.awaitingInput, .busy, .error])
+  func aNewProcessDoesNotInheritTheStatusOfADeadOne(event: AgentHookEvent.EventName) {
+    var harness = Harness()
+    let deadPid = makeDeadPid()
+    harness.report(.sessionStart, at: 0, pid: deadPid)
+    harness.report(event, at: 10, pid: deadPid)
+
+    harness.report(.sessionStart, at: 20)
+    #expect(harness.status == Self.state(.idle, 20))
+    let key = AgentPresenceFeature.PresenceKey(agent: .claude, surfaceID: Harness.surfaceID)
+    #expect(harness.state.records[key]?.pids == [getpid()])
+  }
+
+  @Test func aSecondProcessLeavesTheStatusOfALiveOne() {
+    var harness = Harness()
+    harness.report(.sessionStart, at: 0)
+    harness.report(.awaitingInput, at: 10)
+    // launchd: another process that is certainly alive.
+    harness.report(.sessionStart, at: 20, pid: 1)
+    #expect(harness.status == Self.state(.waiting, 10))
+  }
+
+  @Test func markingOneAgentReadLeavesTheOtherInItsTab() {
+    var harness = Harness()
+    harness.report(.awaitingInput, at: 10, pid: nil)
+    harness.send(
+      .hookEventReceived(
+        Self.event(
+          AgentHookEvent.EventName.error.rawValue, agent: .codex, surfaceID: Harness.surfaceID, pid: nil)))
+    harness.send(.markAgentRead(.init(agent: .claude, surfaceID: Harness.surfaceID)))
+    #expect(harness.status?.status == .idle)
+    #expect(harness.state.records[.init(agent: .codex, surfaceID: Harness.surfaceID)]?.state.status == .failed)
+  }
+
+  @Test func markAllFinishedReadLeavesWhatNeedsTheUser() {
+    var harness = Harness()
+    let failed = UUID()
+    harness.report(.sessionStart, at: 0)
+    harness.report(.busy, at: 10)
+    harness.report(.idle, at: 20)
+    harness.send(.hookEventReceived(makeEvent(.error, agent: .claude, surfaceID: failed)))
+
+    harness.send(.markAllFinishedRead)
+
+    #expect(harness.status?.status == .idle)
+    #expect(harness.state.hasError(in: [failed]))
+  }
+
+  @Test(arguments: ["busy", "compacting", "awaitingInput", "error", "idle"])
+  func aRestoredAgentIsIdleUntilItReports(saved: String) {
+    var harness = Harness()
+    harness.restoreFromLayouts([
+      makeLayout(surfaces: [
+        (Harness.surfaceID, [record(agent: .claude, pids: [getpid()], activity: saved)])
+      ])
+    ])
+    #expect(harness.status == .idle)
+    #expect(!harness.state.hasActivity(in: [Harness.surfaceID]))
+    // Nobody saw a turn end, so a first idle finishes nothing.
+    harness.report(.idle, at: 10)
+    #expect(harness.status == .idle)
+    harness.report(.awaitingInput, at: 20)
+    #expect(harness.status == Self.state(.waiting, 20))
   }
 
   @Test func compactingCountsAsWorkAndIsClearedByTheNextEvent() {
@@ -166,16 +343,14 @@ struct AgentPresenceFeatureTests {
     #expect(!harness.state.isCompacting(in: [surfaceID]))
   }
 
-  @Test func rowSnapshotHidesErrorWhenBadgesAreDisabled() {
-    // The badge carries the error treatment, so with badges off there is nothing
-    // to surface and the row must not float to the top of Active either.
+  @Test func rowSnapshotHidesTheBadgeButKeepsTheStatusWhenBadgesAreDisabled() {
     var harness = Harness()
     let surfaceID = UUID()
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: getpid())))
     harness.send(.hookEventReceived(makeEvent(.error, agent: .claude, surfaceID: surfaceID, pid: getpid())))
 
-    #expect(harness.state.rowSnapshot(across: [surfaceID], badgesEnabled: true).hasError)
-    #expect(!harness.state.rowSnapshot(across: [surfaceID], badgesEnabled: false).hasError)
+    #expect(harness.state.rowSnapshot(across: [surfaceID]).agents.map(\.activity) == [.error])
+    #expect(harness.state.rowSnapshot(across: [surfaceID]).statuses.map(\.state.status) == [.failed])
   }
 
   @Test func awaitingInputWithoutPidLazilyCreatesAwaitingRecord() {
@@ -186,7 +361,7 @@ struct AgentPresenceFeatureTests {
 
     harness.send(.hookEventReceived(makeEvent(.awaitingInput, agent: .claude, surfaceID: surfaceID)))
 
-    let instances = harness.state.agents(across: [surfaceID], badgesEnabled: true)
+    let instances = harness.state.agents(across: [surfaceID])
     #expect(instances.count == 1)
     #expect(instances.first?.awaitingInput == true)
   }
@@ -199,7 +374,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.awaitingInput, agent: .claude, surfaceID: surfaceID)))
 
     #expect(harness.state.records.count == 1)
-    #expect(harness.state.agents(across: [surfaceID], badgesEnabled: true).first?.awaitingInput == true)
+    #expect(harness.state.agents(across: [surfaceID]).first?.awaitingInput == true)
   }
 
   @Test func pidlessSessionEndClearsOnlyPidlessRecord() {
@@ -213,10 +388,10 @@ struct AgentPresenceFeatureTests {
 
     // Pid-less session_end clears the pid-less (OSC-origin) record...
     harness.send(.hookEventReceived(makeEvent(.sessionEnd, agent: .claude, surfaceID: pidlessSurface)))
-    #expect(harness.state.agents(forSurface: pidlessSurface, badgesEnabled: true).isEmpty)
+    #expect(harness.state.agents(forSurface: pidlessSurface).isEmpty)
     // ...but never a local pid-bearing record.
     harness.send(.hookEventReceived(makeEvent(.sessionEnd, agent: .claude, surfaceID: pidSurface)))
-    #expect(harness.state.agents(forSurface: pidSurface, badgesEnabled: true) == Set([.claude]))
+    #expect(harness.state.agents(forSurface: pidSurface) == Set([.claude]))
   }
 
   @Test func sessionEndRemovesAgentForSurface() {
@@ -227,7 +402,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: pid)))
     harness.send(.hookEventReceived(makeEvent(.sessionEnd, agent: .claude, surfaceID: surfaceID, pid: pid)))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true).isEmpty)
+    #expect(harness.state.agents(forSurface: surfaceID).isEmpty)
   }
   @Test func ompSessionEndRemovesLocalPidRecord() {
     var harness = Harness()
@@ -237,7 +412,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .omp, surfaceID: surfaceID, pid: pid)))
     harness.send(.hookEventReceived(makeEvent(.sessionEnd, agent: .omp, surfaceID: surfaceID, pid: pid)))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true).isEmpty)
+    #expect(harness.state.agents(forSurface: surfaceID).isEmpty)
     let key = AgentPresenceFeature.PresenceKey(agent: .omp, surfaceID: surfaceID)
     #expect(harness.state.records[key] == nil)
   }
@@ -249,7 +424,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .grok, surfaceID: surfaceID, pid: pid)))
     harness.send(.hookEventReceived(makeEvent(.sessionEnd, agent: .grok, surfaceID: surfaceID, pid: pid)))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true).isEmpty)
+    #expect(harness.state.agents(forSurface: surfaceID).isEmpty)
     let key = AgentPresenceFeature.PresenceKey(agent: .grok, surfaceID: surfaceID)
     #expect(harness.state.records[key] == nil)
   }
@@ -266,7 +441,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: agentPid)))
     harness.send(.hookEventReceived(makeEvent(.sessionEnd, agent: .claude, surfaceID: surfaceID, pid: agentPid)))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true).isEmpty)
+    #expect(harness.state.agents(forSurface: surfaceID).isEmpty)
   }
 
   @Test func surfaceClosedClearsEntriesEvenWithoutSessionEnd() {
@@ -274,11 +449,11 @@ struct AgentPresenceFeatureTests {
     let surfaceID = UUID()
 
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: getpid())))
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true) == Set([.claude]))
+    #expect(harness.state.agents(forSurface: surfaceID) == Set([.claude]))
 
     harness.send(.surfaceClosed(surfaceID))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true).isEmpty)
+    #expect(harness.state.agents(forSurface: surfaceID).isEmpty)
   }
 
   @Test func surfaceClosedClearsAwaitingState() {
@@ -290,12 +465,12 @@ struct AgentPresenceFeatureTests {
 
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: getpid())))
     harness.send(.hookEventReceived(makeEvent(.awaitingInput, agent: .claude, surfaceID: surfaceID)))
-    #expect(!harness.state.agents(forSurface: surfaceID, badgesEnabled: true).isEmpty)
+    #expect(!harness.state.agents(forSurface: surfaceID).isEmpty)
 
     harness.send(.surfaceClosed(surfaceID))
 
     #expect(harness.state.hasActivity(in: [surfaceID]) == false)
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true).isEmpty)
+    #expect(harness.state.agents(forSurface: surfaceID).isEmpty)
   }
 
   @Test func unknownAgentNameIsIgnored() {
@@ -314,7 +489,7 @@ struct AgentPresenceFeatureTests {
     }
     harness.send(.hookEventReceived(parsed))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true).isEmpty)
+    #expect(harness.state.agents(forSurface: surfaceID).isEmpty)
   }
 
   @Test func unknownEventNameIsIgnored() {
@@ -326,7 +501,7 @@ struct AgentPresenceFeatureTests {
           rawEventName: "future_event_we_dont_know",
           agent: .claude, surfaceID: surfaceID)))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true).isEmpty)
+    #expect(harness.state.agents(forSurface: surfaceID).isEmpty)
   }
 
   // MARK: - OSC (pid-less) presence.
@@ -340,7 +515,7 @@ struct AgentPresenceFeatureTests {
 
     harness.send(.hookEventReceived(makeEvent(.busy, agent: .claude, surfaceID: surfaceID)))
 
-    let claude = harness.state.agents(across: [surfaceID], badgesEnabled: true).first { $0.agent == .claude }
+    let claude = harness.state.agents(across: [surfaceID]).first { $0.agent == .claude }
     #expect(claude?.activity == .busy)
     #expect(harness.state.hasActivity(in: [surfaceID]) == true)
   }
@@ -352,7 +527,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID)))
     harness.send(.hookEventReceived(makeEvent(.sessionEnd, agent: .claude, surfaceID: surfaceID)))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true).isEmpty)
+    #expect(harness.state.agents(forSurface: surfaceID).isEmpty)
   }
 
   @Test func pidlessRecordSurvivesSweepThatReapsCoLocatedDeadPid() {
@@ -368,7 +543,7 @@ struct AgentPresenceFeatureTests {
 
     harness.livenessSweep()
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true) == Set([.claude]))
+    #expect(harness.state.agents(forSurface: surfaceID) == Set([.claude]))
     let claudeKey = AgentPresenceFeature.PresenceKey(agent: .claude, surfaceID: surfaceID)
     #expect(harness.state.records[claudeKey]?.activity == .busy)
   }
@@ -382,7 +557,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.awaitingInput, agent: .claude, surfaceID: surfaceID, pid: getpid())))
     harness.send(.hookEventReceived(makeEvent(.idle, agent: .codex, surfaceID: surfaceID, pid: getpid())))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true).isEmpty)
+    #expect(harness.state.agents(forSurface: surfaceID).isEmpty)
   }
 
   @Test func pidlessSessionEndTearsDownRegardlessOfActivity() {
@@ -396,7 +571,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.idle, agent: .claude, surfaceID: surfaceID)))
     harness.send(.hookEventReceived(makeEvent(.sessionEnd, agent: .claude, surfaceID: surfaceID)))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true).isEmpty)
+    #expect(harness.state.agents(forSurface: surfaceID).isEmpty)
   }
 
   @Test func pidBearingRecordSurvivesPidlessSessionEnd() {
@@ -410,7 +585,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: pid)))
     harness.send(.hookEventReceived(makeEvent(.sessionEnd, agent: .claude, surfaceID: surfaceID)))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true) == Set([.claude]))
+    #expect(harness.state.agents(forSurface: surfaceID) == Set([.claude]))
   }
 
   @Test func pidlessSessionStartDoesNotClobberPidBearingRecord() {
@@ -456,7 +631,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.sessionEnd, agent: .claude, surfaceID: surfaceID)))
     harness.send(.hookEventReceived(makeEvent(.idle, agent: .claude, surfaceID: surfaceID)))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true).isEmpty)
+    #expect(harness.state.agents(forSurface: surfaceID).isEmpty)
     let key = AgentPresenceFeature.PresenceKey(agent: .claude, surfaceID: surfaceID)
     #expect(harness.state.records[key] == nil)
   }
@@ -473,7 +648,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: pid)))
     harness.send(.hookEventReceived(makeEvent(.sessionEnd, agent: .claude, surfaceID: surfaceID, pid: pid)))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true).isEmpty)
+    #expect(harness.state.agents(forSurface: surfaceID).isEmpty)
     let key = AgentPresenceFeature.PresenceKey(agent: .claude, surfaceID: surfaceID)
     #expect(harness.state.records[key] == nil)
   }
@@ -491,12 +666,12 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: alivePid)))
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .codex, surfaceID: surfaceID, pid: deadPid)))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true) == Set([.claude, .codex]))
+    #expect(harness.state.agents(forSurface: surfaceID) == Set([.claude, .codex]))
 
     harness.livenessSweep()
 
     // Codex's pid is dead → record evicted. Claude's pid is alive → kept.
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true) == Set([.claude]))
+    #expect(harness.state.agents(forSurface: surfaceID) == Set([.claude]))
   }
 
   @Test func livenessSweepEvictingAwaitingRecordClearsBadgeImmediately() {
@@ -509,11 +684,11 @@ struct AgentPresenceFeatureTests {
 
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: deadPid)))
     harness.send(.hookEventReceived(makeEvent(.awaitingInput, agent: .claude, surfaceID: surfaceID)))
-    #expect(!harness.state.agents(forSurface: surfaceID, badgesEnabled: true).isEmpty)
+    #expect(!harness.state.agents(forSurface: surfaceID).isEmpty)
 
     harness.livenessSweep()
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true).isEmpty)
+    #expect(harness.state.agents(forSurface: surfaceID).isEmpty)
     #expect(harness.state.hasActivity(in: [surfaceID]) == false)
   }
 
@@ -537,7 +712,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.livenessSweepResult(snapshot: snapshot, alive: alive))
 
     #expect(harness.state.records[key] == nil)
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true).isEmpty)
+    #expect(harness.state.agents(forSurface: surfaceID).isEmpty)
   }
 
   @Test func livenessSweepPreservesPidsAddedAfterSnapshot() {
@@ -560,30 +735,30 @@ struct AgentPresenceFeatureTests {
 
     harness.send(.livenessSweepResult(snapshot: snapshot, alive: alive))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true) == Set([.claude]))
+    #expect(harness.state.agents(forSurface: surfaceID) == Set([.claude]))
     #expect(harness.state.records[key]?.pids == [lateAlivePid])
   }
 
   @Test func livenessSweepPartialPidEvictionPreservesActivity() {
-    // When only some of a multi-pid record's pids die (e.g. Claude crash +
-    // reopen in the same surface, where SessionStart for the new pid
-    // union-inserts), the surviving record's activity must NOT be wiped to .idle.
+    // When only some of a multi-pid record's pids die (a second process in the
+    // same surface, where SessionStart union-inserts its pid), the surviving record's
+    // activity must NOT be wiped to .idle.
     var harness = Harness()
     let surfaceID = UUID()
     let alivePid: pid_t = getpid()
     let deadPid = makeDeadPid()
 
-    harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: deadPid)))
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: alivePid)))
+    harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: deadPid)))
     harness.send(.hookEventReceived(makeEvent(.awaitingInput, agent: .claude, surfaceID: surfaceID)))
 
-    let beforeSweep = harness.state.agents(across: [surfaceID], badgesEnabled: true).first { $0.agent == .claude }
+    let beforeSweep = harness.state.agents(across: [surfaceID]).first { $0.agent == .claude }
     #expect(beforeSweep?.activity == .awaitingInput)
 
     harness.livenessSweep()
 
     // Dead pid pruned, alive pid + awaiting flag preserved.
-    let afterSweep = harness.state.agents(across: [surfaceID], badgesEnabled: true).first { $0.agent == .claude }
+    let afterSweep = harness.state.agents(across: [surfaceID]).first { $0.agent == .claude }
     #expect(afterSweep?.activity == .awaitingInput)
   }
 
@@ -602,7 +777,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .codex, surfaceID: surfaceB, pid: pid)))
     // surfaceC has no agent.
 
-    let combined = harness.state.agents(across: [surfaceA, surfaceB, surfaceC], badgesEnabled: true)
+    let combined = harness.state.agents(across: [surfaceA, surfaceB, surfaceC])
     // Sorted by rawValue: claude, claude, codex. None awaiting.
     #expect(
       combined == [
@@ -627,7 +802,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .codex, surfaceID: surfaceA, pid: pid)))
     harness.send(.hookEventReceived(makeEvent(.awaitingInput, agent: .claude, surfaceID: surfaceB)))
 
-    let combined = harness.state.agents(across: [surfaceA, surfaceB], badgesEnabled: true)
+    let combined = harness.state.agents(across: [surfaceA, surfaceB])
     #expect(
       combined == [
         .init(agent: .claude, activity: .awaitingInput),
@@ -648,7 +823,7 @@ struct AgentPresenceFeatureTests {
 
     harness.send(.hookEventReceived(makeEvent(.busy, agent: .claude, surfaceID: surfaceID, pid: getpid())))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true).isEmpty)
+    #expect(harness.state.agents(forSurface: surfaceID).isEmpty)
     #expect(harness.state.hasActivity(in: [surfaceID]) == false)
   }
 
@@ -659,7 +834,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: getpid())))
     harness.send(.hookEventReceived(makeEvent(.busy, agent: .claude, surfaceID: surfaceID)))
 
-    let claude = harness.state.agents(across: [surfaceID], badgesEnabled: true).first { $0.agent == .claude }
+    let claude = harness.state.agents(across: [surfaceID]).first { $0.agent == .claude }
     #expect(claude?.activity == .busy)
   }
   @Test func ompBusySetsActivity() {
@@ -670,7 +845,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .omp, surfaceID: surfaceID, pid: pid)))
     harness.send(.hookEventReceived(makeEvent(.busy, agent: .omp, surfaceID: surfaceID)))
 
-    let omp = harness.state.agents(across: [surfaceID], badgesEnabled: true).first { $0.agent == .omp }
+    let omp = harness.state.agents(across: [surfaceID]).first { $0.agent == .omp }
     #expect(omp?.activity == .busy)
     #expect(harness.state.hasActivity(in: [surfaceID]) == true)
   }
@@ -682,7 +857,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .grok, surfaceID: surfaceID, pid: pid)))
     harness.send(.hookEventReceived(makeEvent(.busy, agent: .grok, surfaceID: surfaceID)))
 
-    let grok = harness.state.agents(across: [surfaceID], badgesEnabled: true).first { $0.agent == .grok }
+    let grok = harness.state.agents(across: [surfaceID]).first { $0.agent == .grok }
     #expect(grok?.activity == .busy)
     #expect(harness.state.hasActivity(in: [surfaceID]) == true)
   }
@@ -711,7 +886,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: getpid())))
     harness.send(.hookEventReceived(makeEvent(.awaitingInput, agent: .claude, surfaceID: surfaceID)))
 
-    let claude = harness.state.agents(across: [surfaceID], badgesEnabled: true).first { $0.agent == .claude }
+    let claude = harness.state.agents(across: [surfaceID]).first { $0.agent == .claude }
     #expect(claude?.activity == .awaitingInput)
   }
 
@@ -725,7 +900,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.awaitingInput, agent: .claude, surfaceID: surfaceID)))
     harness.send(.hookEventReceived(makeEvent(.busy, agent: .claude, surfaceID: surfaceID)))
 
-    let claude = harness.state.agents(across: [surfaceID], badgesEnabled: true).first { $0.agent == .claude }
+    let claude = harness.state.agents(across: [surfaceID]).first { $0.agent == .claude }
     #expect(claude?.activity == .busy)
   }
 
@@ -742,7 +917,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.awaitingInput, agent: .claude, surfaceID: surfaceID)))
     harness.send(.hookEventReceived(makeEvent(.idle, agent: .claude, surfaceID: surfaceID)))
 
-    let claude = harness.state.agents(across: [surfaceID], badgesEnabled: true).first { $0.agent == .claude }
+    let claude = harness.state.agents(across: [surfaceID]).first { $0.agent == .claude }
     #expect(claude?.activity == .idle)
   }
   @Test func ompIdleClearsActivityWhileKeepingBadge() {
@@ -754,9 +929,9 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.busy, agent: .omp, surfaceID: surfaceID)))
     harness.send(.hookEventReceived(makeEvent(.idle, agent: .omp, surfaceID: surfaceID)))
 
-    let omp = harness.state.agents(across: [surfaceID], badgesEnabled: true).first { $0.agent == .omp }
+    let omp = harness.state.agents(across: [surfaceID]).first { $0.agent == .omp }
     #expect(omp?.activity == .idle)
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true) == Set([.omp]))
+    #expect(harness.state.agents(forSurface: surfaceID) == Set([.omp]))
     #expect(harness.state.hasActivity(in: [surfaceID]) == false)
   }
   @Test func grokIdleClearsActivityWhileKeepingBadge() {
@@ -768,9 +943,9 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.busy, agent: .grok, surfaceID: surfaceID)))
     harness.send(.hookEventReceived(makeEvent(.idle, agent: .grok, surfaceID: surfaceID)))
 
-    let grok = harness.state.agents(across: [surfaceID], badgesEnabled: true).first { $0.agent == .grok }
+    let grok = harness.state.agents(across: [surfaceID]).first { $0.agent == .grok }
     #expect(grok?.activity == .idle)
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true) == Set([.grok]))
+    #expect(harness.state.agents(forSurface: surfaceID) == Set([.grok]))
     #expect(harness.state.hasActivity(in: [surfaceID]) == false)
   }
 
@@ -789,8 +964,8 @@ struct AgentPresenceFeatureTests {
 
     harness.send(.hookEventReceived(makeEvent(.sessionEnd, agent: .claude, surfaceID: surfaceID, pid: claudePid)))
 
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true) == Set([.codex]))
-    let codex = harness.state.agents(across: [surfaceID], badgesEnabled: true).first { $0.agent == .codex }
+    #expect(harness.state.agents(forSurface: surfaceID) == Set([.codex]))
+    let codex = harness.state.agents(across: [surfaceID]).first { $0.agent == .codex }
     #expect(codex?.activity == .busy)
   }
 
@@ -824,7 +999,7 @@ struct AgentPresenceFeatureTests {
 
     #expect(harness.state.hasActivity(in: [surfaceID]) == false)
     // The badge stays present so the agent is still discoverable while awaiting.
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: true) == Set([.claude]))
+    #expect(harness.state.agents(forSurface: surfaceID) == Set([.claude]))
   }
 
   @Test func busyToAwaitingInputDropsActivity() {
@@ -839,24 +1014,6 @@ struct AgentPresenceFeatureTests {
 
     harness.send(.hookEventReceived(makeEvent(.awaitingInput, agent: .claude, surfaceID: surfaceID)))
     #expect(harness.state.hasActivity(in: [surfaceID]) == false)
-  }
-
-  // MARK: - Settings gate.
-
-  @Test func badgesGateSuppressesPerSurfaceAndAcrossAccessors() {
-    // The user-facing toggle gates the avatar accessors. The shimmer gate
-    // (`hasActivity`) is intentionally NOT gated; that's a generic
-    // worktree-doing-work signal independent of avatar visibility.
-    var harness = Harness()
-    let surfaceID = UUID()
-
-    harness.send(.hookEventReceived(makeEvent(.sessionStart, agent: .claude, surfaceID: surfaceID, pid: getpid())))
-    harness.send(.hookEventReceived(makeEvent(.busy, agent: .claude, surfaceID: surfaceID)))
-
-    #expect(harness.state.agents(forSurface: surfaceID, badgesEnabled: false).isEmpty)
-    #expect(harness.state.agents(across: [surfaceID], badgesEnabled: false).isEmpty)
-    // hasActivity isn't badge-gated.
-    #expect(harness.state.hasActivity(in: [surfaceID]) == true)
   }
 
   // MARK: - restoreFromSnapshot (layouts-embedded).
@@ -876,7 +1033,7 @@ struct AgentPresenceFeatureTests {
 
     #expect(harness.state.bySurface[surfaceID] == [.claude])
     let key = AgentPresenceFeature.PresenceKey(agent: .claude, surfaceID: surfaceID)
-    #expect(harness.state.records[key]?.activity == .busy)
+    #expect(harness.state.records[key]?.activity == .idle)
     #expect(harness.state.records[key]?.pids == [livePid])
   }
 
@@ -1004,7 +1161,7 @@ struct AgentPresenceFeatureTests {
     harness.send(.hookEventReceived(makeEvent(.busy, agent: .claude, surfaceID: surfaceID, pid: getpid())))
     harness.send(.hookEventReceived(makeEvent(.error, agent: .codex, surfaceID: surfaceID, pid: getpid())))
 
-    let instances = harness.state.agents(across: [surfaceID], badgesEnabled: true)
+    let instances = harness.state.agents(across: [surfaceID])
     #expect(instances.map(\.agent) == [.codex, .claude])
     #expect(instances.first?.activity == .error)
   }
@@ -1016,9 +1173,30 @@ struct AgentPresenceFeatureTests {
   private struct Harness {
     var state = AgentPresenceFeature.State()
     private let reducer = AgentPresenceFeature()
+    var now = Date(timeIntervalSince1970: 0)
 
     @MainActor mutating func send(_ action: AgentPresenceFeature.Action) {
-      _ = reducer.reduce(into: &state, action: action)
+      withDependencies {
+        $0.date = .constant(now)
+      } operation: {
+        _ = reducer.reduce(into: &state, action: action)
+      }
+    }
+
+    /// Reports an event at `time` for the one agent the status tests follow.
+    @MainActor mutating func report(
+      _ event: AgentHookEvent.EventName, at time: TimeInterval, pid: pid_t? = getpid(),
+      isViewed: Bool = false
+    ) {
+      now = Date(timeIntervalSince1970: time)
+      let event = AgentPresenceFeatureTests.event(
+        event.rawValue, agent: .claude, surfaceID: Self.surfaceID, pid: pid)
+      send(.hookEventReceived(event, isViewed: isViewed))
+    }
+
+    static let surfaceID = UUID()
+    @MainActor var status: ActivityState? {
+      state.records[.init(agent: .claude, surfaceID: Self.surfaceID)]?.state
     }
 
     @MainActor mutating func livenessSweep() {
@@ -1037,7 +1215,7 @@ struct AgentPresenceFeatureTests {
       let checked = staged.compactMapValues { stage -> AgentPresenceFeature.RestoredRecord? in
         let alive = stage.pids.filter { AgentPresenceFeature.isAlive($0) }
         guard !alive.isEmpty else { return nil }
-        return AgentPresenceFeature.RestoredRecord(alivePids: alive, activity: stage.activity)
+        return AgentPresenceFeature.RestoredRecord(alivePids: alive)
       }
       guard !checked.isEmpty else { return }
       send(.restoreFromSnapshotChecked(records: checked))
@@ -1085,6 +1263,12 @@ struct AgentPresenceFeatureTests {
 
   private func makeEvent(
     rawEventName: String, agent: SkillAgent, surfaceID: UUID, pid: pid_t? = nil
+  ) -> AgentHookEvent {
+    Self.event(rawEventName, agent: agent, surfaceID: surfaceID, pid: pid)
+  }
+
+  private static func event(
+    _ rawEventName: String, agent: SkillAgent, surfaceID: UUID, pid: pid_t?
   ) -> AgentHookEvent {
     let pidLine = pid.map { ",\n        \"pid\": \($0)" } ?? ""
     let json = """

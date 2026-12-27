@@ -107,11 +107,12 @@ nonisolated struct AgentHookSettingsFileInstaller {
   /// Removes every Supacode-managed command (current and legacy) from the
   /// settings file. User-authored hooks are preserved — the trailing
   /// `# supacode-managed-hook` sentinel is the source of truth for
-  /// ownership (see `AgentHookCommandOwnership`).
+  /// ownership (see `AgentHookCommandOwnership`). Returns whether any remain.
+  @discardableResult
   func uninstall(
     settingsURL: URL,
     hookGroupsByEvent: @autoclosure () throws -> [String: [JSONValue]]
-  ) throws {
+  ) throws -> Bool {
     _ = try hookGroupsByEvent()  // Eval for parity with `install` errors; we don't use the value.
     var settingsObject = try loadSettingsObject(at: settingsURL)
     // Symmetric with `install`: refuse to overwrite a non-object `hooks`
@@ -123,6 +124,7 @@ nonisolated struct AgentHookSettingsFileInstaller {
     let pruned = try pruneAllSupacodeCommands(from: hooksObject)
     settingsObject["hooks"] = .object(pruned)
     try writeSettings(settingsObject, to: settingsURL)
+    return !pruned.isEmpty
   }
 
   /// `install = uninstall + append`: strip every Supacode-managed entry from

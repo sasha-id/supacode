@@ -10,20 +10,16 @@ import SwiftUI
 struct LayoutContentView: View {
   let store: StoreOf<LayoutFeature>
   let runtime: ContentRuntime
-  var dividerColor: Color = Color(nsColor: .separatorColor)
   /// The `unfocused-split-fill` dim painted over visible unfocused panes.
   var unfocusedOverlay = UnfocusedSplitOverlay()
-  /// Worktree-scoped lookups the pane tree needs; nil renders a tree with no
-  /// notification badges and no way back to a windowed pane.
-  var services: PaneRenderServices?
+  /// Worktree-scoped lookups the pane tree needs.
+  let services: PaneRenderServices
   /// Workspace lifecycle work, represented on the focused pane's selected tab.
   var isLifecycleBusy = false
   // Captured here, in the outer SwiftUI world, and re-injected past the
   // NSHostingView boundary, which environment objects do not cross.
   @Environment(GhosttyShortcutManager.self) private var ghosttyShortcuts
   @Environment(CommandKeyObserver.self) private var commandKeyObserver
-  /// One drag source per worktree layout, stable across rebuilds.
-  @State private var dragModel = PaneTabDragModel()
 
   var body: some View {
     // Body reads register the observation; the AppKit container below only
@@ -33,11 +29,10 @@ struct LayoutContentView: View {
       store: store,
       renderContext: PaneRenderContext(
         runtime: runtime,
-        dividerColor: dividerColor,
         unfocusedOverlay: unfocusedOverlay,
         services: services,
         isLifecycleBusy: isLifecycleBusy,
-        dragModel: dragModel
+        dragModel: services.dragModel
       ),
       ghosttyShortcuts: ghosttyShortcuts,
       commandKeyObserver: commandKeyObserver,
@@ -66,11 +61,11 @@ struct UnfocusedSplitOverlay: Equatable {
 /// changed on every pass.
 struct PaneRenderContext: Equatable {
   let runtime: ContentRuntime
-  var dividerColor: Color = Color(nsColor: .separatorColor)
   var unfocusedOverlay = UnfocusedSplitOverlay()
   var services: PaneRenderServices?
   var isLifecycleBusy = false
-  /// Shared tab-drag source, so a pane's split zones can gray out invalid drops.
+  /// Shared tab-drag source: a pane's split zones mount only while it is set,
+  /// and gray out invalid drops.
   var dragModel = PaneTabDragModel()
 }
 
@@ -107,6 +102,8 @@ struct LayoutPaneTreeView: View {
           node: node, panes: store.layout.panes, windowedPaneIDs: store.windowedPaneIDs,
           store: store, renderContext: inputs.renderContext
         )
+        // With every pane in its own window only their lines are left.
+        .frame(maxHeight: .infinity, alignment: .top)
       } else {
         EmptyLayoutView()
       }
@@ -116,6 +113,7 @@ struct LayoutPaneTreeView: View {
     // The pane tree is hosted in a fresh `NSHostingView`, so the scene's chrome
     // text size has to be republished here to reach the tab strip.
     .appChromeTextSize(settingsFile.global.chromeTextSize)
+    .kitTheme(inputs.ghosttyShortcuts?.kitTheme)
   }
 }
 
@@ -214,8 +212,10 @@ final class LayoutAXContainerView: NSView {
     panesLabel
   }
 
+  /// The terminals in pane order, then the rest of the hosted tree: tab strips, their buttons, ending lines.
   override func accessibilityChildren() -> [Any]? {
-    panes
+    guard let hostingView else { return panes }
+    return (panes as [Any]) + NSAccessibility.unignoredChildren(from: [hostingView])
   }
 }
 
@@ -223,7 +223,7 @@ final class LayoutAXContainerView: NSView {
 /// layout always has a visible node; this only renders if that invariant slips.
 private struct EmptyLayoutView: View {
   var body: some View {
-    ContentUnavailableView("No Terminals", systemImage: "terminal")
+    KitEmptyState("No open tabs", icon: .terminal)
   }
 }
 
@@ -257,7 +257,7 @@ private struct PaneNodeView: View {
   private func leafBody(paneID: PaneID) -> some View {
     if let pane = panes[id: paneID] {
       if windowedPaneIDs.contains(paneID) {
-        WindowedPanePlaceholderView(paneID: paneID, store: store, services: renderContext.services)
+        WindowedPaneLine(pane: pane, store: store, renderContext: renderContext)
       } else {
         PaneStripView(
           pane: pane, windowedPaneIDs: windowedPaneIDs, store: store,
@@ -269,9 +269,8 @@ private struct PaneNodeView: View {
       }
     } else {
       // Tree and panes disagree; render an explicit fallback, never a hole.
-      EmptyTerminalPaneView(
-        message: "This pane is unavailable.",
-        hint: Text("Reopen the worktree to rebuild its layout.")
+      KitEmptyState(
+        "This pane could not be opened", text: "Open the worktree again to rebuild it.", icon: .warning
       )
       .onAppear {
         Self.logger.error("Tree leaf \(paneID.rawValue) has no pane; layout state is inconsistent.")
@@ -289,6 +288,7 @@ private struct PaneSplitView: View {
   let windowedPaneIDs: Set<PaneID>
   let store: StoreOf<LayoutFeature>
   let renderContext: PaneRenderContext
+  @Environment(\.kitTheme) private var theme
 
   /// The full-span preview direction when an in-flight span drop is anchored on
   /// one of this split's own panes; this split frames both, so it paints the
@@ -301,23 +301,27 @@ private struct PaneSplitView: View {
   }
 
   var body: some View {
-    SplitView(
-      split.direction,
-      ratio: split.ratio,
-      dividerColor: renderContext.dividerColor,
-      left: {
-        PaneNodeView(
-          node: split.left, panes: panes, windowedPaneIDs: windowedPaneIDs,
-          store: store, renderContext: renderContext)
-      },
-      right: {
-        PaneNodeView(
-          node: split.right, panes: panes, windowedPaneIDs: windowedPaneIDs,
-          store: store, renderContext: renderContext)
-      },
-      onResize: { store.send(.resizePane(node: node, ratio: $0)) },
-      onEqualize: { store.send(.equalizePanes) }
-    )
+    Group {
+      if WindowedPaneLine.replaces(split.left, windowed: windowedPaneIDs)
+        || WindowedPaneLine.replaces(split.right, windowed: windowedPaneIDs)
+      {
+        // The other side takes the room; the split comes back with the pane.
+        VStack(spacing: 0) {
+          child(split.left)
+          theme.frame.frame(height: 6)
+          child(split.right)
+        }
+      } else {
+        SplitView(
+          split.direction,
+          ratio: split.ratio,
+          left: { child(split.left) },
+          right: { child(split.right) },
+          onResize: { store.send(.resizePane(node: node, ratio: $0)) },
+          onEqualize: { store.send(.equalizePanes) }
+        )
+      }
+    }
     .overlay {
       if let spanPreviewDirection {
         PaneSpanDropPreview(direction: spanPreviewDirection).transition(.opacity)
@@ -327,6 +331,11 @@ private struct PaneSplitView: View {
       MotionPreference.reduceMotion ? nil : .easeInOut(duration: 0.15),
       value: spanPreviewDirection
     )
+  }
+
+  private func child(_ node: SplitTree<PaneID>.Node) -> some View {
+    PaneNodeView(
+      node: node, panes: panes, windowedPaneIDs: windowedPaneIDs, store: store, renderContext: renderContext)
   }
 }
 
@@ -349,10 +358,13 @@ struct PaneStripView: View {
   var services: PaneRenderServices?
   var isLifecycleBusy = false
   var context: Context = .embedded
-  /// Shared tab-drag source; nil in a pane window, where there are no drop zones.
+  /// Shared tab-drag source; a pane window sets it but has no drop zones.
   var dragModel: PaneTabDragModel?
+  /// Whose terminals a pane window shows, at the end of its strip.
+  var windowHeader: PaneWindowHeaderModel?
 
   @Shared(.settingsFile) private var settingsFile
+  @Environment(\.kitTheme) private var theme
 
   private var isFocused: Bool { store.layout.focusedPaneID == pane.id }
 
@@ -381,35 +393,49 @@ struct PaneStripView: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      PaneTabStrip(
-        pane: pane,
-        isFocusedPane: isFocused,
-        isZoomed: isZoomed,
-        isWindowed: context == .windowed,
-        isLifecycleBusy: isLifecycleBusy,
-        store: store,
-        runtime: runtime,
-        services: services,
-        dragModel: dragModel
-      )
-      if let contentID = pane.selectedTab?.content.id {
-        PaneContentToolbarView(contentID: contentID, runtime: runtime)
+      HStack(spacing: 0) {
+        // The window's own buttons stand there.
+        if windowHeader != nil { Color.clear.frame(width: 72, height: 1) }
+        PaneTabStrip(
+          pane: pane,
+          isFocusedPane: isFocused,
+          isZoomed: isZoomed,
+          isWindowed: context == .windowed,
+          isLifecycleBusy: isLifecycleBusy,
+          store: store,
+          runtime: runtime,
+          services: services,
+          dragModel: dragModel
+        )
+        if let windowHeader {
+          PaneWindowHeaderView(model: windowHeader) { store.send(.exitWindowMode(paneID: pane.id)) }
+        }
       }
       Group {
-        if let contentID = pane.selectedTab?.content.id {
+        if let tab = pane.selectedTab {
           PaneRendererView(
-            contentID: contentID, runtime: runtime,
-            isUnavailable: pane.selectedTab.map { store.wakeFailedTabs.contains($0.id) } ?? false,
-            isDimmed: isDimmed, unfocusedOverlay: unfocusedOverlay)
+            contentID: tab.content.id, runtime: runtime,
+            unavailable: store.wakeFailedTabs.contains(tab.id)
+              ? UnavailableTabView(tab: tab, isPaneFocused: isFocused, store: store) : nil,
+            isDimmed: isDimmed, unfocusedOverlay: unfocusedOverlay, isListedByContainer: context == .embedded)
         } else {
           Color.clear
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
+      // Over the content, never beside it: a bar that takes rows resizes the
+      // terminal, which redraws its program and restarts the search.
+      .overlay(alignment: .topTrailing) {
+        if let contentID = pane.selectedTab?.content.id {
+          PaneContentToolbarView(contentID: contentID, runtime: runtime)
+        }
+      }
       // On the whole content region, so a dormant pane still takes drops.
       .overlay {
         if context == .embedded, let dragModel {
-          PaneSplitDropZones(pane: pane, store: store, dragModel: dragModel)
+          PaneTabDragOverlay(dragModel: dragModel) {
+            PaneSplitDropZones(pane: pane, store: store, dragModel: dragModel)
+          }
         }
       }
       // Focus-follows-mouse. Click-through sensor over the content region only,
@@ -424,6 +450,20 @@ struct PaneStripView: View {
           }
         }
       }
+      // Beside the content here: nothing runs in it any more, and the last lines stay readable.
+      if let tab = pane.selectedTab {
+        PaneEndingLine(tab: tab, store: store, runtime: runtime, services: services)
+      }
+    }
+    .overlay { paneEdge.allowsHitTesting(false) }
+  }
+
+  /// Rounds the pane by painting its corners: clipping would draw the terminal offscreen on every frame.
+  @ViewBuilder private var paneEdge: some View {
+    if context == .embedded {
+      let shape = RoundedRectangle(cornerRadius: KitMetrics.panelRadius)
+      Rectangle().subtracting(shape).fill(theme.frame)
+      shape.strokeBorder(isFocused ? theme.line2 : theme.line)
     }
   }
 }
@@ -433,27 +473,31 @@ struct PaneStripView: View {
 struct PaneRendererView: View {
   let contentID: ContentID
   let runtime: ContentRuntime
-  var isUnavailable = false
+  /// Set when the terminal did not come back.
+  var unavailable: UnavailableTabView?
   var isDimmed = false
   var unfocusedOverlay = UnfocusedSplitOverlay()
+  /// `LayoutAXContainerView` already names this terminal to assistive technology.
+  var isListedByContainer = false
 
   var body: some View {
     if let renderer = runtime.renderer(for: contentID) {
       ContentHostView(contentID: contentID, runtime: runtime, renderer: renderer)
+        .accessibilityHidden(isListedByContainer)
         .overlay {
           if isDimmed, let fill = unfocusedOverlay.fill, unfocusedOverlay.opacity > 0 {
             fill.opacity(unfocusedOverlay.opacity).allowsHitTesting(false)
           }
         }
-    } else if isUnavailable {
-      EmptyTerminalPaneView(message: "This terminal is unavailable.")
+    } else if let unavailable {
+      unavailable
     } else {
       TerminalLoadingView(contentID: contentID.rawValue)
     }
   }
 }
 
-/// Docks a content's own toolbar above its renderer, resolved from the runtime
+/// Floats a content's own toolbar over its renderer, resolved from the runtime
 /// like the renderer and chrome. Content-agnostic: it names no toolbar kind, so
 /// a terminal find bar or a browser URL bar renders here without the layout
 /// knowing which. Reads register on the content's observable toolbar, so the
@@ -540,35 +584,63 @@ private final class HoverFocusSensorView: NSView {
   }
 }
 
-/// Placeholder leaf for a pane rendering in its own window.
-private struct WindowedPanePlaceholderView: View {
-  let paneID: PaneID
+/// What stays in the layout of a pane that has its own window.
+private struct WindowedPaneLine: View {
+  let pane: Pane
   let store: StoreOf<LayoutFeature>
-  let services: PaneRenderServices?
+  let renderContext: PaneRenderContext
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+
+  /// Whether only such lines are left of `node`.
+  static func replaces(_ node: SplitTree<PaneID>.Node, windowed: Set<PaneID>) -> Bool {
+    !windowed.isEmpty && node.leaves().allSatisfy(windowed.contains)
+  }
 
   var body: some View {
-    ContentUnavailableView {
-      Label("In Separate Window", systemImage: "macwindow.on.rectangle")
-    } description: {
-      Text("This pane is open in its own window.")
-    } actions: {
-      Button("Show Window") {
-        services?.showWindowedPane(paneID)
+    let runtime = renderContext.runtime
+    let status = pane.tabs.map { runtime.status(of: $0) }.min { $0.urgency < $1.urgency } ?? .idle
+    HStack(spacing: metrics.scaled(7)) {
+      KitStatusMark(status)
+      Text(pane.selectedTab.map { TabTitle.resolved(for: $0, runtime: runtime) } ?? "Terminal")
+        .lineLimit(1)
+      Text("in its own window").foregroundStyle(theme.text2).lineLimit(1).layoutPriority(1)
+      Spacer(minLength: 0)
+      KitButton("Show", help: "Bring its window to the front") {
+        renderContext.services?.showWindowedPane(pane.id)
       }
-      .help("Bring the pane's window to the front")
-      Button("Exit Window Mode") {
-        store.send(.exitWindowMode(paneID: paneID))
+      .fixedSize()
+      KitButton("Move Back", kind: .plain, help: "Move it back to this place") {
+        store.send(.exitWindowMode(paneID: pane.id))
       }
-      .help("Return the pane to this layout")
+      .fixedSize()
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .kitFont(.body)
+    .foregroundStyle(theme.text)
+    .padding(.leading, metrics.space3)
+    .padding(.trailing, metrics.scaled(5))
+    .frame(height: metrics.tabStrip)
+    .kitPanel()
+  }
+}
+
+/// Mounts drop zones only while a tab drag is running: SwiftUI registers each
+/// zone's AppKit view for `public.item`, so an idle zone would take a file drop
+/// from the terminal beneath. A leaf of its own, so a drag starting or ending
+/// re-evaluates this and not the pane.
+struct PaneTabDragOverlay<Zones: View>: View {
+  let dragModel: PaneTabDragModel
+  @ViewBuilder let zones: () -> Zones
+
+  var body: some View {
+    if dragModel.sourceTabID != nil {
+      zones()
+    }
   }
 }
 
 /// Edge drop zones over a pane's content: dropping a dragged tab on an edge
 /// splits the pane toward it, previewing the half the new pane will occupy.
-/// The zones register only the private tab-drag payload, so file drags still
-/// reach the terminal beneath.
 private struct PaneSplitDropZones: View {
   let pane: Pane
   let store: StoreOf<LayoutFeature>
@@ -825,6 +897,7 @@ private struct ContentHostView: NSViewRepresentable {
   func makeNSView(context: Context) -> NSView {
     let container = NSView()
     claim(context.coordinator)
+    (renderer as? GhosttySurfaceView)?.coverTheme = context.environment.kitTheme
     mount(into: container)
     return container
   }
@@ -836,7 +909,13 @@ private struct ContentHostView: NSViewRepresentable {
       claim(context.coordinator)
     }
     guard runtime.isCurrentRenderHost(context.coordinator.claim, for: contentID) else { return }
+    (renderer as? GhosttySurfaceView)?.coverTheme = context.environment.kitTheme
     mount(into: container)
+  }
+
+  // It always fills its space; without this SwiftUI measures the terminal with Auto Layout.
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
+    proposal.replacingUnspecifiedDimensions()
   }
 
   private func claim(_ coordinator: Coordinator) {

@@ -21,16 +21,15 @@ nonisolated enum AntigravityHookSettings {
       events: [.sessionStart], forwardStdinAsNotification: false, agent: .antigravity)
     let busy = AgentHookSettingsCommand.compositeCommand(
       events: [.busy], forwardStdinAsNotification: false, agent: .antigravity)
-    let idle = AgentHookSettingsCommand.compositeCommand(
-      events: [.idle], forwardStdinAsNotification: false, agent: .antigravity)
     let stop = AgentHookSettingsCommand.claudeStopCommand(agent: .antigravity)
 
+    // An invocation is one model call, so a turn has several: only Stop ends it.
     let events: [EventSpec] = [
       .init(name: "SessionStart", command: sessionStart, timeout: AgentHookSettingsCommand.timeoutSeconds),
       .init(name: "PreInvocation", command: busy, timeout: AgentHookSettingsCommand.timeoutSeconds),
       .init(name: "PreToolUse", command: busy, timeout: AgentHookSettingsCommand.timeoutSeconds),
-      .init(name: "PostInvocation", command: idle, timeout: AgentHookSettingsCommand.timeoutSeconds),
-      .init(name: "PostToolUse", command: idle, timeout: AgentHookSettingsCommand.timeoutSeconds),
+      .init(name: "PostInvocation", command: busy, timeout: AgentHookSettingsCommand.timeoutSeconds),
+      .init(name: "PostToolUse", command: busy, timeout: AgentHookSettingsCommand.timeoutSeconds),
       .init(name: "Stop", command: stop, timeout: AgentHookSettingsCommand.timeoutSeconds),
     ]
 

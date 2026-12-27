@@ -13,14 +13,13 @@ public nonisolated struct ShellClientError: LocalizedError, Equatable, Sendable 
     self.exitCode = exitCode
   }
 
-  public var errorDescription: String? {
-    var parts: [String] = ["Command failed: \(command)"]
-    if !stdout.isEmpty {
-      parts.append("stdout:\n\(stdout)")
-    }
-    if !stderr.isEmpty {
-      parts.append("stderr:\n\(stderr)")
-    }
-    return parts.joined(separator: "\n")
+  /// To tell failures apart: the phrase that does can stand in either.
+  public var allOutput: String { "\(stderr)\n\(stdout)" }
+
+  /// What to show of what the program said: its errors, else what it printed.
+  public var output: String? {
+    [stderr, stdout].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
   }
+
+  public var errorDescription: String? { output ?? "Command failed: \(command)" }
 }

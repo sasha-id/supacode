@@ -1,6 +1,18 @@
 import AppKit
 import IOSurface
 
+/// What closing a tab would stop. The gate, the question and the last check
+/// before closing all go by this one answer.
+nonisolated enum TabWork: Equatable {
+  case none
+  case agent(AgentStatus)
+  case script
+  case program
+  /// Nothing can tell what still runs in these two.
+  case asleep
+  case connectionLost
+}
+
 /// A tab's live content: stable identity, a renderer once the session has
 /// started, and enough recorded state to snapshot across hibernation.
 @MainActor
@@ -9,9 +21,7 @@ protocol TabContent: AnyObject {
   var kind: ContentKind { get }
   /// The hosted view; nil until the session starts and while hibernated.
   var renderer: NSView? { get }
-  /// Whether closing now would interrupt real work (a terminal's foreground
-  /// process); drives the busy-gated close confirmation.
-  var isBusy: Bool { get }
+  var work: TabWork { get }
   /// Whether the renderer can be torn down with the session surviving (a
   /// terminal whose process lives in zmx).
   var isHibernatable: Bool { get }
@@ -28,16 +38,15 @@ protocol TabContent: AnyObject {
   func tearDown()
   /// Live, observable chrome for the tab strip; nil renders a bare tab.
   var chrome: (any TabChrome)? { get }
-  /// Live, observable toolbar docked at the top of the content region; nil
-  /// docks nothing.
+  /// Live, observable toolbar floating over the content region; nil shows none.
   var toolbar: (any TabContentToolbar)? { get }
   /// The current persistable state, including restoration data.
   func snapshot() -> ContentSnapshot
 }
 
 extension TabContent {
-  // Most content is never busy; terminals override with their process state.
-  var isBusy: Bool { false }
+  // Most content has nothing to stop; terminals say what runs in them.
+  var work: TabWork { .none }
   // Hibernation is opt-in: only content whose session outlives the renderer
   // may claim it.
   var isHibernatable: Bool { false }
@@ -46,7 +55,7 @@ extension TabContent {
   func tearDown() {}
   // Chrome is opt-in per content kind.
   var chrome: (any TabChrome)? { nil }
-  // A docked toolbar is opt-in per content kind.
+  // A toolbar is opt-in per content kind.
   var toolbar: (any TabContentToolbar)? { nil }
 }
 
@@ -106,6 +115,9 @@ final class InertTabContent: TabContent {
 
   var renderer: NSView? { nil }
 
+  // The session it stands for may still run.
+  var work: TabWork { .asleep }
+
   func startSession(at geometry: ContentGeometry) {}
 
   func hibernate() {}
@@ -123,7 +135,7 @@ final class TerminalContent: TabContent {
   let kind: ContentKind = .terminal
   /// Instance-owned so badges, progress, and locks survive hibernation.
   let terminalChrome = TerminalTabChrome()
-  /// Instance-owned so the docked find bar tracks this content's surface.
+  /// Instance-owned so the find bar tracks this content's surface.
   private let searchToolbar: TerminalSearchToolbar
 
   var chrome: (any TabChrome)? { terminalChrome }
@@ -179,18 +191,28 @@ final class TerminalContent: TabContent {
     return ContentRetentionPolicy.terminalBytes(displayedTargetBytes: UInt64(bytes.rounded(.up)))
   }
 
-  // Hibernated terminals have no live surface, so nothing is interruptible.
   // A locked tab (completed blocking script) parks its runner alive, so
   // Ghostty keeps reporting confirm-quit for work nothing can lose; the lock
   // is the gate, NOT Ghostty's read-only bit, which a user can toggle on a
   // genuinely busy terminal.
-  var isBusy: Bool {
-    guard let surfaceView, !terminalChrome.isReadOnly else { return false }
-    return surfaceView.needsCloseConfirmation
+  // A lost connection says nothing about the session on the host, which closing the tab ends too.
+  // An agent can work in the background, where Ghostty sees only a prompt, and goes on after its mark was read.
+  var work: TabWork {
+    guard !terminalChrome.isReadOnly else { return .none }
+    if let ending = terminalChrome.ending {
+      if case .connectionLost = ending { return .connectionLost }
+      return .none
+    }
+    let agent = terminalChrome.agent
+    if let interrupted = agent?.interrupted { return .agent(interrupted) }
+    if terminalChrome.isScriptRunning { return .script }
+    guard let surfaceView else { return .asleep }
+    guard surfaceView.needsCloseConfirmation else { return .none }
+    return agent.map(TabWork.agent) ?? .program
   }
 
-  // Only a zmx-backed live surface can drop its renderer and reattach.
-  var isHibernatable: Bool { surfaceView != nil && usesZmx }
+  // Only a zmx-backed live surface can drop its renderer and reattach. An ended one would come back as a new shell.
+  var isHibernatable: Bool { surfaceView != nil && usesZmx && terminalChrome.ending == nil }
 
   func startSession(at geometry: ContentGeometry) {
     guard surfaceView == nil else { return }

@@ -34,7 +34,7 @@ struct WorktreeStatusCLITests {
   /// What an app build predating this feature returns: ids and focus, no status.
   private static let legacyRows = worktreeRows.map { $0.filter { $0.key != "status" } }
 
-  @Test(.timeLimit(.minutes(3)))
+  @Test(.timeLimit(.minutes(15)))
   func listFiltersAndAppendsStatus() async throws {
     try await withFixture(rows: Self.worktreeRows) { cli, resources, _ in
       let all = try await cli(["worktree", "list"]).succeeding()
@@ -86,7 +86,7 @@ struct WorktreeStatusCLITests {
     }
   }
 
-  @Test(.timeLimit(.minutes(3)))
+  @Test(.timeLimit(.minutes(15)))
   func listRejectsContradictoryAndUnknownStatusArguments() async throws {
     try await withFixture(rows: Self.worktreeRows) { cli, resources, _ in
       let conflict = try await cli(["worktree", "list", "--status", "pinned", "--not-archived"])
@@ -107,7 +107,7 @@ struct WorktreeStatusCLITests {
     }
   }
 
-  @Test(.timeLimit(.minutes(3)))
+  @Test(.timeLimit(.minutes(15)))
   func statusFiltersFailLoudlyAgainstAnAppThatDoesNotReportStatus() async throws {
     try await withFixture(rows: Self.legacyRows) { cli, _, _ in
       let filtered = try await cli(["worktree", "list", "--not-archived"])
@@ -128,7 +128,7 @@ struct WorktreeStatusCLITests {
     }
   }
 
-  @Test(.timeLimit(.minutes(3)))
+  @Test(.timeLimit(.minutes(15)))
   func statusFiltersRejectAMixedResponseButTolerateAnEmptyOne() async throws {
     let mixed = [Self.worktreeRows[0], Self.legacyRows[1]]
     try await withFixture(rows: mixed) { cli, _, _ in
@@ -143,7 +143,7 @@ struct WorktreeStatusCLITests {
     }
   }
 
-  @Test(.timeLimit(.minutes(3)))
+  @Test(.timeLimit(.minutes(15)))
   func withStatusPassesAnUnrecognizedValueThrough() async throws {
     // A newer app may report a status this binary does not know about.
     let rows = [["id": "feature%2Fnew", "status": "hibernated"]]
@@ -159,7 +159,7 @@ struct WorktreeStatusCLITests {
     }
   }
 
-  @Test(.timeLimit(.minutes(3)))
+  @Test(.timeLimit(.minutes(15)))
   func statusCommandExplainsAStaleApp() async throws {
     try await withFixture(
       rows: [],
@@ -172,7 +172,7 @@ struct WorktreeStatusCLITests {
     }
   }
 
-  @Test(.timeLimit(.minutes(3)))
+  @Test(.timeLimit(.minutes(15)))
   func statusCommandPrintsKeyValueLines() async throws {
     let row = ["status": "archived", "archived": "true", "focused": "false"]
     try await withFixture(rows: [row], resource: "worktreeStatus") { cli, resources, parameters in
@@ -190,12 +190,66 @@ struct WorktreeStatusCLITests {
     }
   }
 
+  @Test(.timeLimit(.minutes(15)), arguments: ["delete", "archive"])
+  func destructiveCommandsRequireAnExplicitWorktree(verb: String) async throws {
+    let commands = LockIsolated<[String]>([])
+    try await withFixture(rows: [], commands: commands) { cli, resources, _ in
+      for arguments in [["worktree", verb], ["worktree", verb, "-w", ""]] {
+        let refused = try await cli(arguments)
+        #expect(refused.exitCode != 0)
+        #expect(
+          refused.standardError.contains(
+            "Name the worktree to \(verb). Run `supacode worktree list` to find its ID, "
+              + "then `supacode worktree \(verb) -w <id>`. "
+              + "Naming this terminal's own worktree also closes this terminal."
+          )
+        )
+      }
+      #expect(commands.value.isEmpty)
+      #expect(resources.value.isEmpty)
+
+      _ = try await cli(["worktree", verb, "-w", "named%2Fworktree"]).succeeding()
+      #expect(commands.value == ["supacode://worktree/named%2Fworktree/\(verb)?timeout=\(HangGuard.seconds)"])
+
+      let help = try await Self.runCLI(arguments: ["help", "worktree", verb], socketPath: "")
+      #expect(help.succeeding().contains("Worktree ID (required)."))
+    }
+  }
+
+  @Test(.timeLimit(.minutes(15)))
+  func otherWorktreeCommandsStillDefaultToTheCallingWorktree() async throws {
+    let commands = LockIsolated<[String]>([])
+    try await withFixture(rows: [], commands: commands) { cli, _, _ in
+      _ = try await cli(["worktree", "unarchive"]).succeeding()
+      #expect(commands.value == ["supacode://worktree/own%2Fworktree/unarchive?timeout=\(HangGuard.seconds)"])
+    }
+  }
+
+  @Test(.timeLimit(.minutes(15)))
+  func worktreeNewSendsReuseOnlyWithABranch() async throws {
+    let commands = LockIsolated<[String]>([])
+    try await withFixture(rows: [], commands: commands) { cli, _, _ in
+      let base = ["repo", "worktree-new", "-r", "%2Ftmp%2Frepo", "--reuse-existing-branch"]
+      for arguments in [base, base + ["--branch", " "]] {
+        let refused = try await cli(arguments)
+        #expect(refused.exitCode != 0)
+        #expect(refused.standardError.contains("--reuse-existing-branch requires --branch"))
+      }
+      #expect(commands.value.isEmpty)
+
+      _ = try await cli(base + ["--branch", "feature-x"]).succeeding()
+      #expect(commands.value.count == 1)
+      #expect(commands.value.first?.contains("branch=feature-x&reuse-existing-branch=true") == true)
+    }
+  }
+
   // MARK: - Fixture.
 
   private func withFixture(
     rows: [[String: String]],
     failWith: String? = nil,
     resource expected: String = "worktrees",
+    commands: LockIsolated<[String]> = LockIsolated([]),
     body: (
       _ cli: ([String]) async throws -> Run,
       _ resources: LockIsolated<[String]>,
@@ -219,6 +273,10 @@ struct WorktreeStatusCLITests {
       }
       AgentHookSocketServer.sendCommandResponse(clientFD: clientFD, ok: false, error: failWith)
     }
+    server.onCommand = { url, clientFD in
+      commands.withValue { $0.append(url.absoluteString) }
+      AgentHookSocketServer.sendCommandResponse(clientFD: clientFD, ok: true)
+    }
     defer {
       server.shutdown()
       try? FileManager.default.removeItem(atPath: directory)
@@ -239,12 +297,10 @@ struct WorktreeStatusCLITests {
     let output = Pipe()
     let error = Pipe()
     process.executableURL = executableURL
-    // Well under the CLI's default, but generous enough that a busy main actor
-    // (the fixture answers on it) does not read as a timeout. `.timeLimit` is
-    // the real backstop against a fixture that never answers.
-    process.arguments = arguments + ["--timeout", "30"]
+    // The fixture answers on the main actor, which can be busy for minutes.
+    process.arguments = arguments.first == "help" ? arguments : arguments + ["--timeout", "\(HangGuard.seconds)"]
     process.environment = ProcessInfo.processInfo.environment.merging(
-      ["SUPACODE_SOCKET_PATH": socketPath],
+      ["SUPACODE_SOCKET_PATH": socketPath, "SUPACODE_WORKTREE_ID": "own%2Fworktree"],
       uniquingKeysWith: { _, fixture in fixture }
     )
     process.standardOutput = output

@@ -2,14 +2,17 @@ import ComposableArchitecture
 import Foundation
 import SupacodeSettingsShared
 
-/// Files inspector pane: a lazy, per-directory file tree of the selected
-/// worktree. Listings are cached per worktree so switching back is instant;
-/// a visible-pane sweep re-lists directories whose mtime moved or vanished.
+/// Files inspector pane: what changed in the selected worktree, and its lazy,
+/// per-directory file tree. Both are cached per worktree so switching back is
+/// instant; while the pane is visible a sweep checks the changes and re-lists
+/// directories whose mtime moved or vanished.
 @Reducer
 struct FileExplorerFeature {
   nonisolated static let initialListingLimit = 10_000
   nonisolated static let listingLimitStep = 25_000
   nonisolated static let sweepInterval: Duration = .seconds(5)
+  /// How long a check may take before the last answer no longer counts as current.
+  nonisolated static let lateAfter: Duration = .seconds(10)
   /// Most-recently-used worktree trees kept in memory.
   nonisolated static let cachedTreeLimit = 8
 
@@ -60,12 +63,20 @@ struct FileExplorerFeature {
     var sources: [URL]
     var destinationDirectory: String
     var operation: FileTransferOperation
+    /// The names the question lists; only these may be replaced.
+    var collisions: [String] = []
   }
 
   /// Why a filesystem move, paste, or rename failed. Carries only the message
   /// the alert shows; the full error is logged.
   nonisolated struct FileMutationError: Error, Equatable, Sendable {
     let message: String
+    var action = "open"
+  }
+
+  nonisolated enum FileList: Hashable, Sendable {
+    case changed
+    case all
   }
 
   nonisolated struct TreeState: Equatable, Sendable {
@@ -134,6 +145,19 @@ struct FileExplorerFeature {
     var trees: [Worktree.ID: TreeState] = [:]
     /// MRU order for `trees` eviction; last element is the current worktree.
     var recentWorktreeIDs: [Worktree.ID] = []
+    var list = FileList.changed
+    var query = ""
+    /// What `query` finds; `nil` without one.
+    var search: FileSearch?
+    /// Every file of the current worktree, read when a search first needs it.
+    var allFiles: [String]?
+    var showsIgnored = false
+    /// Per worktree, none before the first answer. Beside the trees, so that a check
+    /// which finds nothing new leaves the rows alone.
+    var checks: [Worktree.ID: ChangeCheck] = [:]
+    /// Asks the view to give the list the keyboard, once.
+    var listWantsFocus = false
+    var listHasFocus = false
     /// Destructive-discard confirmation and git-operation failures. Singular and
     /// app-modal, so it lives on `State`, not per-tree.
     @Presents var alert: AlertState<Action.Alert>?
@@ -147,6 +171,74 @@ struct FileExplorerFeature {
 
     var selectedPath: String? {
       activeTree?.selectedPath
+    }
+
+    /// Whether git can say what changed; a plain folder only has its tree.
+    var tracksChanges: Bool { context?.worktree.isFolder != true }
+
+    /// The files as a flat list, or `nil` while the tree is shown.
+    var flatPaths: [String]? {
+      if let search { return search.paths }
+      return tracksChanges && list == .changed ? activeTree?.gitStatus.changedPaths : nil
+    }
+
+    var check: ChangeCheck { activeWorktreeID.flatMap { checks[$0] } ?? .checking(previous: nil) }
+
+    var checkFailed: Bool {
+      guard case .failed = check else { return false }
+      return true
+    }
+
+    fileprivate mutating func checkAgain(_ worktreeID: Worktree.ID) {
+      guard let check = checks[worktreeID] else { return }
+      checks[worktreeID] = .checking(previous: check.answeredAt)
+    }
+
+    /// The line at the bottom, `nil` before git's first answer.
+    var footer: Footer? {
+      check.answeredAt.map {
+        Footer(summary: summary, isSearch: search != nil, check: check, checkedAt: $0)
+      }
+    }
+
+    struct Footer: Equatable {
+      let summary: String
+      let isSearch: Bool
+      let check: ChangeCheck
+      let checkedAt: Date
+
+      var words: String {
+        if isSearch { return summary }
+        return switch check {
+        case .checking: "Checking changes…"
+        case .done: summary
+        case .failed: ""
+        }
+      }
+
+      func age(at date: Date) -> String {
+        let minutes = Int(date.timeIntervalSince(checkedAt) / 60)
+        guard minutes > 0 else {
+          return check == .done(checkedAt) ? "Checked just now" : "From a moment ago"
+        }
+        return minutes == 1 ? "From 1 minute ago" : "From \(minutes) minutes ago"
+      }
+    }
+
+    /// What the list holds.
+    var summary: String {
+      guard let status = activeTree?.gitStatus else { return "" }
+      if let search {
+        let found = search.count == 1 ? "1 file found" : "\(search.count) files found"
+        return search.count > search.paths.count ? "\(found), first \(search.paths.count) shown" : found
+      }
+      if tracksChanges, list == .changed {
+        return status.changedPaths.isEmpty ? "" : "\(status.stagedCount) of \(status.changedPaths.count) staged"
+      }
+      let ignored = status.ignoredPrefixes.count
+      guard ignored > 0 else { return "" }
+      if showsIgnored { return "Ignored items shown" }
+      return ignored == 1 ? "1 ignored item hidden" : "\(ignored) ignored items hidden"
     }
 
     /// Root listing failure, driving the pane-level unavailable state.
@@ -166,7 +258,17 @@ struct FileExplorerFeature {
     case directoryToggled(String)
     case showMoreTapped(directory: String)
     case refreshRequested
+    /// Looks for a worktree's missing folder again.
+    case folderCheckRequested
     case rowSelected(String?)
+    case listPicked(FileList)
+    case queryChanged(String)
+    case allFilesLoaded(root: URL, [String])
+    case searchCompleted(root: URL, query: String, FileSearch)
+    case ignoredToggled
+    case listFocusRequested
+    case listFocusChanged(Bool)
+    case showChangesRequested(path: String)
     case applicationBecameActive
     case listingLoaded(
       worktreeID: Worktree.ID,
@@ -177,15 +279,18 @@ struct FileExplorerFeature {
     )
     case sweepTicked
     case sweepCompleted(worktreeID: Worktree.ID, changedDirectories: [String])
-    case gitStatusLoaded(worktreeID: Worktree.ID, root: URL, GitStatusSnapshot)
-    case stageToggled(path: String)
+    /// The running check takes longer than usual.
+    case checkRanLate(Worktree.ID)
+    /// `nil` when git could not say.
+    case gitStatusLoaded(worktreeID: Worktree.ID, root: URL, GitStatusSnapshot?)
+    case stageRequested(path: String, stages: Bool)
     case discardRequested(path: String)
     /// Move any file or folder to the system Trash, regardless of git state.
     case trashRequested(path: String)
     case gitOperationCompleted(worktreeID: Worktree.ID, Result<Void, GitOperationError>)
     /// A drag-drop move (`.move`) or a paste (`.copy`) of files into a directory.
     case filesTransferRequested(sources: [URL], destinationDirectory: String, operation: FileTransferOperation)
-    case transferConflictChecked(FileTransferPlan, collisions: [String], mergeable: Bool)
+    case transferConflictChecked(FileTransferPlan)
     case renameRequested(path: String, newName: String)
     /// Create an empty file or folder in the directory, then start its rename.
     case createItemRequested(directory: String, isDirectory: Bool)
@@ -194,6 +299,16 @@ struct FileExplorerFeature {
     case pendingRenameConsumed
     case fileMutationCompleted(worktreeID: Worktree.ID, refresh: [String], Result<Void, FileMutationError>)
     case alert(PresentationAction<Alert>)
+    case delegate(Delegate)
+
+    @CasePathable
+    enum Delegate: Equatable {
+      /// Open a terminal tab that runs `input`, which prints the diff.
+      case openDiff(Worktree, title: String, input: String)
+      /// The worktree's folder may be back.
+      case reloadWorktrees
+      case failed(SidebarMessage)
+    }
 
     enum Alert: Equatable {
       case confirmDiscard(worktreeID: Worktree.ID, path: String, tracked: Bool)
@@ -210,9 +325,8 @@ struct FileExplorerFeature {
       "fileExplorer.listings.\(worktreeID.rawValue)"
     }
 
-    static func gitStatus(_ worktreeID: Worktree.ID) -> String {
-      "fileExplorer.gitStatus.\(worktreeID.rawValue)"
-    }
+    static let allFiles = "fileExplorer.allFiles"
+    static let search = "fileExplorer.search"
   }
 
   /// One expanded directory's mtime reference for the staleness sweep.
@@ -228,6 +342,7 @@ struct FileExplorerFeature {
   // Resolved by type for the same MainActor-isolation reason as the file client.
   @Dependency(GitClientDependency.self) var gitClient
   @Dependency(\.continuousClock) var clock
+  @Dependency(\.date.now) var now
 
   var body: some Reducer<State, Action> {
     Reduce { state, action in
@@ -258,17 +373,62 @@ struct FileExplorerFeature {
           let id = state.activeWorktreeID,
           let tree = state.trees[id]
         else { return .none }
+        state.checkAgain(id)
         let eligible = tree.directories.keys.filter {
           $0 == TreeState.rootPath || tree.expanded.contains($0)
         }
-        return .merge(relist(&state, worktreeID: id, directories: eligible), gitStatusEffect(state))
+        return .merge(relist(&state, worktreeID: id, directories: eligible), checkEffect(state))
+
+      case .folderCheckRequested:
+        let reload = Effect<Action>.send(.delegate(.reloadWorktrees))
+        return state.context?.root == nil ? reload : .merge(reload, .send(.refreshRequested))
 
       case .applicationBecameActive:
-        return .merge(sweepEffect(state), gitStatusEffect(state))
+        return .merge(sweepEffect(state), checkEffect(state))
 
       case .rowSelected(let path):
         guard let id = state.activeWorktreeID else { return .none }
         state.trees[id]?.selectedPath = path
+        return .none
+
+      case .listPicked(let list):
+        state.list = list
+        return searchEffect(&state)
+
+      case .queryChanged(let query):
+        state.query = query
+        return searchEffect(&state)
+
+      case .allFilesLoaded(let root, let files):
+        guard state.activeTree?.root == root, !state.query.isEmpty else { return .none }
+        state.allFiles = files
+        return searchEffect(&state)
+
+      case .searchCompleted(let root, let query, let search):
+        guard state.activeTree?.root == root, state.query == query else { return .none }
+        state.search = search
+        if let id = state.activeWorktreeID, state.selectedPath.map(search.paths.contains) != true {
+          state.trees[id]?.selectedPath = search.paths.first
+        }
+        return .none
+
+      case .ignoredToggled:
+        state.showsIgnored.toggle()
+        return .none
+
+      case .listFocusRequested:
+        state.listWantsFocus = true
+        return .none
+
+      case .listFocusChanged(let hasFocus):
+        state.listWantsFocus = false
+        state.listHasFocus = hasFocus
+        return .none
+
+      case .showChangesRequested(let path):
+        return handleShowChangesRequested(&state, path: path)
+
+      case .delegate:
         return .none
 
       case .listingLoaded(let worktreeID, let root, let directory, let limit, let result):
@@ -287,7 +447,8 @@ struct FileExplorerFeature {
             Self.parentDirectory(of: path) == directory
               && !listing.entries.contains { Self.childPath(of: directory, name: $0.name) == path }
           }
-          if let selected = tree.selectedPath, isMissing(selected) {
+          // A deleted file is still a row, as a change.
+          if let selected = tree.selectedPath, isMissing(selected), tree.gitStatus.statuses[selected] == nil {
             tree.selectedPath = nil
           }
           // A create whose new row fell beyond a truncated listing must not keep
@@ -306,7 +467,7 @@ struct FileExplorerFeature {
         return .none
 
       case .sweepTicked:
-        return .merge(sweepEffect(state), gitStatusEffect(state))
+        return sweepEffect(state)
 
       case .sweepCompleted(let worktreeID, let changedDirectories):
         // The visibility check drops a stat pass that was in flight when the
@@ -314,18 +475,30 @@ struct FileExplorerFeature {
         guard state.isVisible, worktreeID == state.activeWorktreeID else { return .none }
         return relist(&state, worktreeID: worktreeID, directories: changedDirectories)
 
+      case .checkRanLate(let worktreeID):
+        if case .done? = state.checks[worktreeID] { state.checkAgain(worktreeID) }
+        return .none
+
       case .gitStatusLoaded(let worktreeID, let root, let snapshot):
         // Root echo drops a probe that lands after the tree was re-rooted or
         // switched, like `listingLoaded`. Diff-and-skip so an unchanged tick
         // (the steady state) mutates nothing and invalidates no rows.
-        guard var tree = state.trees[worktreeID], tree.root == root, tree.gitStatus != snapshot
-        else { return .none }
+        guard var tree = state.trees[worktreeID], tree.root == root else { return .none }
+        guard let snapshot else {
+          let failed = ChangeCheck.failed(lastGood: state.checks[worktreeID]?.answeredAt)
+          if state.checks[worktreeID] != failed { state.checks[worktreeID] = failed }
+          return .none
+        }
+        state.checks[worktreeID] = .done(now)
+        guard tree.gitStatus != snapshot else { return .none }
         tree.gitStatus = snapshot
         state.trees[worktreeID] = tree
-        return .none
+        guard worktreeID == state.activeWorktreeID, !state.query.isEmpty else { return .none }
+        // Every file action shows up here as well.
+        return searchEffect(&state, rereadsFiles: true)
 
-      case .stageToggled(let path):
-        return handleStageToggled(&state, path: path)
+      case .stageRequested(let path, let stages):
+        return handleStageRequested(&state, path: path, stages: stages)
 
       case .discardRequested(let path):
         return handleDiscardRequested(&state, path: path)
@@ -338,8 +511,8 @@ struct FileExplorerFeature {
           &state, sources: sources, destinationDirectory: destinationDirectory, operation: operation
         )
 
-      case .transferConflictChecked(let plan, let collisions, let mergeable):
-        return handleTransferConflictChecked(&state, plan: plan, collisions: collisions, mergeable: mergeable)
+      case .transferConflictChecked(let plan):
+        return handleTransferConflictChecked(&state, plan: plan)
 
       case .renameRequested(let path, let newName):
         return handleRenameRequested(&state, path: path, newName: newName)
@@ -383,21 +556,32 @@ struct FileExplorerFeature {
     isVisible: Bool
   ) -> Effect<Action> {
     let previousWorktreeID = state.activeWorktreeID
+    let wasVisible = state.isVisible
     let wasRunningSweep = state.isVisible && state.context?.root != nil
     state.context = context
     state.isVisible = isVisible
 
     guard isVisible, let context, let root = context.root else {
-      return wasRunningSweep ? .cancel(id: CancelID.sweep) : .none
+      guard wasRunningSweep else { return .none }
+      return .merge([CancelID.sweep, CancelID.search, CancelID.allFiles].map { .cancel(id: $0) })
     }
 
     let worktreeID = context.worktree.id
     var effects: [Effect<Action>] = []
-    if state.trees[worktreeID]?.root != root {
+    if !wasVisible { state.list = .changed }
+    state.listWantsFocus = !wasVisible
+    let isNewTree = state.trees[worktreeID]?.root != root
+    if !wasVisible || isNewTree || worktreeID != previousWorktreeID {
+      state.query = ""
+      state.checkAgain(worktreeID)
+      effects.append(searchEffect(&state))
+    }
+    if isNewTree {
       // New tree, or the worktree moved on disk: start from a fresh root.
       var tree = TreeState(root: root)
       tree.directories[TreeState.rootPath] = .initialLoading
       state.trees[worktreeID] = tree
+      state.checks[worktreeID] = nil
       effects.append(
         listEffect(worktreeID: worktreeID, root: root, directory: TreeState.rootPath, limit: Self.initialListingLimit)
       )
@@ -405,9 +589,12 @@ struct FileExplorerFeature {
       // Cached tree re-activated: freshen it instead of trusting stale listings.
       effects.append(sweepEffect(state))
     }
+    if !wasRunningSweep || worktreeID != previousWorktreeID, state.rootFailure != nil {
+      // The sweep passes over what could not be read.
+      effects.append(relist(&state, worktreeID: worktreeID, directories: [TreeState.rootPath]))
+    }
     effects.append(touchRecentWorktree(&state, worktreeID: worktreeID))
-    effects.append(gitStatusEffect(state))
-    effects.append(sweepTimerEffect())
+    effects.append(checkEffect(state))
     return .merge(effects)
   }
 
@@ -464,10 +651,10 @@ struct FileExplorerFeature {
     while state.recentWorktreeIDs.count > Self.cachedTreeLimit {
       let evicted = state.recentWorktreeIDs.removeFirst()
       state.trees[evicted] = nil
+      state.checks[evicted] = nil
       // In-flight listings die with the tree; a late response would otherwise
       // repopulate a recreated tree with stale entries through matching echoes.
       cancellations.append(.cancel(id: CancelID.listings(evicted)))
-      cancellations.append(.cancel(id: CancelID.gitStatus(evicted)))
     }
     return .merge(cancellations)
   }
@@ -527,19 +714,67 @@ struct FileExplorerFeature {
     }
   }
 
-  private func handleStageToggled(_ state: inout State, path: String) -> Effect<Action> {
+  /// Finds `query` again, in the list on show; without a query it clears the search.
+  /// `rereadsFiles` once the files changed; what is known stays until the new answer.
+  private func searchEffect(_ state: inout State, rereadsFiles: Bool = false) -> Effect<Action> {
+    guard !state.query.isEmpty, let tree = state.activeTree else {
+      state.search = nil
+      state.allFiles = nil
+      return .merge(.cancel(id: CancelID.search), .cancel(id: CancelID.allFiles))
+    }
+    let query = state.query
+    let changed = tree.gitStatus.changedPaths
+    let files = state.list == .all ? state.allFiles ?? [] : []
+    let root = tree.root
+    let search = Effect<Action>.run { send in
+      guard let search = await FileSearch.run(query, changed: changed, files: files) else { return }
+      await send(.searchCompleted(root: root, query: query, search))
+    }
+    .cancellable(id: CancelID.search, cancelInFlight: true)
+    if state.list == .changed, rereadsFiles {
+      state.allFiles = nil
+      return .merge(search, .cancel(id: CancelID.allFiles))
+    }
+    guard state.list == .all, rereadsFiles || state.allFiles == nil else { return search }
+    state.allFiles = files
+    return .merge(
+      search,
+      .run { send in
+        await send(.allFilesLoaded(root: root, fileExplorerClient.allFiles(root)))
+      }
+      .cancellable(id: CancelID.allFiles, cancelInFlight: true)
+    )
+  }
+
+  private func handleShowChangesRequested(_ state: inout State, path: String) -> Effect<Action> {
+    guard
+      let worktree = state.context?.worktree,
+      let tree = state.activeTree,
+      let status = tree.gitStatus.statuses[path], status.hasVisibleChange
+    else { return .none }
+    let input = DiffCommand.input(
+      path: path, isUntracked: status.isOnlyUntracked, root: tree.root.path(percentEncoded: false))
+    guard let input else {
+      return Self.failureEffect(
+        FileMutationError(message: "The path contains characters that are not safe to type into a terminal."),
+        in: worktree.id)
+    }
+    let name = (path as NSString).lastPathComponent
+    return .send(.delegate(.openDiff(worktree, title: "Diff: \(name)", input: input)))
+  }
+
+  /// Does nothing when the file no longer has the change that was offered for it.
+  private func handleStageRequested(_ state: inout State, path: String, stages: Bool) -> Effect<Action> {
     guard
       let id = state.activeWorktreeID,
       let status = state.trees[id]?.gitStatus.statuses[path],
       let root = state.trees[id]?.root,
-      !status.isConflicted
+      !status.isConflicted, stages ? status.hasUnstagedChange : status.hasStagedChange
     else { return .none }
-    // Stage when there's an unstaged change to fold in, otherwise unstage.
-    let shouldStage = status.hasUnstagedChange
     return .run { send in
       let result: Result<Void, GitOperationError>
       do {
-        if shouldStage {
+        if stages {
           try await gitClient.stageFile(path, root)
         } else {
           try await gitClient.unstageFile(path, root)
@@ -627,13 +862,17 @@ struct FileExplorerFeature {
       // race the 5s sweep. Skip when the user already moved on; that tree
       // refreshes on its next visit.
       guard worktreeID == state.activeWorktreeID else { return .none }
-      return gitStatusEffect(state)
+      return checkEffect(state)
     case .failure(let error):
-      // Drop a stale failure from a worktree the user already left; it must not
-      // alert over the now-active inspector.
-      guard worktreeID == state.activeWorktreeID else { return .none }
-      state.alert = Self.operationFailureAlert(error)
-      return .none
+      let name = DeeplinkQuestion.oneLine((error.path as NSString).lastPathComponent)
+      return .send(
+        .delegate(
+          .failed(
+            .failure(
+              "Couldn't update \"\(name)\"",
+              detail: error.kind == .locked
+                ? "Another git process is running. Try again in a moment."
+                : "The operation couldn't be completed.", action: .showWorktree(worktreeID)))))
     }
   }
 
@@ -663,34 +902,26 @@ struct FileExplorerFeature {
     // prompt. Compare case-insensitively to match the default macOS volume.
     var seen: Set<String> = []
     let duplicates = Set(names.filter { !seen.insert($0.lowercased()).inserted })
-    return .run { send in
-      async let existingTask = fileExplorerClient.existingNames(destination, names)
-      async let mergeableTask = fileExplorerClient.mergeableNames(destination, sources)
-      let mergeableSet = await mergeableTask
-      let collisions = await existingTask.union(duplicates)
-      // Offer Merge only when every colliding item is a directory folding into a
-      // same-named one, so choosing Merge can't silently replace a file too.
-      let mergeable = !collisions.isEmpty && collisions.isSubset(of: mergeableSet)
-      await send(.transferConflictChecked(plan, collisions: Array(collisions), mergeable: mergeable))
+    return .run { [plan] send in
+      var plan = plan
+      plan.collisions = await fileExplorerClient.existingNames(destination, names).union(duplicates).sorted()
+      await send(.transferConflictChecked(plan))
     }
   }
 
   private func handleTransferConflictChecked(
     _ state: inout State,
-    plan: FileTransferPlan,
-    collisions: [String],
-    mergeable: Bool
+    plan: FileTransferPlan
   ) -> Effect<Action> {
     guard plan.worktreeID == state.activeWorktreeID else { return .none }
-    guard collisions.isEmpty else {
-      state.alert = Self.transferConflictAlert(plan: plan, collisions: collisions, mergeable: mergeable)
+    guard plan.collisions.isEmpty else {
+      state.alert = Self.transferConflictAlert(plan: plan)
       return .none
     }
     return performTransfer(&state, plan: plan, policy: .abort)
   }
 
-  /// Runs the pending transfer for every source under one policy (a non-colliding
-  /// source is unaffected by keep-both or overwrite), then refreshes the touched
+  /// Runs the pending transfer for every source, then refreshes the touched
   /// directories. Bound to the plan's worktree so a mid-alert switch aborts.
   private func performTransfer(
     _ state: inout State,
@@ -717,8 +948,11 @@ struct FileExplorerFeature {
       // aborting the batch would leave the tree stale on their old rows.
       var firstError: Error?
       for source in sources {
+        let name = source.lastPathComponent
+        // Something that took a name after the question was asked is not replaced.
+        let isUnasked = policy == .overwrite && !plan.collisions.contains(name)
         do {
-          try await fileExplorerClient.transfer(source, destination, source.lastPathComponent, operation, policy)
+          try await fileExplorerClient.transfer(source, destination, name, operation, isUnasked ? .abort : policy)
         } catch {
           if firstError == nil { firstError = error }
         }
@@ -780,9 +1014,9 @@ struct FileExplorerFeature {
     directory: String,
     result: Result<String, FileMutationError>
   ) -> Effect<Action> {
-    guard worktreeID == state.activeWorktreeID, var tree = state.trees[worktreeID] else { return .none }
     switch result {
     case .success(let name):
+      guard worktreeID == state.activeWorktreeID, var tree = state.trees[worktreeID] else { return .none }
       let path = Self.childPath(of: directory, name: name)
       tree.selectedPath = path
       // Picked up by the view once the fresh listing brings the new row in.
@@ -798,11 +1032,10 @@ struct FileExplorerFeature {
       state.trees[worktreeID] = tree
       return .merge(
         listEffect(worktreeID: worktreeID, root: tree.root, directory: directory, limit: limit),
-        gitStatusEffect(state)
+        checkEffect(state)
       )
     case .failure(let error):
-      state.alert = Self.mutationFailureAlert(error)
-      return .none
+      return Self.failureEffect(error, in: worktreeID)
     }
   }
 
@@ -812,62 +1045,48 @@ struct FileExplorerFeature {
     refresh: [String],
     result: Result<Void, FileMutationError>
   ) -> Effect<Action> {
-    // Ignore a completion for a worktree the user already left: it must not
-    // raise an alert or relist over the now-active one.
-    guard worktreeID == state.activeWorktreeID else { return .none }
-    // A failure alert still refreshes: a partial batch may have moved some files
+    let failure =
+      if case .failure(let error) = result { Self.failureEffect(error, in: worktreeID) } else { Effect<Action>.none }
+    // A completion for a worktree the user already left must not relist over the now-active one.
+    guard worktreeID == state.activeWorktreeID else { return failure }
+    // A failure still refreshes: a partial batch may have moved some files
     // before it threw, so the touched directories must re-list either way.
-    if case .failure(let error) = result {
-      state.alert = Self.mutationFailureAlert(error)
-    }
-    return .merge(relist(&state, worktreeID: worktreeID, directories: refresh), gitStatusEffect(state))
+    return .merge(failure, relist(&state, worktreeID: worktreeID, directories: refresh), checkEffect(state))
   }
 
   private nonisolated static func mutationError(_ error: Error, action: String) -> FileMutationError {
     logger.error("File \(action) failed: \(error.localizedDescription)")
-    return FileMutationError(message: error.localizedDescription)
+    return FileMutationError(message: error.localizedDescription, action: action)
   }
 
-  private static func transferConflictAlert(
-    plan: FileTransferPlan,
-    collisions: [String],
-    mergeable: Bool
-  ) -> AlertState<Action.Alert> {
-    AlertState {
+  private static func transferConflictAlert(plan: FileTransferPlan) -> AlertState<Action.Alert> {
+    let collisions = plan.collisions
+    return AlertState {
       TextState(
         collisions.count == 1 ? "\"\(collisions[0])\" already exists" : "\(collisions.count) items already exist"
       )
     } actions: {
       ButtonState(action: .resolveTransfer(plan, policy: .keepBoth)) { TextState("Keep Both") }
-      // Merge only makes sense for a directory folded into a same-named one.
-      if mergeable {
-        ButtonState(action: .resolveTransfer(plan, policy: .merge)) { TextState("Merge") }
-      }
       ButtonState(role: .destructive, action: .resolveTransfer(plan, policy: .overwrite)) { TextState("Replace") }
       ButtonState(role: .cancel) { TextState("Cancel") }
     } message: {
-      TextState(
-        mergeable
-          ? "An item with the same name already exists. Merge combines the folders; Replace overwrites."
-          : "An item with the same name already exists in this location."
-      )
+      TextState("An item with the same name already exists in this location. Replace moves it to the Trash.")
     }
   }
 
-  private static func mutationFailureAlert(_ error: FileMutationError) -> AlertState<Action.Alert> {
-    AlertState {
-      TextState("The operation couldn't be completed")
-    } actions: {
-      ButtonState(role: .cancel) { TextState("OK") }
-    } message: {
-      TextState(error.message)
-    }
+  private static func failureEffect(_ error: FileMutationError, in worktreeID: Worktree.ID) -> Effect<Action> {
+    .send(
+      .delegate(
+        .failed(
+          .failure(
+            "The operation couldn't be completed", id: .init("\(error.action) file", worktreeID),
+            detail: error.message, action: .showWorktree(worktreeID)))))
   }
 
   private nonisolated static func operationError(_ error: Error, path: String) -> GitOperationError {
     // Log the full reason (git stderr survives on `GitClientError`) since the
-    // user-facing alert only conveys the category.
-    let text = (error as? GitClientError)?.errorDescription ?? error.localizedDescription
+    // user-facing message only conveys the category.
+    let text = (error as? GitClientError)?.output ?? error.localizedDescription
     logger.error("Git file operation failed for \(path): \(text)")
     let lowered = text.lowercased()
     let locked = lowered.contains("index.lock") || lowered.contains("another git process")
@@ -908,49 +1127,35 @@ struct FileExplorerFeature {
     }
   }
 
-  private static func operationFailureAlert(_ error: GitOperationError) -> AlertState<Action.Alert> {
-    let name = (error.path as NSString).lastPathComponent
-    return AlertState {
-      TextState("Couldn't update \"\(name)\"")
-    } actions: {
-      ButtonState(role: .cancel) { TextState("OK") }
-    } message: {
-      TextState(
-        error.kind == .locked
-          ? "Another git process is running. Try again in a moment."
-          : "The operation couldn't be completed."
-      )
-    }
-  }
-
-  /// One `git status` probe of the active local git worktree, gated to the
-  /// visible pane. Sends nothing when the probe fails or the worktree can't
-  /// carry git status (folder-kind or remote), so a transient failure keeps the
-  /// last-good snapshot rather than flashing every decoration off.
-  private func gitStatusEffect(_ state: State) -> Effect<Action> {
-    guard
-      state.isVisible,
-      let context = state.context,
-      !context.worktree.isFolder,
-      let root = context.root,
-      state.trees[context.worktree.id]?.root == root
-    else { return .none }
-    let worktreeID = context.worktree.id
+  /// Checks the visible worktree now and after every pause. One check ends before
+  /// the next begins, so a slow repository gets its answer; starting this again
+  /// replaces a running check.
+  private func checkEffect(_ state: State) -> Effect<Action> {
+    guard state.isVisible, let worktree = state.context?.worktree, let root = state.context?.root else { return .none }
     return .run { send in
-      guard let snapshot = await gitClient.fileStatus(root) else { return }
-      await send(.gitStatusLoaded(worktreeID: worktreeID, root: root, snapshot))
-    }
-    .cancellable(id: CancelID.gitStatus(worktreeID), cancelInFlight: true)
-  }
-
-  private func sweepTimerEffect() -> Effect<Action> {
-    .run { send in
       while !Task.isCancelled {
+        if !worktree.isFolder {
+          let snapshot = await fileStatus(of: worktree.id, root: root, send: send)
+          await send(.gitStatusLoaded(worktreeID: worktree.id, root: root, snapshot))
+        }
         try await clock.sleep(for: Self.sweepInterval)
         await send(.sweepTicked)
       }
     }
     .cancellable(id: CancelID.sweep, cancelInFlight: true)
+  }
+
+  private func fileStatus(of worktreeID: Worktree.ID, root: URL, send: Send<Action>) async -> GitStatusSnapshot? {
+    // Cancelled and over once git has answered.
+    async let _ = reportLate(worktreeID, send: send)
+    return await gitClient.fileStatus(root)
+  }
+
+  private func reportLate(_ worktreeID: Worktree.ID, send: Send<Action>) async {
+    do {
+      try await clock.sleep(for: Self.lateAfter)
+      send(.checkRanLate(worktreeID))
+    } catch {}
   }
 
   nonisolated static func url(for directory: String, root: URL) -> URL {
@@ -987,7 +1192,7 @@ struct FileExplorerFeature {
 
   /// A standardized path with any trailing slash dropped, so a directory URL
   /// matches the tree's slash-free keys.
-  private nonisolated static func slashFreePath(_ url: URL) -> String {
+  nonisolated static func slashFreePath(_ url: URL) -> String {
     var path = url.standardizedFileURL.path(percentEncoded: false)
     if path.count > 1, path.hasSuffix("/") { path.removeLast() }
     return path

@@ -114,6 +114,38 @@ struct CodexSettingsInstallerTests {
     #expect(try installer.installState() == .notInstalled)
   }
 
+  /// The user's own hooks need the switch, and the switch alone must not look like our installation.
+  @Test(arguments: [true, false])
+  func uninstallKeepsTheSwitchForTheUsersOwnHooks(areInConfig: Bool) async throws {
+    let homeURL = makeTempHomeURL()
+    defer { try? fileManager.removeItem(at: homeURL) }
+    let configURL = homeURL.appendingPathComponent(".codex/config.toml", isDirectory: false)
+    let hooksURL = CodexSettingsInstaller.settingsURL(homeDirectoryURL: homeURL)
+    try fileManager.createDirectory(
+      at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    var config = "[features]\nhooks = true\n"
+    if areInConfig {
+      config += "\n[[hooks.Stop]]\n"
+    } else {
+      try #"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#
+        .write(to: hooksURL, atomically: true, encoding: .utf8)
+    }
+    try config.write(to: configURL, atomically: true, encoding: .utf8)
+
+    let installer = CodexSettingsInstaller(
+      homeDirectoryURL: homeURL,
+      fileManager: fileManager,
+      runEnableHooksCommand: { .init(status: 0, standardError: "") }
+    )
+    #expect(try installer.installState() == .notInstalled)
+    try await installer.installAllHooks()
+    #expect(try installer.installState() == .installed)
+    try installer.uninstallAllHooks()
+
+    #expect(try String(contentsOf: configURL, encoding: .utf8) == config)
+    #expect(try installer.installState() == .notInstalled)
+  }
+
   @Test func featuresStateIgnoresCommentedLegacyFlag() async throws {
     // Reproduces the regex misclassification: `# codex_hooks = true`
     // must NOT count as `.legacy` — only the live `hooks = true` line

@@ -71,6 +71,24 @@ public nonisolated struct SystemNotificationClient: Sendable {
     }
   }
 
+  /// What one notification says; macOS draws it.
+  public struct Message: Equatable, Sendable {
+    public var title: String
+    public var subtitle: String
+    public var body: String
+    /// Messages of one thread lie on one pile.
+    public var threadID: String
+    public var deeplinkURL: URL?
+
+    public init(title: String, subtitle: String = "", body: String, threadID: String, deeplinkURL: URL? = nil) {
+      self.title = title
+      self.subtitle = subtitle
+      self.body = body
+      self.threadID = threadID
+      self.deeplinkURL = deeplinkURL
+    }
+  }
+
   public enum AuthorizationStatus: Equatable, Sendable {
     case authorized
     case denied
@@ -79,13 +97,14 @@ public nonisolated struct SystemNotificationClient: Sendable {
 
   public var authorizationStatus: @MainActor @Sendable () async -> AuthorizationStatus
   public var requestAuthorization: @MainActor @Sendable () async -> AuthorizationRequestResult
-  public var send: @MainActor @Sendable (_ title: String, _ body: String, _ deeplinkURL: URL?) async -> Void
+  /// False when macOS does not show it.
+  public var send: @MainActor @Sendable (Message) async -> Bool
   public var openSettings: @MainActor @Sendable () async -> Void
 
   public init(
     authorizationStatus: @escaping @MainActor @Sendable () async -> AuthorizationStatus,
     requestAuthorization: @escaping @MainActor @Sendable () async -> AuthorizationRequestResult,
-    send: @escaping @MainActor @Sendable (_ title: String, _ body: String, _ deeplinkURL: URL?) async -> Void,
+    send: @escaping @MainActor @Sendable (Message) async -> Bool,
     openSettings: @escaping @MainActor @Sendable () async -> Void
   ) {
     self.authorizationStatus = authorizationStatus
@@ -125,13 +144,17 @@ extension SystemNotificationClient: DependencyKey {
         )
       }
     },
-    send: { title, body, deeplinkURL in
+    send: { message in
       let center = configuredNotificationCenter()
+      let status = await center.notificationSettings().authorizationStatus
+      guard status == .authorized || status == .provisional else { return false }
       let content = UNMutableNotificationContent()
-      content.title = title
-      content.body = body
+      content.title = message.title
+      content.subtitle = message.subtitle
+      content.body = message.body
+      content.threadIdentifier = message.threadID
       content.sound = .default
-      if let deeplinkURL {
+      if let deeplinkURL = message.deeplinkURL {
         content.userInfo = [deeplinkUserInfoKey: deeplinkURL.absoluteString]
       }
       let request = UNNotificationRequest(
@@ -139,7 +162,13 @@ extension SystemNotificationClient: DependencyKey {
         content: content,
         trigger: nil
       )
-      try? await center.add(request)
+      do {
+        try await center.add(request)
+        return true
+      } catch {
+        systemNotificationLogger.warning("macOS refused a notification: \(error.localizedDescription)")
+        return false
+      }
     },
     openSettings: {
       guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.notifications") else {
@@ -152,7 +181,7 @@ extension SystemNotificationClient: DependencyKey {
   public static let testValue = SystemNotificationClient(
     authorizationStatus: { .notDetermined },
     requestAuthorization: { AuthorizationRequestResult(granted: false, errorMessage: nil) },
-    send: { _, _, _ in },
+    send: { _ in true },
     openSettings: {}
   )
 }

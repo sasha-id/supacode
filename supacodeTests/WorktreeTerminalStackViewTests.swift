@@ -1,5 +1,6 @@
 import AppKit
 import ComposableArchitecture
+import DependenciesTestSupport
 import Foundation
 import Testing
 
@@ -187,6 +188,73 @@ struct WorktreeTerminalStackViewTests {
 
     #expect(fixture.stack.hostedView(for: first.worktree.id)?.isHidden == true)
     #expect(fixture.stack.hostedView(for: second.worktree.id)?.isHidden == false)
+  }
+
+  /// Every hosted-root write renders the whole tree again, and a request comes
+  /// and goes on each worktree switch.
+  @Test(.dependencies) func everyFocusRequestIsServedWithoutRewritingTheRoot() {
+    let fixture = Fixture()
+    let inputs = fixture.inputs("/tmp/repo/wt-a")
+    let host = fixture.manager.host(for: inputs.worktree)
+    // No terminal is open, so a served request shows as a latched claim, which
+    // deselecting the host drops again.
+    func servesFocus(requested: Bool) -> Bool {
+      host.setWorktreeSelected(true)
+      host.setWorktreeSelected(false)
+      fixture.stack.select(inputs, retaining: [], requestsFocus: requested)
+      return host.pendingFocusClaim
+    }
+
+    #expect(servesFocus(requested: true))
+    // Still up until the store has consumed it; serving it again would take
+    // the keyboard back from wherever the user has gone since.
+    #expect(!servesFocus(requested: true))
+    #expect(!servesFocus(requested: false))
+    #expect(servesFocus(requested: true))
+    #expect(fixture.stack.hostedRootWrites == 1)
+  }
+
+  /// Stands in for the views above the stack, where AppKit ends up setting the arrow.
+  private final class CursorUpdateRecorder: NSView {
+    var updates = 0
+    override func cursorUpdate(with event: NSEvent) { updates += 1 }
+  }
+
+  @Test func cursorUpdatesUnderARestingPointerPassOnlyOnce() throws {
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+      styleMask: [.titled], backing: .buffered, defer: true)
+    let above = CursorUpdateRecorder()
+    let stack = WorktreeTerminalStackView()
+    var pointer = NSPoint(x: 10, y: 10)
+    stack.pointerLocation = { pointer }
+    above.addSubview(stack)
+    window.contentView = above
+    let event = try #require(
+      NSEvent.enterExitEvent(
+        with: .cursorUpdate, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+        context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+    NSCursor.arrow.set()
+    defer { NSCursor.arrow.set() }
+
+    stack.cursorUpdate(with: event)
+    stack.cursorUpdate(with: event)
+    #expect(above.updates == 1)
+
+    pointer.x += 1
+    stack.cursorUpdate(with: event)
+    #expect(above.updates == 2)
+
+    // A divider or a text field had set its own cursor; the arrow has to come back.
+    NSCursor.iBeam.set()
+    stack.cursorUpdate(with: event)
+    #expect(above.updates == 3)
+
+    // Another app was in front, so its cursor may still be on screen.
+    NSCursor.arrow.set()
+    NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+    stack.cursorUpdate(with: event)
+    #expect(above.updates == 4)
   }
 
   @Test func mountingPastTheLimitEvictsTheLeastRecentlySelected() {

@@ -1,16 +1,16 @@
 import AppKit
 import ComposableArchitecture
+import SupacodeSettingsShared
 import SwiftUI
 
 /// One worktree's terminal area on the layout engine: the pane tree, its
-/// window-activity sync, and terminal auto-focus. The close-confirmation alert
-/// presents outside this tree, from `WorktreeLayoutAlertPresenter`.
+/// window-activity sync, and terminal auto-focus. The question before closing tabs
+/// presents outside this tree, from `CloseTabsQuestionHost`.
 struct WorktreeLayoutView: View {
   let worktree: Worktree
   let manager: WorktreeTerminalManager
   let terminalsStore: StoreOf<TerminalsFeature>
   let runtime: ContentRuntime
-  let forceAutoFocus: Bool
   /// Whether this worktree is the one on screen. Deselected trees stay mounted
   /// so a switch never reparents a surface, so everything that reaches out of
   /// the tree — focus claims — has to gate on this.
@@ -28,7 +28,7 @@ struct WorktreeLayoutView: View {
     let _ = colorScheme
     let selectedContentID = selectedContentID
     Group {
-      // An empty layout renders the hint instead of an empty pane tree.
+      // An empty layout offers a start instead of an empty pane tree.
       if let layoutStore = terminalsStore.scope(
         state: \.layouts[id: worktree.id],
         action: \.layouts[id: worktree.id]
@@ -36,18 +36,15 @@ struct WorktreeLayoutView: View {
         LayoutContentView(
           store: layoutStore,
           runtime: runtime,
-          dividerColor: manager.splitDividerColor(),
           unfocusedOverlay: manager.unfocusedSplitOverlay(),
           services: manager.renderServices(for: worktree.id),
           isLifecycleBusy: isLifecycleBusy
         )
+      } else if let appStore = manager.appStore {
+        // Its buttons act on the selected worktree; every other tree is hidden.
+        EmptyTerminalPaneView(store: appStore).kitPanel()
       } else {
-        // No strip is mounted here, so the default "+" hint would point at a
-        // control that is not on screen.
-        EmptyTerminalPaneView(
-          message: "No terminals open",
-          hint: Text("Press \(Text("⌘T").bold()) to open a new terminal.")
-        )
+        Color.clear
       }
     }
     .background(
@@ -61,10 +58,6 @@ struct WorktreeLayoutView: View {
         host?.focusSelectedTab()
       }
       syncResolvedWindowActivity()
-    }
-    // Catch a focus intent that lands after the first appearance.
-    .onChange(of: forceAutoFocus) { _, focus in
-      if focus, isSelected { host?.focusSelectedTab() }
     }
     .onChange(of: selectedContentID) {
       if isSelected, shouldAutoFocusTerminal {
@@ -88,9 +81,6 @@ struct WorktreeLayoutView: View {
   }
 
   private var shouldAutoFocusTerminal: Bool {
-    if forceAutoFocus {
-      return true
-    }
     guard let responder = NSApp.keyWindow?.firstResponder else { return true }
     return !(responder is NSTableView) && !(responder is NSOutlineView)
   }
@@ -103,22 +93,34 @@ struct WorktreeLayoutView: View {
   }
 }
 
-/// Binds one worktree's close-confirmation alert. Mounted alongside the
-/// terminal stack rather than inside it: the stack hosts each worktree's tree
-/// in its own `NSHostingView`, and only the selected worktree's alert may
-/// present over the window.
-struct WorktreeLayoutAlertPresenter: View {
-  @Bindable var store: StoreOf<LayoutFeature>
-
-  /// Alerts raised from a windowed pane present in that pane's window; this
-  /// presenter owns the rest.
-  private var presentsAlert: Bool {
-    store.alertPaneID.map { !store.windowedPaneIDs.contains($0) } ?? true
-  }
+/// Asks the selected worktree's question before closing tabs. Mounted at the
+/// window's root, like every sheet (see `QuestionSheets`), and a view of its own
+/// so that layout changes re-run nothing else.
+struct CloseTabsQuestionHost: View {
+  let terminalsStore: StoreOf<TerminalsFeature>
+  let repositoriesStore: StoreOf<RepositoriesFeature>
 
   var body: some View {
-    if presentsAlert {
-      Color.clear.alert($store.scope(state: \.alert, action: \.alert))
+    if let worktree = repositoriesStore.state.worktree(for: repositoriesStore.selectedWorktreeID),
+      let layoutStore = terminalsStore.scope(
+        state: \.layouts[id: worktree.id],
+        action: \.layouts[id: worktree.id]
+      )
+    {
+      CloseTabsQuestionPresenter(store: layoutStore, host: worktree.host)
+    }
+  }
+}
+
+private struct CloseTabsQuestionPresenter: View {
+  let store: StoreOf<LayoutFeature>
+  let host: RemoteHost?
+
+  var body: some View {
+    // One raised from a windowed pane is asked in that pane's window.
+    let isHere = store.closeQuestion.map { !store.windowedPaneIDs.contains($0.paneID) } ?? true
+    Color.clear.closeTabsQuestion(store: store, isHere: isHere, runtime: .liveValue, host: host) {
+      NSApplication.shared.surfaceMainWindow()
     }
   }
 }

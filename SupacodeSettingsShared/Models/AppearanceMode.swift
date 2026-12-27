@@ -12,22 +12,11 @@ public enum AppearanceMode: String, CaseIterable, Identifiable, Codable, Sendabl
   public var title: String {
     switch self {
     case .system:
-      return "Auto"
+      return "System"
     case .light:
       return "Light"
     case .dark:
       return "Dark"
-    }
-  }
-
-  public var imageName: String {
-    switch self {
-    case .system:
-      return "AppearanceAuto"
-    case .light:
-      return "AppearanceLight"
-    case .dark:
-      return "AppearanceDark"
     }
   }
 

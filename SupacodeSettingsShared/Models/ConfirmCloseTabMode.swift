@@ -10,17 +10,9 @@ public nonisolated enum ConfirmCloseTabMode: String, Codable, CaseIterable, Send
 
   public var label: String {
     switch self {
-    case .busy: "Busy"
+    case .busy: "When something is running"
     case .always: "Always"
     case .never: "Never"
-    }
-  }
-
-  public var subtitle: String {
-    switch self {
-    case .busy: "Confirm only when the tab has work that closing would interrupt."
-    case .always: "Always confirm before closing a tab."
-    case .never: "Close tabs immediately without confirmation."
     }
   }
 }

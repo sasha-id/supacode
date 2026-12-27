@@ -97,13 +97,16 @@ struct GitClientWorktreeDiscoveryTests {
     #expect(recorder.loginInvocations().isEmpty)
   }
 
-  @Test func worktreesUseDirectBundledWtExecution() async throws {
+  @Test func worktreesUseOneDirectGitProcess() async throws {
     let recorder = GitWorktreeDiscoveryRecorder()
     let output = """
-      [
-        {"branch":"main","path":"/tmp/repo","head":"abc","is_bare":false},
-        {"branch":"feature","path":"/tmp/repo/.worktrees/feature","head":"def","is_bare":false}
-      ]
+      worktree /tmp/repo
+      HEAD abc
+      branch refs/heads/main
+
+      worktree /tmp/repo/.worktrees/feature
+      HEAD def
+      branch refs/heads/feature
       """
     let shell = ShellClient(
       run: { executableURL, arguments, currentDirectoryURL in
@@ -129,14 +132,13 @@ struct GitClientWorktreeDiscoveryTests {
 
     let worktrees = try await client.worktrees(for: repoRoot)
 
-    #expect(worktrees.map(\.id) == ["/tmp/repo", "/tmp/repo/.worktrees/feature"])
+    #expect(worktrees.map(\.id) == ["/tmp/repo/", "/tmp/repo/.worktrees/feature/"])
     let runs = recorder.runInvocations()
     #expect(runs.count == 1)
     if let invocation = runs.first {
-      #expect(invocation.arguments == ["ls", "--json"])
-      #expect(invocation.currentDirectoryPath == "/tmp/repo")
+      #expect(invocation.arguments == ["git", "-C", "/tmp/repo", "worktree", "list", "--porcelain"])
     } else {
-      Issue.record("Expected one direct bundled wt invocation for worktree discovery")
+      Issue.record("Expected one direct git invocation for worktree discovery")
     }
     #expect(recorder.loginInvocations().isEmpty)
   }
@@ -151,6 +153,9 @@ struct GitClientWorktreeDiscoveryTests {
       .appending(path: ".worktrees", directoryHint: .isDirectory)
       .appending(path: "live", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: liveURL, withIntermediateDirectories: true)
+    for url in [repoURL, liveURL] {
+      try "gitdir: elsewhere".write(to: url.appending(path: ".git"), atomically: true, encoding: .utf8)
+    }
     defer { try? FileManager.default.removeItem(at: tempRoot) }
 
     let repoPath = repoURL.path(percentEncoded: false)
@@ -158,11 +163,17 @@ struct GitClientWorktreeDiscoveryTests {
     let missingPath = tempRoot.appending(path: "vanished", directoryHint: .isDirectory)
       .path(percentEncoded: false)
     let output = """
-      [
-        {"branch":"main","path":"\(repoPath)","head":"abc","is_bare":false},
-        {"branch":"live","path":"\(livePath)","head":"def","is_bare":false},
-        {"branch":"phantom","path":"\(missingPath)","head":"ghi","is_bare":false}
-      ]
+      worktree \(repoPath)
+      HEAD abc
+      branch refs/heads/main
+
+      worktree \(livePath)
+      HEAD def
+      branch refs/heads/live
+
+      worktree \(missingPath)
+      HEAD ghi
+      branch refs/heads/phantom
       """
     let shell = ShellClient(
       run: { _, _, _ in ShellOutput(stdout: output, stderr: "", exitCode: 0) },
@@ -176,6 +187,46 @@ struct GitClientWorktreeDiscoveryTests {
     #expect(byID[WorktreeID(repoPath)]?.isMissing == false)
     #expect(byID[WorktreeID(livePath)]?.isMissing == false)
     #expect(byID[WorktreeID(missingPath)]?.isMissing == true)
+  }
+
+  /// Reading these as "no worktrees" would let the sidebar drop saved pins.
+  @Test(arguments: [
+    "",
+    "command not found: git",
+    "worktree /repo\nHEAD abc\nbranch refs/heads/main\n\nHEAD def\nbranch refs/heads/feature",
+  ])
+  func outputThatIsNotAListingThrows(output: String) async {
+    let client = Self.client(listing: output)
+
+    await #expect(throws: GitClientError.self) {
+      _ = try await client.worktrees(for: URL(filePath: "/repo"))
+    }
+    await #expect(throws: GitClientError.self) {
+      _ = try await client.gitWorktrees(for: URL(filePath: "/repo"))
+    }
+  }
+
+  @Test func bareOnlyListingIsEmpty() async throws {
+    let client = Self.client(listing: "worktree /repo.git\nbare")
+
+    #expect(try await client.worktrees(for: URL(filePath: "/repo.git")).isEmpty)
+    #expect(try await client.gitWorktrees(for: URL(filePath: "/repo.git")).isEmpty)
+  }
+
+  /// A remote login shell can print a banner before the listing.
+  @Test func bannerBeforeTheListingIsIgnored() async throws {
+    let client = Self.client(listing: "Welcome\n\nto devbox\n\nworktree /repo\nHEAD abc\nbranch refs/heads/main")
+
+    #expect(try await client.gitWorktrees(for: URL(filePath: "/repo")).map(\.name) == ["main"])
+  }
+
+  private static func client(listing: String) -> GitClient {
+    GitClient(
+      shell: ShellClient(
+        run: { _, _, _ in ShellOutput(stdout: listing, stderr: "", exitCode: 0) },
+        runLoginImpl: { _, _, _, _ in ShellOutput(stdout: "", stderr: "", exitCode: 0) }
+      )
+    )
   }
 
   @Test func repoRootFallsBackToLoginShellWhenDirectExecutionCannotResolveGit() async throws {
@@ -232,7 +283,7 @@ struct GitClientWorktreeDiscoveryTests {
           currentDirectoryURL: currentDirectoryURL
         )
         throw ShellClientError(
-          command: "wt ls --json",
+          command: "git worktree list --porcelain",
           stdout: "",
           stderr: "permission denied",
           exitCode: 1

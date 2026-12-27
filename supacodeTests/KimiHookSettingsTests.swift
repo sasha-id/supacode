@@ -16,6 +16,12 @@ struct KimiHookSettingsTests {
     #expect(events.contains("SessionEnd"))
   }
 
+  @Test func postToolUseStaysBusyBecauseOnlyStopEndsATurn() throws {
+    let entry = try #require(KimiHookSettings.canonicalEntries().first { $0.event == "PostToolUse" })
+    #expect(entry.command.contains("event=busy"))
+    #expect(!entry.command.contains("event=idle"))
+  }
+
   @Test func canonicalEntriesCarryMatcherForAwaitingInputSlot() {
     let entries = KimiHookSettings.canonicalEntries()
     let preToolUse = entries.filter { $0.event == "PreToolUse" }

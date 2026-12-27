@@ -1,7 +1,7 @@
 import Foundation
 import SupacodeSettingsShared
 
-public struct SettingsRepositorySummary: Equatable, Hashable, Sendable {
+public nonisolated struct SettingsRepositorySummary: Equatable, Hashable, Sendable {
   public var id: String
   public var name: String
   public var isGitRepository: Bool
@@ -14,20 +14,21 @@ public struct SettingsRepositorySummary: Equatable, Hashable, Sendable {
   /// explicitly so the settings key matches the worktree's `repositoryRootURL`.
   public var rootURL: URL
 
-  /// Lives on an SSH host. Partitions the settings sidebar into Local / Remote.
-  public var isRemote: Bool { host != nil }
+  public var color: RepositoryColor?
 
   public init(
     id: String,
     name: String,
     isGitRepository: Bool = true,
     host: RemoteHost? = nil,
-    rootURL: URL? = nil
+    rootURL: URL? = nil,
+    color: RepositoryColor? = nil
   ) {
     self.id = id
     self.name = name
     self.isGitRepository = isGitRepository
     self.host = host
     self.rootURL = (rootURL ?? URL(fileURLWithPath: id)).standardizedFileURL
+    self.color = color
   }
 }

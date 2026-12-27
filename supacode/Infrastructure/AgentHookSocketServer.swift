@@ -419,9 +419,11 @@ final class AgentHookSocketServer {
 
   /// Writes all bytes to an FD, handling partial writes. Logs and
   /// returns silently on write failure.
-  private nonisolated static func writeAll(to fileDescriptor: Int32, data: Data) {
+  /// False when the other end is gone.
+  @discardableResult
+  private nonisolated static func writeAll(to fileDescriptor: Int32, data: Data) -> Bool {
     data.withUnsafeBytes { buffer in
-      guard let base = buffer.baseAddress else { return }
+      guard let base = buffer.baseAddress else { return false }
       var totalWritten = 0
       while totalWritten < data.count {
         let written = write(
@@ -429,13 +431,14 @@ final class AgentHookSocketServer {
         if written < 0 {
           guard errno == EINTR else {
             socketLogger.warning("write() failed: \(String(cString: strerror(errno)))")
-            return
+            return false
           }
           continue
         }
-        guard written > 0 else { return }
+        guard written > 0 else { return false }
         totalWritten += written
       }
+      return true
     }
   }
 
@@ -570,9 +573,10 @@ final class AgentHookSocketServer {
 
   /// Writes a JSON response to a command client and closes the FD. `resourceID`
   /// is echoed as `id` so creation commands can print the created resource.
+  @discardableResult
   nonisolated static func sendCommandResponse(
     clientFD: Int32, ok succeeded: Bool, error: String? = nil, resourceID: String? = nil
-  ) {
+  ) -> Bool {
     var json: [String: Any] = ["ok": succeeded]
     if let error { json["error"] = error }
     if let resourceID { json["id"] = resourceID }
@@ -581,10 +585,11 @@ final class AgentHookSocketServer {
       writeAll(
         to: clientFD, data: Data("{\"ok\":false,\"error\":\"Internal encoding error.\"}".utf8))
       shutdownAndClose(clientFD)
-      return
+      return false
     }
-    writeAll(to: clientFD, data: data)
+    let isWritten = writeAll(to: clientFD, data: data)
     shutdownAndClose(clientFD)
+    return isWritten
   }
 
   private nonisolated static func acceptAndParse(
@@ -699,6 +704,9 @@ final class AgentHookSocketServer {
     guard
       setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         == 0
+        // EINVAL: the client has already hung up (`nc -w1` leaves after a second).
+        // What it sent is still readable and a read can no longer block.
+        || errno == EINVAL
     else {
       socketLogger.warning("setsockopt(SO_RCVTIMEO) failed: \(String(cString: strerror(errno)))")
       return false

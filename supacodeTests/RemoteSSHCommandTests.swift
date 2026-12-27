@@ -666,7 +666,7 @@ struct ZmxAttachRemoteTests {
 
   @Test func reconnectScriptReattachesExistingSessionAndNeverRerunsUserCommand() {
     // Reconnects are attach-only: a session that ended while disconnected
-    // closes the pane (exit 0, with a notice) instead of re-running a
+    // tells the loop so, which keeps the tab, instead of re-running a
     // one-shot command. The suffix-anchored grep matches names prefixed by a
     // host-side ZMX_SESSION_PREFIX.
     let script = ZmxAttach.remoteReconnectScript(makeLaunch(userCommand: "./deploy.sh"))
@@ -676,7 +676,7 @@ struct ZmxAttachRemoteTests {
         surfaceExport + ZmxAttach.brewPathPrefix + "if command -v zmx >/dev/null 2>&1; then "))
     #expect(script.contains("if zmx list --short 2>/dev/null | grep -q '\(hostSessionID)$'; then "))
     #expect(script.contains("exec zmx attach \(hostSessionID)\n"))
-    #expect(script.contains(ZmxAttach.sessionEndedNotice + "exit 0\n"))
+    #expect(script.contains(ZmxAttach.sessionEndedNotice + "exit 75\n"))
     #expect(!script.contains("deploy.sh"))
     // The no-zmx fallback drops into the default shell with a notice.
     #expect(script.contains(ZmxAttach.reconnectShellNotice))
@@ -759,13 +759,17 @@ struct ZmxAttachRemoteTests {
         == "trap 'exit 130' INT; "
         + connect
         + "; supa_rc=$?; [ \"$supa_rc\" -ne 255 ] && exit \"$supa_rc\"; "
-        + "supa_delay=1; while :; do "
+        + "supa_lost() { trap - INT; "
+        + #"printf '\033]3008;end=supacode-connection-lost;event=lost\033\\'; "#
+        + "read -r supa_key; exit 130; }; "
+        + "trap supa_lost INT; supa_delay=1; while :; do "
         + #"printf '\033[1;33m── Connection failed (ssh exit 255). Retrying in %ss. "#
         + #"Press Ctrl-C to stop. ──\033[0m\r\n' "$supa_delay"; "#
         + "sleep \"$supa_delay\"; supa_delay=$((supa_delay * 2)); "
         + "[ \"$supa_delay\" -gt 15 ] && supa_delay=15; "
         + reconnect
-        + "; supa_rc=$?; [ \"$supa_rc\" -ne 255 ] && exit \"$supa_rc\"; done"
+        + "; supa_rc=$?; [ \"$supa_rc\" -eq 75 ] && supa_lost; "
+        + "[ \"$supa_rc\" -ne 255 ] && exit \"$supa_rc\"; done"
     )
     #expect(script.ranges(of: connect).count == 1)
     #expect(script.ranges(of: reconnect).count == 1)
@@ -806,6 +810,21 @@ struct ZmxAttachRemoteTests {
     run.standardError = FileHandle.nullDevice
     try await run.runToExit()
     #expect(run.terminationStatus == 7)
+  }
+
+  @Test func reconnectLoopTellsTheAppWhenNothingIsLeftToReattach() async throws {
+    let output = Pipe()
+    let run = Process()
+    run.executableURL = URL(fileURLWithPath: "/bin/sh")
+    run.arguments = [
+      "-c", SSHReconnectLoop.script(connect: "sh -c 'exit 255'", reconnect: "sh -c 'exit 75'"),
+    ]
+    run.standardInput = FileHandle.nullDevice
+    run.standardOutput = output
+    try await run.runToExit()
+    let text = String(bytes: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)
+    #expect(run.terminationStatus == 130)
+    #expect(text?.hasSuffix("\u{1B}]3008;end=supacode-connection-lost;event=lost\u{1B}\\") == true)
   }
 
   @Test func buildRemoteCommandOmitsTheReverseForwardWhenForwardingIsOff() {

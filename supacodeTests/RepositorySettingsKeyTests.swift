@@ -164,6 +164,27 @@ struct RepositorySettingsKeyTests {
     #expect(globalStorage.saveCount > 0)
   }
 
+  /// A mistake in a file that was fine before does not bring the global settings back.
+  @Test(.dependencies) func brokenFileKeepsTheLastGoodSettings() throws {
+    let localStorage = RepositoryLocalSettingsTestStorage()
+    let rootURL = URL(fileURLWithPath: "/tmp/repo-that-breaks")
+    let localURL = SupacodePaths.repositorySettingsURL(for: rootURL)
+    let broken = Data(#"{ "setupScript": "echo local",, }"#.utf8)
+    try localStorage.save(Data(#"{ "setupScript": "echo local" }"#.utf8), at: localURL)
+
+    try withDependencies {
+      $0.repositoryLocalSettingsStorage = localStorage.storage
+    } operation: {
+      let key = RepositorySettingsKey(rootURL: rootURL)
+      #expect(key.currentSettings().setupScript == "echo local")
+      try localStorage.save(broken, at: localURL)
+      #expect(key.currentSettings().setupScript == "echo local")
+      @Shared(.repositorySettings(rootURL)) var repositorySettings
+      $repositorySettings.withLock { $0.setupScript = "echo new" }
+      #expect(localStorage.data(at: localURL) == broken)
+    }
+  }
+
   /// A remote repo always skips the local-file branch, so it took the writing
   /// path unconditionally.
   @Test(.dependencies) func repeatedLoadNeverWritesForRemoteRepository() throws {
@@ -507,6 +528,97 @@ struct RepositorySettingsKeyTests {
     }
 
     #expect(globalSaved.repositories[repositoryID] == nil)
+  }
+
+  @Test(.dependencies) func oneChangeWritesOnlyItsKey() throws {
+    let storage = RepositoryLocalSettingsTestStorage()
+    let rootURL = URL(fileURLWithPath: "/tmp/repo-\(UUID().uuidString)")
+    let fileURL = SupacodePaths.repositorySettingsURL(for: rootURL)
+    let file = """
+      {
+        "note": {"kept": [1, 2.5, null]},
+        "scripts": [
+          {
+            "command": "./run.sh", "id": "0a000000-0000-0000-0000-00000000000b", "kind": "run", "name": "Run",
+            "owner": "web"
+          }
+        ],
+        "setupScript": "npm ci"
+      }
+
+      """
+    try storage.save(Data(file.utf8), at: fileURL)
+
+    func change(_ edit: (inout RepositorySettings) -> Void) throws -> JSONValue {
+      try withDependencies {
+        $0.repositoryLocalSettingsStorage = storage.storage
+      } operation: {
+        var settings = RepositorySettingsKey(rootURL: rootURL).currentSettings()
+        edit(&settings)
+        @Shared(.repositorySettings(rootURL)) var shared
+        $shared.withLock { $0 = settings }
+        return try JSONDecoder().decode(JSONValue.self, from: #require(storage.data(at: fileURL)))
+      }
+    }
+    var expected: [String: JSONValue] = [
+      "note": ["kept": [1, 2.5, nil]],
+      "scripts": [
+        [
+          "command": "./run.sh", "id": "0a000000-0000-0000-0000-00000000000b", "kind": "run", "name": "Run",
+          "owner": "web",
+        ]
+      ],
+      "setupScript": "npm ci",
+    ]
+
+    expected["pullRequestMergeStrategy"] = "squash"
+    let squash = try change { $0.pullRequestMergeStrategy = .squash }
+    #expect(squash == .object(expected))
+    let text = String(bytes: try #require(storage.data(at: fileURL)), encoding: .utf8)
+    #expect(text?.contains("./run.sh") == true)
+    #expect(text?.hasSuffix("}\n") == true)
+
+    expected["scripts"] = [
+      [
+        "command": "make", "id": "0a000000-0000-0000-0000-00000000000b", "kind": "run", "name": "Run",
+        "owner": "web",
+      ]
+    ]
+    let edited = try change { $0.scripts[0].command = "make" }
+    #expect(edited == .object(expected))
+
+    expected.removeValue(forKey: "setupScript")
+    expected.removeValue(forKey: "pullRequestMergeStrategy")
+    let reset = try change {
+      $0.setupScript = ""
+      $0.pullRequestMergeStrategy = nil
+    }
+    #expect(reset == .object(expected))
+  }
+
+  @Test(.dependencies) func aFileWithAMalformedScriptIsNotWritten() throws {
+    let storage = RepositoryLocalSettingsTestStorage()
+    let rootURL = URL(fileURLWithPath: "/tmp/repo-\(UUID().uuidString)")
+    let fileURL = SupacodePaths.repositorySettingsURL(for: rootURL)
+    let file = Data(#"{"setupScript": "npm ci", "scripts": [{"kind": "run", "command": "npm start"}]}"#.utf8)
+    try storage.save(file, at: fileURL)
+
+    withDependencies {
+      $0.repositoryLocalSettingsStorage = storage.storage
+    } operation: {
+      let (settings, state) = RepositorySettingsKey(rootURL: rootURL).read()
+      #expect(state.isBroken)
+      #expect(settings.setupScript == "npm ci")
+      @Shared(.repositorySettings(rootURL)) var shared
+      $shared.withLock { $0.setupScript = "make" }
+    }
+    #expect(storage.data(at: fileURL) == file)
+  }
+
+  @Test func scriptOfAnOldFileIsTheSameWithEveryRead() throws {
+    let file = Data(#"{"runScript": "npm start"}"#.utf8)
+    let first = try JSONDecoder().decode(RepositorySettings.self, from: file)
+    #expect(try JSONDecoder().decode(RepositorySettings.self, from: file) == first)
   }
 
   @Test(.dependencies) func saveWritesGlobalWhenLocalFileMissing() throws {

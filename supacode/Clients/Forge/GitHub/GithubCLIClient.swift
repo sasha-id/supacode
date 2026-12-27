@@ -187,7 +187,8 @@ struct GithubCLIClient: Sendable {
   var latestRun: @Sendable (URL, String) async throws -> ForgeWorkflowRun?
   var resolveRemoteInfo: @Sendable (URL) async -> GithubRemoteInfo?
   var batchPullRequests: @Sendable (String, String, String, [String]) async throws -> [String: ForgePullRequest]
-  var mergePullRequest: @Sendable (URL, GithubRemoteInfo?, Int, PullRequestMergeStrategy) async throws -> Void
+  /// The last argument is the head commit; the forge refuses when the pull request has another one by then.
+  var mergePullRequest: @Sendable (URL, GithubRemoteInfo?, Int, PullRequestMergeStrategy, String) async throws -> Void
   var closePullRequest: @Sendable (URL, GithubRemoteInfo?, Int) async throws -> Void
   var markPullRequestReady: @Sendable (URL, GithubRemoteInfo?, Int) async throws -> Void
   var rerunFailedJobs: @Sendable (URL, Int) async throws -> Void
@@ -229,7 +230,7 @@ extension GithubCLIClient: DependencyKey {
     latestRun: { _, _ in nil },
     resolveRemoteInfo: { _ in nil },
     batchPullRequests: { _, _, _, _ in [:] },
-    mergePullRequest: { _, _, _, _ in },
+    mergePullRequest: { _, _, _, _, _ in },
     closePullRequest: { _, _, _ in },
     markPullRequestReady: { _, _, _ in },
     rerunFailedJobs: { _, _ in },
@@ -375,9 +376,11 @@ nonisolated private func batchPullRequestsFetcher(
 nonisolated private func mergePullRequestFetcher(
   shell: ShellClient,
   resolver: ForgeCLIExecutableResolver
-) -> @Sendable (URL, GithubRemoteInfo?, Int, PullRequestMergeStrategy) async throws -> Void {
-  { repoRoot, remote, pullRequestNumber, strategy in
-    var arguments: [String] = ["pr", "merge", "\(pullRequestNumber)", "--\(strategy.ghArgument)"]
+) -> @Sendable (URL, GithubRemoteInfo?, Int, PullRequestMergeStrategy, String) async throws -> Void {
+  { repoRoot, remote, pullRequestNumber, strategy, headCommitID in
+    var arguments: [String] = [
+      "pr", "merge", "\(pullRequestNumber)", "--\(strategy.ghArgument)", "--match-head-commit", headCommitID,
+    ]
     if let remote {
       arguments.append(contentsOf: ["--repo", repoSlug(for: remote)])
     }
@@ -705,10 +708,7 @@ nonisolated private func fetchPullRequestsChunk(
 // GHES < 3.8 rejects the `mergeQueueEntry` selection with a "Field 'mergeQueueEntry' doesn't exist"
 // GraphQL error. Matching both tokens avoids a needless re-fetch on an error that merely echoes the name.
 nonisolated private func isUnknownMergeQueueFieldError(_ error: Error) -> Bool {
-  guard case GithubCLIError.commandFailed(let message) = error else {
-    return false
-  }
-  let lowered = message.lowercased()
+  guard let lowered = (error as? GithubCLIError)?.output?.lowercased() else { return false }
   return lowered.contains("mergequeueentry") && lowered.contains("doesn't exist")
 }
 
@@ -743,6 +743,7 @@ nonisolated private func makeBatchPullRequestsQuery(
           updatedAt
           mergedAt
           headRefName
+          headRefOid
           baseRefName
           commits {
             totalCount
@@ -842,8 +843,10 @@ nonisolated private func runGh(
       if isGatewayTimeoutStderr(shellError.stderr) {
         throw GithubCLIError.gatewayTimeout
       }
-      let message = shellError.errorDescription ?? "Command failed: \(command)"
-      throw GithubCLIError.commandFailed(message)
+      SupaLogger("GithubCLI").warning(
+        "exit_code=\(shellError.exitCode) command=\(arguments.prefix(2).joined(separator: " "))")
+      throw GithubCLIError.commandFailed(
+        shellError.output ?? "Command failed: \(command)", allOutput: shellError.allOutput)
     }
     throw GithubCLIError.commandFailed(error.localizedDescription)
   }

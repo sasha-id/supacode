@@ -37,6 +37,7 @@ struct WorktreeTerminalManagerAckTests {
   private func makeHarness(
     storage: SettingsFileStorage = .inMemory(),
     defaults: UserDefaults = .inMemory,
+    clock: any Clock<Duration> = ContinuousClock(),
     killRemoteSession: @escaping @Sendable (RemoteHost, String) -> Void = { _, _ in }
   ) -> Harness {
     let worktree = makeWorktree()
@@ -51,7 +52,7 @@ struct WorktreeTerminalManagerAckTests {
         listSessionsWithClients: { nil }
       )
     } operation: {
-      WorktreeTerminalManager(runtime: GhosttyRuntime())
+      WorktreeTerminalManager(runtime: GhosttyRuntime(), clock: clock)
     }
     let store = Store(
       initialState: AppFeature.State(
@@ -249,6 +250,243 @@ struct WorktreeTerminalManagerAckTests {
     #expect(written?.worktrees.isEmpty == true)
   }
 
+  @Test(.dependencies) func quitBeforeTheDebounceStillDeletesAClearedUnopenedLayout() throws {
+    let defaults = UserDefaults.inMemory
+    let harness = makeHarness(defaults: defaults)
+    let cleared = WorktreeID("/tmp/repo/wt-cleared")
+    let kept = WorktreeID("/tmp/repo/wt-kept")
+    let file = LayoutsFile(
+      worktrees: [
+        harness.worktree.id.rawValue: LayoutRecord(layout: singleTabLayout(contentID: UUID())),
+        cleared.rawValue: LayoutRecord(layout: singleTabLayout(contentID: UUID())),
+        kept.rawValue: LayoutRecord(layout: singleTabLayout(contentID: UUID())),
+      ]
+    )
+    defaults.set(try JSONEncoder().encode(file), forKey: LayoutsFile.userDefaultsKey)
+    harness.store.send(.terminals(.layoutsHydrated(file)))
+    // Only this worktree was visited since launch.
+    _ = harness.manager.host(for: harness.worktree)
+
+    // What Terminate All sends, with the quit landing before the debounce.
+    for worktreeID in [harness.worktree.id, cleared] {
+      let paneID = try #require(harness.manager.layoutState(for: worktreeID)?.layout.panes.first?.id)
+      harness.manager.sendLayout(worktreeID, .closePane(id: paneID))
+      harness.manager.markLayoutDirty(worktreeID: worktreeID)
+    }
+    harness.manager.cancelPendingLayoutSaves()
+    harness.manager.saveAllLayoutSnapshots()
+
+    guard case .file(let saved) = LayoutsFile.readPersisted(from: defaults) else {
+      Issue.record("Expected a readable layouts value.")
+      return
+    }
+    // An unopened worktree that still has its tabs is left alone.
+    #expect(Set(saved.worktrees.keys) == [kept.rawValue])
+  }
+
+  private struct SavingHarness {
+    let harness: Harness
+    let clock: TestClock<Duration>
+    let writes: LockIsolated<[LayoutsFile]>
+    /// Signal to let a blocked first write finish.
+    let gate: DispatchSemaphore
+    let saved: AsyncStream<Void>
+    let other: Worktree
+    let surfaceID: UUID
+    let otherSurfaceID: UUID
+  }
+
+  /// Two opened worktrees with stored layouts, both running a busy agent.
+  private func makeSavingHarness(blockingFirstWrite: Bool = false) throws -> SavingHarness {
+    let (saved, signal) = AsyncStream<Void>.makeStream()
+    let writes = LockIsolated<[LayoutsFile]>([])
+    let gate = DispatchSemaphore(value: 0)
+    let defaults = LayoutsSignalingDefaults { data in
+      // Only the quit save, which the blocking tests reach, may run on main.
+      #expect(blockingFirstWrite || !Thread.isMainThread)
+      guard let file = try? JSONDecoder().decode(LayoutsFile.self, from: data) else { return }
+      writes.withValue { $0.append(file) }
+      signal.yield()
+      if blockingFirstWrite, writes.value.count == 1 { gate.wait() }
+    }
+    let clock = TestClock()
+    let harness = makeHarness(defaults: defaults, clock: clock)
+    let other = makeWorktree(id: "/tmp/repo/wt-other")
+    let surfaceID = UUID()
+    let otherSurfaceID = UUID()
+    let file = LayoutsFile(
+      worktrees: [
+        harness.worktree.id.rawValue: LayoutRecord(layout: singleTabLayout(contentID: surfaceID)),
+        other.id.rawValue: LayoutRecord(layout: singleTabLayout(contentID: otherSurfaceID)),
+      ]
+    )
+    defaults.seed(try JSONEncoder().encode(file))
+    harness.store.send(.terminals(.layoutsHydrated(file)))
+    _ = harness.manager.host(for: harness.worktree)
+    _ = harness.manager.host(for: other)
+    let busy = TerminalLayoutSnapshot.SurfaceAgentRecord(agent: "claude", pids: [42], activity: "busy")
+    harness.manager.currentAgentsBySurface = { [surfaceID: [busy], otherSurfaceID: [busy]] }
+    return SavingHarness(
+      harness: harness, clock: clock, writes: writes, gate: gate, saved: saved,
+      other: other, surfaceID: surfaceID, otherSurfaceID: otherSurfaceID)
+  }
+
+  private func agentSurfaces(in file: LayoutsFile?) -> Set<UUID> {
+    let layouts = file.map { Array($0.worktrees.values) } ?? []
+    return Set(layouts.flatMap { $0.layout.allAgentRecords() }.map { $0.surfaceID })
+  }
+
+  @Test(.dependencies, .timeLimit(.minutes(15)))
+  func constantAgentActivitySavesOnlyItsOwnWorktreeWithinASecond() async throws {
+    let saving = try makeSavingHarness()
+    // A change every 400 ms never leaves a quiet second.
+    for _ in 0..<3 {
+      saving.harness.manager.markLayoutsDirty(surfaceIDs: [saving.surfaceID])
+      await saving.clock.advance(by: .milliseconds(400))
+    }
+
+    for await _ in saving.saved { break }
+    #expect(saving.writes.value.count == 1)
+    #expect(agentSurfaces(in: saving.writes.value.last) == [saving.surfaceID])
+  }
+
+  @Test(.dependencies, .timeLimit(.minutes(15)))
+  func aTitleIsSavedWithTheNextDirectoryChangeInsteadOfOnItsOwn() async throws {
+    let saving = try makeSavingHarness()
+    let contentID = ContentID(rawValue: saving.surfaceID)
+    #expect(ContentRuntime.liveValue.provision(ChromeTabContent(id: contentID), at: .fallback))
+    defer { ContentRuntime.liveValue.remove(contentID, tombstone: false) }
+    let host = saving.harness.manager.host(for: saving.harness.worktree)
+
+    for frame in 0..<5 {
+      host.updateReportedTitle(for: contentID, title: "Working \(frame)")
+      await saving.clock.advance(by: .seconds(1))
+    }
+    host.onWorkingDirectoryChanged?()
+    await saving.clock.advance(by: .seconds(1))
+
+    for await _ in saving.saved { break }
+    #expect(saving.writes.value.count == 1)
+    let layout = saving.writes.value.last?.worktrees[saving.harness.worktree.id.rawValue]?.layout
+    #expect(layout?.panes.first?.tabs.first?.title == "Working 4")
+  }
+
+  @Test(.dependencies, .timeLimit(.minutes(15)))
+  func anAnimatedTitleAloneIsSavedOnceInTenSeconds() async throws {
+    let saving = try makeSavingHarness()
+    let contentID = ContentID(rawValue: saving.surfaceID)
+    #expect(ContentRuntime.liveValue.provision(ChromeTabContent(id: contentID), at: .fallback))
+    defer { ContentRuntime.liveValue.remove(contentID, tombstone: false) }
+    let host = saving.harness.manager.host(for: saving.harness.worktree)
+
+    for frame in 0..<10 {
+      host.updateReportedTitle(for: contentID, title: "Working \(frame)")
+      await saving.clock.advance(by: .seconds(1))
+    }
+
+    for await _ in saving.saved { break }
+    #expect(saving.writes.value.count == 1)
+    let layout = saving.writes.value.last?.worktrees[saving.harness.worktree.id.rawValue]?.layout
+    #expect(layout?.panes.first?.tabs.first?.title == "Working 9")
+  }
+
+  @Test(.dependencies, .timeLimit(.minutes(15)))
+  func quitKeepsARemovalMadeDuringAWrite() async throws {
+    let saving = try makeSavingHarness(blockingFirstWrite: true)
+    let manager = saving.harness.manager
+    manager.markLayoutsDirty()
+    await saving.clock.advance(by: .seconds(1))
+    var saved = saving.saved.makeAsyncIterator()
+    _ = await saved.next()
+
+    manager.handleCommand(.removeWorktreeLayout(worktreeID: saving.harness.worktree.id, remoteHost: nil))
+    // What `applicationWillTerminate` does; nothing else gets to run in between.
+    manager.cancelPendingLayoutSaves()
+    saving.gate.signal()
+    manager.saveAllLayoutSnapshots()
+
+    #expect(saving.writes.value.last?.worktrees.keys.sorted() == [saving.other.id.rawValue])
+  }
+
+  @Test(.dependencies, .timeLimit(.minutes(15)))
+  func aWorktreeRecreatedDuringAWriteKeepsItsNewLayout() async throws {
+    let saving = try makeSavingHarness(blockingFirstWrite: true)
+    let manager = saving.harness.manager
+    let worktree = saving.harness.worktree
+    manager.markLayoutsDirty()
+    await saving.clock.advance(by: .seconds(1))
+    var saved = saving.saved.makeAsyncIterator()
+    _ = await saved.next()
+
+    manager.handleCommand(.removeWorktreeLayout(worktreeID: worktree.id, remoteHost: nil))
+    let recreated = LayoutRecord(layout: singleTabLayout(contentID: UUID()))
+    saving.harness.store.send(
+      .terminals(.layoutsHydrated(LayoutsFile(worktrees: [worktree.id.rawValue: recreated]))))
+    _ = manager.host(for: worktree)
+    manager.markLayoutDirty(worktreeID: worktree.id)
+    await saving.clock.advance(by: .seconds(1))
+    saving.gate.signal()
+
+    // The removal and the new layout.
+    _ = await saved.next()
+    _ = await saved.next()
+    let layout = saving.writes.value.last?.worktrees[worktree.id.rawValue]?.layout
+    #expect(layout?.allContentIDs == recreated.layout.allContentIDs)
+  }
+
+  @Test(.dependencies, .timeLimit(.minutes(15)))
+  func markingEveryOpenedWorktreeCostsOneWrite() async throws {
+    let saving = try makeSavingHarness()
+    saving.harness.manager.markLayoutsDirty()
+    await saving.clock.advance(by: .seconds(1))
+
+    for await _ in saving.saved { break }
+    #expect(saving.writes.value.count == 1)
+    #expect(agentSurfaces(in: saving.writes.value.last) == [saving.surfaceID, saving.otherSurfaceID])
+  }
+
+  @Test(.dependencies, .timeLimit(.minutes(15)), arguments: [false, true])
+  func aWorktreeRemovedAroundAPendingSaveStaysRemoved(afterTheTimer: Bool) async throws {
+    let saving = try makeSavingHarness()
+    let remove = TerminalClient.Command.removeWorktreeLayout(
+      worktreeID: saving.harness.worktree.id, remoteHost: nil)
+    saving.harness.manager.markLayoutsDirty()
+    if !afterTheTimer { saving.harness.manager.handleCommand(remove) }
+    await saving.clock.advance(by: .seconds(1))
+    if afterTheTimer { saving.harness.manager.handleCommand(remove) }
+
+    // The removal and the other worktree's save, in either order.
+    var remaining = 2
+    for await _ in saving.saved {
+      remaining -= 1
+      if remaining == 0 { break }
+    }
+    #expect(saving.writes.value.last?.worktrees.keys.sorted() == [saving.other.id.rawValue])
+    #expect(agentSurfaces(in: saving.writes.value.last) == [saving.otherSurfaceID])
+  }
+
+  @Test(.dependencies) func savedTabsOfAnUnopenedWorktreeCountAsTerminalSurfaces() async throws {
+    let harness = makeHarness()
+    let record = LayoutRecord(layout: singleTabLayout(contentID: UUID()))
+    harness.store.send(
+      .terminals(.layoutsHydrated(LayoutsFile(worktrees: [harness.worktree.id.rawValue: record]))))
+    var iterator = harness.manager.eventStream().makeAsyncIterator()
+
+    let paneID = try #require(record.layout.panes.first?.id)
+    harness.manager.sendLayout(harness.worktree.id, .closePane(id: paneID))
+    harness.manager.handleLayoutChanged(for: harness.worktree.id, scope: .structural)
+    // Ends the collection below; it flips nothing, since the tabs are gone.
+    harness.manager.handleCommand(
+      .removeWorktreeLayout(worktreeID: harness.worktree.id, remoteHost: nil))
+
+    var flips: [Bool] = []
+    while let event = await iterator.next() {
+      if case .terminalHasAnySurfaceChanged(let hasAny) = event { flips.append(hasAny) }
+      if case .worktreeStateTornDown = event { break }
+    }
+    #expect(flips == [true, false])
+  }
+
   @Test(.dependencies) func removingAWorktreeLayoutRetractsItsSurfacesFromPresence() async {
     let harness = makeHarness()
     let contentID = UUID()
@@ -298,6 +536,61 @@ struct WorktreeTerminalManagerAckTests {
     let kill = await kills.next()
     #expect(kill?.0 == "build-box")
     #expect(kill?.1 == ZmxSessionID.make(surfaceID: contentID))
+  }
+
+  @Test(.dependencies) func aClosedTabEndsItsHostSessionAlsoWhereTheRepositoryIsNotLoaded() async {
+    let killed = LockIsolated<[String]>([])
+    let harness = makeHarness(killRemoteSession: { host, session in killed.withValue { $0 += [host.alias, session] } })
+    let contentID = UUID()
+    let worktreeID = RepositoriesFeature.remoteWorktreeID(
+      host: RemoteHost(alias: "build-box"), worktreePath: "/srv/app")
+
+    await harness.manager.killSession(for: ContentID(rawValue: contentID), worktreeID: worktreeID)
+    #expect(killed.value == ["build-box", ZmxSessionID.make(surfaceID: contentID)])
+  }
+
+  @Test(.dependencies) func stoppingAllOnQuitEndsTabsNotOpenedSinceLaunchToo() async {
+    let killed = LockIsolated<[String]>([])
+    let harness = makeHarness(killRemoteSession: { host, session in killed.withValue { $0 += [host.alias, session] } })
+    let contentID = UUID()
+    let record = LayoutRecord(layout: singleTabLayout(contentID: contentID))
+    harness.store.send(.terminals(.layoutsHydrated(LayoutsFile(worktrees: ["build-box/srv/app": record]))))
+
+    await harness.manager.terminateAllSessions(killBudget: HangGuard.duration)
+    #expect(killed.value == ["build-box", ZmxSessionID.make(surfaceID: contentID)])
+  }
+
+  @Test(.dependencies) func forgettingARemoteRepositoryEndsNothingOnItsHost() async {
+    let (remoteKills, killSignal) = AsyncStream<String>.makeStream()
+    let harness = makeHarness(killRemoteSession: { _, session in killSignal.yield(session) })
+    let away = RemoteHost(alias: "gpu-lab")
+    let restored = RepositoriesFeature.remoteMainWorktree(host: away, remotePath: "/srv/tile-server")
+    let deleted = UUID()
+    harness.store.send(
+      .terminals(
+        .layoutsHydrated(
+          LayoutsFile(
+            worktrees: [
+              restored.id.rawValue: LayoutRecord(layout: singleTabLayout(contentID: UUID())),
+              harness.worktree.id.rawValue: LayoutRecord(layout: singleTabLayout(contentID: deleted)),
+            ]
+          )
+        )
+      )
+    )
+    _ = harness.manager.host(for: restored)
+
+    harness.manager.handleCommand(
+      .forgetRemoteRepository(
+        RepositoriesFeature.remoteRepositoryID(host: away, remotePath: "/srv/tile-server"), worktreeIDs: []))
+    harness.manager.handleCommand(.prune(keeping: [harness.worktree.id], protectingRepositoryIDs: []))
+    // The first session that ends on a host is the one of the worktree deleted after it.
+    harness.manager.handleCommand(.removeWorktreeLayout(worktreeID: harness.worktree.id, remoteHost: away))
+
+    var kills = remoteKills.makeAsyncIterator()
+    #expect(await kills.next() == ZmxSessionID.make(surfaceID: deleted))
+    #expect(harness.manager.hostIfExists(for: restored.id) == nil)
+    #expect(harness.store.withState { $0.terminals.layouts[id: restored.id] } == nil)
   }
 
   @Test(.dependencies) func anchoredCreateLandsInTheAnchorsPane() async {

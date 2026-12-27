@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Darwin
 import DependenciesTestSupport
 import Foundation
@@ -394,6 +395,27 @@ struct GhosttySurfaceViewTests {
       + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1_000_000
   }
 
+  /// The renderer makes its buffers as large as the layer's bounds times its scale,
+  /// and draws before the first layout. A frame in pixels makes them twice too wide
+  /// and high on a Retina screen.
+  @Test(arguments: [1.0, 2.0]) func theInitialFrameIsInPoints(_ scale: CGFloat) throws {
+    let points = CGSize(width: 801, height: 600)
+    let geometry = try #require(ContentGeometry.candidate(pointSize: points, scale: scale))
+    let view = GhosttySurfaceView(
+      id: UUID(), runtime: GhosttyRuntime(), workingDirectory: nil,
+      command: "/bin/cat", disableShellIntegration: true,
+      initialGeometry: geometry, context: GHOSTTY_SURFACE_CONTEXT_WINDOW)
+    defer { view.closeSurface() }
+    #expect(view.frame.size == points)
+    let layer = try #require(view.layer)
+    #expect(layer.bounds.size == points)
+    #expect(layer.contentsScale == scale)
+    // The program still starts on the grid of the full pixel size.
+    let surface = try #require(view.surface)
+    let size = ghostty_surface_size(surface)
+    #expect(CGSize(width: Int(size.width_px), height: Int(size.height_px)) == geometry.pixelSize)
+  }
+
   @Test func nativeFrameReleasesPresentationCover() async throws {
     let runtime = GhosttyRuntime()
     let geometry = try #require(ContentGeometry.candidate(pointSize: CGSize(width: 800, height: 600), scale: 2))
@@ -430,6 +452,41 @@ struct GhosttySurfaceViewTests {
     #expect(view.layer?.contents != nil)
     #expect(!view.presentation.isCovered)
     window.contentView = nil
+  }
+
+  /// A zoomed pane that hibernated: its program must start on the saved grid, and
+  /// the zoom must still count as one, or the next hibernation saves "default size".
+  @Test func aRestoredZoomedSurfaceStartsOnItsSavedGridAndStaysZoomed() async throws {
+    let runtime = GhosttyRuntime(
+      configResolutionPlan: .init(loadUserDefaultFiles: false, loadSupacodeUserConfig: false))
+    let original = GhosttySurfaceView(
+      id: UUID(), runtime: runtime, workingDirectory: nil,
+      command: "/bin/cat", disableShellIntegration: true,
+      initialGeometry: .fallback, context: GHOSTTY_SURFACE_CONTEXT_WINDOW)
+    defer { original.closeSurface() }
+    let unzoomed = try #require(original.captureFrozenGrid())
+    original.performBindingAction("increase_font_size:3")
+    let saved = try #require(original.captureFrozenGrid())
+    #expect(saved.columns < unzoomed.columns)
+
+    let restored = GhosttySurfaceView(
+      id: UUID(), runtime: runtime, workingDirectory: nil,
+      command: #"printf '\033]2;grid:%s\007' "$(stty size)"; read -r _"#, disableShellIntegration: true,
+      fontSize: try #require(saved.fontSize),
+      initialGeometry: try #require(ContentGeometry.restored(saved)), context: GHOSTTY_SURFACE_CONTEXT_WINDOW)
+    defer { restored.closeSurface() }
+    #expect(restored.captureFrozenGrid() == saved)
+    let (titles, continuation) = AsyncStream<String>.makeStream()
+    restored.bridge.onTitleChange = { continuation.yield($0) }
+    var firstGrid: String?
+    for await title in titles where title.hasPrefix("grid:") {
+      firstGrid = title
+      break
+    }
+    #expect(firstGrid == "grid:\(saved.rows) \(saved.columns)")
+
+    restored.performBindingAction("reset_font_size")
+    #expect(restored.captureFrozenGrid() == unzoomed)
   }
 
   /// The core anchors a click on the last cursor position the app pushed, so a press
@@ -495,10 +552,9 @@ struct GhosttySurfaceViewTests {
   /// Polls the screen until every needle has been echoed, then returns its rows.
   private static func screenLines(
     _ surface: ghostty_surface_t,
-    containingAll needles: [String],
-    timeout: Duration = .seconds(10)
+    containingAll needles: [String]
   ) async -> [String]? {
-    let deadline = ContinuousClock.now.advanced(by: timeout)
+    let deadline = ContinuousClock.now + HangGuard.duration
     while ContinuousClock.now < deadline {
       let contents = readText(surface, tag: GHOSTTY_POINT_SCREEN)
       if needles.allSatisfy(contents.contains) {
@@ -674,7 +730,8 @@ struct GhosttySurfaceViewTests {
   private static func keyEvent(
     chars: String,
     ignoringModifiers: String,
-    modifiers: NSEvent.ModifierFlags
+    modifiers: NSEvent.ModifierFlags,
+    keyCode: Int = 4
   ) -> NSEvent {
     NSEvent.keyEvent(
       with: .keyDown,
@@ -686,7 +743,7 @@ struct GhosttySurfaceViewTests {
       characters: chars,
       charactersIgnoringModifiers: ignoringModifiers,
       isARepeat: false,
-      keyCode: 4
+      keyCode: UInt16(keyCode)
     )!
   }
 
@@ -988,6 +1045,72 @@ struct GhosttySurfaceViewTests {
 
     #expect(GhosttySurfaceView.menuItem(item, matches: shiftEvent))
     #expect(!GhosttySurfaceView.menuItem(item, matches: plainEvent))
+  }
+
+  private static func menu(title: String, keyEquivalent: String, mask: NSEvent.ModifierFlags) -> NSMenu {
+    let menu = Self.menu(action: Selector(("menuAction:")), keyEquivalent: keyEquivalent, mask: mask)
+    menu.items[0].title = title
+    return menu
+  }
+
+  private static func constantMenuItem(
+    for event: NSEvent, in menu: NSMenu, overrides: [AppShortcutID: AppShortcutOverride]
+  ) -> NSMenuItem? {
+    GhosttySurfaceView.forwardableMenuItem(for: event, in: menu).flatMap {
+      GhosttySurfaceView.isConstantMenuItem($0, for: event, overrides: overrides) ? $0 : nil
+    }
+  }
+
+  @Test(
+    arguments: zip(
+      1...9,
+      [
+        kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9,
+      ]))
+  func constantMenuItemCoversNumberedTabsAndWorktrees(number: Int, keyCode: Int) {
+    for (title, modifiers) in [("Select Tab", NSEvent.ModifierFlags.command), ("Select Worktree", .control)] {
+      let event = Self.keyEvent(
+        chars: "\(number)", ignoringModifiers: "\(number)", modifiers: modifiers, keyCode: keyCode)
+      let menu = Self.menu(title: "\(title) \(number)", keyEquivalent: "\(number)", mask: modifiers)
+
+      #expect(Self.constantMenuItem(for: event, in: menu, overrides: [:]) === menu.items[0])
+    }
+  }
+
+  @Test func constantMenuItemCoversBackTabAndArrows() {
+    let backTab = Self.keyEvent(
+      chars: "\u{19}", ignoringModifiers: "\u{19}", modifiers: [.control, .shift], keyCode: kVK_Tab)
+    let previousTab = Self.menu(title: "Select Previous Tab", keyEquivalent: "\t", mask: [.control, .shift])
+    #expect(Self.constantMenuItem(for: backTab, in: previousTab, overrides: [:]) != nil)
+
+    let down = Self.keyEvent(
+      chars: "\u{F701}", ignoringModifiers: "\u{F701}",
+      modifiers: [.command, .control, .function, .numericPad], keyCode: kVK_DownArrow)
+    let nextWorktree = Self.menu(title: "Next Worktree", keyEquivalent: "\u{F701}", mask: [.command, .control])
+    #expect(Self.constantMenuItem(for: down, in: nextWorktree, overrides: [:]) != nil)
+  }
+
+  @Test func constantMenuItemLeavesOtherItemsToTheNativePath() {
+    // Close Tab acts on whatever was focused when its item was built, so it needs the refresh.
+    let event = Self.keyEvent(chars: "w", ignoringModifiers: "w", modifiers: [.command], keyCode: kVK_ANSI_W)
+    let menu = Self.menu(title: "Close Tab", keyEquivalent: "w", mask: [.command])
+
+    #expect(Self.constantMenuItem(for: event, in: menu, overrides: [:]) == nil)
+  }
+
+  @Test func constantMenuItemFollowsTheSettingsNotAStaleMenu() {
+    // The item still holds the chord from before the change.
+    let event = Self.keyEvent(chars: "1", ignoringModifiers: "1", modifiers: [.command], keyCode: kVK_ANSI_1)
+    let menu = Self.menu(title: "Select Tab 1", keyEquivalent: "1", mask: [.command])
+    let moved = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_J), modifiers: .command)
+
+    #expect(Self.constantMenuItem(for: event, in: menu, overrides: [.selectTab(1): .disabled]) == nil)
+    #expect(Self.constantMenuItem(for: event, in: menu, overrides: [.selectTab(1): moved]) == nil)
+
+    let movedEvent = Self.keyEvent(chars: "j", ignoringModifiers: "j", modifiers: [.command], keyCode: kVK_ANSI_J)
+    let refreshed = Self.menu(title: "Select Tab 1", keyEquivalent: "j", mask: [.command])
+    #expect(
+      Self.constantMenuItem(for: movedEvent, in: refreshed, overrides: [.selectTab(1): moved]) != nil)
   }
 
   private final class MenuActionTarget: NSObject {
@@ -1308,7 +1431,8 @@ private final class CapturedMouseTerminal {
     let surface = try #require(view.surface)
     window.contentView = view.hostedView()
     window.contentView?.layoutSubtreeIfNeeded()
-    for _ in 0..<200 where !ghostty_surface_mouse_captured(surface) { await wait(0.025) }
+    let deadline = ContinuousClock.now + HangGuard.duration
+    while ContinuousClock.now < deadline, !ghostty_surface_mouse_captured(surface) { await wait(0.025) }
     try #require(ghostty_surface_mouse_captured(surface))
   }
 
@@ -1369,7 +1493,8 @@ private final class CapturedMouseTerminal {
 
   /// Whether the left and middle button events the program has read so far become exactly `expected`.
   func programReceives(_ expected: [String]) async -> Bool {
-    for _ in 0..<80 {
+    let deadline = ContinuousClock.now + HangGuard.duration
+    while ContinuousClock.now < deadline {
       let reports = ((try? String(contentsOf: input, encoding: .utf8)) ?? "").split(separator: "\u{1b}[<")
       let events = reports.compactMap { report -> String? in
         let phase = report.hasSuffix("m") ? "release" : "press"

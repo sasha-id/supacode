@@ -1,0 +1,199 @@
+diff --git a/src/Surface.zig b/src/Surface.zig
+index 369bb2399..0a3cbecac 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -211,7 +211,13 @@ const Search = struct {
+     state: terminal.search.Thread,
+     thread: std.Thread,
+ 
++    /// Set before the join below. The join blocks the only thread that
++    /// empties the app mailbox, so a push that waits for room must give up.
++    stopping: std.atomic.Value(bool) = .init(false),
++
+     pub fn deinit(self: *Search) void {
++        self.stopping.store(true, .release);
++
+         // Notify the thread to stop
+         self.state.stop.notify() catch |err| log.err(
+             "error notifying search thread to stop, may stall err={}",
+@@ -1223,6 +1229,8 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
+         },
+ 
+         .search_total => |v| {
++            // Sent before the search ended, see stopSearch.
++            if (self.search == null) return;
+             _ = try self.rt_app.performAction(
+                 .{ .surface = self },
+                 .search_total,
+@@ -1231,6 +1239,7 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
+         },
+ 
+         .search_selected => |v| {
++            if (self.search == null) return;
+             _ = try self.rt_app.performAction(
+                 .{ .surface = self },
+                 .search_selected,
+@@ -1508,14 +1517,10 @@ fn searchCallback_(
+             const matches = try alloc.dupe(terminal.highlight.Flattened, matches_unowned);
+             for (matches) |*m| m.* = try m.clone(alloc);
+ 
+-            _ = self.renderer_thread.mailbox.push(
+-                global.io(),
+-                .{ .search_viewport_matches = .{
+-                    .arena = arena,
+-                    .matches = matches,
+-                } },
+-                .forever,
+-            );
++            if (!self.searchPush(.{ .renderer = .{ .search_viewport_matches = .{
++                .arena = arena,
++                .matches = matches,
++            } } })) return arena.deinit();
+             try self.renderer_thread.wakeup.notify();
+         },
+ 
+@@ -1527,78 +1532,70 @@ fn searchCallback_(
+                 const alloc = arena.allocator();
+                 const match = try sel.highlight.clone(alloc);
+ 
+-                _ = self.renderer_thread.mailbox.push(
+-                    global.io(),
+-                    .{ .search_selected_match = .{
+-                        .arena = arena,
+-                        .match = match,
+-                    } },
+-                    .forever,
+-                );
++                if (!self.searchPush(.{ .renderer = .{ .search_selected_match = .{
++                    .arena = arena,
++                    .match = match,
++                } } })) return arena.deinit();
+ 
+                 // Send the selected index to the surface mailbox
+-                _ = self.surfaceMailbox().push(
+-                    .{ .search_selected = sel.idx },
+-                    .forever,
+-                );
++                _ = self.searchPush(.{ .surface = .{ .search_selected = sel.idx } });
+             } else {
+                 // Reset our selected match
+-                _ = self.renderer_thread.mailbox.push(
+-                    global.io(),
+-                    .{ .search_selected_match = null },
+-                    .forever,
+-                );
++                _ = self.searchPush(.{ .renderer = .{ .search_selected_match = null } });
+ 
+                 // Reset the selected index
+-                _ = self.surfaceMailbox().push(
+-                    .{ .search_selected = null },
+-                    .forever,
+-                );
++                _ = self.searchPush(.{ .surface = .{ .search_selected = null } });
+             }
+ 
+             try self.renderer_thread.wakeup.notify();
+         },
+ 
+         .total_matches => |total| {
+-            _ = self.surfaceMailbox().push(
+-                .{ .search_total = total },
+-                .forever,
+-            );
++            _ = self.searchPush(.{ .surface = .{ .search_total = total } });
+         },
+ 
+-        // When we quit, tell our renderer to reset any search state.
+-        .quit => {
+-            _ = self.renderer_thread.mailbox.push(
+-                global.io(),
+-                .{ .search_selected_match = null },
+-                .forever,
+-            );
+-            _ = self.renderer_thread.mailbox.push(
+-                global.io(),
+-                .{ .search_viewport_matches = .{
+-                    .arena = .init(self.alloc),
+-                    .matches = &.{},
+-                } },
+-                .forever,
+-            );
+-            try self.renderer_thread.wakeup.notify();
+-
+-            // Reset search totals in the surface
+-            _ = self.surfaceMailbox().push(
+-                .{ .search_total = null },
+-                .forever,
+-            );
+-            _ = self.surfaceMailbox().push(
+-                .{ .search_selected = null },
+-                .forever,
+-            );
+-        },
++        // stopSearch resets everything once the thread is gone.
++        .quit => {},
+ 
+         // Unhandled, so far.
+         .complete => {},
+     }
+ }
+ 
++/// Send a message from the search thread, waiting for room until the search
++/// is stopped. Returns false if the message was not sent.
++fn searchPush(self: *Surface, message: union(enum) {
++    renderer: rendererpkg.Message,
++    surface: Message,
++}) bool {
++    const timeout = 20 * std.time.ns_per_ms;
++    while (!self.search.?.stopping.load(.acquire)) {
++        if (switch (message) {
++            .renderer => |v| self.renderer_thread.mailbox.push(global.io(), v, .{ .ns = timeout }),
++            .surface => |v| self.surfaceMailbox().push(v, .{ .ns = timeout }),
++        } > 0) return true;
++    }
++    return false;
++}
++
++/// Stop the search and reset its highlights and counts. This happens here, as
++/// the thread can no longer count on room for its messages while it stops.
++fn stopSearch(self: *Surface) !void {
++    if (self.search) |*s| s.deinit() else return;
++    self.search = null;
++
++    const mailbox = self.renderer_thread.mailbox;
++    _ = mailbox.push(global.io(), .{ .search_selected_match = null }, .forever);
++    _ = mailbox.push(global.io(), .{ .search_viewport_matches = .{
++        .arena = .init(self.alloc),
++        .matches = &.{},
++    } }, .forever);
++    try self.renderer_thread.wakeup.notify();
++
++    _ = try self.rt_app.performAction(.{ .surface = self }, .search_total, .{ .total = null });
++    _ = try self.rt_app.performAction(.{ .surface = self }, .search_selected, .{ .selected = null });
++}
++
+ /// Call this when modifiers change. This is safe to call even if modifiers
+ /// match the previous state.
+ ///
+@@ -5083,10 +5080,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool
+             // that GUIs can clean up stale stuff.
+             const performed = self.search != null;
+ 
+-            if (self.search) |*s| {
+-                s.deinit();
+-                self.search = null;
+-            }
++            try self.stopSearch();
+ 
+             _ = try self.rt_app.performAction(
+                 .{ .surface = self },
+@@ -5129,8 +5123,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool
+ 
+             // Zero-length text means stop searching.
+             if (text.len == 0) {
+-                s.deinit();
+-                self.search = null;
++                try self.stopSearch();
+                 break :search;
+             }
+ 

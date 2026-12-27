@@ -4,8 +4,8 @@ import QuickLook
 import SupacodeSettingsShared
 import SwiftUI
 
-/// Inspector pane rendering the selected worktree's file tree via the
-/// outline bridge; all structure lives in `FileExplorerFeature`.
+/// The Files pane: what changed in the selected worktree as a flat list, or all
+/// its files as a tree. All structure lives in `FileExplorerFeature`.
 struct WorktreeFilesInspectorView: View {
   let store: StoreOf<FileExplorerFeature>
   /// Installed editors that can open a single file, for the Open With submenu.
@@ -13,154 +13,183 @@ struct WorktreeFilesInspectorView: View {
   /// The toolbar's resolved editor, naming the default Open action.
   let resolvedOpenAction: OpenWorktreeAction?
   let onOpenFile: (URL, OpenWorktreeAction?) -> Void
-  /// Primary open (double-click): runs the open-file script or the system default app.
+  /// Primary open of an unchanged file: runs the open-file script or the system default app.
   let onActivateFile: (URL) -> Void
-  @State private var bottomBarInset: CGFloat = 0
-
-  var body: some View {
-    FileExplorerPaneContent(
-      store: store,
-      fileOpenActions: fileOpenActions,
-      resolvedOpenAction: resolvedOpenAction,
-      onOpenFile: onOpenFile,
-      onActivateFile: onActivateFile,
-      bottomBarInset: bottomBarInset
-    )
-    .safeAreaBar(edge: .bottom) {
-      FileExplorerPaneFooter(root: store.context?.root)
-        .onGeometryChange(for: CGFloat.self) {
-          $0.size.height
-        } action: {
-          bottomBarInset = $0
-        }
-    }
-  }
-}
-
-private struct FileExplorerPaneFooter: View {
-  let root: URL?
-  @Shared(.settingsFile) private var settingsFile
-
-  var body: some View {
-    // Only the breadcrumb, and only when there's a root: no root means the pane
-    // is showing an unavailable state, which gets no footer bar.
-    if let root {
-      HStack {
-        FileExplorerRootPathControl(url: root, chromeTextSize: settingsFile.global.chromeTextSize)
-        Spacer(minLength: 0)
-      }
-      .padding(.horizontal)
-      // No top padding: the blur fade above provides the breathing room.
-      .padding(.bottom)
-    }
-  }
-}
-
-/// Footer breadcrumb: the worktree root as a native macOS path control. It
-/// carries folder icons, elides when the pane is narrow, and reveals a clicked
-/// component in Finder.
-private struct FileExplorerRootPathControl: NSViewRepresentable {
-  let url: URL
-  let chromeTextSize: ChromeTextSize
-
-  func makeCoordinator() -> Coordinator { Coordinator() }
-
-  func makeNSView(context: Context) -> NSPathControl {
-    let control = NSPathControl()
-    control.pathStyle = .standard
-    control.isEditable = false
-    control.focusRingType = .none
-    control.backgroundColor = .clear
-    control.font = FileExplorerCellFont.scaled(.callout, chromeTextSize)
-    control.target = context.coordinator
-    control.action = #selector(Coordinator.reveal(_:))
-    // Let the breadcrumb elide rather than force the pane wider.
-    control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    control.setContentHuggingPriority(.defaultLow, for: .horizontal)
-    return control
-  }
-
-  func updateNSView(_ control: NSPathControl, context: Context) {
-    control.url = url
-    control.font = FileExplorerCellFont.scaled(.callout, chromeTextSize)
-    control.toolTip = (url.path(percentEncoded: false) as NSString).abbreviatingWithTildeInPath
-  }
-
-  final class Coordinator: NSObject {
-    @objc func reveal(_ sender: NSPathControl) {
-      guard let clicked = sender.clickedPathItem?.url else { return }
-      NSWorkspace.shared.activateFileViewerSelecting([clicked])
-    }
-  }
-}
-
-private struct FileExplorerPaneContent: View {
-  let store: StoreOf<FileExplorerFeature>
-  let fileOpenActions: [OpenWorktreeAction]
-  let resolvedOpenAction: OpenWorktreeAction?
-  let onOpenFile: (URL, OpenWorktreeAction?) -> Void
-  let onActivateFile: (URL) -> Void
-  let bottomBarInset: CGFloat
+  let onFocusTerminal: () -> Void
+  /// The agent a path is sent to, asked when a menu opens.
+  let agentForPath: () -> AgentStatus?
+  let onSendPath: (URL, AgentStatus) -> Void
 
   var body: some View {
     if let context = store.context {
       switch context.unavailabilityReason {
       case .remote:
-        FileExplorerUnavailableView(
-          title: "Files Unavailable",
-          description: "The file tree isn't available for remote worktrees yet."
-        )
+        KitEmptyState("Files are not available on remote hosts.", icon: .remote)
       case .missing:
-        FileExplorerUnavailableView(
-          title: "Folder Missing",
-          description: "This worktree's folder is missing on disk."
-        )
+        FilesFolderFailure(failure: .notFound, store: store)
       case nil:
-        FileExplorerTreeContent(
-          store: store,
-          fileOpenActions: fileOpenActions,
-          resolvedOpenAction: resolvedOpenAction,
-          onOpenFile: onOpenFile,
-          onActivateFile: onActivateFile,
-          bottomBarInset: bottomBarInset
-        )
+        VStack(spacing: 0) {
+          FilesHeader(store: store)
+          FilesListContent(
+            store: store,
+            fileOpenActions: fileOpenActions,
+            resolvedOpenAction: resolvedOpenAction,
+            onOpenFile: onOpenFile,
+            onActivateFile: onActivateFile,
+            onFocusTerminal: onFocusTerminal,
+            agentForPath: agentForPath,
+            onSendPath: onSendPath
+          )
+          if store.tracksChanges, store.rootFailure == nil {
+            FilesFooter(store: store)
+          }
+        }
       }
     } else {
-      FileExplorerUnavailableView(
-        title: "No Selection",
-        description: "Select a worktree to browse its files."
-      )
+      KitEmptyState("No selection", text: "Select a worktree to browse its files.", icon: .folder)
     }
   }
 }
 
-private struct FileExplorerTreeContent: View {
+/// Which files are listed, the menu, and the search field.
+private struct FilesHeader: View {
+  let store: StoreOf<FileExplorerFeature>
+  @Environment(\.kitMetrics) private var metrics
+
+  var body: some View {
+    HStack(spacing: 0) {
+      if store.tracksChanges {
+        KitSegmented(
+          "Files shown",
+          selection: Binding(get: { store.list }, set: { store.send(.listPicked($0)) }),
+          options: [.changed, .all]
+        ) { list in
+          switch list {
+          case .changed: changedCount.map { "Changed \($0)" } ?? "Changed"
+          case .all: "All Files"
+          }
+        }
+        .help("Show only changed files, or all files")
+      }
+      Spacer(minLength: metrics.space2)
+      KitToolMenu(.more, label: "More") {
+        Toggle(
+          "Show Ignored Files",
+          isOn: Binding(get: { store.showsIgnored }, set: { _ in store.send(.ignoredToggled) })
+        )
+        .disabled(store.flatPaths != nil)
+        Divider()
+        Button("Reveal in Finder") {
+          guard let root = store.context?.root else { return }
+          NSWorkspace.shared.activateFileViewerSelecting([root])
+        }
+      }
+      InspectorCloseRoom()
+    }
+    .padding(.horizontal, metrics.scaled(6))
+    .frame(height: metrics.tabStrip)
+    if store.tracksChanges {
+      KitSearchField(
+        store.list == .all ? "Find in all files" : "Find in changed files",
+        text: Binding(get: { store.query }, set: { store.send(.queryChanged($0)) })
+      )
+      .onSubmit { store.send(.listFocusRequested) }
+      .onKeyPress(.downArrow) {
+        store.send(.listFocusRequested)
+        return .handled
+      }
+      .padding(
+        EdgeInsets(
+          top: metrics.scaled(2), leading: metrics.scaled(6), bottom: metrics.scaled(6), trailing: metrics.scaled(6)))
+    }
+  }
+
+  /// `nil` until git has answered.
+  private var changedCount: Int? {
+    store.check.answeredAt == nil ? nil : store.activeTree?.gitStatus.changedPaths.count
+  }
+}
+
+/// What the list holds, and when git last answered.
+private struct FilesFooter: View {
+  let store: StoreOf<FileExplorerFeature>
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+
+  var body: some View {
+    if let footer = store.footer {
+      // Every answer moves the start, so this only runs once answers stay out.
+      TimelineView(.periodic(from: footer.checkedAt.addingTimeInterval(60), by: 60)) { _ in
+        HStack(spacing: metrics.space2) {
+          Text(footer.words)
+          Spacer(minLength: 0)
+          Text(footer.age(at: .now))
+        }
+      }
+      .kitFont(.small)
+      .foregroundStyle(theme.text2)
+      .lineLimit(1)
+      .padding(.horizontal, metrics.scaled(14))
+      .padding(.vertical, metrics.space2)
+      .overlay(alignment: .top) { theme.line.frame(height: 1) }
+    }
+  }
+}
+
+private struct FilesListContent: View {
   @Bindable var store: StoreOf<FileExplorerFeature>
   let fileOpenActions: [OpenWorktreeAction]
   let resolvedOpenAction: OpenWorktreeAction?
   let onOpenFile: (URL, OpenWorktreeAction?) -> Void
   let onActivateFile: (URL) -> Void
-  let bottomBarInset: CGFloat
+  let onFocusTerminal: () -> Void
+  let agentForPath: () -> AgentStatus?
+  let onSendPath: (URL, AgentStatus) -> Void
   @State private var quickLookURL: URL?
+  @Environment(\.kitMetrics) private var metrics
   @Environment(OpenActionIconStore.self) private var iconStore: OpenActionIconStore?
   @Shared(.settingsFile) private var settingsFile
 
   var body: some View {
-    Group {
-      if let tree = store.activeTree, let rootListing = store.rootListing {
+    let flatPaths = store.flatPaths
+    VStack(spacing: 0) {
+      if let failure = store.rootFailure {
+        FilesFolderFailure(failure: failure, store: store)
+      } else if let tree = store.activeTree, flatPaths != nil || store.rootListing != nil {
+        if store.checkFailed {
+          KitMessage("Can’t read changes", mark: .icon(.warning), isInline: true) {
+            KitButton("Retry", help: "Check for changes again") { store.send(.refreshRequested) }
+          }
+          .padding([.horizontal, .bottom], metrics.scaled(6))
+        }
         FileExplorerOutlineView(
+          worktreeID: store.activeWorktreeID,
           tree: tree,
+          flatPaths: flatPaths,
+          conflictCount: flatPaths != nil && store.search == nil ? tree.gitStatus.conflictCount : 0,
+          showsIgnored: store.showsIgnored,
+          isPaneVisible: store.isVisible,
+          wantsFocus: store.listWantsFocus,
           fileOpenActions: fileOpenActions,
           resolvedOpenAction: resolvedOpenAction,
           menuIcon: menuIcon(for:),
           actions: FileExplorerOutlineActions(
+            isShown: { store.activeWorktreeID == $0 && store.context?.root == $1 },
             toggleDirectory: { store.send(.directoryToggled($0)) },
             select: { store.send(.rowSelected($0)) },
+            focusChanged: { store.send(.listFocusChanged($0)) },
+            focusTerminal: onFocusTerminal,
+            showChanges: {
+              store.send(.showChangesRequested(path: $0))
+              return store.alert == nil
+            },
+            agentForPath: agentForPath,
+            sendPath: onSendPath,
             activateFile: onActivateFile,
             openFile: onOpenFile,
             showMore: { store.send(.showMoreTapped(directory: $0)) },
             quickLook: { quickLookURL = $0 },
-            stageToggle: { store.send(.stageToggled(path: $0)) },
+            stage: { store.send(.stageRequested(path: $0, stages: $1)) },
             discard: { store.send(.discardRequested(path: $0)) },
             trash: { store.send(.trashRequested(path: $0)) },
             transferFiles: {
@@ -170,30 +199,13 @@ private struct FileExplorerTreeContent: View {
             createItem: { store.send(.createItemRequested(directory: $0, isDirectory: $1)) },
             consumePendingRename: { store.send(.pendingRenameConsumed) }
           ),
-          chromeTextSize: settingsFile.global.chromeTextSize,
-          bottomBarInset: bottomBarInset
+          chromeTextSize: settingsFile.global.chromeTextSize
         )
-        // The outline draws under the toolbar (top) and breadcrumb bar (bottom).
-        .ignoresSafeArea(.container, edges: .vertical)
         .quickLookPreview($quickLookURL)
         .onDisappear { quickLookURL = nil }
-        // Deletions live in the status snapshot, not the listing, so a folder
-        // whose files were all deleted still mounts the outline for tombstones.
-        // The empty hint sits behind the transparent outline, which keeps its
-        // right-click menu and drops working over the empty area.
-        .background {
-          if rootListing.entries.isEmpty, !rootListing.isTruncated, tree.gitStatus.statuses.isEmpty {
-            FileExplorerUnavailableView(
-              title: "Empty Folder",
-              description: "This worktree has no files."
-            )
-          }
-        }
-      } else if let failure = store.rootFailure {
-        FileExplorerRootFailureView(
-          failure: failure,
-          onRetry: { store.send(.refreshRequested) }
-        )
+        // Behind the transparent outline, which keeps its right-click menu and
+        // drops working over the empty area.
+        .background { FilesEmptyState(store: store) }
       } else {
         ProgressView()
           .controlSize(.small)
@@ -227,41 +239,53 @@ private struct FileExplorerTreeContent: View {
   }
 }
 
-private struct FileExplorerUnavailableView: View {
-  let title: String
-  let description: String
+/// Why the list has no rows.
+private struct FilesEmptyState: View {
+  let store: StoreOf<FileExplorerFeature>
 
   var body: some View {
-    ContentUnavailableView(
-      title,
-      systemImage: "folder.badge.questionmark",
-      description: Text(description)
-    )
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    if let paths = store.flatPaths {
+      if !paths.isEmpty {
+        EmptyView()
+      } else if store.search != nil {
+        KitEmptyState("No files found")
+      } else {
+        switch store.check {
+        case .checking: KitEmptyState("Checking changes…", icon: .refresh)
+        case .done: KitEmptyState("No changes", text: "Every file matches the last commit.", icon: .check)
+        case .failed: EmptyView()
+        }
+      }
+    } else if let listing = store.rootListing, listing.entries.isEmpty, !listing.isTruncated,
+      // Deleted files are rows too, and come from the status, not the listing.
+      store.activeTree?.gitStatus.statuses.isEmpty == true
+    {
+      KitEmptyState("Empty folder", text: "This worktree has no files.", icon: .folder)
+    }
   }
 }
 
-private struct FileExplorerRootFailureView: View {
+/// Why the worktree's folder cannot be shown.
+private struct FilesFolderFailure: View {
   let failure: FileExplorerListingError
-  let onRetry: () -> Void
+  let store: StoreOf<FileExplorerFeature>
 
   var body: some View {
-    ContentUnavailableView {
-      Label("Can't Read Folder", systemImage: "folder.badge.questionmark")
-    } description: {
-      Text(description)
-    } actions: {
-      Button("Try Again", action: onRetry)
-        .help("Reload this folder.")
+    switch failure {
+    case .notFound:
+      KitEmptyState("Folder missing", text: "It was moved or deleted outside Supacode.", icon: .folder) {
+        KitButton("Check Again", help: "Look for the folder again") { store.send(.folderCheckRequested) }
+      }
+    case .permissionDenied:
+      KitEmptyState("Can’t open this folder", text: "Supacode has no permission to read it.", icon: .lock) {
+        tryAgain
+      }
+    case .unreadable:
+      KitEmptyState("Can’t open this folder", text: "It cannot be read.", icon: .folder) { tryAgain }
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 
-  private var description: String {
-    switch failure {
-    case .notFound: "This folder no longer exists on disk."
-    case .permissionDenied: "Supacode doesn't have permission to read this folder."
-    case .unreadable: "This folder can't be read."
-    }
+  private var tryAgain: some View {
+    KitButton("Try Again", help: "Read this folder again") { store.send(.refreshRequested) }
   }
 }

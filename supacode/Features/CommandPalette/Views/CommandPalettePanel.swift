@@ -15,21 +15,16 @@ extension NSEvent {
 /// Floating key panel that hosts the command palette. Living in its own window
 /// keeps the main window's first responder untouched, so dismissing the palette
 /// returns keyboard focus to the terminal via the normal key-window sync (no
-/// manual focus restore needed). Kept `.titled` (with the titlebar chrome hidden)
-/// so the system applies the standard window corner radius, shadow, and border.
+/// manual focus restore needed). The window itself is clear and keeps its size;
+/// the surface in it brings its own ground, border and shadow, and may shrink.
 final class CommandPalettePanel: NSPanel {
-  // Fixed size (field + result list), matching the previous palette. The window
-  // is not resized dynamically: a `.titled` window lays out via constraints, and
-  // resizing it during a layout pass recurses and aborts.
-  static let contentSize = NSSize(width: 500, height: 254)
-
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { false }
 
   init() {
     super.init(
-      contentRect: NSRect(origin: .zero, size: Self.contentSize),
-      styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView],
+      contentRect: .zero,
+      styleMask: [.nonactivatingPanel, .borderless],
       backing: .buffered,
       defer: true
     )
@@ -38,11 +33,7 @@ final class CommandPalettePanel: NSPanel {
     isMovableByWindowBackground = false
     backgroundColor = .clear
     isOpaque = false
-    titlebarAppearsTransparent = true
-    titleVisibility = .hidden
-    standardWindowButton(.closeButton)?.isHidden = true
-    standardWindowButton(.miniaturizeButton)?.isHidden = true
-    standardWindowButton(.zoomButton)?.isHidden = true
+    hasShadow = false
     // Keep the palette visible when the main window is in native fullscreen.
     collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
     animationBehavior = .none
@@ -60,7 +51,7 @@ final class CommandPalettePanel: NSPanel {
 /// and shows / hides it in step with `isPresented`. Mirrors `WindowChromeObserver`.
 struct CommandPalettePanelHost: NSViewRepresentable {
   let store: StoreOf<CommandPaletteFeature>
-  let items: [CommandPaletteItem]
+  let items: CommandPaletteFeature.PanelContent
   let isPresented: Bool
 
   func makeNSView(context: Context) -> CommandPalettePanelHostView {
@@ -68,7 +59,8 @@ struct CommandPalettePanelHost: NSViewRepresentable {
   }
 
   func updateNSView(_ nsView: CommandPalettePanelHostView, context: Context) {
-    nsView.update(store: store, items: items, isPresented: isPresented)
+    nsView.update(
+      store: store, content: items, isPresented: isPresented, theme: context.environment.kitTheme)
   }
 
   static func dismantleNSView(_ nsView: CommandPalettePanelHostView, coordinator: ()) {
@@ -79,9 +71,11 @@ struct CommandPalettePanelHost: NSViewRepresentable {
 @MainActor
 final class CommandPalettePanelHostView: NSView {
   private var store: StoreOf<CommandPaletteFeature>
-  private var items: [CommandPaletteItem] = []
+  private var content = CommandPaletteFeature.PanelContent.commands([])
+  private var theme = KitTheme.system(.dark)
   private var panel: CommandPalettePanel?
   private var hostingView: NSHostingView<CommandPaletteOverlayView>?
+  private var shade: CommandPaletteShadeView?
   private nonisolated(unsafe) var resignObserver: NSObjectProtocol?
   private nonisolated(unsafe) var keyMonitor: Any?
   /// Held, not constructed per keystroke: the shared reference is cached weakly,
@@ -107,9 +101,13 @@ final class CommandPalettePanelHostView: NSView {
 
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-  func update(store: StoreOf<CommandPaletteFeature>, items: [CommandPaletteItem], isPresented: Bool) {
+  func update(
+    store: StoreOf<CommandPaletteFeature>, content: CommandPaletteFeature.PanelContent, isPresented: Bool,
+    theme: KitTheme
+  ) {
+    self.theme = theme
     self.store = store
-    self.items = items
+    self.content = content
     guard isPresented else {
       hidePanel()
       return
@@ -117,10 +115,10 @@ final class CommandPalettePanelHostView: NSView {
     // Already shown: refresh content only, preserving the in-flight query,
     // selection, and query-field focus against a background items refresh.
     if let hostingView {
-      hostingView.rootView = CommandPaletteOverlayView(store: store, items: items)
+      hostingView.rootView = CommandPaletteOverlayView(store: store, content: content, theme: theme)
       return
     }
-    showPanel(items: items)
+    showPanel()
   }
 
   func tearDown() {
@@ -128,29 +126,24 @@ final class CommandPalettePanelHostView: NSView {
     panel = nil
   }
 
-  private func showPanel(items: [CommandPaletteItem]) {
+  private func showPanel() {
     // Anchor over a key pane window; otherwise the main window hosting this
     // observer.
     guard let anchorWindow = (NSApp.keyWindow as? PaneWindow) ?? window else { return }
     let panel = self.panel ?? makePanel()
-    // Fresh hosting view on every present so `CommandPaletteOverlayView.task`
-    // re-runs and re-asserts first responder on the query field. The panel and
-    // its observer are reused, but `orderOut` alone never re-fires the task.
+    // Fresh hosting view on every present, so the query field arrives in the
+    // window again and takes the keyboard. The panel and its observer are reused,
+    // but `orderOut` alone never makes the field arrive again.
     let hostingView = NSHostingView(
-      rootView: CommandPaletteOverlayView(store: store, items: items)
+      rootView: CommandPaletteOverlayView(store: store, content: content, theme: theme)
     )
-    // Fill to the top edge: the titled window's hidden titlebar would otherwise
-    // inset the content via the safe area, leaving a gap above the search field.
-    hostingView.safeAreaRegions = []
-
-    // Tahoe liquid glass is the panel's only background. The panel, the hosting
-    // view, and the SwiftUI card are all transparent; the titled window applies
-    // the corner radius and clips to it, so the glass needs no radius of its own.
-    let glass = NSGlassEffectView()
-    glass.contentView = hostingView
-
-    panel.contentView = glass
+    // The window keeps its size while the surface in it changes.
+    hostingView.sizingOptions = []
+    // A light terminal theme on a dark system still needs a dark caret.
+    panel.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+    panel.contentView = hostingView
     self.hostingView = hostingView
+    showShade(in: anchorWindow)
     position(panel: panel, over: anchorWindow)
     if panel.parent !== anchorWindow {
       // The panel is reused; re-parent when a different window anchors it.
@@ -158,11 +151,27 @@ final class CommandPalettePanelHostView: NSView {
       anchorWindow.addChildWindow(panel, ordered: .above)
     }
     installKeyMonitorIfNeeded()
+    // A reused window of the same size is not laid out by itself before the field asks for the keyboard,
+    // and a field that does not exist yet never gets it.
+    panel.layoutIfNeeded()
     panel.makeKeyAndOrderFront(nil)
   }
 
+  /// Over everything in the window, its toolbar included, and clipped by the window's own corners: only the
+  /// frame view can do both.
+  private func showShade(in window: NSWindow) {
+    guard let frameView = window.contentView?.superview else { return }
+    let shade = CommandPaletteShadeView()
+    shade.wantsLayer = true
+    shade.layer?.backgroundColor = NSColor(theme.shade).cgColor
+    shade.frame = frameView.bounds
+    shade.autoresizingMask = [.width, .height]
+    frameView.addSubview(shade)
+    self.shade = shade
+  }
+
   // While the palette is key it must be the sole keystroke receiver: route each
-  // key-down through the panel's own shortcut handling first (its ⌘1..⌘5, arrow,
+  // key-down through the panel's own shortcut handling first (arrow keys, the switcher's ⌘1..⌘5,
   // and ctrl navigation), then swallow anything it and the field don't consume
   // so no app-menu shortcut or window behind ever sees it.
   private func installKeyMonitorIfNeeded() {
@@ -170,12 +179,12 @@ final class CommandPalettePanelHostView: NSView {
     keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
       guard let self, let panel = self.panel, panel.isKeyWindow else { return event }
       if panel.performKeyEquivalent(with: event) { return nil }
-      // Drive the palette's navigation / activation shortcuts (⌘1..⌘5, arrow
+      // Drive the panel's navigation / activation shortcuts (the switcher's ⌘1..⌘5, arrow
       // keys, ⌃P / ⌃N) here: in-view `.keyboardShortcut` buttons don't fire
       // through the panel's `performKeyEquivalent` and would stay registered
       // app-wide for the hosting view's lifetime.
-      if let index = Self.paletteActivationIndex(for: event) {
-        self.activatePaletteItem(at: index)
+      if self.store.mode == .worktreeSwitcher, let index = Self.paletteActivationIndex(for: event) {
+        self.activateSwitcherRow(at: index)
         return nil
       }
       // The palette's own shortcuts toggle it: same mode closes, the other mode
@@ -192,8 +201,15 @@ final class CommandPalettePanelHostView: NSView {
         }
         return nil
       }
+      // The row that offers a new worktree shows this shortcut.
+      if self.store.mode == .worktreeSwitcher, self.store.switcher.newWorktreeName != nil,
+        AppShortcuts.newWorktree.effective(from: self.settingsFile.global.shortcutOverrides)?.matches(event) == true
+      {
+        self.store.send(.activateSwitcherRow(self.store.switcher.matches.count))
+        return nil
+      }
       if let moveUp = Self.paletteMoveIsUp(for: event) {
-        self.movePaletteSelection(up: moveUp)
+        self.store.send(.moveSelection(moveUp ? .upSelection : .downSelection))
         return nil
       }
       // Command chords the palette can't resolve must not leak to the app behind
@@ -296,27 +312,9 @@ final class CommandPalettePanelHostView: NSView {
     }
   }
 
-  private func filteredPaletteItems() -> [CommandPaletteItem] {
-    CommandPaletteFeature.filterItems(
-      items: items,
-      query: store.query,
-      mode: store.mode,
-      recencyByID: store.recencyByItemID,
-      now: .now
-    )
-  }
-
-  private func activatePaletteItem(at index: Int) {
-    let filtered = filteredPaletteItems()
-    guard filtered.indices.contains(index - 1) else {
-      NSSound.beep()
-      return
-    }
-    store.send(.activateItem(filtered[index - 1]))
-  }
-
-  private func movePaletteSelection(up: Bool) {
-    store.send(.moveSelection(up ? .upSelection : .downSelection, itemsCount: filteredPaletteItems().count))
+  private func activateSwitcherRow(at index: Int) {
+    guard store.switcher.matches.indices.contains(index - 1) else { return NSSound.beep() }
+    store.send(.activateSwitcherRow(index - 1))
   }
 
   private func removeKeyMonitor() {
@@ -326,10 +324,12 @@ final class CommandPalettePanelHostView: NSView {
   }
 
   private func hidePanel() {
-    // Drop the hosting view so the next present builds a fresh one (re-running
-    // the focus task); the panel and its observer are kept for reuse.
+    // Drop the hosting view so the next present builds a fresh one (whose
+    // field takes the keyboard); the panel and its observer are kept for reuse.
     removeKeyMonitor()
     hostingView = nil
+    shade?.removeFromSuperview()
+    shade = nil
     guard let panel else { return }
     if panel.isVisible {
       let parent = panel.parent
@@ -375,14 +375,25 @@ final class CommandPalettePanelHostView: NSView {
     store.send(.setPresented(false))
   }
 
-  private func position(panel: CommandPalettePanel, over mainWindow: NSWindow) {
-    let content = mainWindow.contentLayoutRect
-    let origin = mainWindow.convertPoint(toScreen: content.origin)
-    let size = CommandPalettePanel.contentSize
-    let minX = origin.x + (content.width - size.width) / 2
-    // Card top sits ~30% down the content area, matching the previous overlay.
-    let topLeftY = origin.y + content.height - max(0, content.height * 0.3)
-    let minY = max(origin.y, topLeftY - size.height)
-    panel.setFrame(NSRect(x: minX, y: minY, width: size.width, height: size.height), display: false)
+  private func position(panel: CommandPalettePanel, over window: NSWindow) {
+    let margin = CommandPaletteOverlayView.margin
+    let metrics = KitMetrics(scale: settingsFile.global.chromeTextSize.scale)
+    let width = metrics.scaled(WorktreeSwitcherView.width)
+    let height = WorktreeSwitcherView.height(metrics)
+    var left = (window.frame.midX - width / 2).rounded()
+    var top = window.frame.maxY - 112
+    // All of it stays on the screen; on one too small, its left and top do.
+    if let screen = window.screen?.visibleFrame {
+      left = max(min(left, screen.maxX - width), screen.minX)
+      top = min(max(top, screen.minY + height), screen.maxY)
+    }
+    panel.setFrame(
+      NSRect(x: left, y: top - height, width: width, height: height).insetBy(dx: -margin, dy: -margin),
+      display: false)
   }
+}
+
+/// Dims the window and lets every click through; the first one closes the palette.
+private final class CommandPaletteShadeView: NSView {
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

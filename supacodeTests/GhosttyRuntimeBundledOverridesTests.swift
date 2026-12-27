@@ -53,6 +53,13 @@ struct GhosttyRuntimeBundledOverridesTests {
     #expect(light.windowTintColor().isLightColor)
   }
 
+  @Test(.dependencies) func panesWithoutTheKeyboardAreNotDimmedByDefault() {
+    let runtime = GhosttyRuntime(
+      initialColorScheme: .dark,
+      configResolutionPlan: .init(loadUserDefaultFiles: false, loadSupacodeUserConfig: false))
+    #expect(runtime.unfocusedSplitOverlayOpacity() == 0)
+  }
+
   /// Shell integration must NOT be disabled in the bundled overrides: surfaces
   /// run the real shell with zmx injected as a `command-wrapper`, so Ghostty
   /// integrates the shell exactly as without zmx. Forcing `none` here would
@@ -86,6 +93,15 @@ struct GhosttyRuntimeBundledOverridesTests {
     #expect(overrides.contains("keybind = super+g=unbind"))
     #expect(overrides.contains("keybind = super+shift+g=unbind"))
     #expect(overrides.contains("keybind = super+shift+f=unbind"))
+  }
+
+  @Test func commandReturnIsNotFullScreenUnlessTheUserBindsIt() {
+    let line = "keybind = super+enter=unbind"
+    #expect(GhosttyRuntime.firstDefaultsString.split(separator: "\n").contains { $0 == line })
+    // The later tiers would undo a binding in the user's Ghostty config.
+    #expect(!GhosttyRuntime.bundledOverridesString.contains(line))
+    #expect(!GhosttyRuntime.appOwnedOverridesString.contains(line))
+    #expect(!AppShortcuts.ghosttyKeybindConfigLines(from: [:]).contains(line))
   }
 
   @Test func configResolutionMergeLoadsBothTiers() {

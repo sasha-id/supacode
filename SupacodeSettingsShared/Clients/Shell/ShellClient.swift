@@ -257,15 +257,17 @@ nonisolated private func runProcessRawData(
     exitContinuation.finish()
   }
   try process.run()
+  let exit = Task.detached { await exitEvents.first { _ in true } ?? EXIT_FAILURE }
   // Drain concurrently with the exit wait; the deadline is a stall backstop, not
-  // an expected path (a blob read closes the pipe on exit).
+  // an expected path. It starts at the exit, so a slow command is never cut short.
   async let stdoutData = ShellClient.readToEndOrDeadline(
-    from: outputPipe.fileHandleForReading, deadlineSeconds: rawDataReadDeadlineSeconds)
+    from: outputPipe.fileHandleForReading, deadlineSeconds: rawDataReadDeadlineSeconds, after: exit)
   async let stderrData = ShellClient.readToEndOrDeadline(
-    from: errorPipe.fileHandleForReading, deadlineSeconds: rawDataReadDeadlineSeconds)
-  var exitCode: Int32 = EXIT_FAILURE
-  for await status in exitEvents {
-    exitCode = status
+    from: errorPipe.fileHandleForReading, deadlineSeconds: rawDataReadDeadlineSeconds, after: exit)
+  let exitCode = await withTaskCancellationHandler {
+    await exit.value
+  } onCancel: {
+    process.terminate()
   }
   let stdout = await stdoutData
   let stderr = await stderrData
@@ -345,6 +347,13 @@ nonisolated private func runProcessHandle(
     sendTerminationSignals(to: pid)
   }
   let events = AsyncThrowingStream<ShellStreamEvent, Error> { continuation in
+    // Terminate the child only when the consuming task is cancelled (e.g. a
+    // remote load probe timing out). Installed before the launch: a handler set
+    // after the cancellation is never called, and the child would live on.
+    continuation.onTermination = { @Sendable termination in
+      guard case .cancelled = termination else { return }
+      terminate()
+    }
     Task.detached {
       let outputAccumulator = ShellOutputAccumulator()
       let process = Process()
@@ -370,21 +379,12 @@ nonisolated private func runProcessHandle(
       }
       do {
         try process.run()
-        // Terminate the child only when the consuming task is cancelled (e.g. a
-        // remote load probe timing out); on normal completion the process already
-        // exited, so signalling its pid would risk a reused pid.
         let pid = process.processIdentifier
         let terminateRaced = signalState.withValue { state -> Bool in
           state.pid = pid
           return state.terminateRequested
         }
         if terminateRaced { sendTerminationSignals(to: pid) }
-        continuation.onTermination = { @Sendable termination in
-          guard case .cancelled = termination else { return }
-          // Skip the signal once the process is reaped so a cancel that races a
-          // natural exit never targets a reused pid.
-          sendTerminationSignals(to: signalState.withValue { $0.exited ? 0 : $0.pid })
-        }
         let stdoutTask = Task.detached {
           for await line in lineStream(from: outputHandle) {
             await outputAccumulator.append(line, source: .stdout)
@@ -583,7 +583,7 @@ extension ShellClient {
   /// holds the pipe past the deadline can't pin a cooperative-pool thread, and
   /// buffered bytes are still returned rather than dropped (#504).
   nonisolated static func readToEndOrDeadline(
-    from handle: FileHandle, deadlineSeconds: UInt64
+    from handle: FileHandle, deadlineSeconds: UInt64, after exit: Task<Int32, Never>? = nil
   ) async -> Data {
     let buffer = LockIsolated(Data())
     let pending = LockIsolated<CheckedContinuation<Data, Never>?>(nil)
@@ -598,6 +598,7 @@ extension ShellClient {
         Self.finishDrain(pending: pending, buffer: buffer, handle: handle)
       }
       Task {
+        _ = await exit?.value
         try? await Task.sleep(nanoseconds: deadlineSeconds * 1_000_000_000)
         Self.finishDrain(pending: pending, buffer: buffer, handle: handle)
       }

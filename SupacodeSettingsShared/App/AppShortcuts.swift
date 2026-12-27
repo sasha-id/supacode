@@ -10,7 +10,7 @@ public nonisolated enum AppShortcutID: Codable, Hashable, Sendable, CodingKeyRep
   case toggleLeftSidebar, revealInSidebar
   case expandAllSidebarGroups, collapseAllSidebarGroups
   case newWorktree, refreshWorktrees, archivedWorktrees, archiveWorktree
-  case deleteWorktree, confirmWorktreeAction
+  case deleteWorktree
   case selectNextWorktree, selectPreviousWorktree
   case worktreeHistoryBack, worktreeHistoryForward
   case selectWorktree(Int)
@@ -22,7 +22,7 @@ public nonisolated enum AppShortcutID: Codable, Hashable, Sendable, CodingKeyRep
   case splitRight, splitLeft, splitDown, splitUp
   case focusSplitLeft, focusSplitRight, focusSplitUp, focusSplitDown
   case toggleSplitZoom, equalizeSplits
-  case jumpToLatestUnread
+  case jumpToLatestUnread, previousAgent, showFailureOutput
   case togglePullRequestInspector, toggleFilesInspector, toggleNotificationsInspector
   case startSearch, findNext, findPrevious, useSelectionForFind
 
@@ -58,7 +58,6 @@ public nonisolated enum AppShortcutID: Codable, Hashable, Sendable, CodingKeyRep
     case .archivedWorktrees: "archivedWorktrees"
     case .archiveWorktree: "archiveWorktree"
     case .deleteWorktree: "deleteWorktree"
-    case .confirmWorktreeAction: "confirmWorktreeAction"
     case .selectNextWorktree: "selectNextWorktree"
     case .selectPreviousWorktree: "selectPreviousWorktree"
     case .worktreeHistoryBack: "worktreeHistoryBack"
@@ -91,6 +90,8 @@ public nonisolated enum AppShortcutID: Codable, Hashable, Sendable, CodingKeyRep
     case .toggleSplitZoom: "toggleSplitZoom"
     case .equalizeSplits: "equalizeSplits"
     case .jumpToLatestUnread: "jumpToLatestUnread"
+    case .previousAgent: "previousAgent"
+    case .showFailureOutput: "showFailureOutput"
     case .togglePullRequestInspector: "togglePullRequestInspector"
     case .toggleFilesInspector: "toggleFilesInspector"
     case .toggleNotificationsInspector: "toggleNotificationsInspector"
@@ -115,7 +116,6 @@ public nonisolated enum AppShortcutID: Codable, Hashable, Sendable, CodingKeyRep
     "archivedWorktrees": .archivedWorktrees,
     "archiveWorktree": .archiveWorktree,
     "deleteWorktree": .deleteWorktree,
-    "confirmWorktreeAction": .confirmWorktreeAction,
     "selectNextWorktree": .selectNextWorktree,
     "selectPreviousWorktree": .selectPreviousWorktree,
     "worktreeHistoryBack": .worktreeHistoryBack,
@@ -147,6 +147,8 @@ public nonisolated enum AppShortcutID: Codable, Hashable, Sendable, CodingKeyRep
     "selectNextTab": .selectNextTab,
     "selectPreviousTab": .selectPreviousTab,
     "jumpToLatestUnread": .jumpToLatestUnread,
+    "previousAgent": .previousAgent,
+    "showFailureOutput": .showFailureOutput,
     "togglePullRequestInspector": .togglePullRequestInspector,
     "toggleFilesInspector": .toggleFilesInspector,
     "toggleNotificationsInspector": .toggleNotificationsInspector,
@@ -173,58 +175,59 @@ public nonisolated enum AppShortcutID: Codable, Hashable, Sendable, CodingKeyRep
     self = id
   }
 
-  // Human-readable name for display in settings and tooltips.
+  // As the menu bar writes it, so that a shortcut is found under the name he sees there.
   public var displayName: String {
     switch self {
     case .commandPalette: "Command Palette"
     case .worktreeSwitcher: "Go to Worktree"
-    case .openSettings: "Open Settings"
+    case .openSettings: "Settings"
     case .showMainWindow: "Show Main Window"
-    case .toggleLeftSidebar: "Toggle Left Sidebar"
+    case .toggleLeftSidebar: "Show Sidebar"
     case .revealInSidebar: "Reveal in Sidebar"
-    case .expandAllSidebarGroups: "Expand All Sidebar Groups"
-    case .collapseAllSidebarGroups: "Collapse All Sidebar Groups"
+    case .expandAllSidebarGroups: "Expand All"
+    case .collapseAllSidebarGroups: "Collapse All"
     case .newWorktree: "New Worktree"
-    case .refreshWorktrees: "Refresh Worktrees"
+    case .refreshWorktrees: "Refresh"
     case .archivedWorktrees: "Archived Worktrees"
     case .archiveWorktree: "Archive Worktree"
     case .deleteWorktree: "Delete Worktree"
-    case .confirmWorktreeAction: "Confirm Worktree Action"
-    case .selectNextWorktree: "Select Next Worktree"
-    case .selectPreviousWorktree: "Select Previous Worktree"
-    case .worktreeHistoryBack: "Back in Worktree History"
-    case .worktreeHistoryForward: "Forward in Worktree History"
+    case .selectNextWorktree: "Next Worktree"
+    case .selectPreviousWorktree: "Previous Worktree"
+    case .worktreeHistoryBack: "Back"
+    case .worktreeHistoryForward: "Forward"
     case .selectWorktree(let index): "Select Worktree \(index == 0 ? 10 : index)"
     case .selectTab(let index): "Select Tab \(index)"
     case .selectNextTab: "Select Next Tab"
     case .selectPreviousTab: "Select Previous Tab"
     case .openWorktree: "Open Worktree"
     case .revealInFinder: "Reveal in Finder"
-    case .openRepository: "Open Repository or Folder"
+    case .openRepository: "Add Local Repository or Folder"
     case .addRemoteRepository: "Add Remote Repository or Folder"
-    case .cloneRepository: "Clone Repository to Local Folder"
+    case .cloneRepository: "Clone Repository"
     case .openPullRequest: "Open Pull Request"
     case .copyPath: "Copy Path"
     case .runScript: "Run Script"
-    case .stopRunScript: "Stop Run Script"
+    case .stopRunScript: "Stop Script"
     case .renameTab: "Rename Tab"
-    case .toggleWindowMode: "Toggle Window Mode"
+    case .toggleWindowMode: "Move to New Window"
     case .newTerminalTab: "New Terminal Tab"
     case .closeTab: "Close Tab"
     case .splitRight: "Split Right"
     case .splitLeft: "Split Left"
     case .splitDown: "Split Down"
     case .splitUp: "Split Up"
-    case .focusSplitLeft: "Focus Split Left"
-    case .focusSplitRight: "Focus Split Right"
-    case .focusSplitUp: "Focus Split Up"
-    case .focusSplitDown: "Focus Split Down"
-    case .toggleSplitZoom: "Toggle Split Zoom"
-    case .equalizeSplits: "Equalize Splits"
-    case .jumpToLatestUnread: "Jump to Latest Unread"
-    case .togglePullRequestInspector: "Toggle Pull Request Inspector"
-    case .toggleFilesInspector: "Toggle Files Inspector"
-    case .toggleNotificationsInspector: "Toggle Notifications Inspector"
+    case .focusSplitLeft: "Focus Left"
+    case .focusSplitRight: "Focus Right"
+    case .focusSplitUp: "Focus Up"
+    case .focusSplitDown: "Focus Down"
+    case .toggleSplitZoom: "Zoom Pane"
+    case .equalizeSplits: "Make Panes Equal"
+    case .jumpToLatestUnread: "Next Agent That Needs You"
+    case .previousAgent: "Previous Agent That Needs You"
+    case .showFailureOutput: "Show Output of Failed Script"
+    case .togglePullRequestInspector: "Show Pull Request"
+    case .toggleFilesInspector: "Show Files"
+    case .toggleNotificationsInspector: "Show Notifications"
     case .startSearch: "Find"
     case .findNext: "Find Next"
     case .findPrevious: "Find Previous"
@@ -295,6 +298,20 @@ public struct AppShortcut: Identifiable {
     self.isCustomizable = isCustomizable
   }
 
+  /// Off, and without keys, until the user records some.
+  init(withoutKeys id: AppShortcutID) {
+    self.id = id
+    keyEquivalent = KeyEquivalent("\0")
+    modifiers = []
+    keyCode = nil
+    keyCodeIsExplicit = false
+    ghosttyKeyName = ""
+    isEnabledByDefault = false
+    isCustomizable = true
+  }
+
+  public var hasKeys: Bool { keyEquivalent.character != "\0" }
+
   public var displayName: String { id.displayName }
 
   public var keyboardShortcut: KeyboardShortcut {
@@ -319,6 +336,7 @@ public struct AppShortcut: Identifiable {
   }
 
   public var displaySymbols: [String] {
+    guard hasKeys else { return [] }
     if let keyCode {
       return AppShortcutOverride.displaySymbols(for: keyCode, modifiers: rawModifierFlags)
     }
@@ -413,20 +431,20 @@ public enum AppShortcutCategory: String, CaseIterable, Sendable {
   case general
   case sidebar
   case worktrees
-  case worktreeSelection
-  case layout
-  case tabSelection
-  case actions
+  case tabs
+  case panes
+  case pullRequestsAndFiles
+  case scripts
 
   public var displayName: String {
     switch self {
     case .general: "General"
     case .sidebar: "Sidebar"
     case .worktrees: "Worktrees"
-    case .worktreeSelection: "Worktree Selection"
-    case .layout: "Layout"
-    case .tabSelection: "Tab"
-    case .actions: "Actions"
+    case .tabs: "Tabs"
+    case .panes: "Panes"
+    case .pullRequestsAndFiles: "Pull requests and files"
+    case .scripts: "Scripts"
     }
   }
 }
@@ -474,10 +492,6 @@ public enum AppShortcuts {
   public static let deleteWorktree = AppShortcut(
     id: .deleteWorktree,
     keyEquivalent: .delete, ghosttyKeyName: "backspace", modifiers: [.command, .shift]
-  )
-  public static let confirmWorktreeAction = AppShortcut(
-    id: .confirmWorktreeAction,
-    keyEquivalent: .return, ghosttyKeyName: "enter", modifiers: .command
   )
   public static let selectNextWorktree = AppShortcut(
     id: .selectNextWorktree,
@@ -578,6 +592,11 @@ public enum AppShortcuts {
   public static let jumpToLatestUnread = AppShortcut(
     id: .jumpToLatestUnread, key: "u", modifiers: [.command, .shift]
   )
+  public static let previousAgent = AppShortcut(withoutKeys: .previousAgent)
+  public static let showFailureOutput = AppShortcut(
+    id: .showFailureOutput,
+    keyEquivalent: .return, ghosttyKeyName: "enter", modifiers: [.command, .control]
+  )
   public static let togglePullRequestInspector = AppShortcut(
     id: .togglePullRequestInspector, key: "g", modifiers: [.command, .option]
   )
@@ -635,7 +654,10 @@ public enum AppShortcuts {
   public static let groups: [AppShortcutGroup] = [
     AppShortcutGroup(
       category: .general,
-      shortcuts: [worktreeSwitcher, commandPalette, openSettings, showMainWindow]
+      shortcuts: [
+        worktreeSwitcher, commandPalette, jumpToLatestUnread, previousAgent, toggleNotificationsInspector,
+        openSettings, showMainWindow,
+      ]
     ),
     AppShortcutGroup(
       category: .sidebar,
@@ -644,34 +666,31 @@ public enum AppShortcuts {
     AppShortcutGroup(
       category: .worktrees,
       shortcuts: [
-        newWorktree, refreshWorktrees, archivedWorktrees, archiveWorktree,
-        deleteWorktree, confirmWorktreeAction, selectNextWorktree, selectPreviousWorktree,
-        worktreeHistoryBack, worktreeHistoryForward,
+        newWorktree, archiveWorktree, deleteWorktree, archivedWorktrees, refreshWorktrees,
+        selectNextWorktree, selectPreviousWorktree, worktreeHistoryBack, worktreeHistoryForward,
+      ] + worktreeSelection + [openRepository, addRemoteRepository, cloneRepository]
+    ),
+    AppShortcutGroup(
+      category: .tabs,
+      shortcuts: [newTerminalTab, closeTab] + tabSelection + [
+        selectPreviousTab, selectNextTab, renameTab, startSearch, findNext, findPrevious, useSelectionForFind,
       ]
     ),
-    AppShortcutGroup(category: .worktreeSelection, shortcuts: worktreeSelection),
     AppShortcutGroup(
-      category: .layout,
+      category: .panes,
       shortcuts: [
-        splitRight, splitLeft, splitDown, splitUp,
-        focusSplitLeft, focusSplitRight, focusSplitUp, focusSplitDown,
+        splitRight, splitDown, splitLeft, splitUp,
+        focusSplitRight, focusSplitLeft, focusSplitDown, focusSplitUp,
         toggleSplitZoom, equalizeSplits, toggleWindowMode,
       ]
     ),
     AppShortcutGroup(
-      category: .tabSelection,
-      shortcuts: [newTerminalTab, closeTab, renameTab]
-        + tabSelection + [selectPreviousTab, selectNextTab]
-        + [startSearch, findNext, findPrevious, useSelectionForFind]
-    ),
-    AppShortcutGroup(
-      category: .actions,
+      category: .pullRequestsAndFiles,
       shortcuts: [
-        openWorktree, revealInFinder, openRepository, addRemoteRepository, cloneRepository,
-        openPullRequest, copyPath, runScript, stopRunScript, jumpToLatestUnread,
-        togglePullRequestInspector, toggleFilesInspector, toggleNotificationsInspector,
+        openPullRequest, togglePullRequestInspector, toggleFilesInspector, openWorktree, revealInFinder, copyPath,
       ]
     ),
+    AppShortcutGroup(category: .scripts, shortcuts: [runScript, stopRunScript, showFailureOutput]),
   ]
 
   // MARK: - All shortcuts.
@@ -702,40 +721,6 @@ public enum AppShortcuts {
       }
       return line
     }
-  }
-
-  // MARK: - Conflict detection.
-
-  // Computes conflict warnings for all shortcuts given the current overrides.
-  public static func conflictWarnings(
-    from overrides: [AppShortcutID: AppShortcutOverride]
-  ) -> [AppShortcutID: String] {
-    let reserved = AppShortcutOverride.allReservedDisplayStrings()
-    var displayToIDs: [String: [AppShortcutID]] = [:]
-    var warnings: [AppShortcutID: String] = [:]
-
-    for shortcut in all {
-      guard let effective = shortcut.effective(from: overrides) else { continue }
-      let display = effective.display
-      displayToIDs[display, default: []].append(shortcut.id)
-
-      if reserved.contains(display) {
-        warnings[shortcut.id] = "\(display) is reserved by the system."
-      }
-    }
-
-    for (_, ids) in displayToIDs where ids.count > 1 {
-      for id in ids {
-        let others = ids.filter { $0 != id }
-        let otherLabels = others.compactMap { otherID in
-          all.first { $0.id == otherID }?.displayName
-        }
-        let existing = warnings[id].map { $0 + " " } ?? ""
-        warnings[id] = existing + "Conflicts with \(otherLabels.joined(separator: ", "))."
-      }
-    }
-
-    return warnings
   }
 }
 

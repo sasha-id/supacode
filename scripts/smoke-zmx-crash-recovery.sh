@@ -232,10 +232,11 @@ surface_still_exists() {
 }
 
 recovered_state_exists() {
-  tab_exists
-  surface_still_exists
-  session_exists
-  capture_session_clients
+  # Runs as a condition, where `set -e` is off: chain, or only the last counts.
+  tab_exists &&
+    surface_still_exists &&
+    session_exists &&
+    capture_session_clients
 }
 
 recovered_state_stays_alive() {

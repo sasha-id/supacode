@@ -63,16 +63,16 @@ struct SidebarStructureInputsTests {
       $0.defaultAppStorage = .inMemory
     } operation: {
       var state = makeState()
-      state.sidebarItems[id: Self.worktreeID]?.agentSnapshot.agents = [
-        .init(agent: .claude, activity: .busy)
+      state.sidebarItems[id: Self.worktreeID]?.agentSnapshot.statuses = [
+        .init(agent: .claude, surfaceID: UUID(), state: .init(.working))
       ]
       state.recomputeSidebarStructureIfChanged()
 
-      // A second badge leaves the row's Active classification at `.agent`, and
-      // the walk reads nothing else off the snapshot.
+      // A second working agent leaves the row's status alone, and the walk
+      // reads nothing else off the snapshot.
       state.sidebarStructure = .empty
-      state.sidebarItems[id: Self.worktreeID]?.agentSnapshot.agents.append(
-        .init(agent: .codex, activity: .busy)
+      state.sidebarItems[id: Self.worktreeID]?.agentSnapshot.statuses.append(
+        .init(agent: .codex, surfaceID: UUID(), state: .init(.working))
       )
       state.sidebarItems[id: Self.worktreeID]?.agentSnapshot.isWorking = true
       state.recomputeSidebarStructureIfChanged()
@@ -96,14 +96,25 @@ struct SidebarStructureInputsTests {
     }
   }
 
-  @Test func aClassificationFlipRunsIt() {
+  @Test func onlyAgentsAndTheSetOfRowsRebuildTheAgentOverview() {
+    let projection = WorktreeRowProjection(
+      surfaceIDs: [], isProgressBusy: true, hasUnseenNotifications: true, notifications: [])
+    #expect(
+      !SidebarItemFeature.Action.terminalProjectionChanged(projection).cacheInvalidations.contains(.agentOverview))
+    #expect(SidebarItemFeature.Action.agentSnapshotChanged(.init()).cacheInvalidations.contains(.agentOverview))
+    #expect(SidebarItemFeature.Action.lifecycleChanged(.idle).cacheInvalidations.contains(.agentOverview))
+    #expect(CacheInvalidations.allSidebar.contains(.agentOverview))
+    #expect(!RepositoriesFeature.Action.setStatusFilter(.all).cacheInvalidations.contains(.agentOverview))
+  }
+
+  @Test func aStatusFlipRunsIt() {
     withDependencies {
       $0.defaultAppStorage = .inMemory
     } operation: {
       var state = makeState()
 
       state.sidebarStructure = .empty
-      state.sidebarItems[id: Self.worktreeID]?.hasUnseenNotifications = true
+      state.sidebarItems[id: Self.worktreeID]?.isProgressBusy = true
       state.recomputeSidebarStructureIfChanged()
 
       #expect(state.sidebarStructure != .empty)

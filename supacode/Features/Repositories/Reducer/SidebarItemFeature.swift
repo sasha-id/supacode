@@ -13,15 +13,6 @@ enum WorktreeAccent: Hashable, Sendable {
     if isPinned { return .pinned }
     return .default
   }
-
-  func shapeStyle(emphasized: Bool) -> AnyShapeStyle {
-    guard !emphasized else { return AnyShapeStyle(.secondary) }
-    return switch self {
-    case .main: AnyShapeStyle(.yellow)
-    case .pinned: AnyShapeStyle(.orange)
-    case .default: AnyShapeStyle(.tertiary)
-    }
-  }
 }
 
 /// Per-row sidebar feature. The view body reads exclusively from this state;
@@ -72,6 +63,8 @@ struct SidebarItemFeature {
     var customTint: RepositoryColor?
 
     var lifecycle: Lifecycle = .idle
+    /// When the lifecycle's present step began; nil while idle.
+    var stepSince: Date?
 
     enum Lifecycle: Equatable, Sendable {
       case idle
@@ -81,9 +74,7 @@ struct SidebarItemFeature {
       case deletingScript
       case deleting
 
-      /// True for the wind-down states that should drop out of the Active
-      /// rail. `.pending` stays eligible: a row running its setup script is
-      /// exactly what Active is meant to surface.
+      /// True for the wind-down states.
       var isTerminating: Bool {
         switch self {
         case .archiving, .deletingScript, .deleting: return true
@@ -95,10 +86,6 @@ struct SidebarItemFeature {
     var addedLines: Int?
     var removedLines: Int?
     var pullRequest: ForgePullRequest?
-    /// Branch name at PR-query start; on result land, mismatched results are dropped.
-    /// Cleared by the next row dispatch or reconcile; may linger after a refresh
-    /// that failed before dispatching rows.
-    var pullRequestBranchAtQueryTime: String?
 
     var runningScripts: IdentifiedArrayOf<RunningScript> = []
 
@@ -106,14 +93,51 @@ struct SidebarItemFeature {
       /// Matches `ScriptDefinition.id`.
       let id: UUID
       var tint: RepositoryColor
+      /// The name it was started with.
+      var name: String?
+      var startedAt: Date?
     }
 
     var agentSnapshot: AgentPresenceFeature.RowSnapshot = .init()
     var agents: [AgentPresenceFeature.AgentInstance] { agentSnapshot.agents }
     var hasAgentActivity: Bool { agentSnapshot.isWorking }
-    /// An agent on this row stopped on an error. Sticky until it restarts or the
-    /// user focuses the surface, and the top-priority Active-rail bucket.
-    var hasAgentError: Bool { agentSnapshot.hasError }
+    /// What the row shows as its mark, and since when. Derived, so a row can never
+    /// disagree with its own agents, programs or lifecycle.
+    var activity: ActivityState {
+      switch lifecycle {
+      case .pending:
+        guard isFailedCreation, let failure else { return ActivityState(.creating, since: stepSince) }
+        return ActivityState(.failed, since: failure.since)
+      case .archiving: return ActivityState(.archiving, since: stepSince)
+      case .deletingScript, .deleting: return ActivityState(.deleting, since: stepSince)
+      case .idle: break
+      }
+      if isMissing { return ActivityState(.missing) }
+      if let failure { return ActivityState(.failed, since: failure.since) }
+      // Read for every row on every tick; `statuses` is sorted, so the first leads.
+      let agents = agentSnapshot.statuses.first?.state ?? .idle
+      guard hasRunningProgram else { return agents }
+      return .mostUrgent([agents, ActivityState(.working, since: programSince)])
+    }
+    /// A script, or a program that reports progress.
+    fileprivate var hasRunningProgram: Bool { isProgressBusy || !runningScripts.isEmpty }
+    /// When the first of the programs running now began.
+    var programSince: Date?
+
+    /// What went wrong outside an agent, such as a script. Wins over the agents while set.
+    var failure: RowFailure?
+    /// What is happening to the worktree itself, or why it cannot be worked in: the second line of its row.
+    var step: String? {
+      switch lifecycle {
+      case .pending: isFailedCreation ? failure?.firstLine : "Creating"
+      case .archiving: "Running archive script"
+      case .deletingScript: "Running delete script"
+      case .deleting: "Deleting"
+      case .idle: isMissing ? "Folder missing" : failure?.firstLine
+      }
+    }
+    /// There is no worktree behind this row, only what was typed for it.
+    var isFailedCreation: Bool { id.isPending && failure != nil }
 
     var surfaceIDs: [UUID] = []
     /// Sticky once `terminalProjectionChanged` arrives, so a subsequent
@@ -126,12 +150,6 @@ struct SidebarItemFeature {
     /// True when every tab in the worktree is hibernated. Drives the sleep marker.
     var allTabsDormant: Bool = false
     var notifications: IdentifiedArrayOf<WorktreeTerminalNotification> = []
-    /// Per-surface outstanding unread counts. Survives cap trimming of
-    /// `notifications`; the inspector synthesizes a row for a surface here whose
-    /// notifications were all pruned.
-    var unseenSurfaces: [WorktreeUnseenSurface] = []
-    /// True when either Ghostty progress is busy or an agent is busy on a surface.
-    var isTaskRunning: Bool { isProgressBusy || hasAgentActivity }
 
     var isDragging: Bool = false
     /// One-shot focus token: set when a selection arrives with `focusTerminal: true`.
@@ -141,11 +159,11 @@ struct SidebarItemFeature {
   enum Action: Equatable, Sendable {
     case lifecycleChanged(State.Lifecycle)
     case diffStatsChanged(added: Int?, removed: Int?)
-    case pullRequestQueryStarted(branch: String)
     case pullRequestChanged(ForgePullRequest?, branchAtQueryTime: String)
     case pullRequestDetailApplied(pullRequestNumber: Int, ForgePullRequestDetail)
     case agentSnapshotChanged(AgentPresenceFeature.RowSnapshot)
     case terminalProjectionChanged(WorktreeRowProjection)
+    case failureChanged(RowFailure?)
     case dragSessionChanged(isDragging: Bool)
     case focusTerminalRequested
     case focusTerminalConsumed
@@ -157,6 +175,10 @@ struct SidebarItemFeature {
       case .lifecycleChanged(let next):
         guard state.lifecycle != next else { return .none }
         state.lifecycle = next
+        @Dependency(\.date) var date
+        state.stepSince = next == .idle ? nil : date.now
+        // It runs again.
+        if next.isTerminating { state.failure = nil }
         return .none
 
       case .diffStatsChanged(let added, let removed):
@@ -165,28 +187,16 @@ struct SidebarItemFeature {
         state.removedLines = removed
         return .none
 
-      case .pullRequestQueryStarted(let branch):
-        guard state.pullRequestBranchAtQueryTime != branch else { return .none }
-        state.pullRequestBranchAtQueryTime = branch
-        return .none
-
       case .pullRequestChanged(let pullRequest, let branchAtQueryTime):
         // Drop late results for a branch the row no longer represents.
         guard branchAtQueryTime == state.branchName else { return .none }
         let incoming = Self.preservingEnrichment(of: pullRequest, over: state.pullRequest)
-        guard state.pullRequest != incoming else {
-          if state.pullRequestBranchAtQueryTime != nil {
-            state.pullRequestBranchAtQueryTime = nil
-          }
-          return .none
-        }
+        guard state.pullRequest != incoming else { return .none }
         state.pullRequest = incoming
-        state.pullRequestBranchAtQueryTime = nil
         return .none
 
       case .pullRequestDetailApplied(let pullRequestNumber, let detail):
-        // Detail enrichment never arms or clears the branch watermark, and its
-        // payload type carries no state or merge timestamp, so it can never
+        // The detail payload type carries no state or merge timestamp, so it can never
         // influence the merged-worktree transition.
         guard let pullRequest = state.pullRequest, pullRequest.number == pullRequestNumber else {
           return .none
@@ -202,6 +212,11 @@ struct SidebarItemFeature {
         return .none
 
       case .terminalProjectionChanged(let projection):
+        let hadRunningProgram = state.hasRunningProgram
+        let isRunAgain =
+          state.failure?.scriptID.map {
+            state.runningScripts[id: $0] == nil && projection.runningScripts[id: $0] != nil
+          } ?? false
         if !state.hasTerminalProjection { state.hasTerminalProjection = true }
         if state.surfaceIDs != projection.surfaceIDs { state.surfaceIDs = projection.surfaceIDs }
         if state.isProgressBusy != projection.isProgressBusy {
@@ -214,12 +229,18 @@ struct SidebarItemFeature {
           state.allTabsDormant = projection.allTabsDormant
         }
         if state.notifications != projection.notifications { state.notifications = projection.notifications }
-        if state.unseenSurfaces != projection.unseenSurfaces {
-          state.unseenSurfaces = projection.unseenSurfaces
-        }
         if state.runningScripts != projection.runningScripts {
           state.runningScripts = projection.runningScripts
         }
+        if state.hasRunningProgram != hadRunningProgram {
+          @Dependency(\.date) var date
+          state.programSince = state.hasRunningProgram ? date.now : nil
+        }
+        return isRunAgain ? .send(.failureChanged(nil)) : .none
+
+      case .failureChanged(let failure):
+        guard state.failure != failure else { return .none }
+        state.failure = failure
         return .none
 
       case .dragSessionChanged(let isDragging):
@@ -257,9 +278,6 @@ extension SidebarItemFeature.State {
     SidebarDisplayName.resolved(custom: customTitle, fallback: sidebarDisplayName)
   }
   var accent: WorktreeAccent { WorktreeAccent.derive(isMainWorktree: isMainWorktree, isPinned: isPinned) }
-  /// True iff any tracked agent on this row is awaiting user input.
-  /// Drives the Active section's classification ("agent awaiting input").
-  var hasAgentAwaitingInput: Bool { agents.contains(where: \.awaitingInput) }
 }
 
 /// Shared cascade used by both `SidebarItemFeature.State` (row) and
@@ -311,7 +329,6 @@ enum SidebarDisplayName {
 extension SidebarItemFeature.State.Lifecycle {
   var isBusy: Bool { self != .idle }
   var isPending: Bool { self == .pending }
-  var isArchiving: Bool { self == .archiving }
   var isDeleting: Bool { self == .deleting || self == .deletingScript }
 }
 
@@ -323,22 +340,11 @@ struct WorktreeRowProjection: Equatable, Sendable {
   let isProgressBusy: Bool
   let hasUnseenNotifications: Bool
   let notifications: IdentifiedArrayOf<WorktreeTerminalNotification>
-  /// Per-surface outstanding unread counts, decoupled from `notifications` so
-  /// the cap can prune the log without clearing an indicator. Powers the
-  /// toolbar bell count and the inspector's pruned-unread rows.
-  var unseenSurfaces: [WorktreeUnseenSurface] = []
   /// Terminal-tracked user scripts; the sole populator of the row's
   /// `runningScripts`, so the dropdown can't drift from process state (#573).
   var runningScripts: IdentifiedArrayOf<SidebarItemFeature.State.RunningScript> = []
   /// True when every tab in the worktree is hibernated. Drives the sidebar sleep marker.
   var allTabsDormant: Bool = false
-}
-
-/// A surface with outstanding unread notifications. `count` counts unread
-/// arrivals not yet read/dismissed, including any the cap trimmed from the log.
-struct WorktreeUnseenSurface: Equatable, Sendable, Identifiable {
-  let id: UUID
-  let count: Int
 }
 
 /// Value-typed projection of the focused row's display fields, cached on
@@ -357,6 +363,7 @@ struct SelectedWorktreeSlice: Equatable, Sendable {
   let customTitle: String?
   let customTint: RepositoryColor?
   let lifecycle: SidebarItemFeature.State.Lifecycle
+  let isFailedCreation: Bool
   let pullRequest: ForgePullRequest?
   let runningScripts: IdentifiedArrayOf<SidebarItemFeature.State.RunningScript>
 
@@ -372,6 +379,7 @@ struct SelectedWorktreeSlice: Equatable, Sendable {
     self.customTitle = row.customTitle
     self.customTint = row.customTint
     self.lifecycle = row.lifecycle
+    self.isFailedCreation = row.isFailedCreation
     self.pullRequest = row.pullRequest
     self.runningScripts = row.runningScripts
   }
@@ -401,9 +409,11 @@ struct SidebarContextRow: Equatable, Sendable, Identifiable {
   let repositoryID: Repository.ID
   let kind: SidebarItemFeature.State.Kind
   let lifecycle: SidebarItemFeature.State.Lifecycle
+  let isFailedCreation: Bool
   let isPinned: Bool
   let isMainWorktree: Bool
   let name: String
+  let customTint: RepositoryColor?
   let isMissing: Bool
   let isAttached: Bool
   let host: RemoteHost?
@@ -414,9 +424,11 @@ struct SidebarContextRow: Equatable, Sendable, Identifiable {
     self.repositoryID = row.repositoryID
     self.kind = row.kind
     self.lifecycle = row.lifecycle
+    self.isFailedCreation = row.isFailedCreation
     self.isPinned = row.isPinned
     self.isMainWorktree = row.isMainWorktree
     self.name = row.name
+    self.customTint = row.customTint
     self.isMissing = row.isMissing
     self.isAttached = row.isAttached
     self.host = row.host
@@ -424,6 +436,12 @@ struct SidebarContextRow: Equatable, Sendable, Identifiable {
   }
 
   var isFolder: Bool { kind == .folder }
+  var archiveTarget: RepositoriesFeature.ArchiveWorktreeTarget {
+    .init(worktreeID: id, repositoryID: repositoryID)
+  }
+  var deleteTarget: RepositoriesFeature.DeleteWorktreeTarget {
+    .init(worktreeID: id, repositoryID: repositoryID)
+  }
 }
 
 /// Cached projection of the sidebar's effective selection (the multi-selection
@@ -434,14 +452,28 @@ struct SidebarContextRow: Equatable, Sendable, Identifiable {
 /// whole List.
 struct SidebarSelectionSlice: Equatable, Sendable {
   var rows: [SidebarContextRow] = []
-  /// Rows a bulk archive can act on: idle, non-main.
   var archiveTargets: [RepositoriesFeature.ArchiveWorktreeTarget] = []
   var deleteTargets: [RepositoriesFeature.DeleteWorktreeTarget] = []
-  /// Mixed-kind bulk selections surface no context menu; per-kind actions don't compose.
-  var hasMixedKindSelection: Bool = false
-  var isAllFoldersBulk: Bool = false
 
   static let empty = SidebarSelectionSlice()
+
+  init(
+    rows: [SidebarContextRow] = [],
+    archiveTargets: [RepositoriesFeature.ArchiveWorktreeTarget] = [],
+    deleteTargets: [RepositoriesFeature.DeleteWorktreeTarget] = []
+  ) {
+    self.rows = rows
+    self.archiveTargets = archiveTargets
+    self.deleteTargets = deleteTargets
+  }
+
+  init(selected rows: [SidebarContextRow]) {
+    let actions = SidebarRowActions(rows: rows)
+    // A main worktree alone is asked for too: the question then says why it stays.
+    let deletes = rows.count == 1 ? rows.filter { $0.lifecycle == .idle } : actions.deletes
+    self.init(
+      rows: rows, archiveTargets: actions.archives.map(\.archiveTarget), deleteTargets: deletes.map(\.deleteTarget))
+  }
 
   /// Rows the row context menu acts on: the whole selection when the
   /// right-clicked row is part of a multi-selection, else that row alone.
@@ -449,6 +481,27 @@ struct SidebarSelectionSlice: Equatable, Sendable {
     guard rows.count > 1, rows.contains(where: { $0.id == row.id }) else { return [row] }
     return rows
   }
+}
+
+/// What can be done with these rows together. A folder never keeps the worktrees beside it from being archived or
+/// deleted: only when nothing but folders is chosen are they the ones to remove.
+struct SidebarRowActions: Equatable {
+  let pins: [SidebarContextRow]
+  let colours: [SidebarContextRow]
+  let archives: [SidebarContextRow]
+  let deletes: [SidebarContextRow]
+
+  init(rows: [SidebarContextRow]) {
+    let idle = rows.filter { $0.lifecycle == .idle }
+    let worktrees = idle.filter { !$0.isFolder && !$0.isMainWorktree }
+    pins = rows.filter { !$0.lifecycle.isTerminating && !$0.isFailedCreation }
+    colours = idle.filter { $0.isFolder || !$0.isMainWorktree }
+    archives = worktrees
+    deletes = worktrees.isEmpty ? idle.filter(\.isFolder) : worktrees
+  }
+
+  var areAllPinned: Bool { pins.allSatisfy(\.isPinned) }
+  var removesFolders: Bool { deletes.first?.isFolder == true }
 }
 
 extension SidebarItemFeature {
@@ -463,6 +516,7 @@ extension SidebarItemFeature {
       existing.state == summary.state,
       summary.state == .open,
       existing.updatedAt == summary.updatedAt,
+      existing.headCommitID == summary.headCommitID,
       summary.detail == ForgePullRequestDetail(statusCheckRollup: summary.statusCheckRollup)
     else {
       return summary

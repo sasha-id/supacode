@@ -142,7 +142,10 @@ nonisolated struct AntigravitySettingsInstaller {
     } catch {
       antigravityInstallerLogger.warning(
         "Failed to inspect Antigravity settings at \(mainSettingsURL.path): \(error)")
-      throw error
+      // Named, as the row otherwise shows `hooks.json`.
+      throw error as? AgentFileUnreadableError
+        ?? AgentFileUnreadableError(
+          displayPath: AgentFileProbe.displayPath(mainSettingsURL), reason: error.localizedDescription)
     }
   }
 
@@ -297,7 +300,7 @@ nonisolated struct AntigravitySettingsInstaller {
     )
   }
 
-  private var settingsURL: URL {
+  var settingsURL: URL {
     Self.settingsURL(homeDirectoryURL: homeDirectoryURL)
   }
 

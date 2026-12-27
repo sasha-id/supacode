@@ -1,6 +1,6 @@
 import Foundation
 
-public nonisolated enum SkillAgent: String, Equatable, Sendable, CaseIterable, Codable {
+public nonisolated enum SkillAgent: String, Equatable, Sendable, CaseIterable, Codable, Identifiable {
   case antigravity
   case claude
   case codex
@@ -13,6 +13,8 @@ public nonisolated enum SkillAgent: String, Equatable, Sendable, CaseIterable, C
   case opencode
   // swiftlint:disable:next identifier_name
   case pi
+
+  public var id: Self { self }
 
   /// Path under the user's home where the agent stores its config
   /// (e.g. `.gemini/antigravity-cli`, `.claude`, `.codex`, `.copilot`, `.grok`,

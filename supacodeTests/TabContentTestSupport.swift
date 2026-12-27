@@ -9,9 +9,11 @@ final class ChromeTabContent: TabContent {
   let id: ContentID
   let kind: ContentKind = .terminal
   let terminalChrome = TerminalTabChrome()
+  private let workingDirectory: String?
 
-  init(id: ContentID) {
+  init(id: ContentID, workingDirectory: String? = nil) {
     self.id = id
+    self.workingDirectory = workingDirectory
   }
 
   var chrome: (any TabChrome)? { terminalChrome }
@@ -23,6 +25,6 @@ final class ChromeTabContent: TabContent {
   func hibernate() {}
 
   func snapshot() -> ContentSnapshot {
-    ContentSnapshot(id: id, state: .terminal(TerminalContentState(workingDirectory: nil)))
+    ContentSnapshot(id: id, state: .terminal(TerminalContentState(workingDirectory: workingDirectory)))
   }
 }

@@ -1,0 +1,26 @@
+diff --git a/src/Surface.zig b/src/Surface.zig
+index 369bb2399..dd638a8a2 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -3933,6 +3933,7 @@ pub fn mouseButtonCallback(
+     }
+ 
+     // Always record our latest mouse state
++    const was_pressed = self.mouse.click_state[@intCast(@backingInt(button))] == .press;
+     self.mouse.click_state[@intCast(@backingInt(button))] = action;
+ 
+     // Always show the mouse again if it is hidden
+@@ -4033,7 +4034,12 @@ pub fn mouseButtonCallback(
+         // Handle link clicking. We want to do this before we do mouse
+         // reporting or any other mouse handling because a successfully
+         // clicked link will swallow the event.
+-        if (self.mouse.over_link and !self.mouse.selection_gesture.left_click_dragged) {
++        //
++        // An apprt can send a release alone to open a link and keep the
++        // selection. The gesture then still describes an earlier click.
++        if (self.mouse.over_link and
++            !(was_pressed and self.mouse.selection_gesture.left_click_dragged))
++        {
+             // We are holding the renderer lock, but this should just be
+             // a cached value.
+             const pos = release_pos orelse try self.rt_surface.getCursorPos();

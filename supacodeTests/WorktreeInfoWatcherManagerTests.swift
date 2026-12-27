@@ -12,7 +12,8 @@ struct WorktreeInfoWatcherManagerTests {
     let manager = WorktreeInfoWatcherManager(
       focusedInterval: .seconds(3_600),
       unfocusedInterval: .seconds(3_600),
-      filesChangedDebounceInterval: .seconds(3_600)
+      filesChangedDebounceInterval: .seconds(3_600),
+      clock: TestClock()
     )
     let (collector, task) = startCollecting(manager.eventStream())
 
@@ -108,7 +109,8 @@ struct WorktreeInfoWatcherManagerTests {
   @Test func unchangedWorktreesDoNotRefreshLineChanges() async throws {
     let tempWorktree = try makeTempWorktree()
     let manager = WorktreeInfoWatcherManager(
-      filesChangedDebounceInterval: .seconds(3_600)
+      filesChangedDebounceInterval: .seconds(3_600),
+      clock: TestClock()
     )
     let (collector, task) = startCollecting(manager.eventStream())
 
@@ -144,7 +146,8 @@ struct WorktreeInfoWatcherManagerTests {
     let manager = WorktreeInfoWatcherManager(
       focusedInterval: .seconds(3_600),
       unfocusedInterval: .seconds(3_600),
-      filesChangedDebounceInterval: .seconds(3_600)
+      filesChangedDebounceInterval: .seconds(3_600),
+      clock: TestClock()
     )
     let (collector, task) = startCollecting(manager.eventStream())
 
@@ -290,7 +293,8 @@ struct WorktreeInfoWatcherManagerTests {
   @Test func refreshCommandRefreshesLineChangesAndPullRequests() async throws {
     let tempRepository = try makeTempRepository(worktreeNames: ["sparrow", "swift"])
     let manager = WorktreeInfoWatcherManager(
-      filesChangedDebounceInterval: .seconds(3_600)
+      filesChangedDebounceInterval: .seconds(3_600),
+      clock: TestClock()
     )
     let (collector, task) = startCollecting(manager.eventStream())
     let firstWorktree = try #require(tempRepository.worktrees.first)
@@ -386,6 +390,41 @@ struct WorktreeInfoWatcherManagerTests {
     try FileManager.default.removeItem(at: tempRepository.tempRoot)
   }
 
+  @Test func switchesDuringTheCooldownShareOneLaterRefresh() async throws {
+    let clock = TestClock()
+    let tempRepository = try makeTempRepository(worktreeNames: ["sparrow", "swift"])
+    let manager = WorktreeInfoWatcherManager(clock: clock)
+    let (collector, task) = startCollecting(manager.eventStream())
+    let root = tempRepository.tempRoot
+    let firstWorktree = try #require(tempRepository.worktrees.first)
+    let secondWorktree = try #require(tempRepository.worktrees.dropFirst().first)
+
+    manager.handleCommand(.setWorktrees(tempRepository.worktrees))
+    manager.handleCommand(.setSelectedWorktreeID(firstWorktree.id))
+    await drainAsyncEvents()
+    let baselineCount = await collector.pullRequestRefreshCount(repositoryRootURL: root)
+
+    for worktree in [secondWorktree, firstWorktree, secondWorktree, firstWorktree] {
+      await clock.advance(by: .seconds(7))
+      manager.handleCommand(.setSelectedWorktreeID(worktree.id))
+      await drainAsyncEvents()
+    }
+    #expect(await collector.pullRequestRefreshCount(repositoryRootURL: root) == baselineCount)
+
+    await clock.advance(by: .seconds(2))
+    await drainAsyncEvents()
+    #expect(await collector.pullRequestRefreshCount(repositoryRootURL: root) == baselineCount + 1)
+
+    // Nothing more without another switch.
+    await clock.advance(by: .seconds(60))
+    await drainAsyncEvents()
+    #expect(await collector.pullRequestRefreshCount(repositoryRootURL: root) == baselineCount + 1)
+
+    manager.handleCommand(.stop)
+    await task.value
+    try FileManager.default.removeItem(at: root)
+  }
+
   @Test func pullRequestsDoNotRefreshWhileIdle() async throws {
     let clock = TestClock()
     let tempRepository = try makeTempRepository(worktreeNames: ["sparrow", "swift"])
@@ -417,7 +456,7 @@ struct WorktreeInfoWatcherManagerTests {
 
   @Test func unchangedWorktreesDoNotRefreshPullRequests() async throws {
     let tempRepository = try makeTempRepository(worktreeNames: ["sparrow", "swift"])
-    let manager = WorktreeInfoWatcherManager()
+    let manager = WorktreeInfoWatcherManager(clock: TestClock())
     let (collector, task) = startCollecting(manager.eventStream())
 
     manager.handleCommand(.setWorktrees(tempRepository.worktrees))
@@ -488,7 +527,7 @@ struct WorktreeInfoWatcherManagerTests {
 
   @Test func capsTheEventBufferUnderBackpressure() async throws {
     let tempWorktree = try makeTempWorktree()
-    let manager = WorktreeInfoWatcherManager()
+    let manager = WorktreeInfoWatcherManager(clock: TestClock())
     manager.handleCommand(.setPullRequestTrackingEnabled(false))
     let stream = manager.eventStream()
 
@@ -704,7 +743,7 @@ struct WorktreeInfoWatcherManagerTests {
 
   @Test func fileEventRootsIncludesLinkedWorktreeAdminDir() throws {
     let linked = try makeLinkedWorktree()
-    let manager = WorktreeInfoWatcherManager()
+    let manager = WorktreeInfoWatcherManager(clock: TestClock())
 
     let roots = manager.fileEventRoots(for: linked.worktree)
 
@@ -719,7 +758,7 @@ struct WorktreeInfoWatcherManagerTests {
 
   @Test func fileEventRootsIsJustTheWorkingTreeForAnEmbeddedGitDir() throws {
     let tempWorktree = try makeTempWorktree()
-    let manager = WorktreeInfoWatcherManager()
+    let manager = WorktreeInfoWatcherManager(clock: TestClock())
 
     let roots = manager.fileEventRoots(for: tempWorktree.worktree)
 

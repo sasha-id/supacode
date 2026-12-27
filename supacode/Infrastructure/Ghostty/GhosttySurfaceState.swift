@@ -26,10 +26,8 @@ final class GhosttySurfaceState {
   var colorChangeR: UInt8?
   var colorChangeG: UInt8?
   var colorChangeB: UInt8?
-  var searchNeedle: String?
-  var searchTotal: Int?
-  var searchSelected: Int?
-  var searchFocusCount = 0
+  /// Nil unless the find bar is open on this surface.
+  var search: GhosttySurfaceSearch?
   var sizeLimitMinWidth: UInt32?
   var sizeLimitMinHeight: UInt32?
   var sizeLimitMaxWidth: UInt32?

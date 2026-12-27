@@ -1,0 +1,19 @@
+diff --git a/src/renderer/generic.zig b/src/renderer/generic.zig
+index f7bc5c3c..c66d747f 100644
+--- a/src/renderer/generic.zig
++++ b/src/renderer/generic.zig
+@@ -1251,12 +1251,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+             self.visible = visible;
+             self.syncDisplayLink(null, null);
+ 
+-            // When we're hidden, release our GPU resources.
+-            if (!visible) {
+-                self.draw_mutex.lockUncancelable(global.io());
+-                defer self.draw_mutex.unlock(global.io());
+-                self.releaseGpuResources();
+-            }
++            // A hidden surface keeps its GPU resources, so a reveal shows the
++            // last frame at once and has nothing to rebuild.
+         }
+ 
+         /// Release the GPU resources we hold while the surface is not

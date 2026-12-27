@@ -25,15 +25,25 @@ nonisolated enum ClaudeHookSettingsError: Error {
 // as idle from its first finished tool onwards, which is most of its wall time.
 // Re-asserting `busy` on PostToolUse also clears the `awaitingInput` set by the
 // AskUserQuestion / ExitPlanMode matcher once the user has answered.
-// Notification overwrites to `awaitingInput`; Stop and SessionEnd reset to
-// `idle`. The pid liveness sweep is the safety net for crashed turns.
+// Of the Notification types only a prompt sets `awaitingInput`. Claude also
+// notifies about a minute after it finished (`idle_prompt`): that one, like the
+// rest, is passed on as text and leaves the state alone. Stop and SessionEnd
+// reset to `idle`. The pid liveness sweep is the safety net for crashed turns.
 private nonisolated struct ClaudeHooksPayload: Encodable {
   static let awaitingInputToolMatcher = "AskUserQuestion|ExitPlanMode"
+  static let promptNotificationMatcher =
+    "permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input"
+  static let otherNotificationMatcher =
+    "idle_prompt|auth_success|auth_storage_failure|elicitation_complete|elicitation_response"
+    + "|agent_completed|quota_auto_resume_fired|quota_auto_resume_stale|quota_auto_resume_disabled"
+    + "|plugin_notification"
 
   private static let busy = AgentHookSettingsCommand.compositeCommand(
     events: [.busy], forwardStdinAsNotification: false, agent: .claude)
   private static let awaitingInputAndNotify = AgentHookSettingsCommand.compositeCommand(
     events: [.awaitingInput], forwardStdinAsNotification: true, agent: .claude)
+  private static let notify = AgentHookSettingsCommand.compositeCommand(
+    events: [], forwardStdinAsNotification: true, agent: .claude)
   private static let awaitingInput = AgentHookSettingsCommand.compositeCommand(
     events: [.awaitingInput], forwardStdinAsNotification: false, agent: .claude)
   private static let stop = AgentHookSettingsCommand.claudeStopCommand(agent: .claude)
@@ -66,8 +76,11 @@ private nonisolated struct ClaudeHooksPayload: Encodable {
     ],
     "Notification": [
       .init(
-        matcher: "",
-        hooks: [.init(command: Self.awaitingInputAndNotify, timeout: AgentHookSettingsCommand.timeoutSeconds)])
+        matcher: Self.promptNotificationMatcher,
+        hooks: [.init(command: Self.awaitingInputAndNotify, timeout: AgentHookSettingsCommand.timeoutSeconds)]),
+      .init(
+        matcher: Self.otherNotificationMatcher,
+        hooks: [.init(command: Self.notify, timeout: AgentHookSettingsCommand.timeoutSeconds)]),
     ],
     "PreCompact": [
       .init(hooks: [.init(command: Self.compacting, timeout: AgentHookSettingsCommand.timeoutSeconds)])

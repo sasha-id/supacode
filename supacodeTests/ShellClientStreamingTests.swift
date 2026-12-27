@@ -171,6 +171,35 @@ struct ShellClientStreamingTests {
     #expect(streamedLines.contains(where: { $0.source == .stderr && $0.text == "err" }))
   }
 
+  @Test(
+    arguments: [
+      ("printed", "\nnot mergeable\n", "not mergeable"), ("printed\n", " \n", "printed"),
+      ("", "", "Command failed: /bin/zsh -l -c gh"),
+    ])
+  func aFailureReadsAsTheProgramSaidIt(stdout: String, stderr: String, text: String) {
+    let error = ShellClientError(command: "/bin/zsh -l -c gh", stdout: stdout, stderr: stderr, exitCode: 1)
+    #expect(error.localizedDescription == text)
+  }
+
+  /// The child starts later than the stream, so a reader that is gone by then must still end it.
+  @Test func aStreamCancelledBeforeItsProcessStartsLeavesNoProcess() async {
+    let marker = "supacode-cancelled-\(UUID().uuidString)"
+    let reader = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return try await ShellClient.live.run(URL(filePath: "/usr/bin/perl"), ["-e", "sleep 600", marker], nil)
+    }
+    await #expect(throws: ShellClientError.self) { try await reader.value }
+
+    // Each look runs a process of its own, which gives a child left behind the time to show up.
+    var isRunning = false
+    for _ in 0..<50 {
+      let found = try? await ShellClient.live.run(URL(filePath: "/usr/bin/pgrep"), ["-f", marker], nil)
+      isRunning = found != nil
+    }
+    #expect(!isRunning)
+    _ = try? await ShellClient.live.run(URL(filePath: "/usr/bin/pkill"), ["-f", marker], nil)
+  }
+
   @Test func runLoginStreamForwardsParameters() async throws {
     let recorder = LoginStreamCallRecorder()
     let shell = ShellClient(
@@ -221,7 +250,7 @@ struct ShellClientStreamingTests {
     try? pipe.fileHandleForWriting.close()
 
     let data = await ShellClient.readToEndOrDeadline(
-      from: pipe.fileHandleForReading, deadlineSeconds: 60)
+      from: pipe.fileHandleForReading, deadlineSeconds: UInt64(HangGuard.seconds))
     #expect(data == payload)
   }
 }

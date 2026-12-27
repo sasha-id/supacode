@@ -9,7 +9,7 @@ import Testing
 
 @MainActor
 struct TerminalSurfaceRecipeTests {
-  private static func makeWorktree() -> Worktree {
+  private static func makeWorktree(isMissing: Bool = false) -> Worktree {
     Worktree(
       id: WorktreeID("/tmp/recipe-fixture/wt"),
       name: "wt",
@@ -17,8 +17,34 @@ struct TerminalSurfaceRecipeTests {
       // Explicit hints: fileURLWithPath would stat the path and grow a
       // trailing slash the moment the directory exists on the test machine.
       workingDirectory: URL(filePath: "/tmp/recipe-fixture/wt", directoryHint: .notDirectory),
-      repositoryRootURL: URL(filePath: "/tmp/recipe-fixture", directoryHint: .notDirectory)
+      repositoryRootURL: URL(filePath: "/tmp/recipe-fixture", directoryHint: .notDirectory),
+      isMissing: isMissing
     )
+  }
+
+  @Test(arguments: [(ContentOrigin.tab, false), (.split, false), (.restored, true)])
+  func missingWorktreeOnlyReattachesExistingTabs(origin: ContentOrigin, isAccepted: Bool) {
+    let worktree = Self.makeWorktree(isMissing: true)
+    let builder = TerminalContentBuilder(
+      runtime: GhosttyRuntime(),
+      worktree: { _ in worktree },
+      socketPath: { nil },
+      signalSocketPath: { nil },
+      zmxExecutablePath: { nil },
+      sourceSurface: { _ in nil },
+      wireSurface: { _, _ in },
+      environmentExtras: { _ in [:] }
+    )
+    let content = builder.factory().make(
+      ContentRequest(
+        worktreeID: worktree.id,
+        tabID: TabID(),
+        contentID: ContentID(),
+        content: .terminal(TerminalContentState(workingDirectory: nil)),
+        origin: origin
+      )
+    )
+    #expect((content != nil) == isAccepted)
   }
 
   @Test func environmentCarriesIdentityMarkers() {

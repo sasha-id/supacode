@@ -66,11 +66,11 @@ struct GrokHookSettingsTests {
     #expect(commands.allSatisfy { $0.contains("$__ppid") })
   }
 
-  @Test func postToolUseFiresIdleNotBusy() throws {
+  @Test func postToolUseStaysBusyBecauseOnlyStopEndsATurn() throws {
     let postToolUse = try #require(try GrokHookSettings.hooksByEvent()["PostToolUse"])
     let commands = Self.commandStrings(in: postToolUse)
-    #expect(commands.allSatisfy { $0.contains("event=idle") })
-    #expect(commands.allSatisfy { !$0.contains("event=busy") })
+    #expect(commands.allSatisfy { $0.contains("event=busy") })
+    #expect(commands.allSatisfy { !$0.contains("event=idle") })
   }
 
   @Test func grokEmittedLifecycleEventsParseAsPresence() throws {

@@ -63,32 +63,54 @@ struct GitCloneHumanishNameTests {
 
 struct GitCloneCredentialRedactionTests {
   @Test func extractsUserinfoForUserPasswordAndTokenForms() {
-    #expect(GitClient.cloneCredentials(of: "https://user:token@github.com/org/repo.git") == "user:token")
-    #expect(GitClient.cloneCredentials(of: "https://ghp_secrettoken@github.com/org/repo.git") == "ghp_secrettoken")
+    #expect(GitClient.cloneCredentials(of: "https://user:token@github.com/org/repo.git") == ["user:token"])
+    #expect(GitClient.cloneCredentials(of: "https://ghp_secrettoken@github.com/org/repo.git") == ["ghp_secrettoken"])
   }
 
   @Test func extractsNilForCredentiallessUrls() {
-    #expect(GitClient.cloneCredentials(of: "https://github.com/org/repo.git") == nil)
-    #expect(GitClient.cloneCredentials(of: "git@github.com:org/repo.git") == nil)
+    #expect(GitClient.cloneCredentials(of: "https://github.com/org/repo.git") == [])
+    #expect(GitClient.cloneCredentials(of: "git@github.com:org/repo.git") == [])
   }
 
   @Test func treatsSshLoginNameAsNonSecret() {
     // An ssh url's user (`git@host`) is a login name, not a credential; redacting
     // it would mangle `git` / the host in surfaced output.
-    #expect(GitClient.cloneCredentials(of: "ssh://git@github.com/org/repo.git") == nil)
-    #expect(GitClient.cloneCredentials(of: "ssh://git@host:2222/org/repo.git") == nil)
+    #expect(GitClient.cloneCredentials(of: "ssh://git@github.com/org/repo.git") == [])
+    #expect(GitClient.cloneCredentials(of: "ssh://git@host:2222/org/repo.git") == [])
     // An explicit password is a secret even over ssh.
-    #expect(GitClient.cloneCredentials(of: "ssh://user:secret@host/org/repo.git") == "user:secret")
+    #expect(GitClient.cloneCredentials(of: "ssh://user:secret@host/org/repo.git") == ["user:secret"])
     // http(s) bare user is a token; an http password is still a secret.
-    #expect(GitClient.cloneCredentials(of: "http://user:pass@host/x.git") == "user:pass")
+    #expect(GitClient.cloneCredentials(of: "http://user:pass@host/x.git") == ["user:pass"])
   }
 
-  @Test func redactsCredentialInStreamedLinesAndWrappedErrorDespiteUrlNormalization() async {
+  @Test func extractsAPasswordWithoutAUserAndASignature() {
+    #expect(GitClient.cloneCredentials(of: "https://:secret@host/x.git") == [":secret"])
+    #expect(GitClient.cloneCredentials(of: "ssh://:secret@host/x.git") == [":secret"])
+    #expect(GitClient.cloneCredentials(of: "https://host/x.git?sig=a%2Fb|c&t=1#top") == ["?sig=a%2Fb|c&t=1"])
+    #expect(GitClient.cloneCredentials(of: "https://u:p@ss@host/x.git?sig=abc") == ["?sig=abc", "u:p@ss"])
+    // Nothing to hide, and nothing that would match everywhere.
+    #expect(GitClient.cloneCredentials(of: "https://:@host/x.git?") == [])
+    #expect(GitClient.cloneCredentials(of: "https://token:@host/x.git") == ["token"])
+  }
+
+  @Test func aUserWithinTheQueryDoesNotKeepTheSignature() {
+    let url = "https://git@host/x?service=git-upload-pack&sig=abc"
+    #expect(GitClient.redacting(url, credentials: GitClient.cloneCredentials(of: url)) == "https://***@host/x***")
+  }
+
+  @Test(arguments: [
+    "https://ghp_secrettoken@github.com/org/repo.git", "https://:ghp_secrettoken@github.com/org/repo.git",
+    "https://github.com/org/repo.git?X-Signature=ghp_secrettoken",
+    // The user stands in the query too, or both start alike, with either the longer one.
+    "https://upload@github.com/org/repo.git?service=git-upload-pack&sig=ghp_secrettoken",
+    "https://ghp_secrettoken@github.com/org/repo.git?t=ghp_secrettoken",
+    "https://sig:ghp_secrettoken@github.com/org/repo.git?sig",
+  ])
+  func redactsCredentialInStreamedLinesAndWrappedErrorDespiteUrlNormalization(credURL: String) async {
     let token = "ghp_secrettoken"
-    let credURL = "https://\(token)@github.com/org/repo.git"
     // git normalizes the echoed url (here a trailing slash), so an exact-url
     // match would miss it; the substring match must still redact the token.
-    let echoedURL = "https://\(token)@github.com/org/repo.git/"
+    let echoedURL = "\(credURL)/"
     let shell = ShellClient(
       run: { _, _, _ in ShellOutput(stdout: "", stderr: "", exitCode: 0) },
       runLoginImpl: { _, _, _, _ in ShellOutput(stdout: "", stderr: "", exitCode: 0) },
@@ -100,7 +122,7 @@ struct GitCloneCredentialRedactionTests {
           continuation.finish(
             throwing: ShellClientError(
               command: "git clone \(credURL)",
-              stdout: "",
+              stdout: "remote: \(echoedURL)",
               stderr: "fatal: Authentication failed for '\(echoedURL)'",
               exitCode: 128
             )
@@ -110,20 +132,23 @@ struct GitCloneCredentialRedactionTests {
     )
     var streamedText = ""
     var thrownMessage = ""
+    var thrownDetails = ""
     do {
-      for try await event in GitClient(shell: shell).cloneStream(
+      for try await event in GitClient(shell: shell).clone(
         repositoryURL: credURL,
         into: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "redact-\(UUID().uuidString)/repo"),
         branch: nil,
         depth: nil
-      ) {
+      ).events {
         if case .outputLine(let line) = event { streamedText += line.text }
       }
     } catch {
       thrownMessage = error.localizedDescription
+      thrownDetails = "\(error)"
     }
     #expect(!streamedText.contains(token))
     #expect(!thrownMessage.contains(token))
+    #expect(!thrownDetails.contains(token))
     #expect(thrownMessage.contains("github.com"))
   }
 }
@@ -186,7 +211,7 @@ struct GitClientCloneStreamCleanupTests {
 
     await #expect(throws: (any Error).self) {
       for try await _ in GitClient(shell: Self.failingShell())
-        .cloneStream(repositoryURL: "https://example.com/x.git", into: destination, branch: nil, depth: nil)
+        .clone(repositoryURL: "https://example.com/x.git", into: destination, branch: nil, depth: nil).events
       {}
     }
     #expect(FileManager.default.fileExists(atPath: sentinel.path(percentEncoded: false)))
@@ -203,7 +228,7 @@ struct GitClientCloneStreamCleanupTests {
 
     await #expect(throws: (any Error).self) {
       for try await _ in GitClient(shell: Self.failingShell())
-        .cloneStream(repositoryURL: "https://example.com/x.git", into: destination, branch: nil, depth: nil)
+        .clone(repositoryURL: "https://example.com/x.git", into: destination, branch: nil, depth: nil).events
       {}
     }
     #expect(FileManager.default.fileExists(atPath: destination.path(percentEncoded: false)))
@@ -221,27 +246,46 @@ struct GitClientCloneStreamCleanupTests {
     }
     await #expect(throws: (any Error).self) {
       for try await _ in GitClient(shell: shell)
-        .cloneStream(repositoryURL: "https://example.com/x.git", into: destination, branch: nil, depth: nil)
+        .clone(repositoryURL: "https://example.com/x.git", into: destination, branch: nil, depth: nil).events
       {}
     }
     #expect(!FileManager.default.fileExists(atPath: destination.path(percentEncoded: false)))
   }
 
-  @Test func failedCloneRemovesPreExistingEmptyDestination() async {
+  @Test func failedCloneKeepsAFolderThatWasThereBefore() async {
     let base = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "clone-empty-\(UUID().uuidString)")
     let destination = base.appending(path: "repo")
-    // git allows cloning into an existing empty dir, so a failed clone into it
-    // must still be cleaned up or a retry hits "already exists".
     try? FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: base) }
 
-    let shell = Self.failingShell {
-      try? Data("partial".utf8).write(to: destination.appending(path: "HEAD"))
-    }
     await #expect(throws: (any Error).self) {
-      for try await _ in GitClient(shell: shell)
-        .cloneStream(repositoryURL: "https://example.com/x.git", into: destination, branch: nil, depth: nil)
+      for try await _ in GitClient(shell: Self.failingShell())
+        .clone(repositoryURL: "https://example.com/x.git", into: destination, branch: nil, depth: nil).events
       {}
+    }
+    #expect(FileManager.default.fileExists(atPath: destination.path(percentEncoded: false)))
+  }
+
+  @Test func aCancelledCloneEndsOnlyAfterGitHasEndedAndItsFolderIsGone() async {
+    let base = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "clone-cancel-\(UUID().uuidString)")
+    let destination = base.appending(path: "repo")
+    defer { try? FileManager.default.removeItem(at: base) }
+    let (events, continuation) = AsyncThrowingStream<ShellStreamEvent, Error>.makeStream()
+    var shell = Self.failingShell()
+    shell.runLoginProcessImpl = { _, _, _, _ in
+      try? FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+      return StreamingShellProcess(events: events) {
+        // Git still writes while it ends.
+        try? Data("partial".utf8).write(to: destination.appending(path: "HEAD"))
+        continuation.finish()
+      }
+    }
+    let clone = GitClient(shell: shell)
+      .clone(repositoryURL: "https://example.com/x.git", into: destination, branch: nil, depth: nil)
+    #expect(FileManager.default.fileExists(atPath: destination.path(percentEncoded: false)))
+    clone.terminate()
+    await #expect(throws: CancellationError.self) {
+      for try await _ in clone.events {}
     }
     #expect(!FileManager.default.fileExists(atPath: destination.path(percentEncoded: false)))
   }
@@ -257,7 +301,7 @@ struct GitClientCloneStreamCleanupTests {
       .appending(path: "clone-empty-\(UUID().uuidString)/repo")
     await #expect(throws: GitClientError.self) {
       for try await _ in GitClient(shell: shell)
-        .cloneStream(repositoryURL: "https://example.com/x.git", into: destination, branch: nil, depth: nil)
+        .clone(repositoryURL: "https://example.com/x.git", into: destination, branch: nil, depth: nil).events
       {}
     }
   }
@@ -287,12 +331,12 @@ struct GitClientCloneStreamInvocationTests {
     )
     let destination = URL(fileURLWithPath: "/tmp/dest/repo")
     var finishedDirectory: URL?
-    for try await event in GitClient(shell: shell).cloneStream(
+    for try await event in GitClient(shell: shell).clone(
       repositoryURL: "https://github.com/org/repo.git",
       into: destination,
       branch: "main",
       depth: 1
-    ) {
+    ).events {
       if case .finished(let directory) = event {
         finishedDirectory = directory
       }

@@ -8,6 +8,7 @@ extension RepositoriesFeature {
   static func syncSidebar(_ state: inout State) {
     reconcileSidebarItems(&state)
     rebuildSidebarGrouping(&state)
+    state.dropVanishedMarks()
   }
 
   /// Rebuilds `state.sidebarItems` from the canonical roster, carrying forward
@@ -78,10 +79,6 @@ extension RepositoriesFeature {
         let customization = storedCustomization(for: id, in: repository.id, sidebar: sidebar)
         item.customTitle = customization.title
         item.customTint = customization.color
-        // Clear the PR query branch when the worktree was renamed.
-        if let existing, existing.branchName != worktree.name {
-          item.pullRequestBranchAtQueryTime = nil
-        }
         // Stale leftover scripts would render as misleading running-state dots
         // in the archived bucket (see `stripsArchivedRunningScripts`).
         if sidebar.isArchived(id, in: repository.id), item.lifecycle != .deletingScript,
@@ -89,6 +86,7 @@ extension RepositoriesFeature {
         {
           item.runningScripts.removeAll()
         }
+        if sidebar.isArchived(id, in: repository.id) { item.failure = nil }
         rebuilt.append(item)
       }
       for pending in state.pendingWorktrees where pending.repositoryID == repository.id {
@@ -106,10 +104,12 @@ extension RepositoriesFeature {
     // mid-archive / mid-delete so the per-target completion handlers can drain
     // them. Rows whose repository is gone from both the roster and the
     // removing-batch set are dropped immediately to prevent orphan leaks
-    // (e.g. when `removeFailedRepository` evicts a repo mid-flight).
+    // (e.g. when `removeFailedRepository` evicts a repo mid-flight). Rows of
+    // creations live and die with `pendingWorktrees`.
     let rebuiltIDs = Set(rebuilt.ids)
     for existing in previousByID
     where !rebuiltIDs.contains(existing.id)
+      && !existing.id.isPending
       && existing.lifecycle != .idle
       && (state.repositories[id: existing.repositoryID] != nil
         || state.removingRepositoryIDs[existing.repositoryID] != nil)
@@ -129,7 +129,7 @@ extension RepositoriesFeature {
     existing: SidebarItemFeature.State?,
     isDeleting: Bool
   ) -> SidebarItemFeature.State {
-    let pendingName = pending.progress.worktreeName ?? "Creating…"
+    let pendingName = pending.progress.worktreeName ?? "New worktree"
     var item =
       existing
       ?? SidebarItemFeature.State(
@@ -151,16 +151,17 @@ extension RepositoriesFeature {
     item.isPinned = pending.pinned
     // The worktree doesn't exist yet, so the repo root stands in for its path.
     item.workingDirectoryPath = repository.rootURL.path(percentEncoded: false)
-    item.customTitle = pending.customization?.title
-    item.customTint = pending.customization?.color
+    // Stays `.pending` after a failure too: nothing exists yet that an action could work on.
     item.lifecycle = isDeleting ? .deleting : .pending
+    item.stepSince = pending.startedAt
+    item.failure = pending.failure
     return item
   }
 
   /// User-set title / color for `worktreeID`, read through whichever bucket
   /// currently owns the row so the lookup survives pin / unpin / archive moves.
   /// Both fields are `nil` when the row isn't bucketed yet.
-  private static func storedCustomization(
+  static func storedCustomization(
     for worktreeID: Worktree.ID,
     in repositoryID: Repository.ID,
     sidebar: SidebarState

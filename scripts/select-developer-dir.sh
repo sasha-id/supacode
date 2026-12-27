@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Prints the Developer dir of an Xcode whose macOS SDK the pinned Zig (0.15.2) can
-# link. Shared by the build scripts, the Makefile, and `make doctor`. Exit 1 with
-# an actionable message when none is installed.
+# Prints the Developer dir of an Xcode whose macOS SDK every Zig can link, also one
+# before 0.16. The pinned Zig (0.17.0) links newer SDKs too, so the Zig builds set
+# SUPACODE_ZIG_HAS_TBD_FIX=1. Shared by the build scripts, the Makefile, and
+# `make doctor`. Exit 1 with an actionable message when none is installed.
 set -euo pipefail
 
 # Linkable when the dir is a full Xcode whose macOS SDK predates the zig-breaking
-# change. macOS 26.4+ SDKs can't link with Zig 0.15.2 (ziglang/zig#31658, fixed in
-# 0.16+) even though their libSystem.tbd may still list arm64-macos, so gate on the
+# change. macOS 26.4+ SDKs can't link with Zig before 0.16 (ziglang/zig#31658)
+# even though their libSystem.tbd may still list arm64-macos, so gate on the
 # SDK version, not that string (which is present on broken SDKs too).
 is_zig_linkable() {
   local dir="$1" ver
@@ -15,8 +16,8 @@ is_zig_linkable() {
   [ -x "${dir}/usr/bin/xcodebuild" ] || return 1
   ver="$(DEVELOPER_DIR="$dir" xcrun --sdk macosx --show-sdk-version 2>/dev/null)" || return 1
   [ -n "$ver" ] || return 1
-  # LOCAL HATCH: the installed zig 0.15.2 carries the #31673 .tbd backport, so any
-  # SDK links. Set SUPACODE_ZIG_HAS_TBD_FIX=1 to skip the 26.3 pin.
+  # A Zig that carries the fix, like the pinned 0.17.0, links any SDK.
+  # Set SUPACODE_ZIG_HAS_TBD_FIX=1 to skip the 26.3 pin.
   [ -n "${SUPACODE_ZIG_HAS_TBD_FIX:-}" ] && return 0
   # Reject SDKs newer than 26.3 (the 26.4+ break); sort -V keeps 26.10 above 26.3.
   [ "$(printf '%s\n26.3\n' "$ver" | sort -V | tail -1)" = "26.3" ]
@@ -29,9 +30,8 @@ if [ -n "${DEVELOPER_DIR:-}" ] && is_zig_linkable "${DEVELOPER_DIR}"; then
 fi
 
 candidates=()
-# Local escape hatch (uncommitted): a zig that already carries the arm64e TBD
-# fix (ziglang/zig#31673, e.g. the Homebrew 0.15.2_1 bottle) links the 26.4+
-# SDK fine, making the Xcode pin unnecessary. Opt in per-shell:
+# A Zig that carries the fix, like the pinned 0.17.0, makes the Xcode pin
+# unnecessary. Opt in per-shell:
 #   SUPACODE_ZIG_HAS_TBD_FIX=1 make build-app
 if [ -n "${SUPACODE_ZIG_HAS_TBD_FIX:-}" ]; then
   if current="$(xcode-select -p 2>/dev/null)" && [ -n "${current}" ]; then
@@ -65,12 +65,10 @@ for dir in ${candidates[@]+"${candidates[@]}"}; do
 done
 
 cat >&2 <<'EOF'
-error: no Zig-linkable Xcode found.
+error: no Xcode with a macOS SDK up to 26.3 found.
 
-  The pinned Zig (0.15.2, required exactly by ghostty) cannot link the macOS
-  26.4+ SDK: it dropped the arm64-macos slice from libSystem.tbd (ziglang/zig
-  #31658, fixed only in Zig 0.16+). Install Xcode 26.3, which ships the macOS
-  26.2 SDK whose .tbd still has arm64-macos:
+  The pinned Zig (0.17.0) links newer SDKs too: set SUPACODE_ZIG_HAS_TBD_FIX=1 to
+  use the selected Xcode. Or install Xcode 26.3:
 
     https://developer.apple.com/download/all/?q=Xcode%2026.3
 

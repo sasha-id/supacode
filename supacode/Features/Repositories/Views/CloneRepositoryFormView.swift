@@ -1,3 +1,4 @@
+import AppKit
 import ComposableArchitecture
 import SupacodeSettingsShared
 import SwiftUI
@@ -5,88 +6,70 @@ import UniformTypeIdentifiers
 
 private nonisolated let cloneFormLogger = SupaLogger("Clone")
 
-/// Clone form sheet: shows the live destination, streams clone progress in the
-/// bottom bar, and surfaces failures in the footer with the sheet kept open.
+/// Asks what to clone and where to. It stays until the server has answered, so that a wrong address can be mended.
 struct CloneRepositoryFormView: View {
   @Bindable var store: StoreOf<CloneRepositoryFormFeature>
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+  @FocusState private var isAddressFocused: Bool
   @State private var isChoosingLocation = false
 
   var body: some View {
-    Form {
-      Section {
-        TextField("Repository URL", text: $store.repositoryURL)
-          .help("An https or ssh git URL to clone")
-          .disabled(store.isCloning)
-        LabeledContent {
-          Button {
-            isChoosingLocation = true
-          } label: {
-            (store.cloneLocationPath.isEmpty
-              ? Text("Choose…")
-              : Text("`\(store.cloneLocationPath)`"))
-              .lineLimit(1)
-              .truncationMode(.middle)
-          }
-          .disabled(store.isCloning)
-          .help("Choose the parent folder for the clone")
-        } label: {
-          Text("Clone to Location")
-          Text("The folder that will contain the clone.")
+    KitDialog(
+      "Clone Repository",
+      actions: [
+        .cancel { store.send(.cancelButtonTapped) },
+        .confirm(store.cloneFailureMessage == nil ? "Clone" : "Try Again", isDisabled: !store.canSubmit) {
+          store.send(.submitButtonTapped)
+        },
+      ]
+    ) {
+      KitForm {
+        KitFormRow("Address") {
+          KitTextField("", text: $store.repositoryURL, isWrong: store.cloneFailureMessage != nil)
+            .focused($isAddressFocused)
+            .help("An https or ssh address")
         }
-        LabeledContent {
-          TextField(store.derivedFolderName, text: $store.folderName)
-            .labelsHidden()
-            .disabled(store.isCloning)
-        } label: {
-          Text("Folder Name")
-          if let destination = store.destinationURL {
-            Text("Clones into `\(destination.path(percentEncoded: false))`.")
-          } else {
-            Text("Defaults to the repository name.")
+        if let message = store.cloneFailureMessage { KitFormNote(error: message) }
+        KitFormRow("Into") {
+          HStack(spacing: metrics.space2) {
+            Text(Self.shortened(store.cloneLocationPath)).kitFont(.mono).lineLimit(1).truncationMode(.middle)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .help(store.cloneLocationPath)
+            KitButton("Choose…", help: "Choose the folder that will hold the clone") { isChoosingLocation = true }
           }
         }
-      } header: {
-        // `NavigationStack` title + subtitle is bugged inside sheets on macOS
-        // 26.*, so the header carries the title (mirrors the remote form).
-        Text("Clone Repository")
-        Text("Clone a remote repository into a local folder and add it.")
-      } footer: {
-        if let message = store.footerMessage, !message.isEmpty {
-          Text(message).foregroundStyle(.red)
+        KitFormRow("Folder name") {
+          KitTextField(store.derivedFolderName, text: $store.folderName)
+        }
+        if let destination = store.destinationURL {
+          KitFormNote(Self.shortened(destination.path(percentEncoded: false)), isMonospaced: true)
+        }
+        if store.showAdvancedOptions {
+          KitDisclosure("Advanced", isExpanded: $store.showAdvancedOptions).gridCellColumns(2)
+          KitFormRow("Branch") { KitTextField("Default branch", text: $store.branch) }
+          KitFormRow("Depth") {
+            KitTextField("All commits", text: $store.depth, isWrong: !store.isDepthValid)
+          }
+          if let message = store.depthValidationMessage { KitFormNote(error: message) }
         }
       }
-      .headerProminence(.increased)
-
-      CloneRepositoryAdvancedSection(store: store)
-    }
-    .formStyle(.grouped)
-    .scrollBounceBehavior(.basedOnSize)
-    .safeAreaInset(edge: .bottom, spacing: 0) {
-      HStack {
-        if store.isCloning {
-          ProgressView().controlSize(.small)
-          if let progress = store.progressLine, !progress.isEmpty {
-            Text(store.compactProgressLine ?? progress)
-              .appFont(.callout)
-              .foregroundStyle(.secondary)
-              .lineLimit(1)
-              .truncationMode(.middle)
-              .help(progress)
-          }
-        }
-        Spacer()
-        Button("Cancel", role: .cancel) { store.send(.cancelButtonTapped) }
-          .keyboardShortcut(.cancelAction)
-          .help("Cancel (Esc)")
-        Button("Clone") { store.send(.submitButtonTapped) }
-          .keyboardShortcut(.defaultAction)
-          .disabled(!store.canSubmit)
-          .help("Clone the repository into the chosen folder (Return)")
+      .disabled(store.isCloning)
+      if !store.showAdvancedOptions {
+        KitDisclosure("Advanced", isExpanded: $store.showAdvancedOptions)
       }
-      .padding(.horizontal, 20)
-      .padding(.bottom, 20)
+    } accessory: {
+      if store.isCloning {
+        KitMarkView(.status(.working))
+        Text("Connecting…").foregroundStyle(theme.text2)
+      }
     }
-    .frame(minWidth: 460)
+    .task {
+      store.send(.opened(clipboard: NSPasteboard.general.string(forType: .string)))
+      isAddressFocused = true
+    }
+    // Being disabled took the focus from the field.
+    .onChange(of: store.isCloning) { if !store.isCloning { isAddressFocused = true } }
     .fileImporter(isPresented: $isChoosingLocation, allowedContentTypes: [.folder]) { result in
       switch result {
       case .success(let url):
@@ -96,31 +79,32 @@ struct CloneRepositoryFormView: View {
       }
     }
   }
+
+  private static func shortened(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
 }
 
-/// Optional branch and depth, collapsed by default so the primary flow stays
-/// url + location (mirrors the New Worktree prompt's Advanced section).
-private struct CloneRepositoryAdvancedSection: View {
-  @Bindable var store: StoreOf<CloneRepositoryFormFeature>
+/// The clones that go on, or failed, below the repositories. The only view that reads `clones`.
+struct SidebarCloneRows: View {
+  let store: StoreOf<RepositoriesFeature>
 
   var body: some View {
-    Section("Advanced", isExpanded: $store.showAdvancedOptions) {
-      LabeledContent {
-        TextField("Optional", text: $store.branch)
-          .labelsHidden()
-          .disabled(store.isCloning)
-      } label: {
-        Text("Branch")
-        Text("Clones the default branch when empty.")
+    ForEach(store.clones.filter(\.isInSidebar)) { clone in
+      KitRow(.name(clone.name), mark: .status(clone.isRunning ? .creating : .failed), subtitle: clone.subtitle) {
+        if clone.isCancelling {
+          EmptyView()
+        } else if clone.isRunning {
+          KitButton("Cancel", help: "Stop cloning and delete what is there so far") {
+            store.send(.clone(clone.id, .cancelTapped))
+          }
+        } else {
+          KitButton("Try Again", icon: .refresh) { store.send(.clone(clone.id, .retryTapped)) }
+          KitToolButton(.close, label: "Take off the list") { store.send(.clone(clone.id, .cancelTapped)) }
+        }
       }
-      LabeledContent {
-        TextField("Optional", text: $store.depth)
-          .labelsHidden()
-          .disabled(store.isCloning)
-      } label: {
-        Text("Depth")
-        Text("Creates a shallow clone of the given depth.")
-      }
+      .help("\(clone.request.destination.path(percentEncoded: false))\n\(clone.subtitle ?? "")")
+      .sidebarListRow()
+      .selectionDisabled()
+      .listRowSeparator(.hidden)
     }
   }
 }

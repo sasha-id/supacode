@@ -43,10 +43,7 @@ let appDependencies: [TargetDependency] = [
   .external(name: "CustomDump"),
   .external(name: "Dependencies"),
   .external(name: "IdentifiedCollections"),
-  .external(name: "Kingfisher"),
   .external(name: "OrderedCollections"),
-  .external(name: "PostHog"),
-  .external(name: "Sentry"),
   .external(name: "Sharing"),
 ]
 
@@ -63,7 +60,6 @@ let testDependencies: [TargetDependency] = [
   .external(name: "DependenciesTestSupport"),
   .external(name: "IdentifiedCollections"),
   .external(name: "OrderedCollections"),
-  .external(name: "PostHog"),
   .external(name: "Sharing"),
 ]
 
@@ -102,6 +98,11 @@ let gitTestSources: [Path] = [
 // families; without their own bundle the main bundle is the wall-clock pole.
 let featureTestSources: [Path] = [
   "supacodeTests/AppFeature*.swift",
+  "supacodeTests/ArchiveQuestionTests.swift",
+  "supacodeTests/BackgroundFailureTests.swift",
+  "supacodeTests/DeeplinkInputConfirmationFeatureTests.swift",
+  "supacodeTests/QuitQuestionTests.swift",
+  "supacodeTests/RemoveRepositoryQuestionTests.swift",
   "supacodeTests/RepositoriesFeature*.swift",
 ]
 
@@ -235,7 +236,6 @@ let project = Project(
       dependencies: [
         .external(name: "ComposableArchitecture"),
         .external(name: "Dependencies"),
-        .external(name: "PostHog"),
         .external(name: "Sharing"),
       ],
       settings: .settings(

@@ -147,7 +147,12 @@ struct GithubCLIClientTests {
     }
   }
 
-  @Test func batchPullRequestsRetriesWithoutMergeQueueFieldWhenRejected() async throws {
+  /// An older server answers with the error on stdout, and `gh` can have something else to say.
+  @Test(arguments: [
+    ("", "gh: Field 'mergeQueueEntry' doesn't exist on type 'PullRequest'"),
+    (#"{"errors":[{"message":"Field 'mergeQueueEntry' doesn't exist on type 'PullRequest'"}]}"#, "gh: exit status 1"),
+  ])
+  func batchPullRequestsRetriesWithoutMergeQueueFieldWhenRejected(stdout: String, stderr: String) async throws {
     // GHES < 3.8 rejects `mergeQueueEntry`; the fetch must retry without it so PR state still loads.
     let probe = GithubBatchShellProbe()
     let shell = ShellClient(
@@ -169,8 +174,8 @@ struct GithubCLIClientTests {
           await probe.endGhCall()
           throw ShellClientError(
             command: "gh api graphql",
-            stdout: "",
-            stderr: "gh: Field 'mergeQueueEntry' doesn't exist on type 'PullRequest'",
+            stdout: stdout,
+            stderr: stderr,
             exitCode: 1
           )
         }
@@ -428,13 +433,37 @@ struct GithubCLIClientTests {
     let client = GithubCLIClient.live(shell: shell)
     let remote = GithubRemoteInfo(host: "github.com", owner: "upstream-org", repo: "upstream-repo")
 
-    try await client.mergePullRequest(URL(fileURLWithPath: "/tmp/fork"), remote, 42, .squash)
+    try await client.mergePullRequest(URL(fileURLWithPath: "/tmp/fork"), remote, 42, .squash, "abc123")
 
     #expect(
       recordedArguments.value == [
-        ["pr", "merge", "42", "--squash", "--repo", "github.com/upstream-org/upstream-repo"]
+        [
+          "pr", "merge", "42", "--squash", "--match-head-commit", "abc123", "--repo",
+          "github.com/upstream-org/upstream-repo",
+        ]
       ]
     )
+  }
+
+  @Test(arguments: [
+    (
+      "X Pull request #315 is not mergeable: a review is still missing.\n",
+      "X Pull request #315 is not mergeable: a review is still missing."
+    ),
+    ("", "Command failed: gh pr merge 315 --squash --match-head-commit abc123"),
+  ])
+  func aFailedMergeSaysWhy(stderr: String, text: String) async {
+    let shell = ShellClient(
+      run: { _, _, _ in ShellOutput(stdout: "/usr/bin/gh", stderr: "", exitCode: 0) },
+      runLoginImpl: { _, _, _, _ in
+        throw ShellClientError(command: "/bin/zsh -l -c gh", stdout: "", stderr: stderr, exitCode: 1)
+      }
+    )
+    let error = await #expect(throws: GithubCLIError.self) {
+      try await GithubCLIClient.live(shell: shell)
+        .mergePullRequest(URL(fileURLWithPath: "/tmp/repo"), nil, 315, .squash, "abc123")
+    }
+    #expect(error?.localizedDescription == text)
   }
 
   @Test func mergePullRequestOmitsRepoFlagWhenRemoteMissing() async throws {
@@ -456,9 +485,9 @@ struct GithubCLIClientTests {
     )
     let client = GithubCLIClient.live(shell: shell)
 
-    try await client.mergePullRequest(URL(fileURLWithPath: "/tmp/fork"), nil, 42, .squash)
+    try await client.mergePullRequest(URL(fileURLWithPath: "/tmp/fork"), nil, 42, .squash, "abc123")
 
-    #expect(recordedArguments.value == [["pr", "merge", "42", "--squash"]])
+    #expect(recordedArguments.value == [["pr", "merge", "42", "--squash", "--match-head-commit", "abc123"]])
   }
 
   @Test func closePullRequestForwardsRepoSlug() async throws {
@@ -852,7 +881,7 @@ struct GithubCLIClientTests {
     do {
       _ = try await client.authStatus()
       Issue.record("Expected authStatus to throw")
-    } catch GithubCLIError.commandFailed(let message) {
+    } catch GithubCLIError.commandFailed(let message, _) {
       // No JSON payload -> the shell-pollution hypothesis, not a raw error.
       #expect(message == GithubCLIOutput.noPayloadMessage)
     } catch {
@@ -866,7 +895,7 @@ struct GithubCLIClientTests {
     do {
       _ = try await client.authStatus()
       Issue.record("Expected authStatus to throw")
-    } catch GithubCLIError.commandFailed(let message) {
+    } catch GithubCLIError.commandFailed(let message, _) {
       // Found JSON but it failed to decode -> the version-incompatibility hypothesis.
       #expect(message == GithubCLIOutput.undecodableMessage)
     } catch {
@@ -957,7 +986,7 @@ struct GithubCLIClientTests {
     do {
       _ = try await client.authStatus()
       Issue.record("Expected authStatus to throw")
-    } catch GithubCLIError.commandFailed(let message) {
+    } catch GithubCLIError.commandFailed(let message, _) {
       #expect(message == GithubCLIOutput.noPayloadMessage)
     } catch {
       Issue.record("Unexpected error type: \(error.localizedDescription)")

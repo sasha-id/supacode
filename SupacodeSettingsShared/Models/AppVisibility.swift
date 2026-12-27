@@ -16,22 +16,6 @@ public enum AppVisibility: String, CaseIterable, Identifiable, Codable, Sendable
     }
   }
 
-  public var help: String {
-    switch self {
-    case .dock: "Show Supacode in the Dock only."
-    case .menuBar: "Show Supacode in the menu bar only, with no Dock icon."
-    case .dockAndMenuBar: "Show Supacode in both the Dock and the menu bar."
-    }
-  }
-
-  public var imageName: String {
-    switch self {
-    case .dock: "VisibilityDock"
-    case .menuBar: "VisibilityMenuBar"
-    case .dockAndMenuBar: "VisibilityBoth"
-    }
-  }
-
   public var showsMenuBarIcon: Bool {
     self == .dockAndMenuBar || self == .menuBar
   }

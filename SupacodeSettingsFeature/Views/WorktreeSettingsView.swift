@@ -1,8 +1,26 @@
 import ComposableArchitecture
 import SupacodeSettingsShared
 import SwiftUI
+import UniformTypeIdentifiers
 
 public struct WorktreeSettingsView: View {
+  public static let searchEntries: [SettingsSearchEntry] = [
+    entry("promptForWorktreeCreation", "Ask for a branch name", ["new worktree", "create", "prompt", "random"]),
+    entry("fetchOriginBeforeWorktreeCreation", "Fetch first", ["git", "remote", "newest", "update", "origin"]),
+    entry("defaultWorktreeBaseDirectoryPath", "Folder for new worktrees", ["directory", "path", "location"]),
+    entry("copyOnWorktreeCreate", "Also copy", ["ignored files", "untracked files", ".env", "supaignore"]),
+    entry(
+      "mergedWorktreeAction", "When a pull request is merged", ["after a merge", "archive", "delete", "remove"]),
+    entry("autoDelete", "Delete archived worktrees", ["remove", "clean up", "days", "automatic"]),
+    entry("deleteBranchOnDeleteWorktree", "Delete the local branch too", ["remove", "clean up", "git"]),
+  ]
+
+  private static func entry(_ id: String, _ title: String, _ words: [String]) -> SettingsSearchEntry {
+    SettingsSearchEntry(id: id, title: title, words: words, section: .worktree)
+  }
+
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
   @Bindable var store: StoreOf<SettingsFeature>
 
   public init(store: StoreOf<SettingsFeature>) {
@@ -10,78 +28,184 @@ public struct WorktreeSettingsView: View {
   }
 
   public var body: some View {
-    let defaultPath = SupacodePaths.reposDirectory.path(percentEncoded: false)
-    let resolvedBase =
-      SupacodePaths.normalizedWorktreeBaseDirectoryPath(
-        store.defaultWorktreeBaseDirectoryPath
-      ) ?? defaultPath
-    let examplePath = "\(resolvedBase)*/**/*"
-    Form {
-      Section {
-        Toggle(isOn: $store.promptForWorktreeCreation) {
-          Text("Prompt for branch name on creation")
-          Text("Choose the branch name and base ref before creating the worktree.")
-        }
-        Toggle(isOn: $store.fetchOriginBeforeWorktreeCreation) {
-          Text("Fetch remote branch before creating worktree")
-          Text("Runs git fetch to ensure the base branch is up to date.")
-        }
-        TextField(
-          text: $store.defaultWorktreeBaseDirectoryPath,
-          prompt: Text(defaultPath)
-        ) {
-          Text("Default directory").monospaced(false)
-          Text("Parent path for new worktrees.").monospaced(false)
-        }.monospaced()
-      } footer: {
-        Text("e.g., `\(examplePath)`")
-      }
-      Section {
-        Toggle(isOn: $store.copyIgnoredOnWorktreeCreate) {
-          Text("Copy ignored files to new worktrees")
-          Text("Copies gitignored files from the main worktree.")
-        }
-        Toggle(isOn: $store.copyUntrackedOnWorktreeCreate) {
-          Text("Copy untracked files to new worktrees")
-          Text("Copies untracked files from the main worktree.")
-        }
-      } footer: {
-        Text("Applies to local repositories only. Remote worktrees are created without copied files.")
-      }
-      Section {
-        Toggle(isOn: $store.automaticRepositoryRefreshEnabled) {
-          Text("Refresh repository status in the background")
-          Text("Keeps changed-line counts, branches, and pull-request status up to date.")
-          Text("Turn off if it triggers SSH passphrase prompts or GitHub rate limiting.")
-        }
-      }
-      Section("Clean-up") {
-        Picker(
-          "Auto-delete archived worktrees",
-          selection: Binding(
-            get: { store.autoDeleteArchivedWorktreesAfterDays },
-            set: { store.send(.requestAutoDeleteDaysChange($0)) }
-          )
-        ) {
-          Text("Never").tag(AutoDeletePeriod?.none)
-          ForEach(AutoDeletePeriod.allCases, id: \.rawValue) { period in
-            Text(period.label).tag(AutoDeletePeriod?.some(period))
-          }
-        }
-      }
-      Section {
-        Toggle(isOn: $store.deleteBranchOnDeleteWorktree) {
-          Text("Delete local branch with worktree")
-          Text("Removes the local branch along with the worktree. Remote branches must be deleted on GitHub.")
-          Text("Uncommitted changes will be lost.").foregroundStyle(.red)
-        }
+    SettingsPage {
+      Text(
+        Self.summary(
+          afterMerge: store.mergedWorktreeAction, period: store.autoDeleteArchivedWorktreesAfterDays,
+          deletesBranch: store.deleteBranchOnDeleteWorktree)
+      )
+      .kitFont(.large)
+      .foregroundStyle(theme.text2)
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(.top, metrics.scaled(6))
+      creating
+      afterMerge
+      cleaningUp
+    }
+  }
+
+  private var creating: some View {
+    KitSettingsSection("Creating") {
+      SettingsSwitchRow(
+        label: "Ask for a branch name", id: "promptForWorktreeCreation", isOn: $store.promptForWorktreeCreation)
+      SettingsSwitchRow(
+        label: "Fetch first", id: "fetchOriginBeforeWorktreeCreation",
+        note: "Starts from the newest state of the remote branch.", isOn: $store.fetchOriginBeforeWorktreeCreation)
+      WorktreeFolderRow(store: store)
+      SettingsRow(
+        "Also copy", id: "copyOnWorktreeCreate", note: "A supaignore file in the repository can leave files out."
+      ) {
+        Toggle("Ignored files", isOn: $store.copyIgnoredOnWorktreeCreate).toggleStyle(.kitCheckbox)
+        Toggle("Untracked files", isOn: $store.copyUntrackedOnWorktreeCreate).toggleStyle(.kitCheckbox)
       }
     }
-    .formStyle(.grouped)
-    .contentMargins(.trailing, 6, for: .scrollIndicators)
-    .padding(.top, -20)
-    .padding(.leading, -8)
-    .padding(.trailing, -6)
-    .navigationTitle("Worktrees")
   }
+
+  private var afterMerge: some View {
+    KitSettingsSection("After a merge") {
+      let label = "When a pull request is merged"
+      SettingsRow(label, id: "mergedWorktreeAction") {
+        RepositoriesDifferView(label: label, rows: Self.repositories(in: store.state)) {
+          store.send(.setSelection($0))
+        }
+        KitPicker(
+          label, selection: $store.mergedWorktreeAction, options: MergedWorktreeAction.allCases, title: \.choice)
+      }
+    }
+  }
+
+  private var cleaningUp: some View {
+    KitSettingsSection("Cleaning up") {
+      let label = "Delete archived worktrees"
+      SettingsRow(
+        label, id: "autoDelete",
+        note: "Changes that were never committed are lost, and so are ignored files such as .env."
+      ) {
+        KitPicker(
+          label,
+          selection: $store.autoDeleteArchivedWorktreesAfterDays.sending(\.requestAutoDeleteDaysChange),
+          options: [nil] + AutoDeletePeriod.allCases.map(Optional.some)
+        ) { $0?.label ?? "Never" }
+      }
+      SettingsSwitchRow(
+        label: "Delete the local branch too", id: "deleteBranchOnDeleteWorktree",
+        note: "Only the branch checked out in that worktree. The branch on GitHub or GitLab stays.",
+        isOn: $store.deleteBranchOnDeleteWorktree)
+    }
+  }
+
+  static func repositories(in state: SettingsFeature.State) -> [RepositoriesDifferView.Row] {
+    RepositoriesDifferView.rows(
+      state.repositorySummaries, settings: state.repositorySettingsByID, global: state.mergedWorktreeAction,
+      title: \.title, own: \.mergedWorktreeAction)
+  }
+
+  /// What happens to a worktree from its merge on, in plain words.
+  static func summary(
+    afterMerge action: MergedWorktreeAction, period: AutoDeletePeriod?, deletesBranch: Bool
+  ) -> String {
+    let days = period.map { $0 == .oneDay ? "1 day" : "\($0.rawValue) days" }
+    let archived =
+      days.map {
+        "Archived worktrees are deleted after \($0)\(deletesBranch ? ", with their local branches" : "")."
+      } ?? "Archived worktrees are kept until you delete them."
+    let branch = deletesBranch ? ", with its local branch" : ""
+    switch action {
+    case .ignore: return "After a merge the worktree stays. \(archived)"
+    case .delete: return "After a merge the worktree is deleted\(branch). \(archived)"
+    case .archive:
+      let start = "After a merge the worktree is archived."
+      return start + " " + (days.map { "It is deleted \($0) later\(branch)." } ?? archived)
+    }
+  }
+}
+
+extension MergedWorktreeAction {
+  /// As a choice for what happens after a merge.
+  var choice: String {
+    switch self {
+    case .ignore: "Do nothing"
+    case .archive: "Archive the worktree"
+    case .delete: "Delete the worktree"
+    }
+  }
+}
+
+/// The folder is entered when he is done with it, not with every key.
+struct WorktreeFolderField: View {
+  @Environment(\.kitMetrics) private var metrics
+  @State private var typed = ""
+  @State private var isChoosing = false
+  @FocusState private var isFocused: Bool
+  let folder: String
+  let placeholder: String
+  let isWrong: Bool
+  var startsFocused = false
+  let enter: (String) -> Void
+
+  var body: some View {
+    KitTextField(Self.shortened(placeholder), text: $typed, isWrong: isWrong)
+      .focused($isFocused)
+      .frame(width: metrics.scaled(210))
+      .accessibilityLabel("Folder for new worktrees")
+      .onSubmit { enter(typed) }
+      .onChange(of: folder, initial: true) { typed = Self.shortened(folder) }
+      .onChange(of: isFocused) { if !isFocused { enterChange() } }
+      .onAppear { isFocused = startsFocused }
+      .onDisappear(perform: enterChange)
+    KitButton("Choose…", help: "Choose the folder for new worktrees") { isChoosing = true }
+      .fileImporter(isPresented: $isChoosing, allowedContentTypes: [.folder]) { result in
+        guard case .success(let folder) = result else { return }
+        typed = Self.shortened(folder.path(percentEncoded: false))
+        enter(typed)
+      }
+  }
+
+  /// A field that goes because its folder was reset must not bring it back.
+  private func enterChange() {
+    if typed != Self.shortened(folder) { enter(typed) }
+  }
+
+  static func shortened(_ path: String) -> String {
+    let short = (path as NSString).abbreviatingWithTildeInPath
+    return short.count > 1 && short.hasSuffix("/") ? String(short.dropLast()) : short
+  }
+}
+
+private struct WorktreeFolderRow: View {
+  let store: StoreOf<SettingsFeature>
+  /// Whether the folder in use still can be.
+  @State private var isUsable = true
+
+  var body: some View {
+    let path = store.defaultWorktreeBaseDirectoryPath
+    let problem = problem
+    SettingsRow(
+      "Folder for new worktrees", id: "defaultWorktreeBaseDirectoryPath", note: example, error: problem
+    ) {
+      WorktreeFolderField(
+        folder: store.refusedWorktreeFolder ?? path, placeholder: Self.builtIn, isWrong: problem != nil
+      ) { store.send(.worktreeFolderEntered($0)) }
+    }
+    .task(id: path) { isUsable = await SettingsFeature.isUsable(folder: path) }
+  }
+
+  private var problem: String? {
+    let path = store.defaultWorktreeBaseDirectoryPath
+    if store.refusedWorktreeFolder != nil {
+      let current = WorktreeFolderField.shortened(path.isEmpty ? Self.builtIn : path)
+      return "This folder cannot be used. New worktrees still go to \(current)."
+    }
+    return isUsable ? nil : "This folder cannot be used. New worktrees fail until you choose another."
+  }
+
+  private var example: String? {
+    guard let repository = store.repositorySummaries.first(where: { $0.isGitRepository && $0.host == nil })
+    else { return nil }
+    let path = SupacodePaths.exampleWorktreePath(
+      for: repository.rootURL, globalDefaultPath: store.defaultWorktreeBaseDirectoryPath, repositoryOverridePath: nil)
+    return "For example \(WorktreeFolderField.shortened(path))"
+  }
+
+  private static var builtIn: String { SupacodePaths.reposDirectory.path(percentEncoded: false) }
 }

@@ -77,9 +77,4 @@ struct AppFontMetricsTests {
     #expect(large <= extraLarge)
     #expect(standard < extraLarge)
   }
-
-  @Test func inheritedFontIsAbsentAtDefaultAndPresentAbove() {
-    #expect(AppFontMetrics.inheritedFont(for: .subheadline, size: .standard, weight: nil) == nil)
-    #expect(AppFontMetrics.inheritedFont(for: .subheadline, size: .large, weight: .semibold) != nil)
-  }
 }

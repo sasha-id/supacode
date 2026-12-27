@@ -1,4 +1,4 @@
-/// View-menu sort for sidebar folder and repository sections.
+/// Sort for sidebar folder and repository sections.
 ///
 /// Stored as its raw string in AppStorage (`sidebarSectionSort`) so a new
 /// mode is another case, not another boolean. Display order is applied on
@@ -17,7 +17,7 @@ nonisolated enum SidebarSectionSort: String, CaseIterable, Equatable, Hashable,
 
   var menuTitle: String {
     switch self {
-    case .manual: "Manual Order"
+    case .manual: "My Order"
     case .alphabetical: "By Name"
     }
   }

@@ -47,7 +47,27 @@ final class SupacodeAppDelegate: NSObject, NSApplicationDelegate {
   var globalHotkeyMonitor: GlobalHotkeyMonitor?
   private var bufferedDeeplinkURLs: [URL] = []
 
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    terminateReply(to: NSAppleEventManager.shared().currentAppleEvent)
+  }
+
+  /// A quit from the Dock or the app switcher arrives as a bare quit event and
+  /// takes the same path as Cmd-Q. Logout, restart and shutdown stamp a reason
+  /// on theirs and must never wait for an answer; no event at all is our own
+  /// `terminate`, already confirmed.
+  func terminateReply(to event: NSAppleEventDescriptor?) -> NSApplication.TerminateReply {
+    // AERegistry.h calls the reason a parameter; loginwindow sends an attribute.
+    let reason = AEKeyword(kAEQuitReason)
+    guard let appStore, let event,
+      event.eventClass == AEEventClass(kCoreEventClass), event.eventID == AEEventID(kAEQuitApplication),
+      event.attributeDescriptor(forKeyword: reason) == nil, event.paramDescriptor(forKeyword: reason) == nil
+    else { return .terminateNow }
+    appStore.send(.requestQuit)
+    return .terminateCancel
+  }
+
   func applicationWillTerminate(_ notification: Notification) {
+    appStore?.send(.settings(.saveTypedText))
     PersistenceQueue.shared.flush()
     // Release the global Carbon registration explicitly rather than leaning on
     // deinit timing.
@@ -62,6 +82,8 @@ final class SupacodeAppDelegate: NSObject, NSApplicationDelegate {
     let agentsBySurface = appStore?.state.agentPresence.agentsBySurface() ?? [:]
     terminalManager?.saveAllLayoutSnapshots(agentsBySurface: agentsBySurface)
     terminalManager?.rememberSelectedWorktreeZoomOnQuit()
+    // A socket file left behind makes the next launch probe it for 225 ms on the main thread.
+    terminalManager?.socketServer?.shutdown()
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -152,9 +174,6 @@ struct SupacodeApp: App {
     let relocationOutcome = SettingsRelocationMigrator.run()
     @Shared(.settingsFile) var settingsFile
     let initialSettings = settingsFile.global
-    let infoDictionary = Bundle.main.infoDictionary ?? [:]
-    AppCrashReporting.setup(settings: initialSettings, infoDictionary: infoDictionary)
-    AppTelemetry.setup(settings: initialSettings, infoDictionary: infoDictionary)
     if let resourceURL = Bundle.main.resourceURL?.appendingPathComponent("ghostty") {
       setenv("GHOSTTY_RESOURCES_DIR", resourceURL.path, 1)
     }
@@ -307,14 +326,11 @@ struct SupacodeApp: App {
         selectedSurfaceID: { worktreeID in
           terminalManager.hostIfExists(for: worktreeID)?.focusedContentID
         },
-        latestUnreadNotification: {
-          terminalManager.latestUnreadNotificationLocation()
+        isSurfaceViewed: { surfaceID in
+          terminalManager.isViewedSurface(surfaceID)
         },
         markNotificationRead: { worktreeID, notificationID in
           terminalManager.markNotificationRead(worktreeID: worktreeID, notificationID: notificationID)
-        },
-        markAllNotificationsRead: {
-          terminalManager.markAllNotificationsRead()
         },
         hasInflightBlockingScripts: {
           terminalManager.hasInflightBlockingScripts
@@ -325,8 +341,8 @@ struct SupacodeApp: App {
         reapOrphanSessions: { knownSurfaceIDs in
           await terminalManager.reapOrphanSessions(knownSurfaceIDs: knownSurfaceIDs)
         },
-        saveLayoutsWithAgents: { agentsBySurface in
-          terminalManager.saveAllLayoutSnapshots(agentsBySurface: agentsBySurface)
+        markLayoutsDirty: { surfaceIDs in
+          terminalManager.markLayoutsDirty(surfaceIDs: surfaceIDs)
         }
       )
       values.worktreeInfoWatcher = WorktreeInfoWatcherClient(
@@ -335,18 +351,6 @@ struct SupacodeApp: App {
         },
         events: {
           worktreeInfoWatcher.eventStream()
-        }
-      )
-      // Bridge the archived-worktree timestamps from the canonical
-      // `@Shared(.sidebar)` bucket into the `SupacodeSettingsShared`
-      // package, which cannot see `SidebarState` directly. The
-      // settings auto-delete preflight uses this to decide whether
-      // to show a destructive-confirmation alert before shortening
-      // the retention window.
-      values.archivedWorktreeDatesClient = ArchivedWorktreeDatesClient(
-        load: {
-          @Shared(.sidebar) var sidebar: SidebarState
-          return sidebar.archivedWorktrees.map(\.archivedAt)
         }
       )
       // Force the live continuous clock so the agent-presence liveness
@@ -653,10 +657,11 @@ struct SupacodeApp: App {
           .environment(commandKeyObserver)
           .environment(openActionIcons)
           .appChromeTextSize(store.settings.chromeTextSize)
+          .kitTheme(ghosttyShortcuts.kitTheme)
           .background { GlobalHotkeyInstaller(monitor: globalHotkeyMonitor) }
       }
       .openSettingsOnSelection(store: store)
-      .openDeeplinkReferenceOnRequest(store: store)
+      .openReferenceOnRequest(store: store)
     }
     // Every test bundle sets `TEST_HOST` to this app, so a test run launches it
     // once per bundle — several at once under parallel testing — and each launch
@@ -670,7 +675,12 @@ struct SupacodeApp: App {
     .environment(commandKeyObserver)
     .environment(openActionIcons)
     .commands {
-      WorktreeCommands(store: store)
+      // Menus stand in this order between View and Window.
+      Group {
+        PaneCommands()
+        WorktreeCommands(store: store)
+        AgentCommands(store: store)
+      }
       SidebarCommands()
       Group {
         TerminalCommands()
@@ -700,15 +710,14 @@ struct SupacodeApp: App {
       }
       CommandGroup(replacing: .appSettings) {
         SettingsMenuButton(shortcutOverrides: store.settings.shortcutOverrides) {
-          store.send(.settings(.setSelection(.general)))
+          store.send(.settings(.openTapped))
         }
       }
       CommandGroup(replacing: .help) {
-        Button("Submit GitHub Issue") {
-          guard let url = URL(string: "https://github.com/supabitapp/supacode/issues/new") else { return }
-          NSWorkspace.shared.open(url)
-        }
-        .help("Submit GitHub Issue")
+        HelpMenuItems(store: store)
+      }
+      CommandGroup(replacing: .appInfo) {
+        AboutMenuButton()
       }
       CommandGroup(replacing: .appTermination) {
         Button("Quit Supacode") {
@@ -724,37 +733,42 @@ struct SupacodeApp: App {
         .environment(commandKeyObserver)
         .appChromeTextSize(store.settings.chromeTextSize)
         .appChromeBaseFont(store.settings.chromeTextSize)
+        .kitTheme(ghosttyShortcuts.kitTheme)
         .toolbarBackground(.hidden, for: .windowToolbar)
         .toolbarColorScheme(store.settings.appearanceMode.colorScheme, for: .windowToolbar)
         .movesSettingsWindowToActiveSpace()
     }
     .handlesExternalEvents(matching: [])
-    .windowToolbarStyle(.unified)
-    .defaultSize(width: 800, height: 600)
+    .windowStyle(.hiddenTitleBar)
+    .windowToolbarStyle(.unifiedCompact)
+    .defaultSize(width: 900, height: 600)
     .restorationBehavior(.disabled)
-    Window("Deeplink Reference", id: WindowID.deeplinkReference) {
-      DeeplinkReferenceView()
+    Window("Command and Link Reference", id: WindowID.reference) {
+      CommandReferenceView()
         .appChromeTextSize(store.settings.chromeTextSize)
-        .appChromeBaseFont(store.settings.chromeTextSize)
+        .kitTheme(ghosttyShortcuts.kitTheme)
+        .toolbarBackground(.hidden, for: .windowToolbar)
     }
     .handlesExternalEvents(matching: [])
-    .windowToolbarStyle(.unified)
-    .defaultSize(width: 720, height: 640)
+    .windowStyle(.hiddenTitleBar)
+    .windowToolbarStyle(.unifiedCompact)
+    .defaultSize(width: 900, height: 640)
     .restorationBehavior(.disabled)
-    Window("CLI Reference", id: WindowID.cliReference) {
-      CLIReferenceView()
+    Window("About Supacode", id: WindowID.about) {
+      AboutView()
         .appChromeTextSize(store.settings.chromeTextSize)
-        .appChromeBaseFont(store.settings.chromeTextSize)
+        .kitTheme(ghosttyShortcuts.kitTheme)
     }
     .handlesExternalEvents(matching: [])
-    .windowToolbarStyle(.unified)
-    .defaultSize(width: 720, height: 640)
+    .windowStyle(.hiddenTitleBar)
+    .windowResizability(.contentSize)
     .restorationBehavior(.disabled)
     MenuBarExtra(isInserted: menuBarInserted) {
       MenuBarNotificationsMenu(store: store)
         .appChromeTextSize(store.settings.chromeTextSize)
+        .kitTheme(ghosttyShortcuts.kitTheme)
     } label: {
-      MenuBarNotificationsLabel(unreadCount: store.notificationIndicatorCount)
+      MenuBarNotificationsLabel(unreadCount: store.dockAttentionCount)
     }
     // `.window`, not `.menu`: a native menu item can't host the sidebar row's
     // dots, agent badges, and diff stats. The panel is styled to read like a menu.

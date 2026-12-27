@@ -25,6 +25,8 @@ nonisolated struct ForgePullRequest: Equatable, Hashable {
   /// How the originating forge writes this proposal's number ("#12" / "!12"),
   /// stamped by the adapter so badges render it without a registry lookup.
   let numberSigil: String
+  /// The commit a merge is allowed for: what the person saw, never one fetched later.
+  let headCommitID: String?
 
   init(
     number: Int,
@@ -46,7 +48,8 @@ nonisolated struct ForgePullRequest: Equatable, Hashable {
     statusCheckRollup: ForgePullRequestStatusCheckRollup?,
     mergeQueueEntry: ForgeMergeQueueEntry?,
     forgeBlockedReason: String? = nil,
-    numberSigil: String = "#"
+    numberSigil: String = "#",
+    headCommitID: String? = nil
   ) {
     self.number = number
     self.title = title
@@ -68,5 +71,6 @@ nonisolated struct ForgePullRequest: Equatable, Hashable {
     self.mergeQueueEntry = mergeQueueEntry
     self.forgeBlockedReason = forgeBlockedReason
     self.numberSigil = numberSigil
+    self.headCommitID = headCommitID
   }
 }

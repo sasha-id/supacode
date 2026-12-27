@@ -27,11 +27,11 @@ follow-up commands after it.
 
 ## Environment
 
-Each Supacode terminal session still exposes `SUPACODE_REPO_ID`, `SUPACODE_WORKTREE_ID`, `SUPACODE_TAB_ID`, and `SUPACODE_SURFACE_ID`, but these id variables are **deprecated and will be removed in the next release** (only `SUPACODE_SOCKET_PATH` is not). Prefer the `supacode` CLI, whose pane/tab commands resolve the focused target for you.
+Each Supacode terminal session still exposes `SUPACODE_REPO_ID`, `SUPACODE_WORKTREE_ID`, `SUPACODE_TAB_ID`, and `SUPACODE_SURFACE_ID`, but these id variables are **deprecated and will be removed in the next release** (only `SUPACODE_SOCKET_PATH` is not). Prefer the `supacode` CLI, and pass `-w`, `-t` and `-p`: without them its pane/tab commands use the focused target, not yours.
 
 Worktree and repository IDs must be percent-encoded (e.g. `/tmp/repo` becomes `%2Ftmp%2Frepo`); `SUPACODE_REPO_ID` and `SUPACODE_WORKTREE_ID` already are.
 
-Deeplinks that run commands or perform destructive actions require confirmation unless "Allow dangerous actions" permits them in Developer settings.
+Deeplinks that run or stop something, open a folder, create a worktree or perform destructive actions always ask first.
 
 Any worktree action, and `repo/<repo_id>/worktree/new`, accepts `background=true` to leave the sidebar selection and keyboard focus untouched. New tabs and splits then stay in the background instead of becoming active.
 
@@ -39,7 +39,7 @@ Any worktree action, and `repo/<repo_id>/worktree/new`, accepts `background=true
 
 ```
 supacode://                                   # Bring app to front.
-supacode://help                               # Open the deeplink reference window.
+supacode://help                               # Open the command and link reference.
 ```
 
 ## Worktree
@@ -66,6 +66,7 @@ supacode://worktree/<worktree_id>/appearance?title=<title>&color=<value>
 supacode://worktree/<worktree_id>/tab/<tab_id>                     # Focus a tab.
 supacode://worktree/<worktree_id>/tab/new?input=<cmd>&id=<uuid>&title=<title>&pane=<pane_token>   # Create a tab; pane= anchors it in a pane (a pane, tab, or content id).
 supacode://worktree/<worktree_id>/tab/<tab_id>/rename?title=<title>             # Set the title override; empty clears.
+supacode://worktree/<worktree_id>/tab/<tab_id>/send?input=<text>                # Type text into the tab's terminal and press Return.
 supacode://worktree/<worktree_id>/tab/<tab_id>/move?direction=left|right|up|down   # Move a tab into a new split.
 supacode://worktree/<worktree_id>/tab/<tab_id>/destroy                          # Close a tab.
 ```
@@ -104,13 +105,14 @@ a disambiguation hint, so a surface that moved to another tab still resolves.
 ```
 supacode://repo/open?path=<absolute-path>     # Open a repository.
 supacode://repo/<repo_id>/worktree/new?branch=<name>&base=<ref>&upstream=<ref>&fetch=true&name=<folder>&location=<dir>&pin=true   # Create a worktree (upstream=<ref> sets the new branch's tracking branch, an empty upstream= clears it; pin=true pins it as soon as creation starts, local repositories only).
+supacode://repo/<repo_id>/worktree/new?branch=<name>&reuse-existing-branch=true   # Check out an existing local branch that no worktree has checked out (local repositories only). Keeps its commit and upstream. Deleting the worktree also deletes the branch by default.
 ```
 
 ## Settings
 
 ```
 supacode://settings                           # Open settings.
-supacode://settings/<section>                 # general|notifications|worktrees|developer|shortcuts|scripts|github.
+supacode://settings/<section>                 # general|notifications|worktrees|developer|shortcuts|scripts|forges.
 supacode://settings/repo/<repo_id>            # Open repository settings.
 supacode://settings/repo/<repo_id>/scripts    # Open repository Scripts settings.
 ```

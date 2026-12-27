@@ -1,7 +1,9 @@
+import ComposableArchitecture
 import Foundation
 import Testing
 
 @testable import SupacodeSettingsShared
+@testable import supacode
 
 struct ForgeSettingsPersistenceTests {
   @Test func forgeEnabledByIDRoundTrips() throws {
@@ -76,5 +78,25 @@ struct ForgeSettingsPersistenceTests {
 
     let decodedInherited = try JSONDecoder().decode(RepositorySettings.self, from: Data("{}".utf8))
     #expect(decodedInherited.forgeID == nil)
+  }
+}
+
+@MainActor
+struct ForgeAccountTests {
+  @Test func eachProblemNamesItsCommand() async {
+    func command(_ status: @escaping @Sendable () async throws -> GithubAuthStatus?) async -> ForgeAccount {
+      await withDependencies {
+        $0[GithubCLIClient.self].authStatus = status
+      } operation: {
+        await ForgeAccount.github()
+      }
+    }
+    #expect(await command { GithubAuthStatus(username: "demo", host: "github.com") } == .signedIn("demo"))
+    #expect(await command { nil } == .needs("Not signed in. Run this in a terminal.", command: "gh auth login"))
+    #expect(
+      await command { throw GithubCLIError.outdated }
+        == .needs("The gh command is too old. Update it.", command: "brew upgrade gh"))
+    // Not the same as signed out.
+    #expect(await command { throw GithubCLIError.commandFailed("no network") } == .failed("no network"))
   }
 }

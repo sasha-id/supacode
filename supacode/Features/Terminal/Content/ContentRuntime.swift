@@ -64,6 +64,11 @@ final class ContentRuntime {
     ])
   }
 
+  /// A terminal whose content was never made may still have its session.
+  func work(of snapshot: ContentSnapshot) -> TabWork {
+    content(for: snapshot.id)?.work ?? (snapshot.kind == .terminal ? .asleep : .none)
+  }
+
   func content(for id: ContentID) -> (any TabContent)? {
     self[id]
   }

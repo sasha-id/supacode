@@ -152,6 +152,8 @@ struct RenameBranchFeatureTests {
     let store = TestStore(initialState: initial) {
       RenameBranchFeature()
     }
+    // What the field does when it gets the focus.
+    await store.send(.binding(.set(\.newName, "feature/new")))
     await store.send(.binding(.set(\.newName, "feature/newer"))) {
       $0.newName = "feature/newer"
       $0.validationMessage = nil
@@ -202,6 +204,14 @@ struct RenameBranchFeatureTests {
       RenameBranchFeature.friendlyRenameError(from: err, target: "main")
         == "A branch named 'main' already exists."
     )
+  }
+
+  @Test func friendlyErrorReadsWhatIsNotShown() {
+    let err = GitClientError.commandFailed(
+      command: "git branch -m", message: "warning: slow disk",
+      allOutput: "warning: slow disk\nfatal: a branch named 'main' already exists")
+    #expect(
+      RenameBranchFeature.friendlyRenameError(from: err, target: "main") == "A branch named 'main' already exists.")
   }
 
   @Test func friendlyErrorMaps_checkedOutElsewhere() {

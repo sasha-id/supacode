@@ -64,7 +64,11 @@ public nonisolated enum RepositoryColor: Hashable, Sendable, Codable {
     try container.encode(rawValue)
   }
 
-  public static let predefined: [RepositoryColor] = [.red, .orange, .yellow, .green, .teal, .blue, .purple]
+  /// Stored as a hex value: an earlier version cannot read a sidebar with a colour name it does not know.
+  public static let gray = RepositoryColor.custom("#8E8E93")
+
+  /// What the menus offer. `teal` can still be in use.
+  public static let predefined: [RepositoryColor] = [.red, .orange, .yellow, .green, .blue, .purple, .gray]
 
   /// SwiftUI tint; predefined cases track the system palette, `.custom` parses the hex.
   public var color: Color {
@@ -104,13 +108,13 @@ public nonisolated enum RepositoryColor: Hashable, Sendable, Codable {
     case .teal: "Teal"
     case .blue: "Blue"
     case .purple: "Purple"
-    case .custom(let hex): hex
+    case .custom(let hex): self == .gray ? "Gray" : hex
     }
   }
 
-  /// `true` for `.custom`; lets callers avoid spelling out the case path.
+  /// Whether the person picked it in the colour panel.
   public var isCustom: Bool {
-    if case .custom = self { return true }
+    if case .custom = self { return self != .gray }
     return false
   }
 

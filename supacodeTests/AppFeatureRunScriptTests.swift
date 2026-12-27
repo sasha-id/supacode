@@ -95,6 +95,8 @@ struct AppFeatureRunScriptTests {
       )
     ) {
       AppFeature()
+    } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 60))
     }
 
     await store.send(
@@ -104,6 +106,7 @@ struct AppFeatureRunScriptTests {
       $0.repositories.sidebarItems[id: worktree.id]?.hasTerminalProjection = true
       $0.repositories.sidebarItems[id: worktree.id]?.runningScripts[id: definition.id] =
         .init(id: definition.id, tint: definition.resolvedTintColor)
+      $0.repositories.sidebarItems[id: worktree.id]?.programSince = Date(timeIntervalSince1970: 60)
       $0.repositories.applyPostReduceCacheRecomputes()
     }
   }
@@ -165,6 +168,35 @@ struct AppFeatureRunScriptTests {
     // Second run of the same script should be silently rejected.
     await store.send(.runNamedScript(definition))
     #expect(sent.value.isEmpty)
+  }
+
+  @Test(.dependencies) func aRowsMenuRunsTheScriptInItsOwnWorktree() async {
+    let worktree = makeWorktree()
+    let definition = ScriptDefinition(kind: .run, name: "Dev", command: "npm run dev")
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.globalScripts = [definition] }
+    var repositories = makeRepositoriesState(worktree: worktree)
+    repositories.selection = nil
+    repositories.reconcileSidebarForTesting()
+    let sent = LockIsolated<[TerminalClient.Command]>([])
+    let store = TestStore(
+      initialState: AppFeature.State(repositories: repositories, settings: SettingsFeature.State())
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.terminalClient.send = { command in sent.withValue { $0.append(command) } }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.repositories(.contextMenuRunScript(worktree.id)))
+    await store.receive(\.repositories.delegate.runScript)
+    await store.finish()
+    guard case .runBlockingScript(let target, _, let script, _)? = sent.value.first else {
+      Issue.record("Expected the script to run, got \(sent.value)")
+      return
+    }
+    #expect(target.id == worktree.id)
+    #expect(script == "npm run dev")
   }
 
   @Test(.dependencies) func scriptCompletedLeavesTrackingToProjection() async {
@@ -247,6 +279,8 @@ struct AppFeatureRunScriptTests {
       )
     ) {
       AppFeature()
+    } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 60))
     }
 
     await store.send(
@@ -256,13 +290,19 @@ struct AppFeatureRunScriptTests {
       $0.repositories.sidebarItems[id: worktree.id]?.hasTerminalProjection = true
       $0.repositories.sidebarItems[id: worktree.id]?.runningScripts[id: definition.id] =
         .init(id: definition.id, tint: definition.resolvedTintColor)
+      $0.repositories.sidebarItems[id: worktree.id]?.programSince = Date(timeIntervalSince1970: 60)
       $0.repositories.applyPostReduceCacheRecomputes()
     }
   }
 
-  @Test(.dependencies) func stopRunScriptsCallsTerminalClient() async {
+  @Test(.dependencies) func stopRunScriptsStopsEveryKind() async {
     let worktree = makeWorktree()
-    let repositories = makeRepositoriesState(worktree: worktree)
+    var repositories = makeRepositoriesState(worktree: worktree)
+    // The second one is no longer in the settings.
+    let scriptIDs = [UUID(), UUID()]
+    repositories.sidebarItems[id: worktree.id]?.runningScripts = [
+      .init(id: scriptIDs[0], tint: .green, name: "Test"), .init(id: scriptIDs[1], tint: .blue, name: "Deploy"),
+    ]
     let sent = LockIsolated<[TerminalClient.Command]>([])
     let store = TestStore(
       initialState: AppFeature.State(
@@ -277,15 +317,58 @@ struct AppFeatureRunScriptTests {
       }
     }
 
-    await store.send(.stopRunScripts)
+    await store.send(.stopRunScripts())
     await store.finish()
 
-    #expect(sent.value.count == 1)
-    guard case .stopRunScript(let sentWorktree, _) = sent.value.first else {
-      Issue.record("Expected stopRunScript command")
-      return
+    #expect(sent.value == scriptIDs.map { .stopScript(worktree, definitionID: $0) })
+  }
+
+  /// AppKit can keep the menu of the worktree before, and a script for every repository is in both.
+  @Test(.dependencies) func aMenuOfAnotherWorktreeDoesNothing() async {
+    let shown = makeWorktree()
+    let selected = Worktree(
+      id: "/tmp/repo/wt-2", name: "wt-2", detail: "detail",
+      workingDirectory: URL(fileURLWithPath: "/tmp/repo/wt-2"), repositoryRootURL: shown.repositoryRootURL)
+    let test = ScriptDefinition(kind: .custom, name: "Test", command: "npm test")
+    let deploy = ScriptDefinition(kind: .custom, name: "Deploy", command: "deploy")
+    var repositories = RepositoriesFeature.State()
+    repositories.repositories = [
+      Repository(id: "/tmp/repo", rootURL: shown.repositoryRootURL, name: "repo", worktrees: [shown, selected])
+    ]
+    repositories.selection = .worktree(selected.id)
+    repositories.reconcileSidebarForTesting()
+    for worktree in [shown, selected] {
+      repositories.sidebarItems[id: worktree.id]?.runningScripts = [.init(id: deploy.id, tint: .blue)]
     }
-    #expect(sentWorktree == worktree)
+    let sent = LockIsolated<[TerminalClient.Command]>([])
+    var initialState = AppFeature.State(repositories: repositories, settings: SettingsFeature.State())
+    initialState.loadedRepoScripts = LoadedRepositoryScripts(
+      scripts: [], rootURL: selected.repositoryRootURL, host: selected.host)
+    initialState.globalScripts = [test, deploy]
+    let store = TestStore(initialState: initialState) {
+      AppFeature()
+    } withDependencies: {
+      $0.terminalClient.send = { command in sent.withValue { $0.append(command) } }
+    }
+
+    await store.send(.runNamedScript(test, shownIn: shown.id))
+    await store.send(.stopScript(deploy.id, shownIn: shown.id))
+    await store.send(.stopRunScripts(shownIn: shown.id))
+    await store.finish()
+    #expect(sent.value.isEmpty)
+
+    await store.send(.runNamedScript(test, shownIn: selected.id))
+    await store.finish()
+    await store.send(.stopScript(deploy.id, shownIn: selected.id))
+    await store.finish()
+    await store.send(.stopRunScripts(shownIn: selected.id))
+    await store.finish()
+    #expect(
+      sent.value == [
+        .runBlockingScript(selected, kind: .script(test), script: test.command),
+        .stopScript(selected, definitionID: deploy.id),
+        .stopScript(selected, definitionID: deploy.id),
+      ])
   }
 
   @Test(.dependencies) func stopScriptSendsTerminalCommand() async {
@@ -306,7 +389,7 @@ struct AppFeatureRunScriptTests {
       }
     }
 
-    await store.send(.stopScript(definition))
+    await store.send(.stopScript(definition.id))
     await store.finish()
 
     #expect(sent.value.count == 1)
@@ -340,8 +423,8 @@ struct AppFeatureRunScriptTests {
     #expect(store.state.loadedRepoScripts?.source == source)
   }
 
-  @Test(.dependencies) func scriptCompletedFailureAlertsWithoutTrackedRow() async {
-    // The failure alert must not depend on the row mirror still tracking the
+  @Test(.dependencies) func scriptCompletedFailureShowsAMessageWithoutTrackedRow() async {
+    // The failure message must not depend on the row mirror still tracking the
     // script: the projection may reconcile the removal before the completion
     // event lands (#573).
     let worktree = makeWorktree()
@@ -354,6 +437,8 @@ struct AppFeatureRunScriptTests {
       )
     ) {
       AppFeature()
+    } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
     }
     store.exhaustivity = .off
     #expect(store.state.repositories.sidebarItems[id: worktree.id]?.runningScripts.isEmpty == true)
@@ -368,7 +453,8 @@ struct AppFeatureRunScriptTests {
         )
       )
     )
-    #expect(store.state.repositories.alert != nil)
+    await store.receive(\.repositories.showMessage)
+    #expect(store.state.repositories.messages.map(\.title) == ["Dev failed"])
   }
 
   @Test(.dependencies) func allScriptsMergesRepoAndGlobalScripts() {
@@ -550,7 +636,7 @@ struct AppFeatureRunScriptTests {
     store.exhaustivity = .off
 
     // Palette delegate route — same collision-resolution invariant as direct dispatch.
-    await store.send(.commandPalette(.delegate(.runScript(collidingGlobal))))
+    await store.send(.commandPalette(.delegate(.run(.runScript(collidingGlobal)))))
     await store.finish()
 
     let runCommands = sent.value.compactMap { command -> ScriptDefinition? in

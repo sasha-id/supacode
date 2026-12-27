@@ -2,6 +2,7 @@ import ComposableArchitecture
 import Dependencies
 import Foundation
 import OrderedCollections
+import Sharing
 import SupacodeSettingsShared
 
 /// Dependency switch that gates the reducer's post-reduce sidebar-structure
@@ -21,92 +22,29 @@ extension DependencyValues {
   }
 }
 
-/// Classification buckets for the global Active section. Membership only:
-/// a non-nil classification means the row belongs in Active (ordering is
-/// alphabetical, see `SidebarHighlightOrdering`). Rows that don't classify
-/// are excluded from Active but still appear in Pinned. Cases are ordered by
-/// severity; `classify` returns the most severe that matches (errored first).
-enum SidebarActiveClassification: Int, CaseIterable, Comparable, Sendable {
-  /// An agent stopped on an error.
-  case errored = 0
-  case unreadAwaitingRunning = 1
-  case unreadAwaiting = 2
-  case unreadAgentRunning = 3
-  case unreadAgent = 4
-  case unreadRunning = 5
-  case awaitingRunning = 6
-  case awaiting = 7
-  case agentRunning = 8
-  case agent = 9
-  case running = 10
-
-  static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
-
-  /// Pure classifier driven by four leaf-local flags. Returns `nil` for rows
-  /// that don't belong in Active (no unread, no awaiting, no agent, no script).
-  static func classify(
-    hasUnread: Bool,
-    hasAwaiting: Bool,
-    hasAgent: Bool,
-    hasRunning: Bool
-  ) -> Self? {
-    if hasUnread && hasAwaiting && hasRunning { return .unreadAwaitingRunning }
-    if hasUnread && hasAwaiting { return .unreadAwaiting }
-    if hasUnread && hasAgent && hasRunning { return .unreadAgentRunning }
-    if hasUnread && hasAgent { return .unreadAgent }
-    if hasUnread && hasRunning { return .unreadRunning }
-    if hasAwaiting && hasRunning { return .awaitingRunning }
-    if hasAwaiting { return .awaiting }
-    if hasAgent && hasRunning { return .agentRunning }
-    if hasAgent { return .agent }
-    if hasRunning { return .running }
-    return nil
-  }
-
-  /// `hasAgent` is keyed off agent badge presence (any tracked instance,
-  /// including `.idle`) so a row with a visible agent badge surfaces in
-  /// Active even when the agent isn't actively working; `state.agents` is
-  /// already empty when badges are disabled by the user.
-  static func classify(_ state: SidebarItemFeature.State) -> Self? {
-    // Error wins the classification when a row also has other Active signals.
-    if state.hasAgentError { return .errored }
-    return classify(
-      hasUnread: state.hasUnseenNotifications,
-      hasAwaiting: state.hasAgentAwaitingInput,
-      hasAgent: !state.agents.isEmpty,
-      hasRunning: !state.runningScripts.isEmpty
-    )
-  }
-}
-
-/// Pure ordering layer behind the highlight aggregator. Alphabetical
-/// (case-insensitive) by branch name, with unread rows floated to the top
-/// when `prioritizeNotified` is set. Classification only gates membership:
-/// Active drops unclassified rows, Pinned keeps them. `id` is the final
-/// tie-break so rows sharing a branch name across repos keep a deterministic
-/// order (the sort is otherwise unstable).
+/// Order of the rows inside the groups at the top of the sidebar. `id` is the
+/// final tie-break so rows sharing a branch name across repos keep a
+/// deterministic order (the sort is otherwise unstable).
 enum SidebarHighlightOrdering {
   struct Candidate: Equatable, Sendable {
     let id: SidebarItemID
     let branchName: String
-    let isNotified: Bool
-    let classification: SidebarActiveClassification?
+    var since: Date?
   }
 
-  static func orderedRowIDs(
-    forPinned: Bool,
-    prioritizeNotified: Bool,
-    candidates: [Candidate]
-  ) -> [SidebarItemID] {
-    let included = forPinned ? candidates : candidates.filter { $0.classification != nil }
-    return
-      included
-      .sorted { lhs, rhs in
-        if prioritizeNotified, lhs.isNotified != rhs.isNotified {
-          return lhs.isNotified
-        }
-        return branchNameOrdersBefore(lhs.branchName, id: lhs.id, rhs.branchName, id: rhs.id)
-      }
+  /// Longest first, so a new row joins at the end; an unknown start sorts last.
+  static func byLongest(_ candidates: [Candidate]) -> [SidebarItemID] {
+    candidates.sorted { lhs, rhs in
+      let lhsSince = lhs.since ?? .distantFuture
+      let rhsSince = rhs.since ?? .distantFuture
+      if lhsSince != rhsSince { return lhsSince < rhsSince }
+      return branchNameOrdersBefore(lhs.branchName, id: lhs.id, rhs.branchName, id: rhs.id)
+    }
+    .map(\.id)
+  }
+
+  static func byName(_ candidates: [Candidate]) -> [SidebarItemID] {
+    candidates.sorted { branchNameOrdersBefore($0.branchName, id: $0.id, $1.branchName, id: $1.id) }
       .map(\.id)
   }
 
@@ -137,7 +75,7 @@ struct SidebarItemGroup: Identifiable, Equatable, Sendable {
   }
 
   enum Slot: Hashable, Sendable {
-    case main(isSole: Bool)
+    case main
     case pinnedTail
     case pending
     case unpinnedTail
@@ -146,11 +84,14 @@ struct SidebarItemGroup: Identifiable, Equatable, Sendable {
   let slot: Slot
   let repositoryID: Repository.ID
   let rowIDs: [SidebarItemID]
+  /// Name groups and the rows below them, only while worktrees are grouped by prefix. A group stays while its rows
+  /// stand at the top of the sidebar, so names and numbers here do not change with an agent.
+  var nestedRows: [SidebarBranchNesting.Row]?
 
   var id: Slot { slot }
 
-  var hideSubtitle: Bool {
-    if case .main(let isSole) = slot { isSole } else { false }
+  var rows: [SidebarBranchNesting.Row] {
+    nestedRows ?? rowIDs.map { .leaf(id: $0, depth: 0, displayName: nil) }
   }
 
   var moveBehavior: MoveBehavior {
@@ -160,42 +101,15 @@ struct SidebarItemGroup: Identifiable, Equatable, Sendable {
     case .unpinnedTail: .unpinned(repositoryID)
     }
   }
-
-  /// Only the pinned and unpinned tails participate in branch nesting.
-  /// The main and pending slots are structural and shouldn't be folded into a tree.
-  var supportsBranchNesting: Bool {
-    switch slot {
-    case .pinnedTail, .unpinnedTail: true
-    case .main, .pending: false
-    }
-  }
 }
 
-/// Per-repo tally of rows hoisted into the highlight sections, surfaced as a
-/// muted summary line at the bottom of the repo section so a hoisted row stays
-/// discoverable from its origin repo without rendering a duplicate. `revealTarget`
-/// is the row a click scrolls to: the repo's first pinned hoist, else its first
-/// active hoist.
-struct SidebarHoistSummary: Equatable, Sendable {
-  let pinnedCount: Int
-  let activeCount: Int
-  let revealTarget: Worktree.ID
-
-  /// Nil when neither bucket has a row, so a `(0, 0)` summary is unrepresentable.
-  init?(pinnedCount: Int, activeCount: Int, revealTarget: Worktree.ID) {
-    guard pinnedCount > 0 || activeCount > 0 else { return nil }
-    self.pinnedCount = pinnedCount
-    self.activeCount = activeCount
-    self.revealTarget = revealTarget
-  }
-
-  /// Spoken VoiceOver form, pinned before active, omitting a zero bucket.
-  var label: String {
-    var parts: [String] = []
-    if pinnedCount > 0 { parts.append("+\(pinnedCount) \(SidebarStructure.HighlightKind.pinned.summaryNoun)") }
-    if activeCount > 0 { parts.append("+\(activeCount) \(SidebarStructure.HighlightKind.active.summaryNoun)") }
-    return parts.joined(separator: ", ")
-  }
+/// What stands in a repository's heading, or in the one row of a repository without a heading.
+struct SidebarRepositoryHeading: Equatable, Sendable {
+  let name: String
+  let color: RepositoryColor?
+  /// `[user@]host[:port]` of a remote repository.
+  let hostInfo: String?
+  let isExpanded: Bool
 }
 
 /// Single source of truth for what the sidebar List renders. The reducer
@@ -204,21 +118,30 @@ struct SidebarHoistSummary: Equatable, Sendable {
 /// and does no layout calculation itself.
 struct SidebarStructure: Equatable, Sendable {
   enum HighlightKind: String, Equatable, Sendable {
+    case needsYou
+    case failed
     case pinned
-    case active
+    case working
+    /// Only while the sidebar is filtered to finished worktrees.
+    case finished
 
-    var title: String {
-      switch self {
-      case .pinned: "Pinned"
-      case .active: "Active"
+    init?(filter: StatusFilter) {
+      switch filter {
+      case .all: return nil
+      case .waiting: self = .needsYou
+      case .failed: self = .failed
+      case .working: self = .working
+      case .finished: self = .finished
       }
     }
 
-    /// Lowercase noun used in the per-repo hoist summary line.
-    var summaryNoun: String {
+    var title: String {
       switch self {
-      case .pinned: "pinned"
-      case .active: "active"
+      case .needsYou: ActivityStatus.waiting.title
+      case .failed: ActivityStatus.failed.title
+      case .pinned: "Pinned"
+      case .working: ActivityStatus.working.title
+      case .finished: ActivityStatus.finished.title
       }
     }
   }
@@ -227,6 +150,8 @@ struct SidebarStructure: Equatable, Sendable {
     case highlight(kind: HighlightKind, rowIDs: [Worktree.ID])
     case repository(repositoryID: Repository.ID, groups: [SidebarItemGroup])
     case folder(repositoryID: Repository.ID, rowID: Worktree.ID)
+    /// A git repository with exactly one worktree: one line, no heading.
+    case singleWorktree(repositoryID: Repository.ID, rowID: Worktree.ID)
     case failedRepository(
       repositoryID: Repository.ID,
       rootURL: URL,
@@ -250,6 +175,7 @@ struct SidebarStructure: Equatable, Sendable {
       case .highlight(let kind, _): .highlight(kind)
       case .repository(let repositoryID, _): .repository(repositoryID)
       case .folder(let repositoryID, _): .folder(repositoryID)
+      case .singleWorktree(let repositoryID, _): .singleWorktree(repositoryID)
       case .failedRepository(let repositoryID, _, _, _, _): .failedRepository(repositoryID)
       case .environmentBlockedRepository(let repositoryID, _, _, _): .environmentBlockedRepository(repositoryID)
       case .placeholder: .placeholder
@@ -260,6 +186,7 @@ struct SidebarStructure: Equatable, Sendable {
       case highlight(HighlightKind)
       case repository(Repository.ID)
       case folder(Repository.ID)
+      case singleWorktree(Repository.ID)
       case failedRepository(Repository.ID)
       case environmentBlockedRepository(Repository.ID)
       case placeholder
@@ -271,30 +198,32 @@ struct SidebarStructure: Equatable, Sendable {
   /// payloads have already filtered against this set; exposed for hotkey
   /// consumers and ad-hoc lookups.
   var hoistedRowIDs: Set<Worktree.ID>
-  /// Pre-projected menu slots for `focusedSceneValue(\.visibleHotkeyWorktreeRows, …)`.
+  /// The visible rows from top to bottom, which next and previous walk.
   var hotkeySlots: [HotkeyWorktreeSlot]
-  /// Visible top-down position of each hotkey-eligible row, used by the
-  /// view's `commandKeyObserver`-gated shortcut hint render.
-  var slotByID: [Worktree.ID: Int]
+  /// The first nine pinned worktrees, wherever their rows are now: ⌃1 to ⌃9.
+  var numberedRowIDs: [Worktree.ID] = []
+  /// Worktrees whose folder is gone, for repositories with several of them.
+  var missingRowIDs: [Repository.ID: [Worktree.ID]] = [:]
   /// Per-repo color + name payload used to render the `repo · trail`
   /// subtitle on highlight rows. Built only for repos that contributed at
   /// least one row to the highlight sections.
   var repositoryHighlightByID: [Repository.ID: SidebarHighlightRepoTag]
-  /// Per-repo hoisted-row tally; git repos only, built only for repos that
-  /// contributed at least one highlight row.
-  var hoistSummaryByRepositoryID: [Repository.ID: SidebarHoistSummary]
   /// Outer-ForEach data ordering for repository sections. The view uses
   /// this to translate `.onMove` flat offsets into the index space the
   /// `.repositoriesMoved` reducer action expects.
   var reorderableRepositoryIDs: [Repository.ID]
+  var headingByID: [Repository.ID: SidebarRepositoryHeading] = [:]
+  /// How much of the end of a long branch name must stay, to tell it from its neighbours in the repository.
+  var nameTailByID: [Worktree.ID: Int] = [:]
+  var isPinnedClosed = false
+  /// Rows that need the person, for the marks beside the scroll line.
+  var scrollMarks: [KitScrollMark] = []
 
   static let empty = SidebarStructure(
     sections: [],
     hoistedRowIDs: [],
     hotkeySlots: [],
-    slotByID: [:],
     repositoryHighlightByID: [:],
-    hoistSummaryByRepositoryID: [:],
     reorderableRepositoryIDs: []
   )
 
@@ -305,11 +234,94 @@ struct SidebarStructure: Equatable, Sendable {
     sections: [.placeholder],
     hoistedRowIDs: [],
     hotkeySlots: [],
-    slotByID: [:],
     repositoryHighlightByID: [:],
-    hoistSummaryByRepositoryID: [:],
     reorderableRepositoryIDs: []
   )
+
+  /// The last group at the top, when repositories follow it below a line.
+  var groupAboveDivider: HighlightKind? {
+    guard let end = sections.firstIndex(where: { !$0.isHighlight }), end > 0,
+      case .highlight(let kind, _) = sections[end - 1]
+    else { return nil }
+    return kind
+  }
+
+  /// Whether the row stands in the group "Pinned" now.
+  func isPinned(_ rowID: Worktree.ID) -> Bool {
+    sections.contains { section in
+      if case .highlight(.pinned, let rowIDs) = section { rowIDs.contains(rowID) } else { false }
+    }
+  }
+
+  /// Sections with a little room above: where one-line repositories meet repositories with a heading.
+  var raisedSectionIDs: Set<Section.SectionID> {
+    Set(
+      zip(sections, sections.dropFirst()).compactMap { above, section in
+        !above.isHighlight && above.isOneLine != section.isOneLine ? section.id : nil
+      })
+  }
+
+  /// Where the rows that need the person are, from 0 at the top to 1 at the bottom, in the drawn heights.
+  static func scrollMarks(
+    in sections: [Section],
+    headingByID: [Repository.ID: SidebarRepositoryHeading],
+    isPinnedClosed: Bool,
+    status: (Worktree.ID) -> ActivityStatus?
+  ) -> [KitScrollMark] {
+    let metrics = KitMetrics()
+    var height: CGFloat = 0
+    var marks: [(middle: CGFloat, status: ActivityStatus)] = []
+    func add(_ rowID: Worktree.ID) {
+      if let status = status(rowID), status.needsAttention {
+        marks.append((height + metrics.row / 2, status))
+      }
+      height += metrics.row
+    }
+    for section in sections {
+      switch section {
+      case .highlight(let kind, let rowIDs):
+        // The heading of "Needs you" stands above the list.
+        if kind != .needsYou { height += metrics.heading }
+        if kind == .pinned, isPinnedClosed { continue }
+        rowIDs.forEach(add)
+      case .repository(let repositoryID, let groups):
+        height += metrics.heading
+        guard headingByID[repositoryID]?.isExpanded == true else { continue }
+        for row in groups.flatMap(\.rows) {
+          if case .leaf(let rowID, _, _) = row { add(rowID) } else { height += metrics.row }
+        }
+      case .folder(_, let rowID), .singleWorktree(_, let rowID):
+        add(rowID)
+      case .failedRepository, .environmentBlockedRepository:
+        height += metrics.tallRow
+      case .placeholder:
+        break
+      }
+    }
+    return marks.map { KitScrollMark(position: $0.middle / height, status: $0.status) }
+  }
+}
+
+extension SidebarStructure.Section {
+  var isHighlight: Bool {
+    if case .highlight = self { true } else { false }
+  }
+
+  fileprivate var isOneLine: Bool {
+    switch self {
+    case .folder, .singleWorktree, .failedRepository, .environmentBlockedRepository: true
+    default: false
+    }
+  }
+
+  var rowIDs: [Worktree.ID] {
+    switch self {
+    case .highlight(_, let rowIDs): rowIDs
+    case .repository(_, let groups): groups.flatMap(\.rowIDs)
+    case .folder(_, let rowID), .singleWorktree(_, let rowID): [rowID]
+    case .failedRepository, .environmentBlockedRepository, .placeholder: []
+    }
+  }
 }
 
 /// Snapshot of every input `computeSidebarStructure` reads, diffed before the
@@ -329,10 +341,8 @@ struct SidebarStructureInputs: Equatable {
     let customTitle: String?
     let branchName: String
     let isMainWorktree: Bool
-    let isMissing: Bool
     let lifecycle: SidebarItemFeature.State.Lifecycle
-    let hasUnseenNotifications: Bool
-    let classification: SidebarActiveClassification?
+    let activity: ActivityState
 
     init(_ state: SidebarItemFeature.State) {
       self.id = state.id
@@ -341,17 +351,17 @@ struct SidebarStructureInputs: Equatable {
       self.customTitle = state.customTitle
       self.branchName = state.branchName
       self.isMainWorktree = state.isMainWorktree
-      self.isMissing = state.isMissing
       self.lifecycle = state.lifecycle
-      self.hasUnseenNotifications = state.hasUnseenNotifications
-      self.classification = SidebarActiveClassification.classify(state)
+      self.activity = state.activity
     }
   }
 
   let rows: [Row]
+  let unreadFirstRowIDs: Set<SidebarItemID>
   let repositories: IdentifiedArrayOf<Repository>
   let repositoryRoots: [URL]
   let loadFailuresByID: [Repository.ID: String]
+  let resolvingRemoteRepositoryIDs: Set<Repository.ID>
   /// Only the nil-ness of `gitEnvironmentError` reaches the walk.
   let isGitEnvironmentBlocked: Bool
   let isInitialLoadComplete: Bool
@@ -359,31 +369,49 @@ struct SidebarStructureInputs: Equatable {
   let sidebar: SidebarState
   let sidebarGrouping: SidebarGrouping
   let nestWorktreesByBranch: Bool
-  let moveNotifiedWorktreeToTop: Bool
-  let groupPinned: Bool
-  let groupActive: Bool
+  let showAgentsThatNeedYouAtTop: Bool
+  let statusFilter: StatusFilter
   let sectionSort: SidebarSectionSort
+  let isPinnedClosed: Bool
+  let renaming: SidebarRenaming?
 
-  init(
-    state: RepositoriesFeature.State,
-    groupPinned: Bool,
-    groupActive: Bool,
-    sectionSort: SidebarSectionSort
-  ) {
+  init(state: RepositoriesFeature.State, sectionSort: SidebarSectionSort, isPinnedClosed: Bool) {
     self.rows = state.sidebarItems.map(Row.init)
+    self.unreadFirstRowIDs = state.unreadFirstRowIDs()
     self.repositories = state.repositories
     self.repositoryRoots = state.repositoryRoots
     self.loadFailuresByID = state.loadFailuresByID
+    self.resolvingRemoteRepositoryIDs = state.resolvingRemoteRepositoryIDs
     self.isGitEnvironmentBlocked = state.gitEnvironmentError != nil
     self.isInitialLoadComplete = state.isInitialLoadComplete
     self.pendingWorktrees = state.pendingWorktrees
     self.sidebar = state.sidebar
     self.sidebarGrouping = state.sidebarGrouping
     self.nestWorktreesByBranch = state.sidebarNestWorktreesByBranch
-    self.moveNotifiedWorktreeToTop = state.moveNotifiedWorktreeToTop
-    self.groupPinned = groupPinned
-    self.groupActive = groupActive
+    self.showAgentsThatNeedYouAtTop = state.showAgentsThatNeedYouAtTop
+    self.statusFilter = state.statusFilter
     self.sectionSort = sectionSort
+    self.isPinnedClosed = isPinnedClosed
+    self.renaming = state.renaming
+  }
+
+  /// Whether the headings and shortened names built from `other` still hold. False for every status an agent reports.
+  func hasSameNames(as other: Self) -> Bool {
+    isInitialLoadComplete == other.isInitialLoadComplete
+      && repositories == other.repositories
+      && pendingWorktrees == other.pendingWorktrees
+      && sidebar.sections == other.sidebar.sections
+      && rows.elementsEqual(other.rows) {
+        $0.id == $1.id && $0.repositoryID == $1.repositoryID && $0.branchName == $1.branchName
+          && $0.lifecycle == $1.lifecycle
+      }
+  }
+}
+
+extension SharedReaderKey where Self == InMemoryKey<Bool>.Default {
+  /// "Pinned" closed by hand, until the app quits.
+  static var sidebarPinnedClosed: Self {
+    Self[.inMemory("sidebarPinnedClosed"), default: false]
   }
 }
 
@@ -403,25 +431,67 @@ extension RepositoriesFeature.State {
   /// no-op rebuild doesn't invalidate SwiftUI observation, behind an input
   /// snapshot so an unchanged input set skips the rebuild itself.
   mutating func recomputeSidebarStructureIfChanged() {
-    @Shared(.sidebarGroupPinnedRows) var groupPinned
-    @Shared(.sidebarGroupActiveRows) var groupActive
     @Shared(.sidebarSectionSort) var sectionSort
-    let inputs = SidebarStructureInputs(
-      state: self,
-      groupPinned: groupPinned,
-      groupActive: groupActive,
-      sectionSort: sectionSort
-    )
-    guard sidebarStructureInputs.last != inputs else { return }
+    @Shared(.sidebarPinnedClosed) var isPinnedClosed
+    let inputs = SidebarStructureInputs(state: self, sectionSort: sectionSort, isPinnedClosed: isPinnedClosed)
+    let last = sidebarStructureInputs.last
+    guard last != inputs else { return }
     sidebarStructureInputs.last = inputs
     let new = computeSidebarStructure(
-      groupPinned: groupPinned,
-      groupActive: groupActive,
-      sectionSort: sectionSort
+      sectionSort: sectionSort,
+      isPinnedClosed: isPinnedClosed,
+      keepingNamesOf: last.map(inputs.hasSameNames) == true ? sidebarStructure : nil
     )
     if new != sidebarStructure {
       sidebarStructure = new
     }
+    // A status can take a selected row out of a filtered list, and closing a group those in it. Then they are no
+    // longer targets.
+    if statusFilter != .all || last.map({ $0.statusFilter != .all }) == true || sidebarSelectedWorktreeIDs.count > 1 {
+      recomputeSidebarSelectionSliceIfChanged()
+    }
+    recomputeStatusCountsIfChanged()
+  }
+
+  func isHiddenByFilter(_ rowID: Worktree.ID) -> Bool {
+    statusFilter != .all && !sidebarStructure.hoistedRowIDs.contains(rowID)
+  }
+
+  /// Every worktree the sidebar can list: not archived, or archived with its
+  /// delete script still running.
+  func listedSidebarItems() -> [SidebarItemFeature.State] {
+    let archived = archivedWorktreeIDSet
+    return sidebarItems.elements.filter { !archived.contains($0.id) || $0.lifecycle == .deletingScript }
+  }
+
+  private mutating func recomputeStatusCountsIfChanged() {
+    var all = StatusCounts()
+    var failed: Set<Worktree.ID> = []
+    var byRepository: [Repository.ID: RepositoryStatusCounts] = [:]
+    for item in listedSidebarItems() {
+      let status = item.activity.status
+      all.add(status)
+      if status == .failed { failed.insert(item.id) }
+      byRepository[item.repositoryID, default: .init()].all.add(status)
+      for prefix in SidebarBranchNesting.ancestorPrefixes(of: item.branchName) {
+        byRepository[item.repositoryID]?.byBranchPrefix[prefix, default: .init()].add(status)
+      }
+    }
+    if all != statusCounts { statusCounts = all }
+    if failed != failedRowIDs { failedRowIDs = failed }
+    if byRepository != statusCountsByRepositoryID { statusCountsByRepositoryID = byRepository }
+  }
+
+  /// Apart from the counts: an agent can change without changing its worktree.
+  mutating func recomputeAgentOverviewIfChanged() {
+    let new = AgentOverview(
+      items: listedSidebarItems().flatMap { item in
+        item.agentSnapshot.statuses.map {
+          .init(worktreeID: item.id, repositoryID: item.repositoryID, agent: $0)
+        }
+      }
+    )
+    if new != agentOverview { agentOverview = new }
   }
 
   /// Refreshes the cached `selectedWorktreeSlice` from the focused row, using
@@ -440,7 +510,11 @@ extension RepositoriesFeature.State {
   /// observation surface. Kept off `sidebarStructure` so an arrow-key selection
   /// move recomputes a `|selection|`-sized value, not the whole render plan.
   mutating func recomputeSidebarSelectionSliceIfChanged() {
-    let new = computeSidebarSelectionSlice()
+    // Nobody archives, deletes or colours what they do not see. A single one is open beside the list, so it may be in a
+    // closed group.
+    let needsRow = sidebarSelectedWorktreeIDs.count > 1 || statusFilter != .all
+    let visible = needsRow && sidebarStructure != .placeholder ? Set(sidebarStructure.hotkeySlots.map(\.id)) : nil
+    let new = computeSidebarSelectionSlice { visible?.contains($0) == false }
     if new != sidebarSelectionSlice {
       sidebarSelectionSlice = new
     }
@@ -454,24 +528,17 @@ extension RepositoriesFeature.State {
     openActionByRepositoryID = openActionByRepositoryID.filter { repositories[id: $0.key] != nil }
   }
 
-  /// Equatable-diffs the toolbar notification snapshot against the cache so a
-  /// per-row notification append only invalidates SwiftUI when the toolbar
-  /// projection actually changes.
-  mutating func recomputeToolbarNotificationGroupsIfChanged() {
-    let new = computeToolbarNotificationGroups()
-    if new != toolbarNotificationGroupsCache {
-      toolbarNotificationGroupsCache = new
-    }
+  mutating func recomputeEarlierEntriesIfChanged() {
+    let new = sidebarPane == .notifications ? computeEarlierEntries() : []
+    if new != earlierEntries { earlierEntries = new }
   }
 
-  /// Equatable-diffs the menu bar sections against the cache so the status menu
-  /// only rebuilds when the rows it renders actually change. Computes its own
-  /// Pinned/Active hoists (as if sidebar grouping were on), so the menu stays
-  /// independent of the user's grouping toggles.
-  mutating func recomputeMenuBarSectionsIfChanged() {
-    let new = computeMenuBarSections()
-    if new != menuBarSectionsCache {
-      menuBarSectionsCache = new
+  /// Equatable-diffs the agent list against the cache so the menu bar and the
+  /// bell's list only rebuild when the rows they render actually change.
+  mutating func recomputeAgentListIfChanged() {
+    let new = computeAgentList()
+    if new != agentList {
+      agentList = new
     }
   }
 }
@@ -484,18 +551,22 @@ struct CacheInvalidations: OptionSet {
   let rawValue: UInt8
   static let sidebarStructure = CacheInvalidations(rawValue: 1 << 0)
   static let selectedWorktreeSlice = CacheInvalidations(rawValue: 1 << 1)
-  static let toolbarNotificationGroups = CacheInvalidations(rawValue: 1 << 2)
+  static let notifications = CacheInvalidations(rawValue: 1 << 2)
   static let sidebarSelectionSlice = CacheInvalidations(rawValue: 1 << 3)
   /// Barely a cache recompute: the post-reduce hook prunes entries for dropped
   /// repositories (pure) and launches the off-main resolution effect (the read).
   /// Set it on any arm whose inputs (the repository roster, the installed
   /// editors, the open-action settings) can change the map.
   static let openActionResolution = CacheInvalidations(rawValue: 1 << 4)
-  /// The four row-derived sidebar caches. Excludes `.openActionResolution`,
+  /// The list of agents. Only an agent's status and the set of listed rows feed
+  /// it, so the per-leaf terminal tick must not set it.
+  static let agentOverview = CacheInvalidations(rawValue: 1 << 5)
+  /// The row-derived sidebar caches. Excludes `.openActionResolution`,
   /// which is keyed by repository: no worktree-level mutation (rename, archive,
   /// delete, customize) can change the open-action map.
   static let allSidebar: CacheInvalidations = [
-    .sidebarStructure, .selectedWorktreeSlice, .toolbarNotificationGroups, .sidebarSelectionSlice,
+    .sidebarStructure, .selectedWorktreeSlice, .notifications, .sidebarSelectionSlice,
+    .agentOverview,
   ]
   /// Every bit: the row-derived caches plus the roster-scoped open-action resolution.
   static let all: CacheInvalidations = [.allSidebar, .openActionResolution]
@@ -507,20 +578,18 @@ extension SidebarItemFeature.Action {
     // `.sidebarSelectionSlice` because the context menu gates archive / delete
     // / rename on the selected rows' lifecycle.
     case .lifecycleChanged:
-      return [.sidebarStructure, .selectedWorktreeSlice, .sidebarSelectionSlice]
-    case .agentSnapshotChanged:
-      return .sidebarStructure
+      return [.sidebarStructure, .selectedWorktreeSlice, .sidebarSelectionSlice, .agentOverview]
+    case .agentSnapshotChanged, .failureChanged:
+      return [.sidebarStructure, .agentOverview]
     // `.selectedWorktreeSlice` because the projection carries the focused row's
     // `runningScripts` (toolbar Run/Stop state). Never `.sidebarSelectionSlice`:
     // this is the per-leaf terminal tick and the selection slice projects none
     // of what it carries, so it must not walk the selection on every notification.
     case .terminalProjectionChanged:
-      return [.sidebarStructure, .selectedWorktreeSlice, .toolbarNotificationGroups]
-    // `.toolbarNotificationGroups` because the notification header bakes the
-    // row's resolved pull-request glyph into that cache.
+      return [.sidebarStructure, .selectedWorktreeSlice, .notifications]
     case .pullRequestChanged, .pullRequestDetailApplied:
-      return [.selectedWorktreeSlice, .toolbarNotificationGroups]
-    case .diffStatsChanged, .pullRequestQueryStarted,
+      return .selectedWorktreeSlice
+    case .diffStatsChanged,
       .dragSessionChanged,
       .focusTerminalRequested, .focusTerminalConsumed:
       return []
@@ -540,15 +609,13 @@ extension RepositoriesFeature.Action {
     case .sidebarItems:
       return []
 
-    // Sidebar layout toggles only. `setMoveNotifiedWorktreeToTop` re-sorts the
-    // highlight sections (unread float), so a runtime toggle must recompute.
-    // `sidebarSectionSortChanged` re-orders repo/folder sections
+    // Sidebar layout toggles only. `sidebarSectionSortChanged` re-orders repo/folder sections
     // without rewriting persisted drag order.
-    case .sidebarGroupingTogglesChanged, .sidebarNestByBranchChanged,
+    case .sidebarNestByBranchChanged,
       .sidebarSectionSortChanged,
       .repositoryExpansionChanged, .branchNestExpansionChanged,
       .setAllSidebarGroupsExpanded,
-      .setMoveNotifiedWorktreeToTop,
+      .setShowAgentsThatNeedYouAtTop, .setMoveNotifiedWorktreeToTop, .setStatusFilter,
       .worktreeLineChangesLoaded,
       .consumeTerminalFocus:
       return .sidebarStructure
@@ -577,7 +644,7 @@ extension RepositoriesFeature.Action {
       return []
 
     // Worktree-set changes inside an unchanged repo roster.
-    case .archiveWorktreeCommit, .unarchiveWorktree,
+    case .archiveWorktreeCommit, .unarchiveWorktree, .unarchiveWorktrees,
       .deleteWorktreeApply, .worktreeDeleted,
       .createWorktreeInRepository, .createRandomWorktreeInRepository,
       .autoDeleteExpiredArchivedWorktrees:
@@ -605,9 +672,7 @@ extension RepositoriesFeature.Action {
       return []
 
     // `worktreeBranchNameLoaded` mutates `worktree.name` via `updateWorktreeName`,
-    // which feeds `computeToolbarNotificationGroups()` (notification group title).
-    // Without `.toolbarNotificationGroups` the popover would show the old name
-    // until an unrelated bulk action recomputed the cache.
+    // which feeds the titles in `agentList` and `earlierEntries`.
     case .worktreeBranchNameLoaded:
       return .allSidebar
 
@@ -616,10 +681,11 @@ extension RepositoriesFeature.Action {
     // roster, or the selection, all of which the selection slice projects.
     case .createRandomWorktreeSucceeded, .createRandomWorktreeFailed,
       .pendingWorktreeProgressUpdated, .cancelPendingWorktree,
+      .reopenFailedCreation, .dismissFailedCreation,
       .archiveScriptCompleted, .deleteScriptCompleted, .scriptCompleted,
       .worktreeCreationSettled,
-      .pinWorktree, .unpinWorktree:
-      return [.sidebarStructure, .selectedWorktreeSlice, .sidebarSelectionSlice]
+      .pinWorktree, .unpinWorktree, .setWorktreesPinned:
+      return [.sidebarStructure, .selectedWorktreeSlice, .sidebarSelectionSlice, .agentOverview]
 
     // Pull-request data isn't projected into the selection slice.
     case .repositoryPullRequestsLoaded:
@@ -638,6 +704,10 @@ extension RepositoriesFeature.Action {
     case .repositoryForgeResolved, .forgeIntegrationDisabled:
       return []
 
+    // Fills or empties `earlierEntries`.
+    case .toggleNotificationsPane:
+      return .notifications
+
     // Selection changes refresh both selection-derived caches.
     case .selectionChanged, .selectWorktree, .selectArchivedWorktrees,
       .selectNextWorktree, .selectPreviousWorktree, .selectWorktreeAtHotkeySlot,
@@ -645,58 +715,46 @@ extension RepositoriesFeature.Action {
       .setSidebarSelectedWorktreeIDs:
       return [.selectedWorktreeSlice, .sidebarSelectionSlice]
 
-    // Repo customization save mutates the section title / color, which flow
-    // into the sidebar layout's highlight tag and the notification group name.
-    case .repositoryCustomization(.presented(.delegate(.save))):
+    // Titles and colours reach the rows, the repository tags and the notification groups.
+    case .setWorktreeAppearance, .setColor, .commitRename:
       return .allSidebar
-    case .repositoryCustomization:
-      return []
-
-    // Worktree customization save mutates the bucketed Item's title / color, picked up via
-    // per-row `customTitle` / `customTint` mirror (highlight tags + notification group name).
-    case .worktreeCustomization(.presented(.delegate(.save))):
-      return .allSidebar
-    // Deeplink / CLI appearance update mutates the same fields as the sheet save.
-    case .setWorktreeAppearance:
-      return .allSidebar
-    case .worktreeCustomization:
-      return []
-
+    // The first opens what hides the row and holds it in its place, the second lets it go.
+    case .beginRename, .cancelRename, .collapseOtherRepositories:
+      return .sidebarStructure
+    // Ends the failure of a script; the agents answer for themselves.
+    case .agentStatus(.markWorktreesRead):
+      return [.sidebarStructure, .selectedWorktreeSlice, .sidebarSelectionSlice]
     // Branch rename updates the worktree.name shown in the sidebar row and notification group.
     case .renameBranchPrompt(.presented(.delegate(.renamed))):
       return .allSidebar
     case .renameBranchPrompt:
       return []
 
+    // Their answers mark rows as being archived or deleted.
+    case .archiveQuestion(.presented):
+      return .allSidebar
+    case .archiveQuestion, .deletionQuestion, .expiryQuestion, .shorterArchivePeriodRequested:
+      return []
+
     // The two confirm handlers that seed `removingRepositoryIDs` and resync the
     // sidebar. `syncSidebar` is the only path that births or kills a row, and it
     // flips a pending row's lifecycle to `.deleting`, which every row-derived
     // cache projects (the context menu gates archive / delete / rename on it).
-    case .alert(.presented(.confirmDeleteSidebarItems)),
-      .alert(.presented(.confirmDeleteRepository)):
+    case .confirmDeleteSidebarItems, .confirmDeleteRepository:
       return .allSidebar
-    // The remaining alert arms only clear `state.alert` and forward an action;
-    // the forwarded action declares its own invalidations. Listed one by one so a
-    // new alert that mutates a row cannot default into this bucket.
-    case .alert(.presented(.confirmArchiveWorktree)),
-      .alert(.presented(.confirmArchiveWorktrees)),
-      .alert(.presented(.confirmRemoveFailedRepository)),
-      .alert(.presented(.viewTerminalTab)),
-      .alert(.dismiss):
-      return []
-
     // Everything else is UI / effects / transient state, no cache touched.
     case .task, .setOpenPanelPresented,
+      .agentStatus,
       .requestAddRemoteRepository, .requestEditRemoteRepository, .remoteConnectionForm,
-      .requestCloneRepository, .cloneRepositoryForm,
+      .requestCloneRepository, .cloneRepositoryForm, .clone,
       .loadPersistedRepositories,
       .removeRemoteRepository,
       .refreshWorktrees, .reloadRepositories,
       // Blocked-git warning rows recompute via the paired bulk load action that
       // always follows `.gitEnvironmentChanged`, so this needs no invalidation.
       .gitEnvironmentChanged,
-      .openRepositories,
-      .revealSelectedWorktreeInSidebar, .revealHoistedWorktreeInSidebar,
+      .openRepositories, .repositoryRootsResolved,
+      .revealSelectedWorktreeInSidebar,
       .consumePendingSidebarReveal,
       .createRandomWorktree,
       .promptedWorktreeCreationDataLoaded, .promptedWorktreeBranchesLoaded,
@@ -704,10 +762,9 @@ extension RepositoriesFeature.Action {
       .promptedWorktreeCreationChecked,
       .requestArchiveWorktree, .requestArchiveWorktrees,
       .archiveWorktreeConfirmed,
-      .requestDeleteSidebarItems, .deleteSidebarItemConfirmed,
+      .requestDeleteSidebarItems, .deletionRefused, .deleteSidebarItemConfirmed,
       .deleteWorktreeFailed,
-      .requestDeleteRepository, .requestRemoveFailedRepository,
-      .presentAlert,
+      .requestDeleteRepository, .requestRemoveFailedRepository, .removalQuestion,
       .refreshGithubIntegrationAvailability,
       .githubIntegrationAvailabilityUpdated,
       .repositoryPullRequestRefreshCompleted,
@@ -716,14 +773,14 @@ extension RepositoriesFeature.Action {
       .setAutoDeleteArchivedWorktreesAfterDays,
       .pullRequestAction,
       .openSelectedWorktreePullRequest, .pullRequestOpenFetchFailed,
-      .showToast, .dismissToast,
+      .showMessage, .dismissMessage, .messageActionTapped,
+      .retryRepository, .retryGitEnvironment, .pullRequestQuestion,
       .toggleInspectorPane, .setInspectorPresented,
       .fileExplorer,
       .delayedPullRequestRefresh,
-      .openRepositorySettings, .requestCustomizeRepository,
-      .requestCustomizeWorktree,
+      .openRepositorySettings,
       .requestRenameBranch,
-      .contextMenuOpenWorktree,
+      .contextMenuOpenWorktree, .contextMenuRunScript,
       .worktreeCreationPrompt,
       .delegate:
       return []
@@ -745,19 +802,23 @@ extension RepositoriesFeature.State {
     if invalidations.contains(.sidebarStructure) {
       recomputeSidebarStructureIfChanged()
     }
+    if invalidations.contains(.agentOverview) {
+      recomputeAgentOverviewIfChanged()
+    }
     if invalidations.contains(.selectedWorktreeSlice) {
       recomputeSelectedWorktreeSliceIfChanged()
     }
     if invalidations.contains(.sidebarSelectionSlice) {
       recomputeSidebarSelectionSliceIfChanged()
     }
-    if invalidations.contains(.toolbarNotificationGroups) {
-      recomputeToolbarNotificationGroupsIfChanged()
+    // A message alone changes the list only through the question of an agent that waits.
+    if invalidations.contains(.agentOverview)
+      || (invalidations.contains(.notifications) && !agentList.needsYou.isEmpty)
+    {
+      recomputeAgentListIfChanged()
     }
-    // The menu bar rows key off notifications *and* agent activity, and agent
-    // snapshots only invalidate `.sidebarStructure`, so they need both flags.
-    if !invalidations.isDisjoint(with: [.sidebarStructure, .toolbarNotificationGroups]) {
-      recomputeMenuBarSectionsIfChanged()
+    if !invalidations.isDisjoint(with: [.agentOverview, .notifications]) {
+      recomputeEarlierEntriesIfChanged()
     }
     if invalidations.contains(.openActionResolution) {
       pruneOpenActionsForRemovedRepositoriesIfChanged()
@@ -765,24 +826,16 @@ extension RepositoriesFeature.State {
   }
 
   /// Pinned worktree IDs across every repository in the user's repo order.
-  /// Git main worktrees are excluded (they belong to the per-repo main slot,
-  /// not the user-curated pinned list). Folders seed into `.unpinned` by
-  /// default and only appear here after an explicit pin. Pinned still-creating
+  /// Folders seed into `.unpinned` by default and only appear here after an
+  /// explicit pin. Pinned still-creating
   /// pending rows are included; their pin intent lives on `PendingWorktree`,
-  /// not the buckets. Archived rows are filtered for parity with the Active
-  /// candidate filter. The optional `archived` parameter lets a caller share
-  /// an already-computed set with the aggregator so the O(R) walk runs once
-  /// per call body, not twice.
-  func orderedHighlightPinnedIDs(archived: Set<Worktree.ID>? = nil) -> [SidebarItemID] {
-    let archivedSet = archived ?? archivedWorktreeIDSet
+  /// not the buckets.
+  func orderedHighlightPinnedIDs() -> [SidebarItemID] {
+    let archivedSet = archivedWorktreeIDSet
     var ids: [SidebarItemID] = []
     for repoID in orderedRepositoryIDs() {
-      guard let repository = repositories[id: repoID] else { continue }
-      let isGit = repository.isGitRepository
+      guard repositories[id: repoID] != nil else { continue }
       for worktreeID in sidebar.sections[repoID]?.buckets[.pinned]?.items.keys ?? [] {
-        if isGit, let worktree = repository.worktrees[id: worktreeID], isMainWorktree(worktree) {
-          continue
-        }
         if archivedSet.contains(worktreeID) { continue }
         ids.append(worktreeID)
       }
@@ -813,103 +866,196 @@ extension RepositoriesFeature.State {
   }
 
   func computeSidebarStructure(
-    groupPinned: Bool,
-    groupActive: Bool,
-    sectionSort: SidebarSectionSort = .default
+    sectionSort: SidebarSectionSort = .default,
+    isPinnedClosed: Bool = false,
+    keepingNamesOf previous: SidebarStructure? = nil
   ) -> SidebarStructure {
     if !isInitialLoadComplete, repositories.isEmpty {
       return SidebarStructure(
         sections: [.placeholder],
         hoistedRowIDs: [],
         hotkeySlots: [],
-        slotByID: [:],
         repositoryHighlightByID: [:],
-        hoistSummaryByRepositoryID: [:],
         reorderableRepositoryIDs: []
       )
     }
 
-    let hoists = computeHighlightHoists(groupPinned: groupPinned, groupActive: groupActive)
-    let repoSections = buildRepositorySections(hoisted: hoists.hoistedSet, sectionSort: sectionSort)
-
-    var sections: [SidebarStructure.Section] = []
-    if !hoists.pinned.isEmpty {
-      sections.append(.highlight(kind: .pinned, rowIDs: hoists.pinned))
-    }
-    if !hoists.active.isEmpty {
-      sections.append(.highlight(kind: .active, rowIDs: hoists.active))
-    }
-    sections.append(contentsOf: repoSections.sections)
-
-    let hotkey = computeHotkeyOrdering(
-      pinnedHoisted: hoists.pinned,
-      activeHoisted: hoists.active,
-      hoisted: hoists.hoistedSet,
+    let items = listedSidebarItems()
+    let hoists = highlightHoists(of: items, filter: statusFilter, needsYouAtTop: showAgentsThatNeedYouAtTop)
+    let hoistedIDs = hoists.flatMap(\.rowIDs)
+    let hoisted = Set(hoistedIDs)
+    // A filtered sidebar is the one list of matches, without repositories.
+    let repoSections =
+      statusFilter == .all
+      ? buildRepositorySections(
+        hoisted: hoisted,
+        worktreeCounts: Dictionary(items.map { ($0.repositoryID, 1) }, uniquingKeysWith: +),
+        sectionSort: sectionSort
+      )
+      : RepositorySectionsBuild(sections: [], reorderableRepositoryIDs: [])
+    let sections: [SidebarStructure.Section] =
+      hoists.map { .highlight(kind: $0.kind, rowIDs: $0.rowIDs) } + repoSections.sections
+    let hotkeySlots = visibleSlots(
+      hoistedIDs: isPinnedClosed ? hoists.filter { $0.kind != .pinned }.flatMap(\.rowIDs) : hoistedIDs,
+      hoisted: hoisted,
       sections: sections
     )
-
-    let highlightProjections = computeRepositoryHighlightProjections(
-      pinnedHoisted: hoists.pinned,
-      activeHoisted: hoists.active
-    )
+    // A remote repository that is not connected has pins without rows.
+    let numberedIDs = orderedHighlightPinnedIDs().filter { sidebarItems[id: $0] != nil }
+      .prefix(AppShortcuts.worktreeSelection.count)
+    let headingByID = previous?.headingByID ?? repositoryHeadings()
+    let missing = Dictionary(grouping: items.filter { $0.activity.status == .missing }, by: \.repositoryID)
 
     return SidebarStructure(
       sections: sections,
-      hoistedRowIDs: hoists.hoistedSet,
-      hotkeySlots: hotkey.slots,
-      slotByID: hotkey.slotByID,
-      repositoryHighlightByID: highlightProjections.tags,
-      hoistSummaryByRepositoryID: highlightProjections.summaries,
-      reorderableRepositoryIDs: repoSections.reorderableRepositoryIDs
+      hoistedRowIDs: hoisted,
+      hotkeySlots: hotkeySlots,
+      numberedRowIDs: Array(numberedIDs),
+      missingRowIDs: missing.filter { $0.value.count > 1 }.mapValues { $0.map(\.id) },
+      repositoryHighlightByID: repositoryHighlights(for: hoistedIDs),
+      reorderableRepositoryIDs: repoSections.reorderableRepositoryIDs,
+      headingByID: headingByID,
+      nameTailByID: previous?.nameTailByID ?? nameTails(of: items),
+      isPinnedClosed: isPinnedClosed,
+      scrollMarks: SidebarStructure.scrollMarks(
+        in: sections, headingByID: headingByID, isPinnedClosed: isPinnedClosed
+      ) {
+        sidebarItems[id: $0]?.activity.status
+      }
     )
   }
 
-  /// Pinned and Active hoists computed as if both sidebar grouping toggles were
-  /// enabled, so the menu bar always lists them regardless of the user's sidebar
-  /// grouping preference. Carries their union for the menu's Unread dedupe.
-  func menuBarForcedHoists() -> HighlightHoists {
-    computeHighlightHoists(groupPinned: true, groupActive: true)
+  private func repositoryHeadings() -> [Repository.ID: SidebarRepositoryHeading] {
+    let expanded = expandedRepositoryIDs
+    return Dictionary(
+      uniqueKeysWithValues: repositories.map { repository in
+        (
+          repository.id,
+          SidebarRepositoryHeading(
+            name: Repository.sidebarDisplayName(
+              custom: sidebar.customTitle(for: repository), fallback: repository.name),
+            color: sidebar.customColor(for: repository),
+            hostInfo: repository.host?.displayAuthority,
+            isExpanded: expanded.contains(repository.id)
+          )
+        )
+      })
   }
 
-  /// Hoisted-row payload for one highlight-hoist pass (the sidebar structure
-  /// pass, or the menu bar's forced-on pass).
-  struct HighlightHoists {
-    var pinned: [Worktree.ID]
-    var active: [Worktree.ID]
-    var hoistedSet: Set<Worktree.ID>
-  }
-
-  private func computeHighlightHoists(groupPinned: Bool, groupActive: Bool) -> HighlightHoists {
-    let archived = archivedWorktreeIDSet
-    let pinned: [Worktree.ID]
-    if groupPinned {
-      let pinnedIDs = orderedHighlightPinnedIDs(archived: archived)
-      pinned = orderedHighlightCandidates(forPinned: true, candidateIDs: pinnedIDs, excluding: [])
-    } else {
-      pinned = []
+  private func nameTails(of items: [SidebarItemFeature.State]) -> [Worktree.ID: Int] {
+    var tails: [Worktree.ID: Int] = [:]
+    for rows in Dictionary(grouping: items, by: \.repositoryID).values {
+      let lengths = KitNameShortener.tailLengths(in: rows.map(\.branchName))
+      for row in rows { tails[row.id] = lengths[row.branchName] }
     }
-    var hoistedSet: Set<Worktree.ID> = Set(pinned)
+    return tails
+  }
 
-    let active: [Worktree.ID]
-    if groupActive {
-      let candidateIDs = sidebarItems.ids.filter { id in
-        guard !archived.contains(id) else { return false }
-        guard let item = sidebarItems[id: id] else { return false }
-        // Terminating rows already signal their wind-down inline.
-        guard !item.lifecycle.isTerminating else { return false }
-        // Orphan rows have no working dir for the agent/script badge to act on.
-        return !item.isMissing
+  /// One group at the top of the sidebar, in display order.
+  struct HighlightHoist {
+    let kind: SidebarStructure.HighlightKind
+    let rowIDs: [Worktree.ID]
+  }
+
+  /// Needs you, Failed, Pinned, Working. A worktree is in the first that fits
+  /// its status, and only a quiet one is in Pinned. With a filter: only that
+  /// group, also when it is empty, so the sidebar can say that nothing matches.
+  func highlightHoists(
+    of items: [SidebarItemFeature.State],
+    filter: StatusFilter = .all,
+    needsYouAtTop: Bool = true
+  ) -> [HighlightHoist] {
+    if let kind = SidebarStructure.HighlightKind(filter: filter) {
+      let ids = longestFirst(items, in: filter)
+      return [HighlightHoist(kind: kind, rowIDs: kind == .working ? unreadFirst(ids) : ids)]
+    }
+    let needsYou = needsYouAtTop ? longestFirst(items, in: .waiting) : []
+    let failed = needsYouAtTop ? longestFirst(items, in: .failed) : []
+    let working = longestFirst(items, in: .working)
+    let placed = Set(needsYou + failed + working)
+    let pinned = SidebarHighlightOrdering.byName(
+      orderedHighlightPinnedIDs().compactMap { id in
+        guard !placed.contains(id), let item = sidebarItems[id: id] else { return nil }
+        return .init(id: id, branchName: item.branchName)
       }
-      active = orderedHighlightCandidates(
-        forPinned: false,
-        candidateIDs: Array(candidateIDs),
-        excluding: hoistedSet
-      )
-      hoistedSet.formUnion(active)
-    } else {
-      active = []
+    )
+    return [
+      HighlightHoist(kind: .needsYou, rowIDs: needsYou),
+      HighlightHoist(kind: .failed, rowIDs: failed),
+      HighlightHoist(kind: .pinned, rowIDs: unreadFirst(pinned)),
+      HighlightHoist(kind: .working, rowIDs: unreadFirst(working)),
+    ]
+    .filter { !$0.rowIDs.isEmpty }
+  }
+
+  /// The order is kept among the unread ones and among the others.
+  private func unreadFirst(_ ids: [Worktree.ID]) -> [Worktree.ID] {
+    guard moveNotifiedWorktreeToTop else { return ids }
+    var unread: [Worktree.ID] = []
+    var others: [Worktree.ID] = []
+    for id in ids {
+      if sidebarItems[id: id]?.hasUnseenNotifications == true { unread.append(id) } else { others.append(id) }
     }
-    return HighlightHoists(pinned: pinned, active: active, hoistedSet: hoistedSet)
+    return unread + others
+  }
+
+  /// The unread rows that stand in Pinned or Working, the only groups `unreadFirst` orders. Any other notification
+  /// leaves the structure as it is.
+  fileprivate func unreadFirstRowIDs() -> Set<Worktree.ID> {
+    guard moveNotifiedWorktreeToTop, statusFilter == .all || statusFilter == .working else { return [] }
+    let unread = sidebarItems.elements.filter(\.hasUnseenNotifications)
+    guard !unread.isEmpty else { return [] }
+    let archived = archivedWorktreeIDSet
+    let pinned = statusFilter == .all ? Set(orderedHighlightPinnedIDs()) : []
+    let shown = unread.filter { item in
+      let status = shownActivity(of: item).status
+      if StatusFilter.working.includes(status) {
+        return !archived.contains(item.id) || item.lifecycle == .deletingScript
+      }
+      let isHoisted =
+        showAgentsThatNeedYouAtTop
+        && (StatusFilter.waiting.includes(status) || StatusFilter.failed.includes(status))
+      return pinned.contains(item.id) && !isHoisted
+    }
+    return Set(shown.map(\.id))
+  }
+
+  /// While its name is typed the row stays where it is.
+  private func shownActivity(of item: SidebarItemFeature.State) -> ActivityState {
+    (renaming?.rowID == item.id ? renaming?.activity : nil) ?? item.activity
+  }
+
+  private func longestFirst(
+    _ items: [SidebarItemFeature.State], in filter: StatusFilter
+  ) -> [Worktree.ID] {
+    SidebarHighlightOrdering.byLongest(
+      items.compactMap { item in
+        let activity = shownActivity(of: item)
+        guard filter.includes(activity.status) else { return nil }
+        return .init(id: item.id, branchName: item.branchName, since: activity.since)
+      }
+    )
+  }
+
+  /// The `repo` tag for every repository that has one of these rows.
+  func repositoryHighlights(for rowIDs: [Worktree.ID]) -> [Repository.ID: SidebarHighlightRepoTag] {
+    var tags: [Repository.ID: SidebarHighlightRepoTag] = [:]
+    let worktreeCounts = Dictionary(listedSidebarItems().map { ($0.repositoryID, 1) }, uniquingKeysWith: +)
+    for id in rowIDs {
+      guard let repositoryID = sidebarItems[id: id]?.repositoryID, tags[repositoryID] == nil,
+        let repository = repositories[id: repositoryID]
+      else { continue }
+      tags[repositoryID] = SidebarHighlightRepoTag(
+        repoName: Repository.sidebarDisplayName(
+          custom: sidebar.customTitle(for: repository),
+          fallback: repository.name
+        ),
+        repoColor: sidebar.customColor(for: repository),
+        hostInfo: repository.host?.displayAuthority,
+        isOneLine: repository.isGitRepository && worktreeCounts[repositoryID] == 1
+      )
+    }
+    return tags
   }
 
   /// Per-repo dispatch output.
@@ -920,6 +1066,7 @@ extension RepositoriesFeature.State {
 
   private func buildRepositorySections(
     hoisted: Set<Worktree.ID>,
+    worktreeCounts: [Repository.ID: Int],
     sectionSort: SidebarSectionSort
   ) -> RepositorySectionsBuild {
     var sections: [SidebarStructure.Section] = []
@@ -957,7 +1104,10 @@ extension RepositoriesFeature.State {
 
       // A disconnected remote keeps a placeholder repository (so it isn't
       // pruned) plus a load failure; render it like a missing local folder.
-      if loadFailuresByID[repositoryID] != nil {
+      // So does one that is still being connected.
+      let isConnecting =
+        repository?.worktrees.isEmpty == true && resolvingRemoteRepositoryIDs.contains(repositoryID)
+      if loadFailuresByID[repositoryID] != nil || isConnecting {
         guard let rootURL = localRootsByID[repositoryID] ?? repository?.rootURL else { continue }
         let sectionEntry = sidebar.sections[repositoryID]
         // A folder's custom name / color live on its synthetic folder-worktree
@@ -1007,6 +1157,13 @@ extension RepositoriesFeature.State {
         hoistedRowIDs: hoisted,
         nestWorktreesByBranch: sidebarNestWorktreesByBranch && repository.isGitRepository
       )
+      if worktreeCounts[repositoryID] == 1 {
+        // Hoisted, the repository has nothing left to show here, like a folder.
+        if let rowID = groups.flatMap(\.rowIDs).first {
+          sections.append(.singleWorktree(repositoryID: repositoryID, rowID: rowID))
+        }
+        continue
+      }
       sections.append(.repository(repositoryID: repositoryID, groups: groups))
     }
 
@@ -1044,151 +1201,40 @@ extension RepositoriesFeature.State {
     return Repository.sidebarDisplayName(custom: customTitle, fallback: repositoryID.rawValue)
   }
 
-  /// Hotkey assignment output for a single structure pass.
-  private struct HotkeyOrdering {
-    var slots: [HotkeyWorktreeSlot]
-    var slotByID: [Worktree.ID: Int]
-  }
-
-  private func computeHotkeyOrdering(
-    pinnedHoisted: [Worktree.ID],
-    activeHoisted: [Worktree.ID],
+  private func visibleSlots(
+    hoistedIDs: [Worktree.ID],
     hoisted: Set<Worktree.ID>,
     sections: [SidebarStructure.Section]
-  ) -> HotkeyOrdering {
+  ) -> [HotkeyWorktreeSlot] {
     let perRepoVisibleIDs = hotkeyEligibleIDs(in: sections)
-    var order: [Worktree.ID] = []
-    order.reserveCapacity(pinnedHoisted.count + activeHoisted.count + perRepoVisibleIDs.count)
-    order.append(contentsOf: pinnedHoisted)
-    order.append(contentsOf: activeHoisted)
+    var order = hoistedIDs
     for id in perRepoVisibleIDs where !hoisted.contains(id) {
       order.append(id)
     }
-    var slotByID: [Worktree.ID: Int] = [:]
-    slotByID.reserveCapacity(order.count)
-    for (index, id) in order.enumerated() {
-      slotByID[id] = index
-    }
-    return HotkeyOrdering(slots: hotkeyWorktreeSlots(for: order), slotByID: slotByID)
-  }
-
-  /// Per-repo highlight projections derived in a single walk of the hoisted
-  /// arrays.
-  private struct HighlightProjections {
-    var tags: [Repository.ID: SidebarHighlightRepoTag]
-    var summaries: [Repository.ID: SidebarHoistSummary]
-  }
-
-  /// Resolve the highlight tags (every contributing repo) and the hoist
-  /// summaries (git repos only) in one pass. Walks the ordered arrays, not
-  /// `hoistedSet`, so `revealTarget` is deterministic: a repo's first pinned
-  /// hoist, else its first active.
-  private func computeRepositoryHighlightProjections(
-    pinnedHoisted: [Worktree.ID],
-    activeHoisted: [Worktree.ID]
-  ) -> HighlightProjections {
-    guard !pinnedHoisted.isEmpty || !activeHoisted.isEmpty else {
-      return HighlightProjections(tags: [:], summaries: [:])
-    }
-
-    var contributingRepoIDs: Set<Repository.ID> = []
-    var pinnedCounts: [Repository.ID: Int] = [:]
-    var activeCounts: [Repository.ID: Int] = [:]
-    var firstPinned: [Repository.ID: Worktree.ID] = [:]
-    var firstActive: [Repository.ID: Worktree.ID] = [:]
-
-    for id in pinnedHoisted {
-      guard let repoID = sidebarItems[id: id]?.repositoryID else { continue }
-      contributingRepoIDs.insert(repoID)
-      pinnedCounts[repoID, default: 0] += 1
-      if firstPinned[repoID] == nil { firstPinned[repoID] = id }
-    }
-    for id in activeHoisted {
-      guard let repoID = sidebarItems[id: id]?.repositoryID else { continue }
-      contributingRepoIDs.insert(repoID)
-      activeCounts[repoID, default: 0] += 1
-      if firstActive[repoID] == nil { firstActive[repoID] = id }
-    }
-
-    // Output is keyed by repo id, so build order is irrelevant.
-    var tags: [Repository.ID: SidebarHighlightRepoTag] = [:]
-    var summaries: [Repository.ID: SidebarHoistSummary] = [:]
-    for repoID in contributingRepoIDs {
-      guard let repository = repositories[id: repoID] else { continue }
-      tags[repoID] = SidebarHighlightRepoTag(
-        repoName: Repository.sidebarDisplayName(
-          custom: sidebar.customTitle(for: repository),
-          fallback: repository.name
-        ),
-        repoColor: sidebar.customColor(for: repository),
-        hostInfo: repository.host?.displayAuthority
-      )
-      guard repository.isGitRepository, let revealTarget = firstPinned[repoID] ?? firstActive[repoID] else {
-        continue
-      }
-      summaries[repoID] = SidebarHoistSummary(
-        pinnedCount: pinnedCounts[repoID] ?? 0,
-        activeCount: activeCounts[repoID] ?? 0,
-        revealTarget: revealTarget
-      )  // Non-nil: `revealTarget` exists only when a bucket contributed a row.
-    }
-    return HighlightProjections(tags: tags, summaries: summaries)
+    return hotkeyWorktreeSlots(for: order)
   }
 
   /// Walk the freshly-built sections to extract visible per-repo row IDs in
   /// the same top-down order the user sees them. Skips group headers (only
-  /// leaves get hotkeys) and falls back to `orderedSidebarItemIDs` for repo
-  /// sections where branch nesting hides some rows inside collapsed groups.
+  /// leaves get hotkeys) and archived rows shown for their delete script.
   private func hotkeyEligibleIDs(in sections: [SidebarStructure.Section]) -> [Worktree.ID] {
     let expandedRepoIDs = expandedRepositoryIDs
-    let nestingFilter = orderedSidebarItemIDs(includingRepositoryIDs: expandedRepoIDs)
-    let visibleSet = Set(nestingFilter)
+    let archivedIDs = archivedWorktreeIDSet
     var ids: [Worktree.ID] = []
     for section in sections {
       switch section {
       case .highlight, .placeholder, .failedRepository, .environmentBlockedRepository:
         continue
-      case .folder(_, let rowID):
+      case .folder(_, let rowID), .singleWorktree(_, let rowID):
         ids.append(rowID)
       case .repository(let repositoryID, let groups):
         guard expandedRepoIDs.contains(repositoryID) else { continue }
-        for group in groups {
-          for rowID in group.rowIDs where visibleSet.contains(rowID) {
-            ids.append(rowID)
-          }
+        for case .leaf(let rowID, _, _) in groups.flatMap(\.rows) where !archivedIDs.contains(rowID) {
+          ids.append(rowID)
         }
       }
     }
     return ids
-  }
-
-  /// Materialize candidates by reading branchName + notification / classification
-  /// flags from each leaf, then delegate to the pure `SidebarHighlightOrdering`
-  /// sorter. `moveNotifiedWorktreeToTop` floats unread rows to the top.
-  private func orderedHighlightCandidates(
-    forPinned: Bool,
-    candidateIDs: [SidebarItemID],
-    excluding: Set<Worktree.ID>
-  ) -> [Worktree.ID] {
-    var candidates: [SidebarHighlightOrdering.Candidate] = []
-    candidates.reserveCapacity(candidateIDs.count)
-    for id in candidateIDs {
-      if excluding.contains(id) { continue }
-      guard let state = sidebarItems[id: id] else { continue }
-      candidates.append(
-        SidebarHighlightOrdering.Candidate(
-          id: id,
-          branchName: state.branchName,
-          isNotified: state.hasUnseenNotifications,
-          classification: SidebarActiveClassification.classify(state)
-        )
-      )
-    }
-    return SidebarHighlightOrdering.orderedRowIDs(
-      forPinned: forPinned,
-      prioritizeNotified: moveNotifiedWorktreeToTop,
-      candidates: candidates
-    )
   }
 }
 
@@ -1270,19 +1316,33 @@ extension SidebarItemGroup {
       unpinnedTail = sortedByBranchName(unpinnedTail, in: state)
     }
 
-    let isSoleDefaultWorktree =
-      mainID != nil && pinnedTail.isEmpty && pendingTail.isEmpty && unpinnedTail.isEmpty
+    var nestedRows: [SidebarBranchNesting.Row]?
+    if nestWorktreesByBranch {
+      let shown = Set(unpinnedTail)
+      nestedRows = SidebarBranchNesting.buildRows(
+        itemIDs: rawUnpinnedTail,
+        branchNames: Dictionary(
+          rawUnpinnedTail.compactMap { id in state.sidebarItems[id: id].map { (id, $0.branchName) } },
+          uniquingKeysWith: { first, _ in first }),
+        collapsedPrefixes: state.sidebar.sections[repositoryID]?.buckets[.unpinned]?.collapsedBranchPrefixes ?? []
+      )
+      .filter { row in
+        if case .leaf(let id, _, _) = row { shown.contains(id) } else { true }
+      }
+    }
 
     return [
       SidebarItemGroup(
-        slot: .main(isSole: isSoleDefaultWorktree),
+        slot: .main,
         repositoryID: repositoryID,
         rowIDs: mainID.map { [$0] } ?? []
       ),
       SidebarItemGroup(
         slot: .pinnedTail,
         repositoryID: repositoryID,
-        rowIDs: pinnedTail
+        rowIDs: pinnedTail,
+        nestedRows: nestWorktreesByBranch
+          ? pinnedTail.map { .leaf(id: $0, depth: 0, displayName: nil) } : nil
       ),
       SidebarItemGroup(
         slot: .pending,
@@ -1292,7 +1352,8 @@ extension SidebarItemGroup {
       SidebarItemGroup(
         slot: .unpinnedTail,
         repositoryID: repositoryID,
-        rowIDs: unpinnedTail
+        rowIDs: unpinnedTail,
+        nestedRows: nestedRows
       ),
     ]
   }

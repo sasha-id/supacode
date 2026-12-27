@@ -317,4 +317,26 @@ struct ZmxClientKillSurfaceSessionsTests {
 
     #expect(await recorder.calls == ["remote"])
   }
+
+  /// The quit sweep kills again what did not run to its end, and only that.
+  @Test(arguments: [false, true]) func tellsAFinishedLocalKillFromOneCutOff(_ isCutOff: Bool) async {
+    let client = ZmxClient(
+      executableURL: { nil },
+      isBundled: { true },
+      killSession: { _ in
+        if isCutOff { withUnsafeCurrentTask { $0?.cancel() } }
+      },
+      killRemoteSession: { _, _ in },
+      listSessionsWithClients: { nil },
+    )
+
+    let task = Task {
+      let isKilled = await client.killSurfaceSessions(sessionID: "supa-s", remoteHost: nil, killLocal: true)
+      // Too late to matter to a kill that is over.
+      withUnsafeCurrentTask { $0?.cancel() }
+      return isKilled
+    }
+
+    #expect(await task.value == !isCutOff)
+  }
 }

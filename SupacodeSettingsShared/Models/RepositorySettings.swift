@@ -41,6 +41,9 @@ public nonisolated struct RepositorySettings: Codable, Equatable, Sendable {
     case forgeID
   }
 
+  /// The same with every read, so that the script of an old file stays the same script.
+  private static let legacyScriptID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, 1))
+
   public static let `default` = RepositorySettings(
     setupScript: "",
     archiveScript: "",
@@ -112,7 +115,7 @@ public nonisolated struct RepositorySettings: Codable, Equatable, Sendable {
     if let decodedScripts {
       scripts = decodedScripts
     } else if !runScript.isEmpty {
-      scripts = [ScriptDefinition(kind: .run, command: runScript)]
+      scripts = [ScriptDefinition(id: Self.legacyScriptID, kind: .run, command: runScript)]
     } else {
       scripts = Self.default.scripts
     }
@@ -162,5 +165,73 @@ public nonisolated struct RepositorySettings: Codable, Equatable, Sendable {
     try container.encodeIfPresent(pullRequestMergeStrategy, forKey: .pullRequestMergeStrategy)
     try container.encodeIfPresent(mergedWorktreeAction, forKey: .mergedWorktreeAction)
     try container.encodeIfPresent(forgeID, forKey: .forgeID)
+  }
+}
+
+// MARK: - supacode.json
+
+nonisolated extension RepositorySettings {
+  private nonisolated struct RawScripts: Decodable {
+    enum CodingKeys: String, CodingKey { case scripts }
+    let scripts: [JSONValue]?
+  }
+
+  /// Unlike decoding, refuses a file with a script that would be left out, as saving would delete it.
+  static func checkScripts(in file: Data, readAs settings: RepositorySettings) throws {
+    guard let scripts = try JSONDecoder().decode(RawScripts.self, from: file).scripts,
+      scripts.count != settings.scripts.count
+    else { return }
+    throw DecodingError.dataCorrupted(
+      .init(codingPath: [RawScripts.CodingKeys.scripts], debugDescription: "A script cannot be read."))
+  }
+
+  /// `file` with only those keys changed whose value differs. What the app does not know stays; a default is no key.
+  func written(over file: Data) throws -> Data {
+    let old = try Self.object(JSONDecoder().decode(RepositorySettings.self, from: file))
+    let new = try Self.object(self)
+    let defaults = try Self.object(Self.default)
+    guard case .object(var json) = try JSONDecoder().decode(JSONValue.self, from: file) else { return file }
+    for (key, value) in new where value != old[key] && key != "scripts" {
+      // Only for older versions of the app, so it is kept up to date but not added.
+      if key == "runScript", !json.keys.contains(key) { continue }
+      if value == defaults[key] { json.removeValue(forKey: key) } else { json[key] = value }
+    }
+    for key in Set(old.keys).subtracting(new.keys) { json.removeValue(forKey: key) }
+    if new["scripts"] != old["scripts"] {
+      let scripts = Self.merge(new["scripts"], over: json["scripts"], readAs: old["scripts"])
+      if scripts.isEmpty { json.removeValue(forKey: "scripts") } else { json["scripts"] = .array(scripts) }
+    }
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    // Slashes and the last line break stay as they were, too.
+    if file.range(of: Data(#"\/"#.utf8)) == nil { encoder.outputFormatting.insert(.withoutEscapingSlashes) }
+    let data = try encoder.encode(JSONValue.object(json))
+    return file.last == UInt8(ascii: "\n") ? data + Data("\n".utf8) : data
+  }
+
+  private static func object(_ settings: RepositorySettings) throws -> [String: JSONValue] {
+    let value = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(settings))
+    guard case .object(let object) = value else { return [:] }
+    return object
+  }
+
+  private static func merge(_ new: JSONValue?, over file: JSONValue?, readAs old: JSONValue?) -> [JSONValue] {
+    let old = objects(in: old)
+    let file = objects(in: file)
+    return objects(in: new).map { script in
+      guard let index = old.firstIndex(where: { $0["id"] == script["id"] }), file.indices.contains(index) else {
+        return .object(script)
+      }
+      var json = file[index]
+      for key in Set(script.keys).union(old[index].keys) where script[key] != old[index][key] {
+        json[key] = script[key]
+      }
+      return .object(json)
+    }
+  }
+
+  private static func objects(in value: JSONValue?) -> [[String: JSONValue]] {
+    guard case .array(let values) = value else { return [] }
+    return values.map { if case .object(let object) = $0 { object } else { [:] } }
   }
 }

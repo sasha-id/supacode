@@ -1,6 +1,5 @@
 import AppKit
 import ComposableArchitecture
-import OrderedCollections
 import Sharing
 import SupacodeSettingsShared
 import SwiftUI
@@ -9,15 +8,15 @@ struct SidebarListView: View {
   @Bindable var store: StoreOf<RepositoriesFeature>
   let terminalManager: WorktreeTerminalManager
   @FocusState private var isSidebarFocused: Bool
-  @Environment(CommandKeyObserver.self) private var commandKeyObserver
+  @State private var isNarrow = false
+  @Environment(\.kitMetrics) private var metrics
   @Shared(.settingsFile) private var settingsFile
   /// Read here purely so SwiftUI re-runs the body (and fires the `.onChange`
   /// below) when the menu writes a new value. The structure compute itself
   /// reads the toggles via local `@Shared` inside the reducer.
-  @Shared(.sidebarGroupPinnedRows) private var groupPinnedRows: Bool
-  @Shared(.sidebarGroupActiveRows) private var groupActiveRows: Bool
   @Shared(.sidebarNestWorktreesByBranch) private var nestWorktreesByBranch: Bool
   @Shared(.sidebarSectionSort) private var sectionSort: SidebarSectionSort
+  @Shared(.sidebarPinnedClosed) private var isPinnedClosed: Bool
 
   var body: some View {
     let state = store.state
@@ -32,109 +31,190 @@ struct SidebarListView: View {
     )
     let pendingSidebarReveal = state.pendingSidebarReveal
 
-    // The only legal view-side computation: a trivial join from the
-    // reducer-derived `slotByID` against the Cmd state + shortcut overrides.
-    // Gated on `isPressed` so the dict is empty when no hints are visible.
-    let shortcutHintByID: [Worktree.ID: String]
-    if commandKeyObserver.isPressed {
-      let overrides = settingsFile.global.shortcutOverrides
-      shortcutHintByID = structure.slotByID.compactMapValues { index in
-        AppShortcuts.worktreeSelectionShortcutDisplay(atSlot: index, overrides: overrides)
-      }
-    } else {
-      shortcutHintByID = [:]
+    // The only legal view-side computation: a trivial join of the pinned rows
+    // with the shortcut overrides. The modifier keys are read by the row's
+    // number, so a press doesn't re-run this body.
+    let overrides = settingsFile.global.shortcutOverrides
+    var shortcutHintByID: [Worktree.ID: String] = [:]
+    for (index, rowID) in structure.numberedRowIDs.enumerated() {
+      shortcutHintByID[rowID] = AppShortcuts.worktreeSelectionShortcutDisplay(atSlot: index, overrides: overrides)
     }
 
+    let context = SidebarListContext(
+      nameTailByID: structure.nameTailByID,
+      shortcutHintByID: shortcutHintByID,
+      selectedRowIDs: Set(currentSelections.compactMap(\.worktreeID)),
+      isFocused: isSidebarFocused,
+      renaming: state.renaming
+    )
+    let raisedSectionIDs = structure.raisedSectionIDs
+    let groupAboveDivider = structure.groupAboveDivider
+    let isFiltered = state.statusFilter != .all
+    let narrowWidth = metrics.scaled(280)
+    let isFailureSelected = { (section: SidebarStructure.Section) in
+      section.repositoryID.map { currentSelections.contains(.failedRepository($0)) } ?? false
+    }
+    let isEmpty = state.hasNoRepositories
+
     return ScrollViewReader { scrollProxy in
-      List(selection: selection) {
-        ForEach(structure.sections) { section in
-          SidebarSectionDispatcher(
-            section: section,
-            structure: structure,
-            shortcutHintByID: shortcutHintByID,
-            store: store,
-            terminalManager: terminalManager
+      VStack(spacing: 0) {
+        if case .highlight(.needsYou, let rowIDs) = structure.sections.first, !rowIDs.isEmpty {
+          // Above the list and not in it, so it stays while the rows scroll.
+          SidebarGroupHeading(
+            kind: .needsYou,
+            count: rowIDs.count,
+            nextAgentKey: AppShortcuts.jumpToLatestUnread.effective(from: overrides)?.display,
+            isFiltered: isFiltered
           )
+          .padding(.horizontal, metrics.space2)
         }
-        .onMove(
-          perform: sectionSort.allowsReordering
-            ? { offsets, destination in
-              handleRepositoryMove(
-                offsets: offsets,
-                destination: destination,
-                structure: structure
-              )
-            } : nil)
-        // The only rule in the sidebar separates two repositories, and
-        // `SidebarRowChrome` draws it on the row that starts one. Left to
-        // itself, `.plain` would also rule between every pair of worktrees.
-        .listRowSeparator(.hidden)
-      }
-      // `.sidebar` draws selection as a rounded pill inset from both edges and
-      // pads every section apart, which left a dead strip under each row that
-      // the hover fill couldn't reach. `.plain` gives full-bleed square rows;
-      // the repo separators are ours (`SidebarRowChrome`), and the column's
-      // own ground is painted behind the list, so the hidden scroll background
-      // lets it through.
-      .listStyle(.plain)
-      .scrollContentBackground(.hidden)
-      .focused($isSidebarFocused)
-      .frame(minWidth: 220)
-      .onChange(of: groupPinnedRows, initial: false) { _, _ in
-        store.send(.sidebarGroupingTogglesChanged)
-      }
-      .onChange(of: groupActiveRows, initial: false) { _, _ in
-        store.send(.sidebarGroupingTogglesChanged)
-      }
-      .onChange(of: nestWorktreesByBranch, initial: false) { _, _ in
-        store.send(.sidebarNestByBranchChanged)
-      }
-      .onChange(of: sectionSort, initial: true) { oldValue, newValue in
-        // `initial: true` so a change made while the sidebar column is
-        // collapsed still lands on the next appear (the View menu writes
-        // `@Shared` even when this view is unmounted). Animate a real toggle;
-        // the initial appear (oldValue == newValue) resyncs without motion.
-        store.send(.sidebarSectionSortChanged, animation: oldValue == newValue ? nil : .default)
-      }
-      .dropDestination(for: URL.self) { urls, _ in
-        let fileURLs = urls.filter(\.isFileURL)
-        guard !fileURLs.isEmpty else { return false }
-        store.send(.openRepositories(fileURLs))
-        return true
-      }
-      .onKeyPress { keyPress in
-        guard !keyPress.characters.isEmpty else { return .ignored }
-        let navigationKeys: Set<KeyEquivalent> = [
-          .upArrow, .downArrow, .leftArrow, .rightArrow,
-          .home, .end, .pageUp, .pageDown,
-        ]
-        guard !navigationKeys.contains(keyPress.key) else { return .ignored }
-        let hasCommandModifier = keyPress.modifiers.contains(.command)
-        if hasCommandModifier { return .ignored }
-        guard let worktreeID = store.selectedWorktreeID,
-          state.sidebarSelectedWorktreeIDs.count == 1,
-          state.sidebarSelectedWorktreeIDs.contains(worktreeID),
-          let host = terminalManager.hostIfExists(for: worktreeID)
-        else { return .ignored }
-        host.focusAndInsertText(keyPress.characters)
-        return .handled
-      }
-      .background(
-        // NSOutlineView consumes arrow keys before SwiftUI `onKeyPress` runs.
-        SidebarRightArrowMonitor(isSidebarFocused: isSidebarFocused) {
+        List(selection: selection) {
+          ForEach(structure.sections) { section in
+            SidebarSectionDispatcher(
+              section: section,
+              heading: section.repositoryID.flatMap { structure.headingByID[$0] },
+              repositoryHighlightByID: section.isHighlight ? structure.repositoryHighlightByID : [:],
+              context: context.restricted(to: section.rowIDs),
+              isRaised: raisedSectionIDs.contains(section.id),
+              hasDivider: groupAboveDivider.map { section.id == .highlight($0) } ?? false,
+              isFiltered: isFiltered,
+              isClosed: structure.isPinnedClosed && section.id == .highlight(.pinned),
+              isNarrow: isNarrow,
+              newWorktreeKey: AppShortcuts.newWorktree.effective(from: overrides)?.display,
+              isFailureSelected: isFailureSelected(section),
+              isFailureFocused: isSidebarFocused && isFailureSelected(section),
+              missingRowIDs: section.repositoryID.flatMap { structure.missingRowIDs[$0] } ?? [],
+              headingRenaming: section.repositoryID.flatMap { state.renaming?.ofHeading($0) },
+              store: store
+            )
+          }
+          .onMove(
+            perform: sectionSort.allowsReordering
+              ? { offsets, destination in
+                handleRepositoryMove(
+                  offsets: offsets,
+                  destination: destination,
+                  structure: structure
+                )
+              } : nil
+          )
+          .listRowSeparator(.hidden)
+          if !isFiltered { SidebarCloneRows(store: store) }
+        }
+        // Full-bleed rows without the padding of `.sidebar`; `KitRow` draws selection and hover.
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .focused($isSidebarFocused)
+        .frame(minWidth: 220)
+        .onChange(of: state.statusFilter) { _, filter in
+          // Esc must reach the list, not the agent in the terminal.
+          if filter != .all { isSidebarFocused = true }
+        }
+        .onChange(of: nestWorktreesByBranch, initial: true) { _, _ in
+          store.send(.sidebarNestByBranchChanged)
+        }
+        .onChange(of: isPinnedClosed) { _, _ in
+          // Has no effect of its own: the structure is built again and reads the new value.
+          store.send(.sidebarNestByBranchChanged, animation: .easeOut(duration: 0.2))
+        }
+        .onChange(of: sectionSort, initial: true) { oldValue, newValue in
+          // `initial: true` so a change made while the sidebar column is
+          // collapsed still lands on the next appear (the View menu writes
+          // `@Shared` even when this view is unmounted). Animate a real toggle;
+          // the initial appear (oldValue == newValue) resyncs without motion.
+          store.send(.sidebarSectionSortChanged, animation: oldValue == newValue ? nil : .default)
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+          openFolders(urls)
+        }
+        .onKeyPress { keyPress in
+          // What is typed for a name is for the field alone.
+          guard store.renaming == nil else { return .ignored }
+          if keyPress.key == .escape {
+            // Never forwarded below: in a terminal it interrupts the agent.
+            if state.sidebarSelectedWorktreeIDs.count > 1 {
+              SelectionBar.clear(store)
+            } else if isFiltered {
+              store.send(.setStatusFilter(.all))
+            }
+            return .handled
+          }
+          if keyPress.key == .return, store.selection == nil {
+            if keyPress.phase == .down { NothingSelectedPage(store.state).rows.first?.open(in: store) }
+            return .handled
+          }
+          guard !keyPress.characters.isEmpty else { return .ignored }
+          let navigationKeys: Set<KeyEquivalent> = [
+            .upArrow, .downArrow, .leftArrow, .rightArrow,
+            .home, .end, .pageUp, .pageDown,
+          ]
+          guard !navigationKeys.contains(keyPress.key) else { return .ignored }
+          let hasCommandModifier = keyPress.modifiers.contains(.command)
+          if hasCommandModifier { return .ignored }
           guard let worktreeID = store.selectedWorktreeID,
             state.sidebarSelectedWorktreeIDs.count == 1,
             state.sidebarSelectedWorktreeIDs.contains(worktreeID),
             let host = terminalManager.hostIfExists(for: worktreeID)
-          else { return false }
-          host.focusSelectedTab()
-          return true
+          else { return .ignored }
+          host.focusAndInsertText(keyPress.characters)
+          return .handled
         }
-      )
+        .background(
+          // NSOutlineView consumes arrow keys before SwiftUI `onKeyPress` runs.
+          SidebarRightArrowMonitor(isSidebarFocused: isSidebarFocused) {
+            guard store.renaming == nil, let worktreeID = store.selectedWorktreeID,
+              state.sidebarSelectedWorktreeIDs.count == 1,
+              state.sidebarSelectedWorktreeIDs.contains(worktreeID),
+              let host = terminalManager.hostIfExists(for: worktreeID)
+            else { return false }
+            host.focusSelectedTab()
+            return true
+          }
+        )
+        .background(SidebarSelectionHighlightRemover())
+        .environment(\.defaultMinListRowHeight, 1)
+        .kitScrollLine(
+          marks: structure.scrollMarks, staysAtTop: state.renaming == nil && pendingSidebarReveal == nil
+        )
+        .overlay {
+          if isEmpty {
+            SidebarNoRepositories(
+              key: AppShortcuts.openRepository.effective(from: overrides)?.keyboardShortcut.kitHint
+            ) {
+              store.send(.setOpenPanelPresented(true))
+            }
+            .dropDestination(for: URL.self) { urls, _ in openFolders(urls) }
+          } else if isFiltered, case .highlight(let kind, let rowIDs) = structure.sections.first, rowIDs.isEmpty {
+            SidebarNoMatches(kind: kind) { store.send(.setStatusFilter(.all)) }
+          }
+        }
+      }
+      .onGeometryChange(for: Bool.self) { proxy in
+        proxy.size.width < narrowWidth
+      } action: {
+        isNarrow = $0
+      }
       .task(id: pendingSidebarReveal?.id) {
         await revealPendingSidebarWorktree(pendingSidebarReveal, with: scrollProxy)
       }
+      .task(id: state.renaming) {
+        guard let renaming = store.renaming else { return }
+        // The row may be in a group that has just been opened.
+        await Task.yield()
+        await Task.yield()
+        if let rowID = renaming.rowID {
+          scrollProxy.scrollTo(rowID)
+        } else if case .repository(let id) = renaming.target {
+          scrollProxy.scrollTo(SidebarStructure.Section.SectionID.repository(id))
+        }
+      }
     }
+  }
+
+  private func openFolders(_ urls: [URL]) {
+    let folders = urls.filter(\.isFileURL)
+    guard !folders.isEmpty else { return }
+    store.send(.openRepositories(folders))
   }
 
   /// SwiftUI's `.onMove` reports offsets in the flat ForEach data array. The
@@ -159,6 +239,7 @@ struct SidebarListView: View {
       switch section {
       case .repository(let repositoryID, _),
         .folder(let repositoryID, _),
+        .singleWorktree(let repositoryID, _),
         .failedRepository(let repositoryID, _, _, _, _),
         .environmentBlockedRepository(let repositoryID, _, _, _):
         if let repoIndex = repoIDs.firstIndex(of: repositoryID) {
@@ -178,6 +259,7 @@ struct SidebarListView: View {
       switch section {
       case .repository(let repositoryID, _),
         .folder(let repositoryID, _),
+        .singleWorktree(let repositoryID, _),
         .failedRepository(let repositoryID, _, _, _, _),
         .environmentBlockedRepository(let repositoryID, _, _, _):
         repoDestination = repoIDs.firstIndex(of: repositoryID) ?? repoIDs.count
@@ -195,6 +277,12 @@ struct SidebarListView: View {
     with scrollProxy: ScrollViewProxy
   ) async {
     guard let pendingSidebarReveal else { return }
+    if store.state.isHiddenByFilter(pendingSidebarReveal.worktreeID) { store.send(.setStatusFilter(.all)) }
+    if store.sidebarStructure.isPinnedClosed, store.sidebarStructure.isPinned(pendingSidebarReveal.worktreeID) {
+      $isPinnedClosed.withLock { $0 = false }
+      // Now, not in the next update: the rows must be there before the scrolling.
+      store.send(.sidebarNestByBranchChanged)
+    }
     // Give SwiftUI time to materialize newly expanded section rows before scrolling.
     await Task.yield()
     await Task.yield()
@@ -206,474 +294,342 @@ struct SidebarListView: View {
   }
 }
 
-/// Single switch that turns one `SidebarStructure.Section` into the right
-/// SwiftUI view. The view has no other dispatch: the structure already
-/// answered "what kind of section, what rows, in what order".
+extension SidebarStructure.Section {
+  fileprivate var repositoryID: Repository.ID? {
+    switch self {
+    case .highlight, .placeholder: nil
+    case .repository(let id, _), .folder(let id, _), .singleWorktree(let id, _),
+      .failedRepository(let id, _, _, _, _), .environmentBlockedRepository(let id, _, _, _):
+      id
+    }
+  }
+}
+
+/// The sidebar before the first repository is added.
+private struct SidebarNoRepositories: View {
+  @Environment(\.kitMetrics) private var metrics
+  let key: String?
+  let add: () -> Void
+
+  var body: some View {
+    KitEmptyState("No repositories yet", text: "Drop a folder here, or add one.") {
+      KitButton("Add Repository…", key: key, action: add)
+    }
+    .fixedSize(horizontal: false, vertical: true)
+    .padding(.top, metrics.scaled(20))
+    .frame(maxHeight: .infinity, alignment: .top)
+    .contentShape(.rect)
+  }
+}
+
+/// What a filter without matches shows instead of rows.
+private struct SidebarNoMatches: View {
+  @Environment(\.kitMetrics) private var metrics
+  let kind: SidebarStructure.HighlightKind
+  let showAll: () -> Void
+
+  var body: some View {
+    KitEmptyState(title) {
+      KitButton("Show All", key: "Esc", action: showAll)
+    }
+    .fixedSize(horizontal: false, vertical: true)
+    .padding(.top, metrics.scaled(28))
+    .frame(maxHeight: .infinity, alignment: .top)
+  }
+
+  private var title: String {
+    switch kind {
+    case .needsYou: "No agent needs you"
+    case .failed: "Nothing failed"
+    case .working: "Nothing is working"
+    case .finished: "Nothing new is finished"
+    case .pinned: "Nothing is pinned"
+    }
+  }
+}
+
+/// Turns one `SidebarStructure.Section` into its view. The structure already answered what stands where; this only
+/// receives what its own section shows, so that a change in one leaves the others alone.
 private struct SidebarSectionDispatcher: View {
   let section: SidebarStructure.Section
-  let structure: SidebarStructure
-  let shortcutHintByID: [Worktree.ID: String]
-  @Bindable var store: StoreOf<RepositoriesFeature>
-  let terminalManager: WorktreeTerminalManager
+  let heading: SidebarRepositoryHeading?
+  let repositoryHighlightByID: [Repository.ID: SidebarHighlightRepoTag]
+  let context: SidebarListContext
+  let isRaised: Bool
+  let hasDivider: Bool
+  let isFiltered: Bool
+  let isClosed: Bool
+  let isNarrow: Bool
+  let newWorktreeKey: String?
+  let isFailureSelected: Bool
+  let isFailureFocused: Bool
+  let missingRowIDs: [Worktree.ID]
+  let headingRenaming: SidebarRenaming?
+  let store: StoreOf<RepositoriesFeature>
 
   var body: some View {
     switch section {
     case .placeholder:
-      SidebarPlaceholderView()
+      SidebarPlaceholderView(store: store)
         .moveDisabled(true)
     case .highlight(let kind, let rowIDs):
       SidebarHighlightSection(
         kind: kind,
         rowIDs: rowIDs,
-        store: store,
-        terminalManager: terminalManager,
-        repositoryHighlightByID: structure.repositoryHighlightByID,
-        shortcutHintByID: shortcutHintByID
+        context: context,
+        repositoryHighlightByID: repositoryHighlightByID,
+        hasDivider: hasDivider,
+        isFiltered: isFiltered,
+        isClosed: isClosed,
+        isNarrow: isNarrow,
+        store: store
       )
       .moveDisabled(true)
-    case .failedRepository(let repositoryID, let rootURL, let customTitle, _, let isRemote):
-      SidebarFailedRepositorySection(
+    case .failedRepository(let repositoryID, let rootURL, let customTitle, let color, _):
+      SidebarUnavailableRepositorySection(
         repositoryID: repositoryID,
         rootURL: rootURL,
         customTitle: customTitle,
-        isRemote: isRemote,
+        color: color,
+        isSelected: isFailureSelected,
+        isFocused: isFailureFocused,
+        isRaised: isRaised,
         store: store
       )
-    case .environmentBlockedRepository(let repositoryID, let rootURL, let customTitle, _):
-      SidebarBlockedRepositorySection(
+    case .environmentBlockedRepository(let repositoryID, let rootURL, let customTitle, let color):
+      SidebarUnavailableRepositorySection(
         repositoryID: repositoryID,
         rootURL: rootURL,
         customTitle: customTitle,
+        color: color,
+        isWaitingForGit: true,
+        isRaised: isRaised,
         store: store
       )
-    case .folder(let repositoryID, let rowID):
-      if let repository = store.state.repositories[id: repositoryID] {
-        // A folder repo is a single row and has no header of its own, so it
-        // carries the inter-repo rule itself.
+    case .folder(let repositoryID, let rowID), .singleWorktree(let repositoryID, let rowID):
+      if let heading, let repository = store.state.repositories[id: repositoryID] {
+        // One row that must be a direct child of the outer `.onMove` to receive repository drags.
         Section {
-          SidebarFolderRow(
-            repository: repository,
+          SidebarItemRow(
             rowID: rowID,
-            shortcutHint: shortcutHintByID[rowID],
             store: store,
-            terminalManager: terminalManager
+            context: context.row(rowID),
+            style: .repository(heading),
+            isRepositoryRemoving: store.state.isRemovingRepository(repository),
+            moveMode: .alwaysEnabled,
+            standsForRepository: repository.isGitRepository,
+            isRaised: isRaised
           )
         } header: {
           EmptyView()
         }
-        .environment(\.sidebarRowTopSeparator, structure.sections.first?.id != section.id)
       }
     case .repository(let repositoryID, let groups):
-      if let repository = store.state.repositories[id: repositoryID] {
-        SidebarGitRepositorySection(
-          repository: repository,
-          groups: groups,
-          hoistSummary: structure.hoistSummaryByRepositoryID[repositoryID],
-          showsTopSeparator: structure.sections.first?.id != section.id,
-          shortcutHintByID: shortcutHintByID,
-          store: store,
-          terminalManager: terminalManager
-        )
-      }
-    }
-  }
-}
-
-private struct SidebarGitRepositorySection: View {
-  let repository: Repository
-  let groups: [SidebarItemGroup]
-  /// Non-nil when one or more of this repo's rows were hoisted into the
-  /// highlight sections; rendered as a muted summary line under the rows.
-  let hoistSummary: SidebarHoistSummary?
-  /// False only for the very first section in the list, where a rule would
-  /// hang off the top edge with nothing above it.
-  let showsTopSeparator: Bool
-  let shortcutHintByID: [Worktree.ID: String]
-  @Bindable var store: StoreOf<RepositoriesFeature>
-  let terminalManager: WorktreeTerminalManager
-  var body: some View {
-    let isRemovingRepository = store.state.isRemovingRepository(repository)
-    let isResolvingRemote = store.state.resolvingRemoteRepositoryIDs.contains(repository.id)
-    let section = store.state.sidebar.sections[repository.id]
-    let isExpanded = store.state.isRepositoryExpanded(repository.id)
-    // The header is the section's own first row, not its `header:` slot, so the
-    // expand/collapse chevron can live on the trailing edge and the row can
-    // carry the same full-bleed chrome as the worktrees beneath it. The empty
-    // `header:` is the folder-repo pattern: it keeps `.listStyle(.sidebar)`
-    // from merging two adjacent repos. Everything stays inside one `Section`
-    // so a collapsed repo costs exactly one row, and so the outer `.onMove`
-    // still sees one draggable element per repository.
-    Section {
-      SidebarRepositoryHeaderRow(
-        name: repository.name,
-        customTitle: section?.title,
-        tint: section?.color,
-        hostInfo: repository.host?.displayAuthority,
-        worktreeCount: groups.reduce(0) { $0 + $1.rowIDs.count },
-        isExpanded: isExpanded,
-        isRemoving: isRemovingRepository,
-        isResolvingRemote: isResolvingRemote,
-        isRemote: repository.host != nil,
-        showsTopSeparator: showsTopSeparator,
-        repositoryID: repository.id,
-        store: store
-      )
-      if isExpanded {
-        SidebarItemsView(
-          repository: repository,
-          groups: groups,
-          shortcutHintByID: shortcutHintByID,
-          store: store,
-          terminalManager: terminalManager
-        )
-        if let hoistSummary {
-          SidebarHoistSummaryRow(
-            repositoryName: Repository.sidebarDisplayName(custom: section?.title, fallback: repository.name),
-            summary: hoistSummary,
+      if let heading, let repository = store.state.repositories[id: repositoryID] {
+        let isRemoving = store.state.isRemovingRepository(repository)
+        // The heading is the section's own first row, not its `header:` slot, so that the outer `.onMove` sees one
+        // draggable element per repository. The empty `header:` keeps two adjacent repositories apart.
+        Section {
+          SidebarRepositoryHeadingRow(
+            repositoryID: repositoryID,
+            heading: heading,
+            isRemoving: isRemoving,
+            isRaised: isRaised,
+            newWorktreeKey: newWorktreeKey,
+            renaming: headingRenaming,
             store: store
           )
+          if heading.isExpanded {
+            SidebarItemsView(
+              repositoryID: repositoryID,
+              groups: groups,
+              context: context,
+              isRepositoryRemoving: isRemoving,
+              store: store
+            )
+            if !missingRowIDs.isEmpty, !isRemoving {
+              SidebarMissingFoldersMessage(repositoryID: repositoryID, rowIDs: missingRowIDs, store: store)
+            }
+          }
+        } header: {
+          EmptyView()
         }
       }
-    } header: {
-      EmptyView()
     }
   }
 }
 
-/// Repo section header: title + muted count on the leading
-/// side; trailing `⋯` / `+` (revealed on hover when collapsed, always visible
-/// when expanded) and the expand/collapse chevron, which is the toggle and
-/// drives the same `repositoryExpansionChanged` action the native
-/// `Section(isExpanded:)` disclosure used to.
-///
-/// The rest of the row deliberately carries no gesture. This row is the only
-/// element the outer `.onMove` owns, and `NSOutlineView` starts a row drag from
-/// its own `mouseDown`: any SwiftUI hit target laid over the row claims that
-/// event first and the drag never begins, which is exactly how repository
-/// reordering broke when the toggle rode a row-wide `onTapGesture`. Verified
-/// against `.contentShape` + `onTapGesture`, `simultaneousGesture`, a row-scale
-/// `Button`, and `.draggable` — all of them kill the drag. `onHover` and `help`
-/// are tracking areas rather than gestures, so they are safe.
-private struct SidebarRepositoryHeaderRow: View {
-  let name: String
-  let customTitle: String?
-  let tint: RepositoryColor?
-  var hostInfo: String?
-  let worktreeCount: Int
-  let isExpanded: Bool
-  let isRemoving: Bool
-  let isResolvingRemote: Bool
-  let isRemote: Bool
-  let showsTopSeparator: Bool
+/// One question for all of a repository's worktrees whose folder is gone.
+private struct SidebarMissingFoldersMessage: View {
   let repositoryID: Repository.ID
-  @Bindable var store: StoreOf<RepositoriesFeature>
-  @State private var isHovering = false
-
-  private var showsActions: Bool { isExpanded || isHovering }
-
-  private func toggleExpansion() {
-    _ = withAnimation(.easeInOut(duration: 0.2)) {
-      store.send(.repositoryExpansionChanged(repositoryID, isExpanded: !isExpanded))
-    }
-  }
+  let rowIDs: [Worktree.ID]
+  let store: StoreOf<RepositoriesFeature>
 
   var body: some View {
-    HStack(spacing: 4) {
-      RepoSectionHeaderView(
-        name: name,
-        customTitle: customTitle,
-        worktreeCount: worktreeCount,
-        isRemoving: isRemoving,
-        hostInfo: hostInfo,
-        isResolving: isResolvingRemote
-      )
-      Spacer(minLength: 0)
-      // Opacity (not insert/remove) keeps the row width stable on hover.
-      SidebarSectionActionsView(
-        repositoryID: repositoryID,
-        isRemovingRepository: isRemoving,
-        isRemote: isRemote,
-        store: store
-      )
-      .opacity(showsActions ? 1 : 0)
-      .allowsHitTesting(showsActions)
-      Button(action: toggleExpansion) {
-        Image(systemName: "chevron.right")
-          .imageScale(.small)
-          .fontWeight(.semibold)
-          .foregroundStyle(.secondary)
-          .rotationEffect(.degrees(isExpanded ? 90 : 0))
-          .frame(width: 16, height: 16)
-          .contentShape(.rect)
+    KitMessage("\(rowIDs.count) folders are missing", mark: .status(.missing), isInline: true) {
+      KitButton("Delete All…") {
+        store.send(.requestDeleteSidebarItems(rowIDs.map { .init(worktreeID: $0, repositoryID: repositoryID) }))
+      }
+    }
+    .sidebarListRow()
+    .moveDisabled(true)
+  }
+}
+
+/// Follows the counts of all repositories, so that `SidebarRepositoryHeadingView` is drawn again only for its own.
+private struct SidebarRepositoryHeadingRow: View {
+  let repositoryID: Repository.ID
+  let heading: SidebarRepositoryHeading
+  let isRemoving: Bool
+  let isRaised: Bool
+  let newWorktreeKey: String?
+  let renaming: SidebarRenaming?
+  let store: StoreOf<RepositoriesFeature>
+
+  var body: some View {
+    let counts = store.statusCountsByRepositoryID[repositoryID]?.all ?? StatusCounts()
+    Group {
+      if let renaming {
+        SidebarRepositoryRenameHeading(renaming: renaming, heading: heading, count: counts[.all], store: store)
+      } else {
+        SidebarRepositoryHeadingView(
+          repositoryID: repositoryID,
+          heading: heading,
+          counts: counts,
+          isRemoving: isRemoving,
+          newWorktreeKey: newWorktreeKey,
+          store: store
+        )
+      }
+    }
+    .sidebarListRow(isRaised: isRaised)
+  }
+}
+
+/// Drawn as the kit's heading, with a field for the name.
+private struct SidebarRepositoryRenameHeading: View {
+  @Environment(\.kitTheme) private var theme
+  @Environment(\.kitMetrics) private var metrics
+  let renaming: SidebarRenaming
+  let heading: SidebarRepositoryHeading
+  let count: Int
+  let store: StoreOf<RepositoriesFeature>
+
+  var body: some View {
+    HStack(spacing: metrics.scaled(6)) {
+      KitIcon(heading.isExpanded ? .down : .right, size: 12)
+      KitStripe(heading.color)
+      SidebarRenameField(renaming: renaming, store: store)
+      Text(count, format: .number.grouping(.never)).kitFont(.mono)
+    }
+    .foregroundStyle(theme.text2)
+    .padding(.leading, metrics.scaled(6))
+    .padding(.trailing, metrics.space2)
+    .frame(height: metrics.heading, alignment: .bottom)
+    .moveDisabled(true)
+  }
+}
+
+/// Only the arrow and the buttons take clicks. This row is the one element the outer `.onMove` owns, and
+/// `NSOutlineView` starts a drag from its own `mouseDown`: a click target over the whole row claims that event first
+/// and repositories can no longer be moved. So the kit's heading, itself a button, lets the pointer through.
+private struct SidebarRepositoryHeadingView: View {
+  @Environment(\.kitMetrics) private var metrics
+  @State private var isHovered = false
+  let repositoryID: Repository.ID
+  let heading: SidebarRepositoryHeading
+  let counts: StatusCounts
+  let isRemoving: Bool
+  let newWorktreeKey: String?
+  let store: StoreOf<RepositoriesFeature>
+
+  var body: some View {
+    let isExpanded = Binding(
+      get: { heading.isExpanded },
+      set: { newValue in
+        _ = withAnimation(.easeInOut(duration: 0.2)) {
+          store.send(.repositoryExpansionChanged(repositoryID, isExpanded: newValue))
+        }
+      }
+    )
+    KitHeading(
+      repository: heading.name, color: heading.color, count: counts[.all], isExpanded: isExpanded, isOpaque: false
+    ) {
+      if let host = heading.hostInfo { SidebarHostLabel(host: host) }
+      if isRemoving { KitStatusMark(.deleting) }
+      if isHovered {
+        // Room for the buttons.
+        Color.clear.frame(width: 2 * metrics.toolWidth - metrics.scaled(6), height: 1)
+      } else if !heading.isExpanded {
+        KitStatusCounts(counts)
+      }
+    }
+    .allowsHitTesting(false)
+    .overlay(alignment: .leading) {
+      Button {
+        isExpanded.wrappedValue.toggle()
+      } label: {
+        Color.clear.frame(width: metrics.scaled(27)).contentShape(.rect)
       }
       .buttonStyle(.plain)
-      .pointerStyle(.link)
-      .help(isExpanded ? "Collapse \(name)" : "Expand \(name)")
-      .accessibilityLabel(isExpanded ? "Collapse \(name)" : "Expand \(name)")
+      .help(heading.isExpanded ? "Collapse \(heading.name)" : "Expand \(heading.name)")
+      .accessibilityHidden(true)
     }
-    .animation(.easeInOut(duration: 0.15), value: isExpanded)
-    .onHover { isHovering = $0 }
-    .listRowBackground(
-      SidebarRowChrome(
-        stripe: .accent(tint),
-        isHovering: isHovering,
-        showsTopSeparator: showsTopSeparator
-      )
-    )
-    .listRowInsets(.leading, SidebarNestLayout.rowLeadingInset)
-    .listRowInsets(.trailing, SidebarNestLayout.rowTrailingInset)
-    .listRowInsets(.vertical, SidebarNestLayout.headerVerticalInset)
+    .overlay(alignment: .trailing) {
+      // Hidden and not removed: the menu must outlive the pointer leaving the row while it is open.
+      HStack(spacing: 0) {
+        KitToolMenu(.more, label: "More") { menuItems(showsKey: false) }
+        KitToolButton(.plus, label: "New Worktree", key: newWorktreeKey) {
+          store.send(.createRandomWorktreeInRepository(repositoryID))
+        }
+        .disabled(isRemoving)
+      }
+      .padding(.trailing, metrics.scaled(2))
+      .opacity(isHovered ? 1 : 0)
+      .allowsHitTesting(isHovered)
+    }
+    .kitRowGround()
+    .onHover { isHovered = $0 }
+    .contextMenu { menuItems(showsKey: true) }
+  }
+
+  private func menuItems(showsKey: Bool) -> some View {
+    SidebarRepositoryMenuItems(
+      repositoryID: repositoryID, isRemoving: isRemoving, isRemote: heading.hostInfo != nil, showsKey: showsKey,
+      store: store)
   }
 }
 
-/// Muted, unselectable line under a repo's rows summarizing how many were
-/// hoisted into the Pinned / Active sections, with a click that scrolls up to
-/// them. Carries no `.tag`, so it stays out of selection and arrow-key
-/// navigation; lives inside the `Section` body so it folds away when the repo
-/// section is collapsed.
-private struct SidebarHoistSummaryRow: View {
-  let repositoryName: String
-  let summary: SidebarHoistSummary
-  let store: StoreOf<RepositoriesFeature>
+/// `KitRow` draws the selection, so the table under the `List` must not. SwiftUI has no setting for it.
+struct SidebarSelectionHighlightRemover: NSViewRepresentable {
+  func makeNSView(context: Context) -> NSView { FinderView() }
 
-  var body: some View {
-    Button {
-      store.send(.revealHoistedWorktreeInSidebar(summary.revealTarget))
-    } label: {
-      HStack(spacing: 8) {
-        if summary.pinnedCount > 0 {
-          SidebarHoistSummarySegment(kind: .pinned, count: summary.pinnedCount)
+  func updateNSView(_ nsView: NSView, context: Context) {}
+
+  private final class FinderView: NSView {
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      needsLayout = true
+    }
+
+    override func layout() {
+      super.layout()
+      var ancestor = superview
+      while let view = ancestor {
+        if let table = Self.table(in: view) {
+          table.selectionHighlightStyle = .none
+          return
         }
-        if summary.activeCount > 0 {
-          SidebarHoistSummarySegment(kind: .active, count: summary.activeCount)
-        }
-        Spacer(minLength: 0)
+        ancestor = view.superview
       }
-      .appFont(.caption)
-      .foregroundStyle(.secondary)
-      .lineLimit(1)
-      .contentShape(.interaction, .rect)
     }
-    .buttonStyle(.plain)
-    .listRowInsets(.leading, 0)
-    .listRowInsets(.trailing, 4)
-    .listRowInsets(.vertical, 4)
-    .moveDisabled(true)
-    .help("Show \(repositoryName)'s pinned and active worktrees")
-    .accessibilityLabel("\(summary.label) above. Scroll to them.")
-  }
-}
 
-/// One bucket of the hoist summary: its count followed by the same colored dot
-/// the matching highlight section header shows.
-private struct SidebarHoistSummarySegment: View {
-  let kind: SidebarStructure.HighlightKind
-  let count: Int
-
-  var body: some View {
-    HStack(spacing: 4) {
-      Text("+\(count) \(kind.summaryNoun)")
-      SidebarHighlightHeaderDot(color: kind.indicatorColor)
-    }
-  }
-}
-
-private struct SidebarSectionActionsView: View {
-  let repositoryID: Repository.ID
-  let isRemovingRepository: Bool
-  /// Remote (SSH) repositories hide the local-only "Repository Settings…" and
-  /// route Remove to `removeRemoteRepository` (drops the config; remote files
-  /// untouched). Worktree creation (`+`) works for remote repos too.
-  var isRemote: Bool = false
-  let store: StoreOf<RepositoriesFeature>
-
-  var body: some View {
-    Menu {
-      Button("Customize Appearance…", systemImage: "paintbrush") {
-        store.send(.requestCustomizeRepository(repositoryID))
+    private static func table(in view: NSView) -> NSTableView? {
+      if let table = view as? NSTableView { return table }
+      for child in view.subviews {
+        if let table = table(in: child) { return table }
       }
-      .help("Set a custom title or color")
-      .disabled(isRemovingRepository)
-      if isRemote {
-        Button("Edit Connection…", systemImage: "wifi") {
-          store.send(.requestEditRemoteRepository(repositoryID))
-        }
-        .help("Edit the SSH server, port, user, or path")
-        .disabled(isRemovingRepository)
-      } else {
-        Button("Repository Settings…", systemImage: "gear") {
-          store.send(.openRepositorySettings(repositoryID))
-        }
-        .help("Repository Settings")
-      }
-      Divider()
-      Button(
-        isRemote ? "Remove Remote Repository…" : "Remove Repository…",
-        systemImage: "folder.badge.minus",
-        role: .destructive
-      ) {
-        store.send(.requestDeleteRepository(repositoryID))
-      }
-      .help(isRemote ? "Remove this remote repository (remote files are untouched)" : "Remove Repository")
-      .disabled(isRemovingRepository)
-    } label: {
-      Image(systemName: "ellipsis")
-        .accessibilityLabel("Options")
-        .frame(maxHeight: .infinity)
-        .contentShape(Rectangle())
-    }
-    .menuStyle(.secondaryToolbar)
-
-    Button {
-      store.send(.createRandomWorktreeInRepository(repositoryID))
-    } label: {
-      Image(systemName: "plus")
-        .accessibilityLabel("New Worktree")
-        .frame(maxHeight: .infinity)
-        .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .disabled(isRemovingRepository)
-    .foregroundStyle(.secondary)
-    .help("New Worktree")
-    .padding(.trailing, 4)
-  }
-}
-
-private struct SidebarFailedRepositorySection: View {
-  let repositoryID: Repository.ID
-  let rootURL: URL
-  let customTitle: String?
-  /// A disconnected SSH repo: route Remove to the remote config store and offer
-  /// "Edit Connection…" to fix a bad host/path, rather than the local-roots flow.
-  let isRemote: Bool
-  let store: StoreOf<RepositoriesFeature>
-
-  private func removeFailedRepository() {
-    store.send(isRemote ? .requestDeleteRepository(repositoryID) : .requestRemoveFailedRepository(repositoryID))
-  }
-
-  var body: some View {
-    let standardizedRootURL = rootURL.standardizedFileURL
-    let fallbackName = Repository.name(for: standardizedRootURL)
-    let displayName = Repository.sidebarDisplayName(custom: customTitle, fallback: fallbackName)
-    let path = standardizedRootURL.path(percentEncoded: false)
-    Section {
-      FailedRepositoryRow(
-        name: displayName,
-        path: path,
-        removeRepository: removeFailedRepository
-      )
-      .tag(SidebarSelection.failedRepository(repositoryID))
-      .moveDisabled(true)
-    } header: {
-      RepoSectionHeaderView(
-        name: fallbackName,
-        customTitle: customTitle,
-        isRemoving: false,
-        hostInfo: store.state.repositories[id: repositoryID]?.host?.displayAuthority
-      )
-    }
-    .sectionActions {
-      // No `+`: the repo isn't loadable, so worktree create is meaningless.
-      Menu {
-        if isRemote {
-          Button("Edit Connection…", systemImage: "wifi") {
-            store.send(.requestEditRemoteRepository(repositoryID))
-          }
-          .help("Edit the SSH server, port, user, or path")
-        }
-        Button(
-          isRemote ? "Remove Remote Repository…" : "Remove Repository…",
-          systemImage: "folder.badge.minus",
-          role: .destructive
-        ) {
-          removeFailedRepository()
-        }
-        .help(
-          isRemote
-            ? "Remove this remote repository (remote files are untouched)"
-            : "Remove this repository from Supacode. Files on disk are untouched."
-        )
-      } label: {
-        Image(systemName: "ellipsis")
-          .accessibilityLabel("Options")
-          .frame(maxHeight: .infinity)
-          .contentShape(Rectangle())
-      }
-      .menuStyle(.secondaryToolbar)
-    }
-  }
-}
-
-/// A git repo hidden behind an environment block (unaccepted license / missing
-/// tools). Renders a non-selectable warning row so the repo stays visible; the
-/// bottom banner owns the remedy, so there's no per-row action here.
-private struct SidebarBlockedRepositorySection: View {
-  let repositoryID: Repository.ID
-  let rootURL: URL
-  let customTitle: String?
-  let store: StoreOf<RepositoriesFeature>
-
-  var body: some View {
-    let standardizedRootURL = rootURL.standardizedFileURL
-    let fallbackName = Repository.name(for: standardizedRootURL)
-    let displayName = Repository.sidebarDisplayName(custom: customTitle, fallback: fallbackName)
-    let path = standardizedRootURL.path(percentEncoded: false)
-    Section {
-      EnvironmentBlockedRepositoryRow(
-        name: displayName,
-        path: path,
-        // Path-based removal, so it works even though the blocked root has no
-        // `loadFailuresByID` entry to key on.
-        removeRepository: { store.send(.requestRemoveFailedRepository(repositoryID)) }
-      )
-      .moveDisabled(true)
-    } header: {
-      RepoSectionHeaderView(
-        name: fallbackName,
-        customTitle: customTitle,
-        isRemoving: false,
-        hostInfo: nil
-      )
-    }
-  }
-}
-
-// MARK: - Sidebar placeholder.
-
-private struct SidebarPlaceholderView: View {
-  var body: some View {
-    ForEach(0..<2, id: \.self) { section in
-      Section {
-        ForEach(0..<3, id: \.self) { _ in
-          Label {
-            VStack(alignment: .leading, spacing: 2) {
-              Text("placeholder-branch")
-                .appFont(.body)
-                .lineLimit(1)
-                .redacted(reason: .placeholder)
-                .shimmer(isActive: true)
-              Text("placeholder")
-                .appFont(.footnote)
-                .lineLimit(1)
-                .redacted(reason: .placeholder)
-                .shimmer(isActive: true)
-            }
-          } icon: {
-            Image(systemName: "arrow.triangle.branch")
-              .accessibilityHidden(true)
-              .foregroundStyle(.secondary)
-              .redacted(reason: .placeholder)
-              .shimmer(isActive: true)
-          }
-        }
-      } header: {
-        Text(section == 0 ? "repository" : "second-repo")
-          .foregroundStyle(.secondary)
-          .redacted(reason: .placeholder)
-          .shimmer(isActive: true)
-      }
+      return nil
     }
   }
 }
@@ -731,12 +687,4 @@ private struct SidebarRightArrowMonitor: NSViewRepresentable {
       monitor = nil
     }
   }
-}
-
-extension ShapeStyle where Self == Color {
-  /// The sidebar column's ground in dark appearance: a flat ink instead of the
-  /// translucent system sidebar material, so the column reads as one surface
-  /// rather than picking up whatever is behind the window. Light appearance
-  /// keeps the material — see `ContentView`.
-  static var sidebarInk: Color { Color(red: 0x29 / 255, green: 0x29 / 255, blue: 0x38 / 255) }
 }

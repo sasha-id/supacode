@@ -12,6 +12,7 @@ import Testing
 /// response open until the operation is observably complete (or the timeout
 /// watchdog fires), then drains the client fd.
 @MainActor
+@Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 0))))
 struct AppFeatureCommandAckTests {
   // MARK: - Transport.
 
@@ -354,7 +355,8 @@ struct AppFeatureCommandAckTests {
 
     await store.send(.repositories(.cancelPendingWorktree(pendingID)))
     await store.send(
-      .repositories(.createRandomWorktreeSucceeded(created, repositoryID: "/tmp/repo", pendingID: pendingID)))
+      .repositories(
+        .createRandomWorktreeSucceeded(created, repositoryID: "/tmp/repo", pendingID: pendingID)))
     await store.finish()
 
     // The ack drained as cancelled instead of waiting on the watchdog.
@@ -382,8 +384,7 @@ struct AppFeatureCommandAckTests {
       .repositories(
         .createRandomWorktreeFailed(
           title: "Failed", message: "boom", pendingID: pendingID,
-          previousSelection: nil, repositoryID: "/tmp/repo", name: nil,
-          baseDirectory: URL(fileURLWithPath: "/tmp/repo"))))
+          previousSelection: nil, repositoryID: "/tmp/repo")))
     await store.finish()
 
     #expect(store.state.pendingCommandAcks.isEmpty)
@@ -409,11 +410,13 @@ struct AppFeatureCommandAckTests {
     store.exhaustivity = .off
 
     // Cancelling the creation prompt drains the parked ack as a failure.
-    await store.send(.repositories(.cliWorktreeAckCancelled(pendingID: pendingID)))
+    await store.send(.repositories(.cliWorktreeAckCancelled(pendingID: pendingID, message: "The dialog is open.")))
     await store.finish()
 
     #expect(store.state.pendingCommandAcks.isEmpty)
-    #expect(readPipeJSON(readFD)?["ok"] as? Bool == false)
+    let response = readPipeJSON(readFD)
+    #expect(response?["ok"] as? Bool == false)
+    #expect(response?["error"] as? String == "The dialog is open.")
   }
 
   // MARK: - duplicate creation id.
@@ -465,7 +468,7 @@ struct AppFeatureCommandAckTests {
         source: .socket, responseFD: writeFD, timeoutSeconds: 0))
     await store.finish()
 
-    #expect(store.state.alert == nil)
+    #expect(store.state.repositories.messages.isEmpty)
     #expect(store.state.pendingCommandAcks[id: writeFD] == nil)
     #expect(readPipeJSON(readFD)?["ok"] as? Bool == false)
   }
@@ -503,8 +506,8 @@ struct AppFeatureCommandAckTests {
       settings: SettingsFeature.State()
     )
     initial.deeplinkInputConfirmation = DeeplinkInputConfirmationFeature.State(
-      worktreeID: worktree.id, worktreeName: "wt-1", repositoryName: "repo",
-      message: .confirmation("Delete?"), action: .delete,
+      worktreeID: worktree.id, question: .command("one"),
+      action: .tabNew(input: "one", id: nil),
       responseFD: writeFD, timeoutSeconds: 1, timeoutToken: 7)
     let store = TestStore(initialState: initial) { AppFeature() }
     store.exhaustivity = .off
@@ -529,8 +532,8 @@ struct AppFeatureCommandAckTests {
       settings: SettingsFeature.State()
     )
     initial.deeplinkInputConfirmation = DeeplinkInputConfirmationFeature.State(
-      worktreeID: worktree.id, worktreeName: "wt-1", repositoryName: "repo",
-      message: .confirmation("Delete?"), action: .delete,
+      worktreeID: worktree.id, question: .command("one"),
+      action: .tabNew(input: "one", id: nil),
       responseFD: writeFD, timeoutSeconds: 1, timeoutToken: 8)
     let store = TestStore(initialState: initial) { AppFeature() }
     store.exhaustivity = .off
@@ -576,12 +579,10 @@ struct AppFeatureCommandAckTests {
   @Test(.dependencies) func surfaceCloseSocketDeeplinkResolvesOnSurfacesClosed() async {
     let worktree = makeWorktree()
     let surfaceID = UUID()
-    // `.surfacesClosed` fans out to the agent-presence persist effect (a
-    // debounced clock sleep), so drive it with an immediate clock and stub the
-    // save so `store.finish()` isn't left with an in-flight effect.
+    // `.surfacesClosed` fans out to the agent-presence persist effect.
     let store = makeStore(worktree: worktree, tabExists: true) {
       $0.continuousClock = ImmediateClock()
-      $0.terminalClient.saveLayoutsWithAgents = { _ in }
+      $0.terminalClient.markLayoutsDirty = { _ in }
     }
     let (readFD, writeFD) = makePipe()
     defer { close(readFD) }
@@ -653,8 +654,114 @@ struct AppFeatureCommandAckTests {
       #expect(response?["ok"] as? Bool == false)
       #expect((response?["error"] as? String)?.localizedCaseInsensitiveContains("locked") == true)
     }
-    #expect(store.state.alert == nil)
+    #expect(store.state.repositories.messages.isEmpty)
     #expect(sent.value.isEmpty)
+  }
+
+  @Test(.dependencies) func tabSendInBackgroundTypesWithoutSelectingAndResolvesOnDelivery() async {
+    let worktree = makeWorktree()
+    let tabID = UUID()
+    let sent = LockIsolated<[TerminalClient.Command]>([])
+    let store = makeStore(worktree: worktree, tabExists: true) {
+      $0.terminalClient.send = { command in
+        sent.withValue { $0.append(command) }
+      }
+    }
+    let selection = store.state.repositories.selection
+    let (readFD, writeFD) = makePipe()
+    defer { close(readFD) }
+
+    await store.send(
+      .deeplink(
+        .worktree(id: worktree.id, action: .tabSend(tabID: tabID, input: "run the tests"), background: true),
+        source: .socket,
+        responseFD: writeFD,
+        timeoutSeconds: 0
+      )
+    )
+    let requestID = pendingSendRequestID(store, responseFD: writeFD)
+
+    await store.send(.terminalEvent(.tabInputSent(requestID: requestID, delivery: .delivered)))
+    await store.finish()
+
+    #expect(store.state.repositories.selection == selection)
+    #expect(store.state.pendingCommandAcks.isEmpty)
+    #expect(readPipeJSON(readFD)?["ok"] as? Bool == true)
+    #expect(
+      sent.value == [
+        .sendInput(
+          worktree, tabID: TabID(rawValue: tabID), input: "run the tests", focusing: false,
+          requestID: requestID)
+      ])
+  }
+
+  @Test(.dependencies) func tabSendReportsWhyTheInputWasNotTyped() async {
+    let failures: [(TerminalClient.InputDelivery, String)] = [
+      (.waking, "waking up"), (.readOnly, "read-only"), (.noTerminal, "no terminal"),
+    ]
+    for (delivery, expectedError) in failures {
+      let worktree = makeWorktree()
+      let store = makeStore(worktree: worktree, tabExists: true)
+      let (readFD, writeFD) = makePipe()
+      defer { close(readFD) }
+      let tabID = UUID()
+
+      await store.send(
+        .deeplink(
+          .worktree(id: worktree.id, action: .tabSend(tabID: tabID, input: "ls")),
+          source: .socket,
+          responseFD: writeFD,
+          timeoutSeconds: 0
+        )
+      )
+      let requestID = pendingSendRequestID(store, responseFD: writeFD)
+      await store.send(.terminalEvent(.tabInputSent(requestID: requestID, delivery: delivery)))
+      await store.finish()
+
+      let response = readPipeJSON(readFD)
+      #expect(response?["ok"] as? Bool == false)
+      #expect((response?["error"] as? String)?.localizedCaseInsensitiveContains(expectedError) == true)
+    }
+  }
+
+  @Test(.dependencies) func tabSendToAnUnknownWorktreeOrTabFailsWithoutTyping() async {
+    let worktree = makeWorktree()
+    let cases: [(Worktree.ID, String)] = [
+      (WorktreeID("/tmp/repo/missing"), "No worktree"), (worktree.id, "No tab"),
+    ]
+    for (worktreeID, expectedError) in cases {
+      let sent = LockIsolated<[TerminalClient.Command]>([])
+      let store = makeStore(worktree: worktree, tabExists: false) {
+        $0.terminalClient.send = { command in
+          sent.withValue { $0.append(command) }
+        }
+      }
+      let (readFD, writeFD) = makePipe()
+      defer { close(readFD) }
+
+      await store.send(
+        .deeplink(
+          .worktree(id: worktreeID, action: .tabSend(tabID: UUID(), input: "ls"), background: true),
+          source: .socket,
+          responseFD: writeFD,
+          timeoutSeconds: 0
+        )
+      )
+      await store.finish()
+
+      let response = readPipeJSON(readFD)
+      #expect(response?["ok"] as? Bool == false)
+      #expect((response?["error"] as? String)?.contains(expectedError) == true)
+      #expect(sent.value.isEmpty)
+    }
+  }
+
+  private func pendingSendRequestID(_ store: TestStoreOf<AppFeature>, responseFD: Int32) -> Int {
+    guard case .tabInputSent(let requestID)? = store.state.pendingCommandAcks[id: responseFD]?.match else {
+      Issue.record("No pending tab send ack on fd \(responseFD)")
+      return -1
+    }
+    return requestID
   }
 
   @Test(.dependencies) func tabRenameSocketDeeplinkResolvesOnRenamedEvent() async {
@@ -724,17 +831,17 @@ struct AppFeatureCommandAckTests {
     #expect((response?["error"] as? String)?.localizedCaseInsensitiveContains("closed") == true)
   }
 
-  @Test(.dependencies) func successfulSocketDeeplinkPreservesExistingAlert() async {
+  @Test(.dependencies) func successfulSocketDeeplinkKeepsAnUnreadMessage() async {
     let worktree = makeWorktree()
     let tabID = UUID()
     let store = makeStore(worktree: worktree, tabExists: true) {
       $0.terminalClient.tabCanRename = { _, _ in true }
     }
-    // The alert is raised in-app: a socket command no longer opens one of its own.
+    // The message is raised in-app: a socket command shows none of its own.
     await store.send(.deeplink(.worktree(id: "/tmp/gone/", action: .select)))
     await store.finish()
-    let raisedAlert = store.state.alert
-    #expect(raisedAlert != nil)
+    let raised = store.state.repositories.messages
+    #expect(!raised.isEmpty)
 
     let (readFD, writeFD) = makePipe()
     defer { close(readFD) }
@@ -754,10 +861,10 @@ struct AppFeatureCommandAckTests {
     await store.finish()
 
     #expect(readPipeJSON(readFD)?["ok"] as? Bool == true)
-    // The command raised no alert of its own, so the one on screen survives.
-    #expect(store.state.alert == raisedAlert)
+    // The command showed no message of its own, so the unread one survives.
+    #expect(store.state.repositories.messages == raised)
 
-    // A failing command reports on its fd and leaves that same alert in place,
+    // A failing command reports on its fd and leaves that same message in place,
     // rather than displacing it with one of its own.
     let (failReadFD, failWriteFD) = makePipe()
     defer { close(failReadFD) }
@@ -772,10 +879,11 @@ struct AppFeatureCommandAckTests {
     await store.finish()
 
     #expect(readPipeJSON(failReadFD)?["ok"] as? Bool == false)
-    #expect(store.state.alert == raisedAlert)
+    #expect(store.state.repositories.messages == raised)
   }
 
-  @Test(.dependencies) func confirmedTabNewFailsWhenWorktreeVanishes() async {
+  @Test(.dependencies, arguments: [true, false])
+  func confirmedTabNewFailsWhenWorktreeVanishes(callerWaits: Bool) async {
     let worktree = makeWorktree()
     let sent = LockIsolated<[TerminalClient.Command]>([])
     var settings = SettingsFeature.State()
@@ -799,7 +907,11 @@ struct AppFeatureCommandAckTests {
     // deferred (and never resolved) if the dispatch failure did not suppress it.
     let tabID = UUID()
     let (readFD, writeFD) = makePipe()
-    defer { close(readFD) }
+    if !callerWaits {
+      _ = fcntl(writeFD, F_SETNOSIGPIPE, 1)
+      close(readFD)
+    }
+    defer { if callerWaits { close(readFD) } }
     await store.send(
       .deeplink(
         .worktree(id: worktree.id, action: .tabNew(input: "omp", id: tabID)),
@@ -817,26 +929,26 @@ struct AppFeatureCommandAckTests {
           worktree.id, repositoryID: "/tmp/repo", selectionWasRemoved: false, nextSelection: nil)
       )
     )
-    await withKnownIssue("TCA @Presents dismiss tracking") {
-      await store.send(
-        .deeplinkInputConfirmation(
-          .presented(
-            .delegate(
-              .confirm(
-                worktreeID: worktree.id,
-                action: .tabNew(input: "omp", id: tabID),
-                alwaysAllow: false
-              )
-            )
+    await store.send(
+      .deeplinkInputConfirmation(
+        .presented(
+          .delegate(
+            .confirm
           )
         )
       )
-    }
+    )
     await store.finish()
 
-    let response = readPipeJSON(readFD)
-    #expect(response?["ok"] as? Bool == false)
-    #expect((response?["error"] as? String)?.localizedCaseInsensitiveContains("worktree") == true)
+    await store.skipReceivedActions(strict: false)
+
+    // Its answer reaches the caller, or else the app tells it.
+    #expect(store.state.repositories.messages.map(\.title) == (callerWaits ? [] : ["Worktree not found"]))
+    if callerWaits {
+      let response = readPipeJSON(readFD)
+      #expect(response?["ok"] as? Bool == false)
+      #expect((response?["error"] as? String)?.localizedCaseInsensitiveContains("worktree") == true)
+    }
     #expect(store.state.pendingCommandAcks.isEmpty)
     #expect(!sent.value.contains { if case .createTabWithInput = $0 { true } else { false } })
   }
@@ -1058,7 +1170,7 @@ struct AppFeatureCommandAckTests {
     )
     await store.finish()
     #expect(readPipeJSON(priorReadFD)?["ok"] as? Bool == false)
-    #expect(store.state.alert == nil)
+    #expect(store.state.repositories.messages.isEmpty)
 
     tabExists.withValue { $0 = true }
     let (closeReadFD, closeWriteFD) = makePipe()
@@ -1074,21 +1186,15 @@ struct AppFeatureCommandAckTests {
     #expect(store.state.deeplinkInputConfirmation != nil)
 
     tabExists.withValue { $0 = false }
-    await withKnownIssue("TCA @Presents dismiss tracking") {
-      await store.send(
-        .deeplinkInputConfirmation(
-          .presented(
-            .delegate(
-              .confirm(
-                worktreeID: worktree.id,
-                action: .tabDestroy(tabID: tabID),
-                alwaysAllow: false
-              )
-            )
+    await store.send(
+      .deeplinkInputConfirmation(
+        .presented(
+          .delegate(
+            .confirm
           )
         )
       )
-    }
+    )
     await store.finish()
 
     let response = readPipeJSON(closeReadFD)
@@ -1101,7 +1207,7 @@ struct AppFeatureCommandAckTests {
 
   @Test(.dependencies) func deleteSocketDeeplinkResolvesOnWorktreeDeleted() async {
     let worktree = makeWorktree()
-    let store = makeStore(worktree: worktree, tabExists: true)
+    let store = makeStore(worktree: worktree, tabExists: true) { $0.uuid = .incrementing }
     let (readFD, writeFD) = makePipe()
     defer { close(readFD) }
 
@@ -1152,6 +1258,7 @@ struct AppFeatureCommandAckTests {
     ) {
       AppFeature()
     } withDependencies: {
+      $0.uuid = .incrementing
       $0.terminalClient.send = { _ in }
     }
     store.exhaustivity = .off
@@ -1198,6 +1305,129 @@ struct AppFeatureCommandAckTests {
     #expect(readPipeJSON(readFD)?["ok"] as? Bool == false)
   }
 
+  @Test(.dependencies) func deleteTimeoutClosesOnlyItsOwnQuestion() async throws {
+    let worktree = makeWorktree()
+    let store = makeAskingStore(worktree)
+    let (readFD, writeFD) = makePipe()
+    defer { close(readFD) }
+    await sendDelete(worktree, to: store, responseFD: writeFD)
+    let token = try #require(store.state.pendingCommandAcks[id: writeFD]?.token)
+    #expect(store.state.repositories.deletionQuestion?.origin == DeletionOrigin(background: true, ackToken: token))
+
+    await store.send(.commandAckTimedOut(responseFD: writeFD, token: token + 1))
+    await store.finish()
+    #expect(store.state.repositories.deletionQuestion != nil)
+    await store.send(.commandAckTimedOut(responseFD: writeFD, token: token))
+    await store.receive(\.repositories.deletionQuestion.dismiss)
+    await store.finish()
+    #expect(store.state.repositories.deletionQuestion == nil)
+    #expect(readPipeJSON(readFD)?["ok"] as? Bool == false)
+  }
+
+  @Test(.dependencies) func deleteTimeoutLeavesAConfirmedDeletion() async throws {
+    let worktree = makeWorktree()
+    let store = makeAskingStore(worktree)
+    let (readFD, writeFD) = makePipe()
+    defer { close(readFD) }
+    // `sendDelete` skips the answer this test waits for.
+    await store.send(
+      .deeplink(
+        .worktree(id: worktree.id, action: .delete, background: true), source: .socket, responseFD: writeFD,
+        timeoutSeconds: 0))
+    let token = try #require(store.state.pendingCommandAcks[id: writeFD]?.token)
+    await store.receive(\.repositories.deletionQuestion.lossesChecked)
+    store.dependencies.gitClient.deletionDetails = { _, _ in try await Task<DeletionDetails, Never>.never() }
+    await store.send(.repositories(.deletionQuestion(.presented(.deleteTapped))))
+    await store.send(.commandAckTimedOut(responseFD: writeFD, token: token))
+    #expect(store.state.repositories.deletionQuestion?.isConfirming == true)
+    await store.skipInFlightEffects(strict: false)
+  }
+
+  @Test(.dependencies) func cancellingTheDeletionQuestionAnswersTheCommand() async {
+    let worktree = makeWorktree()
+    let store = makeAskingStore(worktree)
+    let (readFD, writeFD) = makePipe()
+    defer { close(readFD) }
+    await sendDelete(worktree, to: store, responseFD: writeFD)
+    await store.send(.repositories(.deletionQuestion(.dismiss)))
+    await store.finish()
+    #expect(store.state.pendingCommandAcks.isEmpty)
+    #expect(readPipeJSON(readFD)?["error"] as? String == "Cancelled by user.")
+  }
+
+  @Test(.dependencies) func deleteIsRefusedWhileAnotherDialogIsOpen() async {
+    let worktree = makeWorktree()
+    let store = makeAskingStore(worktree) { $0.repositories.archiveQuestion = .init() }
+    let (readFD, writeFD) = makePipe()
+    defer { close(readFD) }
+    await sendDelete(worktree, to: store, responseFD: writeFD)
+    await store.finish()
+    #expect(store.state.repositories.deletionQuestion == nil)
+    #expect(store.state.pendingCommandAcks.isEmpty)
+    #expect((readPipeJSON(readFD)?["error"] as? String)?.contains("another dialog is open") == true)
+  }
+
+  @Test(.dependencies) func aCommandThatTimedOutClosesItsQuestionToRemove() async {
+    let (readFD, writeFD) = makePipe()
+    defer { close(readFD) }
+    let store = makeAskingStore(makeWorktree()) {
+      $0.pendingCommandAcks[id: writeFD] = AppFeature.PendingCommandAck(
+        responseFD: writeFD, token: 3, match: .folderRemoved(repositoryID: "/tmp/repo"))
+      $0.repositories.removalQuestion = RemoveRepositoryQuestion(
+        .unloaded("/tmp/repo"), origin: .init(ackToken: 3), in: $0.repositories)
+    }
+    await store.send(.commandAckTimedOut(responseFD: writeFD, token: 3))
+    await store.receive(\.repositories.removalQuestion.dismiss)
+    await store.finish()
+    #expect(store.state.repositories.removalQuestion == nil)
+    #expect((readPipeJSON(readFD)?["error"] as? String)?.contains("Timed out") == true)
+  }
+
+  @Test(.dependencies) func aQuestionThatCannotBeAskedAnswersTheCommand() async {
+    let worktree = makeWorktree()
+    let (readFD, writeFD) = makePipe()
+    defer { close(readFD) }
+    let store = makeAskingStore(worktree) {
+      $0.pendingCommandAcks[id: writeFD] = AppFeature.PendingCommandAck(
+        responseFD: writeFD, token: 3, match: .worktreeRemoved(worktreeID: "/tmp/repo/gone"))
+    }
+    await store.send(
+      .repositories(
+        .requestDeleteSidebarItems(
+          [.init(worktreeID: "/tmp/repo/gone", repositoryID: "/tmp/repo")], origin: .init(ackToken: 3))))
+    await store.receive(\.repositories.deletionRefused)
+    await store.finish()
+    #expect(store.state.pendingCommandAcks.isEmpty)
+    #expect(readPipeJSON(readFD)?["ok"] as? Bool == false)
+  }
+
+  private func makeAskingStore(
+    _ worktree: Worktree, _ prepare: (inout AppFeature.State) -> Void = { _ in }
+  ) -> TestStoreOf<AppFeature> {
+    var settings = SettingsFeature.State()
+    settings.automatedActionPolicy = .never
+    var state = AppFeature.State(repositories: makeRepositoriesState(worktree: worktree), settings: settings)
+    prepare(&state)
+    let store = TestStore(initialState: state) {
+      AppFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.terminalClient.send = { _ in }
+    }
+    store.exhaustivity = .off
+    return store
+  }
+
+  private func sendDelete(
+    _ worktree: Worktree, to store: TestStoreOf<AppFeature>, responseFD: Int32
+  ) async {
+    await store.send(
+      .deeplink(
+        .worktree(id: worktree.id, action: .delete, background: true), source: .socket, responseFD: responseFD,
+        timeoutSeconds: 0))
+    await store.skipReceivedActions(strict: false)
+  }
+
   @Test(.dependencies) func deleteSocketDeeplinkRejectsTerminatingWorktree() async {
     let worktree = makeWorktree()
     let (readFD, writeFD) = makePipe()
@@ -1231,7 +1461,7 @@ struct AppFeatureCommandAckTests {
     #expect(store.state.pendingCommandAcks.isEmpty)
     // The rejection reaches the CLI, not the screen: a socket command never
     // raises a dialog over whatever the user is doing in the app.
-    #expect(store.state.alert == nil)
+    #expect(store.state.repositories.messages.isEmpty)
     let response = readPipeJSON(readFD)
     #expect(response?["ok"] as? Bool == false)
     #expect((response?["error"] as? String)?.contains("another operation is in progress") == true)
@@ -1383,6 +1613,36 @@ struct AppFeatureCommandAckTests {
     #expect(readPipeJSON(store.readFD)?["ok"] as? Bool == false)
   }
 
+  /// The caller sees it on stderr, unless it is gone.
+  @Test(.dependencies, arguments: [true, false]) func aFailedArchiveScriptIsToldOnce(callerWaits: Bool) async {
+    let worktree = makeWorktree()
+    let (readFD, writeFD) = makePipe()
+    if !callerWaits {
+      _ = fcntl(writeFD, F_SETNOSIGPIPE, 1)
+      close(readFD)
+    }
+    defer { if callerWaits { close(readFD) } }
+    var repositories = makeRepositoriesState(worktree: worktree)
+    repositories.reconcileSidebarForTesting()
+    repositories.sidebarItems[id: worktree.id]?.lifecycle = .archiving
+    var initial = AppFeature.State(repositories: repositories, settings: SettingsFeature.State())
+    initial.pendingCommandAcks[id: writeFD] = AppFeature.PendingCommandAck(
+      responseFD: writeFD, token: 1, match: .worktreeArchived(worktreeID: worktree.id))
+    let store = TestStore(initialState: initial) {
+      AppFeature()
+    } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
+    }
+    store.exhaustivity = .off
+
+    await store.send(.repositories(.archiveScriptCompleted(worktreeID: worktree.id, exitCode: 1, tabId: nil)))
+    await store.finish()
+    await store.skipReceivedActions(strict: false)
+
+    #expect(store.state.repositories.messages.isEmpty == callerWaits)
+    #expect(store.state.repositories.sidebarItems[id: worktree.id]?.failure?.retry == .archive)
+  }
+
   @Test(.dependencies) func archiveAckFailsOnScriptFailure() async {
     let store = makeArchiveAckStore(worktree: makeWorktree())
     defer { close(store.readFD) }
@@ -1426,11 +1686,9 @@ struct AppFeatureCommandAckTests {
     #expect(store.state.pendingCommandAcks.isEmpty)
 
     // Confirming re-dispatches with bypass and holds the ack until the archive lands.
-    await withKnownIssue("TCA @Presents dismiss tracking") {
-      await store.send(
-        .deeplinkInputConfirmation(
-          .presented(.delegate(.confirm(worktreeID: worktree.id, action: .archive, alwaysAllow: false)))))
-    }
+    await store.send(
+      .deeplinkInputConfirmation(
+        .presented(.delegate(.confirm))))
     await store.receive(\.repositories.archiveWorktreeApplied)
     await store.finish()
 
@@ -1454,9 +1712,7 @@ struct AppFeatureCommandAckTests {
         source: .socket, responseFD: writeFD, timeoutSeconds: 0))
     #expect(store.state.deeplinkInputConfirmation?.responseFD == writeFD)
 
-    await withKnownIssue("TCA @Presents dismiss tracking") {
-      await store.send(.deeplinkInputConfirmation(.presented(.delegate(.cancel))))
-    }
+    await store.send(.deeplinkInputConfirmation(.presented(.delegate(.cancel))))
     await store.finish()
 
     #expect(store.state.pendingCommandAcks.isEmpty)
@@ -1758,7 +2014,7 @@ struct AppFeatureCommandAckTests {
     await store.finish()
 
     #expect(store.state.pendingCommandAcks.isEmpty)
-    #expect(store.state.alert == nil)
+    #expect(store.state.repositories.messages.isEmpty)
     let response = readPipeJSON(readFD)
     #expect(response?["ok"] as? Bool == false)
     #expect((response?["error"] as? String)?.contains("another operation is in progress") == true)
@@ -1817,7 +2073,7 @@ struct AppFeatureCommandAckTests {
     let store = makeFolderAckStore(match: .folderRemoved(repositoryID: "/tmp/repo"))
     defer { close(store.readFD) }
 
-    await store.store.send(.repositories(.alert(.dismiss)))
+    await store.store.send(.repositories(.removalQuestion(.dismiss)))
     await store.store.finish()
 
     #expect(store.store.state.pendingCommandAcks.isEmpty)
@@ -1837,14 +2093,15 @@ struct AppFeatureCommandAckTests {
     )
     initial.pendingCommandAcks[id: writeFD] = AppFeature.PendingCommandAck(
       responseFD: writeFD, token: 1, match: .folderRemoved(repositoryID: "/tmp/repo"))
-    // Past confirmation: removal is in flight, so an unrelated alert dismissal
+    // Past confirmation: removal is in flight, so an unrelated dismissal
     // must not cancel the ack (it resolves on `repositoryRemovalCompleted`).
     initial.repositories.removingRepositoryIDs["/tmp/repo"] =
       RepositoriesFeature.RepositoryRemovalRecord(disposition: .folderTrash, batchID: UUID())
+    initial.repositories.removalQuestion = RemoveRepositoryQuestion(.unloaded("/tmp/repo"), in: initial.repositories)
     let store = TestStore(initialState: initial) { AppFeature() }
     store.exhaustivity = .off
 
-    await store.send(.repositories(.alert(.dismiss)))
+    await store.send(.repositories(.removalQuestion(.dismiss)))
     await store.finish()
 
     #expect(store.state.pendingCommandAcks[id: writeFD] != nil)
@@ -1887,14 +2144,20 @@ struct AppFeatureCommandAckTests {
     )
     initial.pendingCommandAcks[id: writeFD] = AppFeature.PendingCommandAck(
       responseFD: writeFD, token: 1, match: match)
+    initial.repositories.removalQuestion = RemoveRepositoryQuestion(.unloaded("/tmp/repo"), in: initial.repositories)
     let store = TestStore(initialState: initial) { AppFeature() }
     store.exhaustivity = .off
     return (store, readFD)
   }
 
-  @Test(.dependencies) func worktreeDeletedRemovesItsLayoutWithTheResolvedRemoteHost() async {
+  @Test(.dependencies, arguments: [false, true])
+  func aGoneWorktreeLosesItsLayoutWithTheResolvedRemoteHost(isArchived: Bool) async {
     let host = RemoteHost(alias: "build-box")
-    let worktree = makeWorktree()
+    // A worktree of a remote repository always knows its host.
+    let local = makeWorktree()
+    let worktree = Worktree(
+      id: local.id, name: local.name, detail: local.detail, workingDirectory: local.workingDirectory,
+      repositoryRootURL: local.repositoryRootURL, host: host)
     let repository = Repository(
       id: "/tmp/repo",
       rootURL: URL(fileURLWithPath: "/tmp/repo"),
@@ -1920,12 +2183,12 @@ struct AppFeatureCommandAckTests {
     }
     store.exhaustivity = .off
 
-    await store.send(
-      .repositories(
-        .worktreeDeleted(
-          worktree.id, repositoryID: repository.id, selectionWasRemoved: false, nextSelection: nil)
-      )
-    )
+    let gone: RepositoriesFeature.Action =
+      isArchived
+      ? .archiveWorktreeApplied(worktree.id)
+      : .worktreeDeleted(
+        worktree.id, repositoryID: repository.id, selectionWasRemoved: false, nextSelection: nil)
+    await store.send(.repositories(gone))
     await store.finish()
 
     // The row is read before the repositories scope drops the worktree, so
@@ -1937,26 +2200,6 @@ struct AppFeatureCommandAckTests {
       return false
     }
     #expect(removal)
-  }
-
-  @Test(.dependencies) func archivingAWorktreeKeepsItsLayout() async {
-    let worktree = makeWorktree()
-    let sent = LockIsolated<[TerminalClient.Command]>([])
-    let store = makeStore(worktree: worktree, tabExists: true) {
-      $0.terminalClient.send = { command in
-        sent.withValue { $0.append(command) }
-      }
-    }
-
-    await store.send(.repositories(.archiveWorktreeApplied(worktree.id)))
-    await store.finish()
-
-    // Archiving must never tear the layout down; only deletion does.
-    let removal = sent.value.contains {
-      if case .removeWorktreeLayout = $0 { return true }
-      return false
-    }
-    #expect(!removal)
   }
 
   private func makeWorktree() -> Worktree {

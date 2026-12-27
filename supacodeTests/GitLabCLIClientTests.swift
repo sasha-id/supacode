@@ -14,6 +14,7 @@ private nonisolated let mergeRequestListJSON = """
       "draft": false,
       "web_url": "https://gitlab.com/group/sub/proj/-/merge_requests/12",
       "source_branch": "feature",
+      "sha": "abc123",
       "target_branch": "main",
       "updated_at": "2026-08-01T10:00:00.000Z",
       "merged_at": null,
@@ -80,6 +81,7 @@ struct GitLabCLIClientTests {
     #expect(results["feature"]?.authorLogin == "dev")
     #expect(results["feature"]?.additions == nil)
     #expect(results["feature"]?.statusCheckRollup == nil)
+    #expect(results["feature"]?.headCommitID == "abc123")
     // Merged proposals must surface (state-inclusive sweep), with mergedAt.
     #expect(results["shipped"]?.state == .merged)
     #expect(results["shipped"]?.mergedAt != nil)
@@ -212,18 +214,17 @@ struct GitLabCLIClientTests {
           return ShellOutput(stdout: "", stderr: "", exitCode: 0)
         }
         recorded.withValue { $0.append(arguments) }
-        if arguments.contains("api") {
-          return ShellOutput(stdout: #"{"iid": 12, "sha": "abc123"}"#, stderr: "", exitCode: 0)
-        }
         return ShellOutput(stdout: "", stderr: "", exitCode: 0)
       }
     )
     let client = GitLabCLIClient.live(shell: shell)
 
     try await client.mergeMergeRequest(
-      URL(fileURLWithPath: "/tmp/repo"), "gitlab.com", "group/proj", 12, .squash
+      URL(fileURLWithPath: "/tmp/repo"), "gitlab.com", "group/proj", 12, .squash, "abc123"
     )
 
+    // One call: the confirmed commit goes along, none is looked up.
+    #expect(recorded.value.count == 1)
     let arguments = try #require(recorded.value.last)
     #expect(arguments.contains("merge"))
     #expect(arguments.contains("--auto-merge=false"))
@@ -234,43 +235,12 @@ struct GitLabCLIClientTests {
     #expect(arguments.contains("abc123"))
   }
 
-  @Test func mergeSurvivesAFailedHeadSHARead() async throws {
-    let recorded = LockIsolated<[[String]]>([])
-    let shell = ShellClient(
-      run: { executableURL, _, _ in
-        if executableURL.lastPathComponent == "which" {
-          return ShellOutput(stdout: "/usr/local/bin/glab", stderr: "", exitCode: 0)
-        }
-        return ShellOutput(stdout: "", stderr: "", exitCode: 0)
-      },
-      runLoginImpl: { executableURL, arguments, _, _ in
-        guard executableURL.lastPathComponent == "glab" else {
-          return ShellOutput(stdout: "", stderr: "", exitCode: 0)
-        }
-        recorded.withValue { $0.append(arguments) }
-        if arguments.contains("api") {
-          throw ShellClientError(command: "glab api", stdout: "", stderr: "boom", exitCode: 1)
-        }
-        return ShellOutput(stdout: "", stderr: "", exitCode: 0)
-      }
-    )
-    let client = GitLabCLIClient.live(shell: shell)
-
-    try await client.mergeMergeRequest(
-      URL(fileURLWithPath: "/tmp/repo"), "gitlab.com", "group/proj", 12, .merge
-    )
-
-    let arguments = try #require(recorded.value.last)
-    #expect(arguments.contains("merge"))
-    #expect(!arguments.contains("--sha"))
-  }
-
   @Test func mergeRejectsRebaseAsUnsupported() async {
     let client = GitLabCLIClient.live(shell: Self.glabShell(stdout: ""))
 
     do {
       try await client.mergeMergeRequest(
-        URL(fileURLWithPath: "/tmp/repo"), "gitlab.com", "group/proj", 12, .rebase
+        URL(fileURLWithPath: "/tmp/repo"), "gitlab.com", "group/proj", 12, .rebase, "abc123"
       )
       Issue.record("Expected an unsupported error")
     } catch let error as ForgeClientError {
@@ -409,7 +379,6 @@ struct GitLabMergeStatusMappingTests {
   ) -> PullRequestMergeReadiness {
     let detail = GitLabMergeRequestDetail(
       iid: 12,
-      sha: nil,
       detailedMergeStatus: detailedMergeStatus,
       hasConflicts: hasConflicts,
       headPipeline: pipelineStatus.map {
@@ -474,7 +443,6 @@ struct GitLabMergeStatusMappingTests {
   @Test func pipelineMapsToASingleRollupCheck() {
     let detail = GitLabMergeRequestDetail(
       iid: 12,
-      sha: nil,
       detailedMergeStatus: "mergeable",
       hasConflicts: false,
       headPipeline: GitLabMergeRequestDetail.Pipeline(id: 7, status: "running", webUrl: "https://gitlab.com/p/1")

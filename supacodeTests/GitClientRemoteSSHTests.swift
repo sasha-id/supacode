@@ -21,6 +21,8 @@ struct GitClientRemoteSSHTests {
           currentDirectoryURL: currentDirectoryURL
         )
         return AsyncThrowingStream { continuation in
+          continuation.yield(
+            .line(ShellStreamLine(source: .stderr, text: "Preparing worktree (new branch 'swift-otter')")))
           continuation.yield(.line(ShellStreamLine(source: .stdout, text: "/tmp/repo/swift-otter")))
           continuation.yield(.finished(ShellOutput(stdout: "/tmp/repo/swift-otter", stderr: "", exitCode: 0)))
           continuation.finish()
@@ -173,15 +175,17 @@ struct GitClientRemoteSSHTests {
     }
   }
 
-  @Test func removeWorktreeOverSSHTreatsAlreadyGoneAsSuccess() async throws {
+  @Test(arguments: [true, false])
+  func removeWorktreeOverSSHTreatsAlreadyGoneAsSuccess(isOnStderr: Bool) async throws {
+    let reason = "fatal: '/repo/wt' is not a working tree"
     // An entry already removed on the host is idempotent success, not a failure.
     let host = RemoteHost(alias: "devbox")
     let base = ShellClient(
       run: { _, _, _ in
         throw ShellClientError(
           command: "ssh",
-          stdout: "",
-          stderr: "fatal: '/repo/wt' is not a working tree",
+          stdout: isOnStderr ? "" : reason,
+          stderr: isOnStderr ? reason : "Welcome to devbox",
           exitCode: 128
         )
       },
@@ -234,8 +238,9 @@ struct GitClientRemoteSSHTests {
     #expect(fileManager.fileExists(atPath: localDirectory.path(percentEncoded: false)))
   }
 
-  @Test func parseWorktreePorcelainParsesBranchDetachedAndSkipsBare() {
+  @Test func parseWorktreePorcelainParsesBranchDetachedAndSkipsBare() throws {
     let output = """
+      worktree /repo.git
       bare
 
       worktree /repo
@@ -250,7 +255,7 @@ struct GitClientRemoteSSHTests {
       HEAD ccc
       detached
       """
-    let worktrees = GitClient.parseWorktreePorcelain(output, repositoryRootURL: URL(fileURLWithPath: "/repo"))
+    let worktrees = try GitClient.parseWorktreePorcelain(output, repositoryRootURL: URL(fileURLWithPath: "/repo"))
     // The leading `bare` block is skipped.
     #expect(worktrees.count == 3)
     #expect(worktrees[0].name == "main")

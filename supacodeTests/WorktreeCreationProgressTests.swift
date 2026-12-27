@@ -97,6 +97,16 @@ struct WorktreeCreationProgressTests {
     #expect(progress.liveOutputLines == ["[22/100] copy src/app.js", "[23/100] copy dist/bundle.js"])
   }
 
+  @Test func outputOfAFailedFetchStaysAndIsEightLines() {
+    var progress = WorktreeCreationProgress(stage: .fetchingOrigin, worktreeName: "swift-otter")
+    progress.appendOutputLine("Fetch failed: no route\nto host", maxLines: 200)
+    #expect(progress.liveOutputLines == ["Fetch failed: no route", "to host"])
+
+    for number in 1...9 { progress.appendOutputLine("line \(number)", maxLines: 200) }
+    progress.failure = "boom"
+    #expect(progress.liveOutputLines == (2...9).map { "line \($0)" })
+  }
+
   @Test func appendOutputLineKeepsLatestAndLimitsBuffer() {
     var progress = WorktreeCreationProgress(
       stage: .creatingWorktree,

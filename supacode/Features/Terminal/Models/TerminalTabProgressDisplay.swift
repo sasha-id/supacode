@@ -1,6 +1,6 @@
 import GhosttyKit
 
-/// Stripe-progress visualization payload: a per-tab summary of the content's
+/// What a tab knows of its program: a per-tab summary of the content's
 /// `GhosttySurfaceState.progressState`.
 struct TerminalTabProgressDisplay: Equatable, Sendable {
   enum Style: Equatable, Sendable {
@@ -11,7 +11,7 @@ struct TerminalTabProgressDisplay: Equatable, Sendable {
   }
 
   let style: Style
-  /// Accessibility value spoken alongside the tab title ("Busy", "Errored",
+  /// Accessibility value spoken with the tab title ("Busy", "Errored",
   /// "Paused", "47 percent complete").
   var accessibilityValue: String {
     switch style {
@@ -48,8 +48,8 @@ extension TerminalTabProgressDisplay {
 
   /// Snap mid-run percents to 5% steps so a 0->100 sweep yields ~20 distinct
   /// displays instead of ~100, collapsing per-percent store dispatches and
-  /// stripe repaints at the existing equality gates. 0 and the >=100 terminus
-  /// pass through so the bar starts empty and visibly completes.
+  /// repaints at the existing equality gates. 0 and the >=100 terminus
+  /// pass through so a run starts at nothing and visibly completes.
   private static func bucketedPercent(_ percent: Int) -> Int {
     guard percent > 0 else { return 0 }
     guard percent < 100 else { return 100 }

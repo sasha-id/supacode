@@ -14,7 +14,6 @@ struct AppFeatureOpenWorktreeTests {
 
     await store.send(.revealInFinder)
     #expect(context.openedActions.value == [.finder])
-    #expect(context.capturedEvents.value == [CapturedEvent(name: "worktree_opened", source: "revealInFinder")])
     await store.finish()
   }
 
@@ -24,7 +23,6 @@ struct AppFeatureOpenWorktreeTests {
     await store.send(.repositories(.contextMenuOpenWorktree(context.worktree.id, .terminal)))
     await store.receive(\.repositories.delegate.openWorktreeInApp)
     #expect(context.openedActions.value == [.terminal])
-    #expect(context.capturedEvents.value == [CapturedEvent(name: "worktree_opened", source: "contextMenu")])
     await store.finish()
   }
 
@@ -64,6 +62,17 @@ struct AppFeatureOpenWorktreeTests {
     await store.finish()
   }
 
+  @Test(.dependencies) func openOnceKeepsDefault() async {
+    let (store, context) = makeStore()
+    let usual = store.state.openActionSelection
+
+    // No action but the opening itself: the exhaustive store would report a changed editor.
+    await store.send(.openWorktree(.xcode))
+    #expect(context.openedActions.value == [.xcode])
+    #expect(store.state.openActionSelection == usual)
+    await store.finish()
+  }
+
   @Test(.dependencies) func openWorktreeWithNoSelectionIsIgnored() async {
     let (store, context) = makeStore { state, _ in state.selection = nil }
 
@@ -80,37 +89,24 @@ struct AppFeatureOpenWorktreeTests {
     await store.finish()
   }
 
-  @Test(.dependencies) func openWorktreeFailedSetsAlert() async {
+  @Test(.dependencies) func openWorktreeFailedShowsAMessage() async {
     let (store, _) = makeStore()
 
     let error = OpenActionError(title: "Failed", message: "App not found.")
     await store.send(.openWorktreeFailed(error)) {
-      $0.alert = AlertState {
-        TextState("Failed")
-      } actions: {
-        ButtonState(role: .cancel, action: .dismiss) {
-          TextState("OK")
-        }
-      } message: {
-        TextState("App not found.")
-      }
+      $0.repositories.messages = [.failure("Failed", detail: "App not found.")]
     }
     await store.finish()
   }
 
   @Test(.dependencies, arguments: [OpenWorktreeAction.zed, .zedPreview])
-  func remoteWorktreeOpensThroughWorkspaceClientWithRemoteAnalytics(action: OpenWorktreeAction) async {
+  func remoteWorktreeOpensThroughWorkspaceClient(action: OpenWorktreeAction) async {
     let worktree = Self.makeRemoteWorktree()
     let (store, context) = makeStore(worktree: worktree)
 
     await store.send(.repositories(.contextMenuOpenWorktree(worktree.id, action)))
     await store.receive(\.repositories.delegate.openWorktreeInApp)
     #expect(context.openedActions.value == [action])
-    #expect(
-      context.capturedEvents.value == [
-        CapturedEvent(name: "worktree_opened", source: "contextMenu", remote: "true")
-      ]
-    )
     await store.finish()
   }
 
@@ -123,9 +119,8 @@ struct AppFeatureOpenWorktreeTests {
     )
 
     await store.send(.revealInFinder)
-    await store.receive(\.openWorktreeFailed) { $0.alert = Self.openFailureAlert(expectedError) }
+    await store.receive(\.openWorktreeFailed) { $0.repositories.messages = [Self.openFailure(expectedError)] }
     #expect(context.openedActions.value.isEmpty)
-    #expect(context.capturedEvents.value.isEmpty)
     await store.finish()
   }
 
@@ -141,11 +136,6 @@ struct AppFeatureOpenWorktreeTests {
 
     await store.send(.openWorktree(.zed))
     #expect(context.openedActions.value == [.zed])
-    #expect(
-      context.capturedEvents.value == [
-        CapturedEvent(name: "worktree_opened", source: "toolbar", remote: "true")
-      ]
-    )
     await store.finish()
   }
 
@@ -155,11 +145,6 @@ struct AppFeatureOpenWorktreeTests {
 
     await store.send(.openWorktree(.vscode))
     #expect(context.openedActions.value == [.vscode])
-    #expect(
-      context.capturedEvents.value == [
-        CapturedEvent(name: "worktree_opened", source: "toolbar", remote: "true")
-      ]
-    )
     await store.finish()
   }
 
@@ -169,11 +154,6 @@ struct AppFeatureOpenWorktreeTests {
 
     await store.send(.openWorktree(.trae))
     #expect(context.openedActions.value == [.trae])
-    #expect(
-      context.capturedEvents.value == [
-        CapturedEvent(name: "worktree_opened", source: "toolbar", remote: "true")
-      ]
-    )
     await store.finish()
   }
 
@@ -188,9 +168,8 @@ struct AppFeatureOpenWorktreeTests {
     )
 
     await store.send(.openWorktree(.vscode))
-    await store.receive(\.openWorktreeFailed) { $0.alert = Self.openFailureAlert(expectedError) }
+    await store.receive(\.openWorktreeFailed) { $0.repositories.messages = [Self.openFailure(expectedError)] }
     #expect(context.openedActions.value.isEmpty)
-    #expect(context.capturedEvents.value.isEmpty)
     await store.finish()
   }
 
@@ -203,9 +182,8 @@ struct AppFeatureOpenWorktreeTests {
     )
 
     await store.send(.openWorktree(.intellij))
-    await store.receive(\.openWorktreeFailed) { $0.alert = Self.openFailureAlert(expectedError) }
+    await store.receive(\.openWorktreeFailed) { $0.repositories.messages = [Self.openFailure(expectedError)] }
     #expect(context.openedActions.value.isEmpty)
-    #expect(context.capturedEvents.value.isEmpty)
     await store.finish()
   }
 
@@ -216,7 +194,6 @@ struct AppFeatureOpenWorktreeTests {
     await store.send(.repositories(.contextMenuOpenWorktree(worktree.id, .zed)))
     await store.receive(\.repositories.delegate.openWorktreeInApp)
     #expect(context.openedActions.value.isEmpty)
-    #expect(context.capturedEvents.value.isEmpty)
     await store.finish()
   }
 
@@ -230,9 +207,8 @@ struct AppFeatureOpenWorktreeTests {
 
     await store.send(.repositories(.contextMenuOpenWorktree(worktree.id, .intellij)))
     await store.receive(\.repositories.delegate.openWorktreeInApp)
-    await store.receive(\.openWorktreeFailed) { $0.alert = Self.openFailureAlert(expectedError) }
+    await store.receive(\.openWorktreeFailed) { $0.repositories.messages = [Self.openFailure(expectedError)] }
     #expect(context.openedActions.value.isEmpty)
-    #expect(context.capturedEvents.value.isEmpty)
     await store.finish()
   }
 
@@ -246,10 +222,9 @@ struct AppFeatureOpenWorktreeTests {
 
     await store.send(.repositories(.contextMenuOpenWorktree(worktree.id, .editor)))
     await store.receive(\.repositories.delegate.openWorktreeInApp)
-    await store.receive(\.openWorktreeFailed) { $0.alert = Self.openFailureAlert(expectedError) }
+    await store.receive(\.openWorktreeFailed) { $0.repositories.messages = [Self.openFailure(expectedError)] }
     #expect(context.openedActions.value.isEmpty)
     #expect(context.terminalCommands.value.isEmpty)
-    #expect(context.capturedEvents.value.isEmpty)
     await store.finish()
   }
 
@@ -263,23 +238,15 @@ struct AppFeatureOpenWorktreeTests {
     await store.send(.openSelectedWorktree)
     await store.receive(\.openWorktree)
     #expect(context.openedActions.value == [.finder])
-    #expect(context.capturedEvents.value == [CapturedEvent(name: "worktree_opened", source: "toolbar")])
     await store.finish()
   }
 
   // MARK: - Helpers.
 
-  private struct CapturedEvent: Equatable {
-    let name: String
-    let source: String?
-    var remote: String?
-  }
-
   private struct TestContext {
     let worktree: Worktree
     let openedActions: LockIsolated<[OpenWorktreeAction]>
     let terminalCommands: LockIsolated<[TerminalClient.Command]>
-    let capturedEvents: LockIsolated<[CapturedEvent]>
   }
 
   private func makeStore(
@@ -293,7 +260,6 @@ struct AppFeatureOpenWorktreeTests {
     mutate(&repositoriesState, worktree)
     let openedActions = LockIsolated<[OpenWorktreeAction]>([])
     let terminalCommands = LockIsolated<[TerminalClient.Command]>([])
-    let capturedEvents = LockIsolated<[CapturedEvent]>([])
     let storage = SettingsTestStorage()
     let settingsFileURL = URL(
       fileURLWithPath: "/tmp/supacode-settings-\(UUID().uuidString).json"
@@ -314,19 +280,11 @@ struct AppFeatureOpenWorktreeTests {
       $0.terminalClient.send = { command in
         terminalCommands.withValue { $0.append(command) }
       }
-      $0.analyticsClient.capture = { event, properties in
-        let source = properties?["source"] as? String
-        let remote = properties?["remote"] as? String
-        capturedEvents.withValue {
-          $0.append(CapturedEvent(name: event, source: source, remote: remote))
-        }
-      }
     }
     let context = TestContext(
       worktree: worktree,
       openedActions: openedActions,
-      terminalCommands: terminalCommands,
-      capturedEvents: capturedEvents
+      terminalCommands: terminalCommands
     )
     return (store, context)
   }
@@ -354,16 +312,8 @@ struct AppFeatureOpenWorktreeTests {
     )
   }
 
-  private static func openFailureAlert(_ error: OpenActionError) -> AlertState<AppFeature.Alert> {
-    AlertState {
-      TextState(error.title)
-    } actions: {
-      ButtonState(role: .cancel, action: .dismiss) {
-        TextState("OK")
-      }
-    } message: {
-      TextState(error.message)
-    }
+  private static func openFailure(_ error: OpenActionError) -> SidebarMessage {
+    .failure(error.title, detail: error.message)
   }
 
   private func makeRepositoriesState(worktree: Worktree) -> RepositoriesFeature.State {

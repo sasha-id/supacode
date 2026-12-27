@@ -18,15 +18,12 @@ struct SettingsFeatureTests {
       defaultEditorID: OpenWorktreeAction.automaticSettingsID,
       inAppNotificationsEnabled: false,
       systemNotificationsEnabled: true,
-      moveNotifiedWorktreeToTop: false,
-      analyticsEnabled: false,
-      crashReportsEnabled: true,
       githubIntegrationEnabled: true,
       deleteBranchOnDeleteWorktree: false,
       mergedWorktreeAction: .archive,
       promptForWorktreeCreation: true,
       terminalThemeSyncEnabled: false,
-      automatedActionPolicy: .always,
+      automatedActionPolicy: .never,
       confirmCloseSurface: false,
     )
     @Shared(.settingsFile) var settingsFile
@@ -44,17 +41,14 @@ struct SettingsFeatureTests {
       $0.appearanceMode = .dark
       $0.defaultEditorID = OpenWorktreeAction.automaticSettingsID
       $0.inAppNotificationsEnabled = false
-      $0.moveNotifiedWorktreeToTop = false
       $0.systemNotificationsEnabled = true
-      $0.analyticsEnabled = false
-      $0.crashReportsEnabled = true
       $0.githubIntegrationEnabled = true
       $0.deleteBranchOnDeleteWorktree = false
       $0.mergedWorktreeAction = .archive
       $0.promptForWorktreeCreation = true
       $0.fetchOriginBeforeWorktreeCreation = true
       $0.terminalThemeSyncEnabled = false
-      $0.automatedActionPolicy = .always
+      $0.automatedActionPolicy = .never
       $0.confirmCloseSurface = false
     }
     await store.skipReceivedActions()
@@ -67,9 +61,6 @@ struct SettingsFeatureTests {
       defaultEditorID: OpenWorktreeAction.automaticSettingsID,
       inAppNotificationsEnabled: false,
       systemNotificationsEnabled: false,
-      moveNotifiedWorktreeToTop: true,
-      analyticsEnabled: true,
-      crashReportsEnabled: false,
       githubIntegrationEnabled: true,
       deleteBranchOnDeleteWorktree: true,
       mergedWorktreeAction: .ignore,
@@ -90,9 +81,6 @@ struct SettingsFeatureTests {
       defaultEditorID: initialSettings.defaultEditorID,
       inAppNotificationsEnabled: initialSettings.inAppNotificationsEnabled,
       systemNotificationsEnabled: initialSettings.systemNotificationsEnabled,
-      moveNotifiedWorktreeToTop: initialSettings.moveNotifiedWorktreeToTop,
-      analyticsEnabled: initialSettings.analyticsEnabled,
-      crashReportsEnabled: initialSettings.crashReportsEnabled,
       githubIntegrationEnabled: initialSettings.githubIntegrationEnabled,
       deleteBranchOnDeleteWorktree: initialSettings.deleteBranchOnDeleteWorktree,
       mergedWorktreeAction: initialSettings.mergedWorktreeAction,
@@ -279,7 +267,7 @@ struct SettingsFeatureTests {
     }
 
     let chord = AppShortcutOverride(keyCode: 49, modifiers: [.command, .shift])
-    await store.send(.setGlobalToggleHotkey(chord)) {
+    await store.send(.changeShortcuts(.anyApp(chord))) {
       $0.globalToggleVisibilityHotkey = chord
     }
     await store.receive(\.delegate.settingsChanged)
@@ -297,7 +285,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.setGlobalToggleHotkey(nil)) {
+    await store.send(.changeShortcuts(.anyApp(nil))) {
       $0.globalToggleVisibilityHotkey = nil
     }
     await store.receive(\.delegate.settingsChanged)
@@ -316,7 +304,7 @@ struct SettingsFeatureTests {
     }
 
     // No state mutation and no persist effect when the chord is unchanged.
-    await store.send(.setGlobalToggleHotkey(chord))
+    await store.send(.changeShortcuts(.anyApp(chord)))
   }
 
   @Test(.dependencies) func settingDisabledGlobalToggleHotkeyStoresNil() async {
@@ -328,7 +316,7 @@ struct SettingsFeatureTests {
     }
 
     // A disabled override is unbound; it must collapse to nil, not a phantom chord.
-    await store.send(.setGlobalToggleHotkey(.disabled))
+    await store.send(.changeShortcuts(.anyApp(.disabled)))
     #expect(store.state.globalToggleVisibilityHotkey == nil)
   }
 
@@ -344,7 +332,7 @@ struct SettingsFeatureTests {
       $0.globalHotkeyRegistrationFailed = true
     }
     let chord = AppShortcutOverride(keyCode: 49, modifiers: [.command, .shift])
-    await store.send(.setGlobalToggleHotkey(chord)) {
+    await store.send(.changeShortcuts(.anyApp(chord))) {
       $0.globalToggleVisibilityHotkey = chord
       $0.globalHotkeyRegistrationFailed = false
     }
@@ -368,21 +356,86 @@ struct SettingsFeatureTests {
     #expect(!settingsFile.global.confirmCloseSurface)
   }
 
-  @Test(.dependencies) func setSystemNotificationsEnabledPersistsChanges() async {
-    var initialSettings = GlobalSettings.default
-    initialSettings.systemNotificationsEnabled = false
-    @Shared(.settingsFile) var settingsFile
-    $settingsFile.withLock { $0.global = initialSettings }
+  /// Both settings of before stay in the file; the page shows them as one choice.
+  @Test func alertChoiceMapsOldSettings() {
+    #expect(Self.deliveryState(system: false, sound: false).alertChoice == .nothing)
+    #expect(Self.deliveryState(system: true, sound: false).alertChoice == .notifications)
+    #expect(Self.deliveryState(system: false, sound: true).alertChoice == .sound)
+    #expect(Self.deliveryState(system: true, sound: true).alertChoice == .notifications)
+  }
 
+  @Test(.dependencies) func alertChoiceIsSavedAsBothSettings() async {
+    @Shared(.settingsFile) var settingsFile
+    var initialSettings = GlobalSettings.default
+    initialSettings.notificationSound = .glass
+    $settingsFile.withLock { $0.global = initialSettings }
     let store = TestStore(initialState: SettingsFeature.State(settings: initialSettings)) {
       SettingsFeature()
     }
 
-    await store.send(.setSystemNotificationsEnabled(true)) {
+    await store.send(.binding(.set(\.alertChoice, .notifications))) {
       $0.systemNotificationsEnabled = true
     }
     await store.receive(\.delegate.settingsChanged)
-    #expect(settingsFile.global.systemNotificationsEnabled == true)
+    // Still there for when macOS blocks notifications.
+    #expect(settingsFile.global.notificationSound == .glass)
+
+    await store.send(.binding(.set(\.alertChoice, .nothing))) {
+      $0.systemNotificationsEnabled = false
+      $0.notificationSound = .never
+    }
+    await store.receive(\.delegate.settingsChanged)
+    #expect(settingsFile.global.notificationSound == .never)
+
+    await store.send(.binding(.set(\.alertChoice, .sound))) {
+      $0.notificationSound = GlobalSettings.default.notificationSound
+    }
+    await store.receive(\.delegate.settingsChanged)
+    #expect(!settingsFile.global.systemNotificationsEnabled)
+  }
+
+  @Test(.dependencies, arguments: [true, false]) func testAlertUsesChoice(isAllowed: Bool) async {
+    let sent = LockIsolated<[String]>([])
+    let played = LockIsolated<[NotificationSound]>([])
+    var state = Self.deliveryState(system: true, sound: true)
+    // What the check found before is out of date.
+    state.areNotificationsBlocked = isAllowed
+    let store = TestStore(initialState: state) {
+      SettingsFeature()
+    } withDependencies: {
+      $0[SystemNotificationClient.self].authorizationStatus = { isAllowed ? .authorized : .denied }
+      $0[SystemNotificationClient.self].send = { message in
+        sent.withValue { $0.append(message.title) }
+        return isAllowed
+      }
+      $0[NotificationSoundClient.self].play = { sound in played.withValue { $0.append(sound) } }
+    }
+
+    await store.send(.testAlertTapped)
+    await store.receive(\.notificationPermissionCheckRequested)
+    await store.receive(\.notificationPermissionChecked) {
+      $0.areNotificationsBlocked = !isAllowed
+    }
+    await store.finish()
+    #expect(sent.value == ["Supacode"])
+    #expect(played.value == (isAllowed ? [] : [.hero]))
+  }
+
+  @Test(.dependencies) func testAlertWithSoundOnlySendsNoBanner() async {
+    let played = LockIsolated<[NotificationSound]>([])
+    let store = TestStore(initialState: Self.deliveryState(system: false, sound: true)) {
+      SettingsFeature()
+    } withDependencies: {
+      $0[SystemNotificationClient.self].send = { _ in
+        Issue.record("No banner was asked for")
+        return true
+      }
+      $0[NotificationSoundClient.self].play = { sound in played.withValue { $0.append(sound) } }
+    }
+
+    await store.send(.testAlertTapped)
+    await store.finish()
+    #expect(played.value == [.hero])
   }
 
   @Test(.dependencies) func settingAppVisibilityPersistsChanges() async {
@@ -499,7 +552,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
     let expected = AppShortcuts.defaultEnabledOverride(for: .cloneRepository)
-    await store.send(.toggleShortcutEnabled(id: .cloneRepository, enabled: true)) {
+    await store.send(.changeShortcuts(.setEnabled([.cloneRepository], true))) {
       $0.shortcutOverrides[.cloneRepository] = expected
     }
     await store.receive(\.delegate.settingsChanged)
@@ -560,6 +613,9 @@ struct SettingsFeatureTests {
 
     await store.send(.setSelection(.repository(summary.id))) {
       $0.selection = .repository(summary.id)
+    }
+    await store.receive(\.repositorySettingsRead) {
+      $0.repositorySettingsByID = [summary.id: .default]
       $0.repositorySettings = RepositorySettingsFeature.State(
         rootURL: summary.rootURL,
         settings: .default
@@ -573,6 +629,7 @@ struct SettingsFeatureTests {
     var initial = SettingsFeature.State()
     initial.selection = scriptsSelection
     initial.repositorySummaries = [summary]
+    initial.repositorySettingsByID = [summary.id: .default]
     initial.repositorySettings = RepositorySettingsFeature.State(
       rootURL: summary.rootURL,
       isGitRepository: true,
@@ -601,6 +658,7 @@ struct SettingsFeatureTests {
 
     await store.send(.setSelection(nil)) {
       $0.selection = nil
+      $0.lastSelection = .general
     }
   }
 
@@ -625,9 +683,6 @@ struct SettingsFeatureTests {
       defaultEditorID: OpenWorktreeAction.automaticSettingsID,
       inAppNotificationsEnabled: false,
       systemNotificationsEnabled: true,
-      moveNotifiedWorktreeToTop: true,
-      analyticsEnabled: true,
-      crashReportsEnabled: false,
       githubIntegrationEnabled: true,
       deleteBranchOnDeleteWorktree: true,
       mergedWorktreeAction: .archive,
@@ -638,10 +693,7 @@ struct SettingsFeatureTests {
       $0.appearanceMode = .light
       $0.defaultEditorID = OpenWorktreeAction.automaticSettingsID
       $0.inAppNotificationsEnabled = false
-      $0.moveNotifiedWorktreeToTop = true
       $0.systemNotificationsEnabled = true
-      $0.analyticsEnabled = true
-      $0.crashReportsEnabled = false
       $0.githubIntegrationEnabled = true
       $0.deleteBranchOnDeleteWorktree = true
       $0.mergedWorktreeAction = .archive
@@ -792,7 +844,7 @@ struct SettingsFeatureTests {
     #expect(settingsFile.global.globalScripts.count == 1)
   }
 
-  @Test(.dependencies) func removeGlobalScriptPresentsAlertWithDisplayName() async {
+  @Test(.dependencies) func removeGlobalScriptAsks() async {
     let script = ScriptDefinition(kind: .custom, name: "Lint", command: "make lint")
     var initial = SettingsFeature.State()
     initial.globalScripts = [script]
@@ -805,7 +857,9 @@ struct SettingsFeatureTests {
     store.exhaustivity = .off(showSkippedAssertions: false)
 
     await store.send(.removeGlobalScript(script.id))
-    #expect(store.state.alert != nil)
+    #expect(store.state.globalScriptToRemove == .script(script))
+    await store.send(.removeGlobalScriptAnswered(false))
+    #expect(store.state.globalScriptToRemove == nil)
     #expect(store.state.globalScripts == [script])
   }
 
@@ -839,15 +893,16 @@ struct SettingsFeatureTests {
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
-    await store.send(.alert(.presented(.confirmRemoveGlobalScript(removed.id))))
+    await store.send(.removeGlobalScript(removed.id))
+    await store.send(.removeGlobalScriptAnswered(true))
     await store.receive(\.delegate.settingsChanged)
     #expect(store.state.globalScripts == [kept])
     #expect(settingsFile.global.globalScripts == [kept])
   }
 
-  // MARK: - Sorted repositories.
+  // MARK: - Order of the repositories.
 
-  @Test(.dependencies) func repositoriesChangedSortsByNameCaseInsensitive() async {
+  @Test(.dependencies) func repositoriesChangedKeepsTheOrderOfTheSidebar() async {
     let repoC = SettingsRepositorySummary(id: "/tmp/charlie", name: "Charlie")
     let repoA = SettingsRepositorySummary(id: "/tmp/alpha", name: "alpha")
     let repoB = SettingsRepositorySummary(id: "/tmp/bravo", name: "Bravo")
@@ -857,7 +912,7 @@ struct SettingsFeatureTests {
     }
 
     await store.send(.repositoriesChanged([repoC, repoA, repoB])) {
-      $0.repositorySummaries = [repoA, repoB, repoC]
+      $0.repositorySummaries = [repoC, repoA, repoB]
     }
   }
 
@@ -911,11 +966,41 @@ struct SettingsFeatureTests {
     }
 
     let override = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_K), modifiers: [.command])
-    await store.send(.updateShortcut(id: .newWorktree, override: override)) {
+    await store.send(.changeShortcuts(.record([.newWorktree: override]))) {
       $0.shortcutOverrides[.newWorktree] = override
     }
     await store.receive(\.delegate.settingsChanged)
     #expect(settingsFile.global.shortcutOverrides[.newWorktree] == override)
+  }
+
+  /// "Use Here Instead": two things on the same keys would leave one of them dead.
+  @Test(.dependencies) func newKeysAreTakenFromWhoeverHasThem() async {
+    let hotkey = AppShortcutOverride(keyCode: UInt16(kVK_Space), modifiers: [.control, .option])
+    var initialSettings = GlobalSettings.default
+    initialSettings.globalToggleVisibilityHotkey = hotkey
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global = initialSettings }
+    let store = TestStore(initialState: SettingsFeature.State(settings: initialSettings)) {
+      SettingsFeature()
+    }
+
+    let splitKeys = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_D), modifiers: [.command])
+    await store.send(.changeShortcuts(.record([.splitLeft: splitKeys]))) {
+      $0.shortcutOverrides = [.splitLeft: splitKeys, .splitRight: .disabled]
+    }
+    await store.receive(\.delegate.settingsChanged)
+
+    await store.send(.changeShortcuts(.record([.previousAgent: hotkey]))) {
+      $0.shortcutOverrides[.previousAgent] = hotkey
+      $0.globalToggleVisibilityHotkey = nil
+    }
+    await store.receive(\.delegate.settingsChanged)
+
+    await store.send(.changeShortcuts(.anyApp(splitKeys))) {
+      $0.globalToggleVisibilityHotkey = splitKeys
+      $0.shortcutOverrides[.splitLeft]?.isEnabled = false
+    }
+    await store.receive(\.delegate.settingsChanged)
   }
 
   @Test(.dependencies) func updateShortcutRemovesOverride() async {
@@ -929,7 +1014,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.updateShortcut(id: .newWorktree, override: nil)) {
+    await store.send(.changeShortcuts(.reset([.newWorktree]))) {
       $0.shortcutOverrides.removeValue(forKey: .newWorktree)
     }
     await store.receive(\.delegate.settingsChanged)
@@ -945,7 +1030,7 @@ struct SettingsFeatureTests {
     }
 
     let override = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_K), modifiers: [.command])
-    await store.send(.updateShortcut(id: .closeTab, override: override))
+    await store.send(.changeShortcuts(.record([.closeTab: override])))
     #expect(settingsFile.global.shortcutOverrides[.closeTab] == nil)
   }
 
@@ -957,7 +1042,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.toggleShortcutEnabled(id: .closeTab, enabled: false))
+    await store.send(.changeShortcuts(.setEnabled([.closeTab], false)))
     #expect(settingsFile.global.shortcutOverrides[.closeTab] == nil)
   }
 
@@ -973,8 +1058,8 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.toggleShortcutEnabled(id: .closeTab, enabled: false))
-    await store.send(.updateShortcut(id: .closeTab, override: nil))
+    await store.send(.changeShortcuts(.setEnabled([.closeTab], false)))
+    await store.send(.changeShortcuts(.reset([.closeTab])))
     #expect(settingsFile.global.shortcutOverrides[.closeTab] == stale)
   }
 
@@ -992,7 +1077,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.resetAllShortcuts) {
+    await store.send(.changeShortcuts(.resetAll)) {
       $0.shortcutOverrides = [:]
     }
     await store.receive(\.delegate.settingsChanged)
@@ -1009,7 +1094,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.toggleShortcutEnabled(id: .newWorktree, enabled: false)) {
+    await store.send(.changeShortcuts(.setEnabled([.newWorktree], false))) {
       $0.shortcutOverrides[.newWorktree] = .disabled
     }
     await store.receive(\.delegate.settingsChanged)
@@ -1028,7 +1113,7 @@ struct SettingsFeatureTests {
     }
 
     let expected = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_K), modifiers: [.command], isEnabled: false)
-    await store.send(.toggleShortcutEnabled(id: .newWorktree, enabled: false)) {
+    await store.send(.changeShortcuts(.setEnabled([.newWorktree], false))) {
       $0.shortcutOverrides[.newWorktree] = expected
     }
     await store.receive(\.delegate.settingsChanged)
@@ -1045,7 +1130,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     }
 
-    await store.send(.toggleShortcutEnabled(id: .newWorktree, enabled: true)) {
+    await store.send(.changeShortcuts(.setEnabled([.newWorktree], true))) {
       $0.shortcutOverrides.removeValue(forKey: .newWorktree)
     }
     await store.receive(\.delegate.settingsChanged)
@@ -1066,7 +1151,7 @@ struct SettingsFeatureTests {
     }
 
     let expected = AppShortcuts.defaultEnabledOverride(for: .cloneRepository)
-    await store.send(.toggleShortcutEnabled(id: .cloneRepository, enabled: true)) {
+    await store.send(.changeShortcuts(.setEnabled([.cloneRepository], true))) {
       $0.shortcutOverrides[.cloneRepository] = expected
     }
     await store.receive(\.delegate.settingsChanged)
@@ -1086,7 +1171,7 @@ struct SettingsFeatureTests {
     }
 
     let expected = AppShortcutOverride(keyCode: UInt16(kVK_ANSI_K), modifiers: [.command], isEnabled: true)
-    await store.send(.toggleShortcutEnabled(id: .newWorktree, enabled: true)) {
+    await store.send(.changeShortcuts(.setEnabled([.newWorktree], true))) {
       $0.shortcutOverrides[.newWorktree] = expected
     }
     await store.receive(\.delegate.settingsChanged)
@@ -1145,215 +1230,191 @@ struct SettingsFeatureTests {
     await store.receive(\.delegate.settingsChanged)
   }
 
-  @Test(.dependencies) func requestAutoDeleteDaysChangeShorteningShowsAlertWhenAffected() async {
+  @Test(.dependencies) func shorterPeriodIsAskedAboutBeforeItApplies() async {
     var settings = GlobalSettings.default
-    settings.autoDeleteArchivedWorktreesAfterDays = .fourteenDays
-    let fixedDate = Date(timeIntervalSince1970: 1_000_000)
-    let tenDaysAgo = fixedDate.addingTimeInterval(-10 * 86400)
-    let store = TestStore(initialState: SettingsFeature.State(settings: settings)) {
-      SettingsFeature()
-    }
-    store.dependencies.date = .constant(fixedDate)
-    store.dependencies.archivedWorktreeDatesClient = ArchivedWorktreeDatesClient(
-      load: { [tenDaysAgo] },
-    )
+    settings.autoDeleteArchivedWorktreesAfterDays = .sevenDays
+    let store = TestStore(initialState: SettingsFeature.State(settings: settings)) { SettingsFeature() }
 
-    await store.send(.requestAutoDeleteDaysChange(.sevenDays))
-    await store.receive(\.resolvedAutoDeleteAffectedCount) {
-      $0.alert = AlertState {
-        TextState("Delete 1 archived worktree?")
-      } actions: {
-        ButtonState(role: .destructive, action: .confirmAutoDeleteDaysChange(.sevenDays)) {
-          TextState("Delete")
-        }
-        ButtonState(role: .cancel, action: .dismiss) {
-          TextState("Cancel")
-        }
-      } message: {
-        TextState(
-          "1 archived worktree will be deleted immediately because "
-            + "it was archived more than 7 days ago."
-        )
-      }
-    }
-  }
-
-  @Test(.dependencies) func requestAutoDeleteDaysChangeShorteningNoAffectedAppliesImmediately() async {
-    var settings = GlobalSettings.default
-    settings.autoDeleteArchivedWorktreesAfterDays = .fourteenDays
-    let fixedDate = Date(timeIntervalSince1970: 1_000_000)
-    let oneDayAgo = fixedDate.addingTimeInterval(-1 * 86400)
-    let store = TestStore(initialState: SettingsFeature.State(settings: settings)) {
-      SettingsFeature()
-    }
-    store.dependencies.date = .constant(fixedDate)
-    store.dependencies.archivedWorktreeDatesClient = ArchivedWorktreeDatesClient(
-      load: { [oneDayAgo] },
-    )
-
-    await store.send(.requestAutoDeleteDaysChange(.sevenDays))
-    await store.receive(\.resolvedAutoDeleteAffectedCount) {
-      $0.autoDeleteArchivedWorktreesAfterDays = .sevenDays
-    }
+    await store.send(.requestAutoDeleteDaysChange(.oneDay))
+    await store.receive(\.delegate.shorterArchivePeriodRequested)
+    await store.send(.archivePeriodAccepted(.oneDay)) { $0.autoDeleteArchivedWorktreesAfterDays = .oneDay }
     await store.receive(\.delegate.settingsChanged)
   }
 
-  @Test(.dependencies) func confirmAutoDeleteDaysChangeAppliesSetting() async {
-    var settings = GlobalSettings.default
-    settings.autoDeleteArchivedWorktreesAfterDays = .fourteenDays
-    var state = SettingsFeature.State(settings: settings)
-    state.alert = AlertState {
-      TextState("Delete 1 archived worktree?")
-    } actions: {
-      ButtonState(role: .destructive, action: .confirmAutoDeleteDaysChange(.threeDays)) {
-        TextState("Delete")
-      }
-      ButtonState(role: .cancel, action: .dismiss) {
-        TextState("Cancel")
-      }
-    } message: {
-      TextState("placeholder")
-    }
-    let store = TestStore(initialState: state) {
-      SettingsFeature()
-    }
+  @Test(.dependencies) func aFolderThatCannotBeUsedIsNotSaved() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "folder-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appending(path: "file")
+    try Data().write(to: file)
+    let good = try #require(
+      SupacodePaths.normalizedWorktreeBaseDirectoryPath(folder.appending(path: "new").path(percentEncoded: false)))
+    let bad = try #require(
+      SupacodePaths.normalizedWorktreeBaseDirectoryPath(file.appending(path: "in").path(percentEncoded: false)))
+    let store = TestStore(initialState: SettingsFeature.State()) { SettingsFeature() }
 
-    await store.send(.alert(.presented(.confirmAutoDeleteDaysChange(.threeDays)))) {
-      $0.alert = nil
-      $0.autoDeleteArchivedWorktreesAfterDays = .threeDays
-    }
+    await store.send(.worktreeFolderEntered(good))
+    await store.receive(\.worktreeFolderChecked) { $0.defaultWorktreeBaseDirectoryPath = good }
     await store.receive(\.delegate.settingsChanged)
+    await store.send(.worktreeFolderEntered(bad))
+    await store.receive(\.worktreeFolderChecked) { $0.refusedWorktreeFolder = bad }
+    @Shared(.settingsFile) var settingsFile
+    #expect(settingsFile.global.defaultWorktreeBaseDirectoryPath == good)
+    await store.send(.worktreeFolderEntered(good)) { $0.refusedWorktreeFolder = nil }
   }
 
-  @Test(.dependencies) func requestAutoDeleteDaysChangeShorteningShowsAlertWithPluralWording() async {
-    var settings = GlobalSettings.default
-    settings.autoDeleteArchivedWorktreesAfterDays = .fourteenDays
-    let fixedDate = Date(timeIntervalSince1970: 1_000_000)
-    let tenDaysAgo = fixedDate.addingTimeInterval(-10 * 86400)
-    let twelveDaysAgo = fixedDate.addingTimeInterval(-12 * 86400)
-    let store = TestStore(initialState: SettingsFeature.State(settings: settings)) {
-      SettingsFeature()
-    }
-    store.dependencies.date = .constant(fixedDate)
-    store.dependencies.archivedWorktreeDatesClient = ArchivedWorktreeDatesClient(
-      load: { [tenDaysAgo, twelveDaysAgo] },
-    )
+  // MARK: - After a merge.
 
-    await store.send(.requestAutoDeleteDaysChange(.sevenDays))
-    await store.receive(\.resolvedAutoDeleteAffectedCount) {
-      $0.alert = AlertState {
-        TextState("Delete 2 archived worktrees?")
-      } actions: {
-        ButtonState(role: .destructive, action: .confirmAutoDeleteDaysChange(.sevenDays)) {
-          TextState("Delete")
-        }
-        ButtonState(role: .cancel, action: .dismiss) {
-          TextState("Cancel")
-        }
-      } message: {
-        TextState(
-          "2 archived worktrees will be deleted immediately because "
-            + "they were archived more than 7 days ago."
-        )
+  @Test func sentenceAfterMerge() {
+    #expect(
+      WorktreeSettingsView.summary(afterMerge: .archive, period: .sevenDays, deletesBranch: true)
+        == "After a merge the worktree is archived. It is deleted 7 days later, with its local branch.")
+    #expect(
+      WorktreeSettingsView.summary(afterMerge: .ignore, period: nil, deletesBranch: false)
+        == "After a merge the worktree stays. Archived worktrees are kept until you delete them.")
+    #expect(
+      WorktreeSettingsView.summary(afterMerge: .delete, period: .oneDay, deletesBranch: false)
+        == "After a merge the worktree is deleted. Archived worktrees are deleted after 1 day.")
+  }
+
+  @Test(.dependencies) func differsCount() async {
+    let repositories = ["same", "global", "delete"].map { SettingsRepositorySummary(id: "/tmp/\($0)", name: $0) }
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock {
+      for (repository, action) in zip(repositories, [MergedWorktreeAction.archive, nil, .delete]) {
+        var settings = RepositorySettings.default
+        settings.mergedWorktreeAction = action
+        settings.openActionID = action == .delete ? OpenWorktreeAction.finder.settingsID : settings.openActionID
+        $0.repositories[RepositorySettingsKey(rootURL: repository.rootURL).repositoryID] = settings
       }
+    }
+    var state = SettingsFeature.State()
+    state.mergedWorktreeAction = .archive
+    state.repositorySummaries = repositories
+    let store = TestStore(initialState: state) { SettingsFeature() }
+    store.exhaustivity = .off
+
+    await store.send(.setSelection(.general))
+    await store.receive(\.repositorySettingsRead)
+    #expect(WorktreeSettingsView.repositories(in: store.state).map(\.repository.name) == ["delete"])
+    #expect(WorktreeSettingsView.repositories(in: store.state).map(\.value) == ["Delete"])
+    #expect(OpeningFilesSection.repositories(in: store.state).map(\.repository.name) == ["delete"])
+  }
+
+  // MARK: - Window.
+
+  @Test(.dependencies) func opensWhereItWasLeft() async {
+    let store = TestStore(initialState: SettingsFeature.State()) { SettingsFeature() }
+
+    await store.send(.openTapped)
+    await store.receive(\.setSelection) { $0.selection = .general }
+    await store.send(.setSelection(.notifications)) { $0.selection = .notifications }
+    await store.send(.openTapped)
+    await store.send(.setSelection(nil)) {
+      $0.selection = nil
+      $0.lastSelection = .notifications
+    }
+    await store.send(.setSelection(nil))
+    await store.send(.openTapped)
+    await store.receive(\.setSelection) { $0.selection = .notifications }
+  }
+
+  // MARK: - supacode.json changed while the window is open.
+
+  @Test(.dependencies) func repositoryPageKeepsWhatChangedInTheFile() async throws {
+    let rootURL = URL(filePath: "/tmp/repo-\(UUID().uuidString)")
+    let summary = SettingsRepositorySummary(id: rootURL.path, name: "Repo", rootURL: rootURL)
+    let fileURL = SupacodePaths.repositorySettingsURL(for: rootURL)
+    let storage = RepositoryLocalSettingsTestStorage()
+    let run = ScriptDefinition(kind: .run, command: "npm start")
+    let test = ScriptDefinition(kind: .test, command: "npm test")
+    var saved = RepositorySettings.default
+    saved.scripts = [run]
+    try storage.save(JSONEncoder().encode(saved), at: fileURL)
+    var state = SettingsFeature.State()
+    state.repositorySummaries = [summary]
+
+    try await withDependencies {
+      $0.repositoryLocalSettingsStorage = storage.storage
+      $0.continuousClock = TestClock()
+    } operation: {
+      // A terminal holds the shared value from before.
+      @Shared(.repositorySettings(rootURL)) var held
+      #expect(held.scripts == [run])
+      saved.setupScript = "npm ci"
+      try storage.save(JSONEncoder().encode(saved), at: fileURL)
+
+      let store = TestStore(initialState: state) { SettingsFeature() }
+      store.exhaustivity = .off
+      await store.send(.setSelection(.repository(summary.id)))
+      await store.receive(\.repositorySettingsRead)
+      #expect(store.state.repositorySettings?.settings.setupScript == "npm ci")
+
+      await store.send(.repositorySettings(.binding(.set(\.settings.worktreeBaseDirectoryPath, "/tmp/mine"))))
+      #expect(store.state.repositorySettings?.settings.worktreeBaseDirectoryPath == "/tmp/mine")
+
+      // A pull while the page is open.
+      saved.archiveScript = "docker compose down"
+      saved.worktreeBaseDirectoryPath = "/tmp/theirs/"
+      saved.scripts = [run, test]
+      try storage.save(JSONEncoder().encode(saved), at: fileURL)
+      await store.send(.repositorySettings(.binding(.set(\.settings.mergedWorktreeAction, .delete))))
+      await store.send(.repositorySettings(.binding(.set(\.settings.scripts[0].command, "npm run dev"))))
+      // Leaving the page before the pause.
+      await store.send(.setSelection(.general))
+      await store.receive(\.delegate.repositorySettingsChanged)
+
+      let written = try JSONDecoder().decode(RepositorySettings.self, from: #require(storage.data(at: fileURL)))
+      #expect(written.setupScript == "npm ci")
+      #expect(written.archiveScript == "docker compose down")
+      #expect(written.worktreeBaseDirectoryPath == "/tmp/theirs/")
+      await store.skipReceivedActions(strict: false)
+      // The file takes its old `runScript` from the scripts, so compare what each of them writes.
+      let shown = try JSONEncoder().encode(#require(store.state.repositorySettingsByID[summary.id]))
+      #expect(try JSONDecoder().decode(RepositorySettings.self, from: shown) == written)
+      #expect(written.mergedWorktreeAction == .delete)
+      #expect(written.scripts.map(\.command) == ["npm run dev", "npm test"])
     }
   }
 
-  @Test(.dependencies) func requestAutoDeleteDaysChangeCancelKeepsPreviousSetting() async {
-    var settings = GlobalSettings.default
-    settings.autoDeleteArchivedWorktreesAfterDays = .fourteenDays
-    var state = SettingsFeature.State(settings: settings)
-    state.alert = AlertState {
-      TextState("Delete 1 archived worktree?")
-    } actions: {
-      ButtonState(role: .destructive, action: .confirmAutoDeleteDaysChange(.sevenDays)) {
-        TextState("Delete")
-      }
-      ButtonState(role: .cancel, action: .dismiss) {
-        TextState("Cancel")
-      }
-    } message: {
-      TextState("placeholder")
-    }
-    let store = TestStore(initialState: state) {
-      SettingsFeature()
-    }
-
-    await store.send(.alert(.dismiss)) {
-      $0.alert = nil
-    }
-    // No settingsChanged delegate emitted — setting stays at .fourteenDays.
-  }
-
-  @Test(.dependencies) func requestAutoDeleteDaysChangeEnablingChecksAffectedCount() async {
-    // Use a very old date so that leaked @Shared state from other tests
-    // (with normal-range dates) falls outside the cutoff and is not counted.
-    let fixedDate = Date.distantPast
+  @Test(.dependencies) func typingAGlobalScriptWritesOnce() async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global = .default }
+    let clock = TestClock()
     let store = TestStore(initialState: SettingsFeature.State()) {
       SettingsFeature()
+    } withDependencies: {
+      $0.continuousClock = clock
     }
-    store.dependencies.date = .constant(fixedDate)
-    store.dependencies.archivedWorktreeDatesClient = ArchivedWorktreeDatesClient(
-      load: { [] },
-    )
+    store.exhaustivity = .off
 
-    await store.send(.requestAutoDeleteDaysChange(.sevenDays))
-    await store.receive(\.resolvedAutoDeleteAffectedCount) {
-      $0.autoDeleteArchivedWorktreesAfterDays = .sevenDays
-    }
-    await store.receive(\.delegate.settingsChanged)
+    await store.send(.binding(.set(\.openFileScript, "nv")))
+    await clock.advance(by: .milliseconds(100))
+    await store.send(.binding(.set(\.openFileScript, "nvim")))
+    #expect(settingsFile.global.openFileScript.isEmpty)
+    await clock.advance(by: .milliseconds(500))
+    await store.receive(\.saveTypedText)
+    #expect(settingsFile.global.openFileScript == "nvim")
+
+    // The same text again is no edit.
+    await store.send(.binding(.set(\.openFileScript, "nvim")))
+    #expect(!store.state.hasUnsavedText)
+
+    // Quitting before the pause.
+    await store.send(.binding(.set(\.openFileScript, "vim")))
+    await store.send(.saveTypedText)
+    #expect(settingsFile.global.openFileScript == "vim")
   }
 
-  /// Regression test for C7: after the sidebar refactor, the
-  /// auto-delete preflight used to read timestamps from the legacy
-  /// `@Shared(.appStorage("archivedWorktreeDates"))` dict via
-  /// `ArchivedWorktreeDatesClient.liveValue`. The sidebar migrator
-  /// wipes that key on first launch, so the affected count would
-  /// drop to 0, the destructive-confirmation alert would silently
-  /// skip, and the next reducer pass would read from the new
-  /// `@Shared(.sidebar)` and delete everything older than the
-  /// cutoff without user consent. The fix routes the affected
-  /// count through the same canonical `@Shared(.sidebar)` source
-  /// the sweep reads from — so if timestamps exist they surface
-  /// in the alert, and if they don't no alert is skipped-past.
-  @Test(.dependencies)
-  func requestAutoDeleteDaysChangeReadsTimestampsFromCanonicalSidebarBucket() async {
-    var settings = GlobalSettings.default
-    settings.autoDeleteArchivedWorktreesAfterDays = .fourteenDays
-    let fixedDate = Date(timeIntervalSince1970: 1_000_000)
-    let thirtyDaysAgoA = fixedDate.addingTimeInterval(-30 * 86400)
-    let thirtyDaysAgoB = fixedDate.addingTimeInterval(-31 * 86400)
-    let thirtyDaysAgoC = fixedDate.addingTimeInterval(-32 * 86400)
-    let store = TestStore(initialState: SettingsFeature.State(settings: settings)) {
-      SettingsFeature()
-    }
-    store.dependencies.date = .constant(fixedDate)
-    store.dependencies.archivedWorktreeDatesClient = ArchivedWorktreeDatesClient(
-      load: { [thirtyDaysAgoA, thirtyDaysAgoB, thirtyDaysAgoC] },
-    )
+  @Test(.dependencies) func lateAnswerFromGitKeepsAnEdit() async {
+    var settings = RepositorySettings.default
+    settings.setupScript = "npm ci"
+    var state = RepositorySettingsFeature.State(rootURL: URL(filePath: "/tmp/repo"), settings: .default)
+    state.settings = settings
+    let store = TestStore(initialState: state) { RepositorySettingsFeature() }
 
-    await store.send(.requestAutoDeleteDaysChange(.sevenDays))
-    // The period must NOT be mutated pre-confirmation — otherwise
-    // the destructive change silently races the next sweep.
-    #expect(store.state.autoDeleteArchivedWorktreesAfterDays == .fourteenDays)
-    await store.receive(\.resolvedAutoDeleteAffectedCount) {
-      $0.alert = AlertState {
-        TextState("Delete 3 archived worktrees?")
-      } actions: {
-        ButtonState(role: .destructive, action: .confirmAutoDeleteDaysChange(.sevenDays)) {
-          TextState("Delete")
-        }
-        ButtonState(role: .cancel, action: .dismiss) {
-          TextState("Cancel")
-        }
-      } message: {
-        TextState(
-          "3 archived worktrees will be deleted immediately because "
-            + "they were archived more than 7 days ago."
-        )
-      }
-    }
-    #expect(store.state.autoDeleteArchivedWorktreesAfterDays == .fourteenDays)
+    await store.send(.bareRepositoryChecked(true)) { $0.isBareRepository = true }
+    #expect(store.state.settings == settings)
   }
 
   // MARK: - GlobalSettings Decoding Validation
@@ -1406,10 +1467,18 @@ struct SettingsFeatureTests {
     #expect(settings.automatedActionPolicy == .never)
   }
 
-  @Test func decodingLegacyBoolTrueMigratedToAlways() throws {
+  @Test(arguments: [("always", AutomatedActionPolicy.cliOnly), ("deeplinksOnly", .never), ("cliOnly", .cliOnly)])
+  func decodingPolicyOfAnOlderVersionNeverLetsLinksRun(saved: String, policy: AutomatedActionPolicy) throws {
+    let json = try makeGlobalSettingsJSONWithPolicy(policy: saved)
+    let settings = try JSONDecoder().decode(GlobalSettings.self, from: json)
+    #expect(settings.automatedActionPolicy == policy)
+    #expect(!settings.automatedActionPolicy.allowsBypass(from: .urlScheme))
+  }
+
+  @Test func decodingLegacyBoolTrueMigratedToCLIOnly() throws {
     let json = try makeGlobalSettingsJSONWithLegacyBool(true)
     let settings = try JSONDecoder().decode(GlobalSettings.self, from: json)
-    #expect(settings.automatedActionPolicy == .always)
+    #expect(settings.automatedActionPolicy == .cliOnly)
   }
 
   @Test func decodingLegacyBoolFalseMigratedToNever() throws {
@@ -1439,13 +1508,6 @@ struct SettingsFeatureTests {
     dict.removeValue(forKey: "automatedActionPolicy")
     dict["allowArbitraryDeeplinkInput"] = value
     return try JSONSerialization.data(withJSONObject: dict)
-  }
-
-  @Test func hasActiveNotificationChannelReflectsDeliveryToggles() {
-    #expect(!Self.deliveryState(system: false, sound: false).hasActiveNotificationChannel)
-    #expect(Self.deliveryState(system: true, sound: false).hasActiveNotificationChannel)
-    #expect(Self.deliveryState(system: false, sound: true).hasActiveNotificationChannel)
-    #expect(Self.deliveryState(system: true, sound: true).hasActiveNotificationChannel)
   }
 
   private static func deliveryState(system: Bool, sound: Bool) -> SettingsFeature.State {

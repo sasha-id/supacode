@@ -10,8 +10,7 @@ import Darwin
 /// still listening, and how many clients does it hold — in microseconds.
 ///
 /// Wire shape mirrors `ThirdParty/zmx/src/ipc.zig`, whose "WIRE PROTOCOL
-/// FREEZE" tests pin it: an 8-byte header (tag u8 at byte 0, payload length
-/// u32 little-endian at bytes 1-4, 3 padding bytes), `Info` tag 6 with an
+/// FREEZE" tests pin it: framing as in `ZmxIPCFrameDecoder`, `Info` with an
 /// empty request payload, and a 552-byte `Info` reply carrying the client
 /// count (excluding the requester) as a u64 little-endian at offset 0 and the
 /// pid of the session's root process as an i32 little-endian at offset 8.
@@ -25,8 +24,6 @@ nonisolated enum ZmxSessionProbe {
     case unknown
   }
 
-  static let headerSize = 8
-  static let infoTag: UInt8 = 6
   static let infoPayloadSize = 552
   /// `sockaddr_un.sun_path` capacity including the NUL terminator.
   static let sunPathCapacity = MemoryLayout.size(ofValue: sockaddr_un().sun_path)
@@ -81,10 +78,8 @@ nonisolated enum ZmxSessionProbe {
     case .connected: break
     }
 
-    // Info request: tag 6, zero-length payload, zeroed header padding.
-    var header = [UInt8](repeating: 0, count: headerSize)
-    header[0] = infoTag
-    guard writeAll(descriptor, bytes: header, deadline: deadline) else { return .unknown }
+    let request = ZmxIPCFrameDecoder.request(tag: ZmxIPCTag.info)
+    guard writeAll(descriptor, bytes: request, deadline: deadline) else { return .unknown }
 
     return readInfoReply(descriptor, deadline: deadline)
   }
@@ -142,15 +137,15 @@ nonisolated enum ZmxSessionProbe {
   }
 
   /// Reads until an `Info` message arrives, skipping interleaved broadcasts
-  /// (a daemon pushes `Output` to every accepted connection, `Init` or not).
+  /// (`zmx print` reaches every accepted connection).
   private static func readInfoReply(_ descriptor: Int32, deadline: ContinuousClock.Instant) -> Reply {
-    var buffer: [UInt8] = []
+    var decoder = ZmxIPCFrameDecoder()
     var chunk = [UInt8](repeating: 0, count: 4096)
     while true {
       let received = chunk.withUnsafeMutableBytes { read(descriptor, $0.baseAddress, $0.count) }
       if received > 0 {
-        buffer.append(contentsOf: chunk[..<received])
-        if let info = parseInfo(from: &buffer) { return .info(info) }
+        guard let frames = try? decoder.decode(Array(chunk[..<received])) else { return .unknown }
+        if let info = frames.lazy.compactMap(parseInfo).first { return .info(info) }
         continue
       }
       // EOF or reset mid-handshake is ambiguous, not proof the session died.
@@ -160,19 +155,12 @@ nonisolated enum ZmxSessionProbe {
     }
   }
 
-  private static func parseInfo(from buffer: inout [UInt8]) -> Info? {
-    while buffer.count >= headerSize {
-      let payloadLength = Int(littleEndianUInt32(buffer, at: 1))
-      let messageLength = headerSize + payloadLength
-      guard buffer.count >= messageLength else { return nil }
-      if buffer[0] == infoTag, payloadLength == infoPayloadSize {
-        let clients = littleEndianUInt64(buffer, at: headerSize)
-        let rootPID = pid_t(bitPattern: littleEndianUInt32(buffer, at: headerSize + 8))
-        return Info(otherClients: Int(clamping: clients), rootPID: rootPID)
-      }
-      buffer.removeFirst(messageLength)
-    }
-    return nil
+  private static func parseInfo(_ frame: ZmxIPCFrame) -> Info? {
+    guard frame.tag == ZmxIPCTag.info, frame.payload.count == infoPayloadSize else { return nil }
+    return Info(
+      otherClients: Int(clamping: littleEndianUInt64(frame.payload, at: 0)),
+      rootPID: pid_t(bitPattern: littleEndianUInt32(frame.payload, at: 8))
+    )
   }
 
   private static func littleEndianUInt32(_ bytes: [UInt8], at offset: Int) -> UInt32 {

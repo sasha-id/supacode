@@ -124,13 +124,11 @@ make run-app                     # build and launch
 
 ### Building on macOS 26.4+ (Tahoe)
 
-GhosttyKit is built with a pinned Zig (`0.15.2`, required exactly by ghostty) whose linker
-cannot link the macOS 26.4+ SDK: that SDK dropped the `arm64-macos` slice from `libSystem.tbd`
-([ziglang/zig#31658](https://github.com/ziglang/zig/issues/31658)), so the build fails with a
-wall of `undefined symbol` errors. Install [Xcode 26.3](https://developer.apple.com/download/all/?q=Xcode%2026.3),
-which ships the macOS 26.2 SDK that still has `arm64-macos`. You do not need to switch it
-globally: the build auto-detects a Zig-linkable Xcode and pins it for that build only. After
-installing Xcode 26.3 once:
+The macOS 26.4+ SDK dropped the `arm64-macos` slice from `libSystem.tbd`, which Zig before 0.16
+cannot link ([ziglang/zig#31658](https://github.com/ziglang/zig/issues/31658)). The pinned Zig
+(`0.17.0`, set in `mise.toml`) links it, but the Makefile still looks for an Xcode with an SDK up to
+26.3. [Xcode 26.3](https://developer.apple.com/download/all/?q=Xcode%2026.3) satisfies it and need
+not be switched globally. After installing it once:
 
 ```bash
 sudo DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer xcodebuild -license accept
@@ -142,17 +140,10 @@ sudo DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer xcodebuild -d
 
 If you cannot install Xcode 26.3, this fork's `main` has hatches for building with Xcode 26.6:
 
-- `SUPACODE_ZIG_HAS_TBD_FIX=1` skips the Xcode 26.3 pin. Use it only when your Zig 0.15.2
-  carries the [`libSystem.tbd` backport](https://github.com/ziglang/zig/issues/31658) that can
-  link newer SDKs (Homebrew's `0.15.2_1` bottle does; the mise build does not).
-- `SUPACODE_GHOSTTY_SKIP_APP=1` skips building ghostty's own app bundle, which fails to link on
-  this toolchain; Supacode only consumes the xcframework.
-- `scripts/local/libtool` is prepended to `PATH` automatically during the ghostty build. It
-  replaces Xcode 26.6's `libtool`, which silently drops Zig-emitted objects it considers
-  misaligned from merged static archives, with an `ar`-based merge.
+- `SUPACODE_ZIG_HAS_TBD_FIX=1` skips the Xcode 26.3 pin. The pinned Zig `0.17.0` carries the fix.
 
 ```bash
-SUPACODE_ZIG_HAS_TBD_FIX=1 SUPACODE_GHOSTTY_SKIP_APP=1 make build-app
+SUPACODE_ZIG_HAS_TBD_FIX=1 make build-app
 ```
 
 See [AGENTS.md](AGENTS.md) for the full rationale and the rest of the architecture.

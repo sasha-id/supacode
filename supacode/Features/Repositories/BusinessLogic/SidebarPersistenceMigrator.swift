@@ -789,7 +789,7 @@ enum SidebarPersistenceMigrator {
   /// `version`. Section keys (repo ids) and item keys (worktree ids) both pass
   /// through; on a collision the already-normalized spelling wins (it is what
   /// live builds wrote), else the first entry is kept.
-  private static func rekeySidebarIDs(
+  static func rekeySidebarIDs(
     _ state: inout SidebarState,
     stamping version: Int,
     using transform: (String) -> String

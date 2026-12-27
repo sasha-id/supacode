@@ -43,6 +43,19 @@ struct LayoutSurfaceConduit {
       guard let view, isLive(view) else { return }
       host.updateReportedTitle(for: contentID, title: title)
     }
+    view.onSplitMenuSelection = { [weak view] direction in
+      guard let view, isLive(view) else { return }
+      host.sendLayoutAction(.contentRequestedSplit(content: contentID, direction: direction.newSplitDirection))
+    }
+    view.menuPlace = { host.menuPlace(of: contentID) }
+    view.onToggleZoomMenuSelection = { [weak view] in
+      guard let view, isLive(view) else { return }
+      host.sendLayoutAction(.contentRequestedToggleZoom(content: contentID))
+    }
+    view.bridge.onPromptTitle = { [weak view] in
+      guard let view, isLive(view), let tabID = host.tabID(containing: surfaceID) else { return }
+      host.sendLayoutAction(.beginTabRename(id: tabID))
+    }
     // Layout topology belongs to the app's own chords, menus, and palette;
     // a Ghostty keybind for it is consumed and ignored so the terminal can
     // never drive the layout.
@@ -60,7 +73,10 @@ struct LayoutSurfaceConduit {
 
   private func wireLifecycleCallbacks(_ view: GhosttySurfaceView, contentID: ContentID, surfaceID: UUID) {
     let host = host
-    let handleUnexpectedZmxClose = handleUnexpectedZmxClose
+    view.bridge.onWorkingDirectoryChange = { [weak view] in
+      guard let view, isLive(view) else { return }
+      host.onWorkingDirectoryChanged?()
+    }
     view.bridge.onProgressReport = { [weak view] _ in
       guard let view, isLive(view), let tabID = host.tabID(containing: surfaceID) else { return }
       host.updateRunningState(for: tabID)
@@ -69,9 +85,14 @@ struct LayoutSurfaceConduit {
       guard let view, isLive(view), let tabID = host.tabID(containing: surfaceID) else { return }
       host.handleBlockingScriptCommandFinished(tabID: tabID, exitCode: exitCode)
     }
-    view.bridge.onChildExited = { [weak view] exitCode in
+    view.bridge.onChildExited = { [weak view, runtime] exitCode in
       guard let view, isLive(view), let tabID = host.tabID(containing: surfaceID) else { return }
-      host.handleBlockingScriptChildExited(tabID: tabID, exitCode: exitCode)
+      // A zmx client that ends says nothing about its session, which may be attached again.
+      if runtime.content(for: contentID)?.isHibernatable != true {
+        host.handleProgramStatus(surfaceID: surfaceID, report: .clear)
+      }
+      host.handleChildExited(
+        tabID: tabID, exitCode: exitCode, runtimeMilliseconds: view.bridge.state.childExitTimeMs ?? .max)
     }
     view.bridge.onDesktopNotification = { [weak view] title, body in
       guard let view, isLive(view) else { return }
@@ -84,6 +105,10 @@ struct LayoutSurfaceConduit {
     view.bridge.onContextSignal = { [weak view] _, id, metadata in
       guard let view, isLive(view) else { return }
       host.handleContextSignal(surfaceID: surfaceID, id: id, metadata: metadata)
+    }
+    view.bridge.onProgramStatus = { [weak view] report in
+      guard let view, isLive(view) else { return }
+      host.handleProgramStatus(surfaceID: surfaceID, report: report)
     }
     view.bridge.onColorChanged = { [weak view] in
       guard let view, isLive(view) else { return }
@@ -128,6 +153,8 @@ struct LayoutSurfaceConduit {
       return
     }
     let isExplicit = host.consumeExplicitClose(for: surfaceID)
+    // The tab stays to show how it ended; Ghostty also asks to close it at every key.
+    if !isExplicit, host.ending(of: contentID) != nil { return }
     // A live zmx-backed content is exactly a hibernatable one.
     if !isExplicit, runtime.content(for: contentID)?.isHibernatable == true {
       // Not user-initiated and zmx-backed: probe before deciding to kill,

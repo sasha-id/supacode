@@ -9,7 +9,7 @@ extension ForgeID {
 extension ForgeClient {
   /// The GitLab witness cannot act without a resolved project.
   nonisolated private static func requireGitLabProject(_ project: ForgeProjectRef?) throws -> ForgeProjectRef {
-    guard let project else {
+    guard let project, project.forgeID == .gitlab else {
       throw GitLabCLIError.commandFailed("Could not resolve the GitLab project for this repository.")
     }
     return project
@@ -32,10 +32,11 @@ extension ForgeClient {
         @Dependency(GitLabCLIClient.self) var gitlabCLI
         return try await gitlabCLI.fetchMergeRequestDetail(project.host, project.path, number)
       },
-      mergePullRequest: { worktreeRoot, project, number, strategy in
+      mergePullRequest: { worktreeRoot, project, number, strategy, headCommitID in
         @Dependency(GitLabCLIClient.self) var gitlabCLI
         let project = try requireGitLabProject(project)
-        try await gitlabCLI.mergeMergeRequest(worktreeRoot, project.host, project.path, number, strategy)
+        try await gitlabCLI.mergeMergeRequest(
+          worktreeRoot, project.host, project.path, number, strategy, headCommitID)
       },
       closePullRequest: { worktreeRoot, project, number in
         @Dependency(GitLabCLIClient.self) var gitlabCLI

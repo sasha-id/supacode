@@ -1,5 +1,7 @@
+import AppKit
 import ConcurrencyExtras
 import Darwin
+import DependenciesTestSupport
 import Foundation
 import SupacodeSettingsShared
 import Testing
@@ -182,6 +184,20 @@ struct AgentHookSocketServerTests {
     #expect(reads == 2)
   }
 
+  @Test func readPayloadDeliversAMessageWhoseSenderHasHungUp() throws {
+    // `nc -w1` leaves after a second, so a server that accepts later than that
+    // finds a closed connection with the whole message still waiting in it.
+    var descriptors: [Int32] = [-1, -1]
+    try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0)
+    defer { close(descriptors[0]) }
+    let message = #"{"signal":"claude","metadata":"event=busy"}"#
+    #expect(write(descriptors[1], message, message.utf8.count) == message.utf8.count)
+    close(descriptors[1])
+
+    let payload = AgentHookSocketServer.readPayload(from: descriptors[0], deadline: .now + HangGuard.duration)
+    #expect(payload.flatMap { String(bytes: $0, encoding: .utf8) } == message)
+  }
+
   private static func fill(_ buffer: UnsafeMutableBufferPointer<UInt8>, with text: String) -> Int {
     let bytes = Array(text.utf8)
     _ = buffer.update(fromContentsOf: bytes)
@@ -324,7 +340,7 @@ struct AgentHookSocketServerTests {
       continuation.yield(CapturedSignal(id: id, metadata: metadata, surfaceID: surface))
     }
     let watchdog = Task {
-      try? await Task.sleep(for: .seconds(10))
+      try? await Task.sleep(for: HangGuard.duration)
       continuation.finish()
     }
     defer { watchdog.cancel() }
@@ -518,6 +534,19 @@ struct AgentHookSocketServerTests {
     #expect(!FileManager.default.fileExists(atPath: path))
     let response = await Self.sendAndReceive(path: path, payload: "{}")
     #expect(response == nil)
+  }
+
+  @Test(.dependencies) func quittingRemovesTheSockets() throws {
+    let path = "/tmp/supacode-tests/\(UUID().uuidString)"
+    let server = AgentHookSocketServer(socketPathOverride: path)
+    let signalPath = try #require(server.signalSocketPath)
+    let delegate = SupacodeAppDelegate()
+    delegate.terminalManager = WorktreeTerminalManager(runtime: GhosttyRuntime(), socketServer: server)
+
+    delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+
+    #expect(!FileManager.default.fileExists(atPath: path))
+    #expect(!FileManager.default.fileExists(atPath: signalPath))
   }
 
   @Test func aSenderThatNeverHalfClosesIsStillAcked() async throws {

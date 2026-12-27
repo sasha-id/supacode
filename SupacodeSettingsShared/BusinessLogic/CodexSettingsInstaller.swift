@@ -49,7 +49,8 @@ nonisolated struct CodexSettingsInstaller {
     let featuresState = try featuresConfigState()
     switch (hooksState, featuresState) {
     case (.installed, .upToDate): return .installed
-    case (.notInstalled, .absent): return .notInstalled
+    // The switch alone says nothing: it is shared with the user's own hooks.
+    case (.notInstalled, _): return .notInstalled
     default: return .outdated
     }
   }
@@ -63,15 +64,22 @@ nonisolated struct CodexSettingsInstaller {
   }
 
   func uninstallAllHooks() throws {
-    try fileInstaller.uninstall(
+    let hooksRemain = try fileInstaller.uninstall(
       settingsURL: settingsURL,
       hookGroupsByEvent: try CodexHookSettings.hooksByEvent()
     )
-    // Symmetric with `enableHooksFeature` in install — without this, a
-    // partial-install rollback (or a plain uninstall) leaves
-    // `[features].hooks = true` stranded on disk so `installState` reports
-    // `.outdated` forever with no path back to `.notInstalled`.
-    disableHooksFeatureFlag()
+    // Symmetric with `enableHooksFeature` in install, but the user's own hooks need the switch too.
+    if !hooksRemain, !configDefinesHooks() { disableHooksFeatureFlag() }
+  }
+
+  /// Codex also takes hooks from `[[hooks.<event>]]` tables in `config.toml`, which are never ours.
+  /// `[hooks.state]` only holds what the user trusts.
+  private func configDefinesHooks() -> Bool {
+    let url = homeDirectoryURL.appending(path: ".codex/config.toml", directoryHint: .notDirectory)
+    guard let contents = try? String(contentsOf: url, encoding: .utf8) else { return false }
+    return contents.split(separator: "\n").contains {
+      $0.trimmingCharacters(in: .whitespaces).hasPrefix("[[hooks.")
+    }
   }
 
   private enum FeaturesConfigState {
@@ -155,11 +163,7 @@ nonisolated struct CodexSettingsInstaller {
     }
   }
 
-  /// Strip `hooks = true` from `[features]`. Used by uninstall so the
-  /// rollback path leaves the section in the same shape it found it —
-  /// otherwise a partial-install rollback (hooks file cleared, feature
-  /// flag stranded) reports `.outdated` forever with no path back to
-  /// `.notInstalled`.
+  /// Strip `hooks = true` from `[features]`, once no hooks need it.
   private func disableHooksFeatureFlag() {
     rewriteFeaturesSection { line, inFeaturesSection in
       guard inFeaturesSection,
@@ -210,7 +214,7 @@ nonisolated struct CodexSettingsInstaller {
     }
   }
 
-  private var settingsURL: URL {
+  var settingsURL: URL {
     Self.settingsURL(homeDirectoryURL: homeDirectoryURL)
   }
 

@@ -117,6 +117,31 @@ struct AgentIntegrationTests {
     }
   }
 
+  @Test func failedUpdateKeepsWhatWasInstalled() async {
+    let order = OrderRecorder()
+    let integration = AgentIntegration(
+      agent: .claude,
+      components: [
+        recordingComponent(label: "hooks", state: .installed, recorder: order),
+        recordingComponent(label: "new", recorder: order),
+        AgentIntegration.Component(
+          kind: .skills, state: { .outdated }, install: { throw TestError.boom }, uninstall: {}),
+      ]
+    )
+    await #expect(throws: TestError.boom) { try await integration.install() }
+    #expect(order.uninstallsSync == ["new"])
+  }
+
+  @Test func installWritesNothingWhenAStateCannotBeRead() async {
+    let order = OrderRecorder()
+    let integration = AgentIntegration(
+      agent: .claude,
+      components: [recordingComponent(label: "hooks", recorder: order), undeterminableComponent(kind: .skills)]
+    )
+    await #expect(throws: AgentFileUnreadableError.self) { try await integration.install() }
+    #expect(await order.installs == [])
+  }
+
   @Test func uninstallSweepsAllComponentsEvenWhenOneFails() throws {
     let order = OrderRecorder()
     let integration = AgentIntegration(
@@ -227,11 +252,11 @@ struct AgentIntegrationTests {
   }
 
   private func recordingComponent(
-    label: String, recorder: OrderRecorder
+    label: String, state: ComponentInstallState = .notInstalled, recorder: OrderRecorder
   ) -> AgentIntegration.Component {
     AgentIntegration.Component(
       kind: .hooks,
-      state: { .notInstalled },
+      state: { state },
       install: { await recorder.recordInstall(label) },
       uninstall: { recorder.recordUninstallSync(label) }
     )

@@ -1,6 +1,7 @@
 import AppKit
 import Clocks
 import ComposableArchitecture
+import DependenciesTestSupport
 import Foundation
 import SwiftUI
 import Testing
@@ -9,7 +10,10 @@ import Testing
 @testable import supacode
 
 @MainActor
+@Suite(.dependency(\.date, .constant(Date(timeIntervalSince1970: 1_000))))
 struct FileExplorerFeatureTests {
+  private nonisolated static let now = Date(timeIntervalSince1970: 1_000)
+
   private nonisolated static func worktree(path: String) -> Worktree {
     Worktree(
       location: .local(
@@ -73,7 +77,7 @@ struct FileExplorerFeatureTests {
   private nonisolated static func untracked(_ path: String) -> String { "? \(path)" }
 
   private nonisolated static func gitSnapshot(_ records: [String]) -> GitStatusSnapshot {
-    GitStatusSnapshot.parse(porcelainV2: records.map { $0 + "\0" }.joined())
+    GitStatusSnapshot.parse(porcelainV2: Data(records.map { $0 + "\0" }.joined().utf8))
   }
 
   private nonisolated static func listing(
@@ -115,10 +119,13 @@ struct FileExplorerFeatureTests {
         ]
       )
       $0.recentWorktreeIDs = [worktree.id]
+      $0.listWantsFocus = true
     }
     await store.receive(\.listingLoaded) {
       $0.trees[worktree.id]?.directories[""]?.status = .loaded(rootListing)
     }
+    // Git gives no answer here.
+    await store.receive(\.gitStatusLoaded) { $0.checks = [worktree.id: .failed(lastGood: nil)] }
     #expect(store.state.rootListing == rootListing)
 
     await store.send(.contextChanged(nil, isVisible: false)) {
@@ -774,12 +781,14 @@ struct FileExplorerFeatureTests {
         ]
       )
       $0.recentWorktreeIDs = [worktree.id]
+      $0.listWantsFocus = true
     }
     await store.receive(\.listingLoaded) {
       $0.trees[worktree.id]?.directories[""]?.status = .loaded(rootListing)
     }
     await store.receive(\.gitStatusLoaded) {
       $0.trees[worktree.id]?.gitStatus = snapshot
+      $0.checks[worktree.id] = .done(Self.now)
     }
 
     await store.send(.contextChanged(nil, isVisible: false)) {
@@ -815,12 +824,14 @@ struct FileExplorerFeatureTests {
         ]
       )
       $0.recentWorktreeIDs = [worktree.id]
+      $0.listWantsFocus = true
     }
     await store.receive(\.listingLoaded) {
       $0.trees[worktree.id]?.directories[""]?.status = .loaded(rootListing)
     }
     await store.receive(\.gitStatusLoaded) {
       $0.trees[worktree.id]?.gitStatus = snapshot
+      $0.checks[worktree.id] = .done(Self.now)
     }
 
     // Re-delivering the identical snapshot mutates nothing (diff-and-skip): the
@@ -899,8 +910,7 @@ struct FileExplorerFeatureTests {
     await store.skipReceivedActions()
     #expect(store.state.trees[worktree.id]?.gitStatus == good)
 
-    // A failing probe returns nil, which sends no action, so the last-good
-    // snapshot survives rather than the tree flashing clean.
+    // The last-good snapshot survives rather than the tree flashing clean.
     probe.setValue(nil)
     await clock.advance(by: .seconds(5))
     await store.skipReceivedActions()
@@ -937,6 +947,7 @@ struct FileExplorerFeatureTests {
         ]
       )
       $0.recentWorktreeIDs = [worktree.id]
+      $0.listWantsFocus = true
     }
     await store.receive(\.listingLoaded) {
       $0.trees[worktree.id]?.directories[""]?.status = .loaded(rootListing)
@@ -977,7 +988,7 @@ struct FileExplorerFeatureTests {
     await store.skipReceivedActions()
     #expect(store.state.trees[worktree.id]?.gitStatus == unstaged)
 
-    await store.send(.stageToggled(path: "a.txt"))
+    await store.send(.stageRequested(path: "a.txt", stages: true))
     await store.skipReceivedActions()
     #expect(stageCalls.value == ["a.txt"])
     // The post-mutation re-status reflects the now-staged file.
@@ -1004,9 +1015,33 @@ struct FileExplorerFeatureTests {
     await store.send(.contextChanged(FileExplorerFeature.Context(worktree: worktree), isVisible: true))
     await store.skipReceivedActions()
 
-    await store.send(.stageToggled(path: "a.txt"))
+    await store.send(.stageRequested(path: "a.txt", stages: false))
     await store.skipReceivedActions()
     #expect(unstageCalls.value == ["a.txt"])
+
+    await store.send(.contextChanged(nil, isVisible: false))
+  }
+
+  @Test func stageAndUnstageDoWhatWasOfferedOrNothing() async {
+    let worktree = Self.worktree(path: "/tmp/wt-a")
+    let calls = LockIsolated<[String]>([])
+    let store = TestStore(initialState: FileExplorerFeature.State()) {
+      FileExplorerFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.gitClient.fileStatus = { _ in Self.gitSnapshot([Self.stagedModified("a.txt"), Self.modified("b.txt")]) }
+      $0.gitClient.stageFile = { path, _ in calls.withValue { $0.append("stage \(path)") } }
+      $0.gitClient.unstageFile = { path, _ in calls.withValue { $0.append("unstage \(path)") } }
+    }
+    store.exhaustivity = .off
+    await store.send(.contextChanged(FileExplorerFeature.Context(worktree: worktree), isVisible: true))
+    await store.receive(\.gitStatusLoaded)
+
+    await store.send(.stageRequested(path: "a.txt", stages: true))
+    await store.send(.stageRequested(path: "b.txt", stages: false))
+    await store.send(.stageRequested(path: "a.txt", stages: false))
+    await store.receive(\.gitOperationCompleted)
+    #expect(calls.value == ["unstage a.txt"])
 
     await store.send(.contextChanged(nil, isVisible: false))
   }
@@ -1133,7 +1168,7 @@ struct FileExplorerFeatureTests {
     await store.send(.contextChanged(nil, isVisible: false))
   }
 
-  @Test func aLockedMutationSurfacesAnAlert() async {
+  @Test func aLockedMutationIsTold() async {
     let worktree = Self.worktree(path: "/tmp/wt-a")
     let listing = Self.listing([("a.txt", isDirectory: false)])
     let store = TestStore(initialState: FileExplorerFeature.State()) {
@@ -1145,7 +1180,8 @@ struct FileExplorerFeatureTests {
       $0.gitClient.stageFile = { _, _ in
         throw GitClientError.commandFailed(
           command: "git add",
-          message: "fatal: Unable to create '.git/index.lock': File exists"
+          message: "warning: slow disk",
+          allOutput: "warning: slow disk\nfatal: Unable to create '.git/index.lock': File exists"
         )
       }
     }
@@ -1154,14 +1190,17 @@ struct FileExplorerFeatureTests {
     await store.send(.contextChanged(FileExplorerFeature.Context(worktree: worktree), isVisible: true))
     await store.skipReceivedActions()
 
-    await store.send(.stageToggled(path: "a.txt"))
-    await store.skipReceivedActions()
-    #expect(store.state.alert?.title == TextState("Couldn't update \"a.txt\""))
+    await store.send(.stageRequested(path: "a.txt", stages: true))
+    await store.receive(
+      \.delegate.failed,
+      .failure(
+        "Couldn't update \"a.txt\"", detail: "Another git process is running. Try again in a moment.",
+        action: .showWorktree(worktree.id)))
 
     await store.send(.contextChanged(nil, isVisible: false))
   }
 
-  @Test func nonLockFailureSurfacesTheGenericAlert() async {
+  @Test func nonLockFailureIsToldInGeneralWords() async {
     let worktree = Self.worktree(path: "/tmp/wt-a")
     let listing = Self.listing([("a.txt", isDirectory: false)])
     let store = TestStore(initialState: FileExplorerFeature.State()) {
@@ -1179,10 +1218,12 @@ struct FileExplorerFeatureTests {
     await store.send(.contextChanged(FileExplorerFeature.Context(worktree: worktree), isVisible: true))
     await store.skipReceivedActions()
 
-    await store.send(.stageToggled(path: "a.txt"))
-    await store.skipReceivedActions()
-    #expect(store.state.alert?.title == TextState("Couldn't update \"a.txt\""))
-    #expect(store.state.alert?.message == TextState("The operation couldn't be completed."))
+    await store.send(.stageRequested(path: "a.txt", stages: true))
+    await store.receive(
+      \.delegate.failed,
+      .failure(
+        "Couldn't update \"a.txt\"", detail: "The operation couldn't be completed.",
+        action: .showWorktree(worktree.id)))
 
     await store.send(.contextChanged(nil, isVisible: false))
   }
@@ -1208,7 +1249,7 @@ struct FileExplorerFeatureTests {
 
     // A conflicted file must not stage (which would silently bake in the
     // conflict markers) or discard: both guard out with no effect.
-    await store.send(.stageToggled(path: "a.txt"))
+    await store.send(.stageRequested(path: "a.txt", stages: true))
     await store.send(.discardRequested(path: "a.txt"))
     #expect(mutations.value.isEmpty)
     #expect(store.state.alert == nil)
@@ -1235,7 +1276,7 @@ struct FileExplorerFeatureTests {
     await store.send(.contextChanged(FileExplorerFeature.Context(worktree: worktree), isVisible: true))
     await store.skipReceivedActions()
 
-    await store.send(.stageToggled(path: "a.txt"))
+    await store.send(.stageRequested(path: "a.txt", stages: true))
     await store.skipReceivedActions()
     #expect(stageCalls.value == ["a.txt"])
     #expect(unstageCalls.value.isEmpty)
@@ -1274,7 +1315,7 @@ struct FileExplorerFeatureTests {
     await store.send(.contextChanged(nil, isVisible: false))
   }
 
-  @Test func staleGitFailureFromAnotherWorktreeDoesNotAlert() async {
+  @Test func gitFailureOfAnotherWorktreeIsToldToo() async {
     let worktreeA = Self.worktree(path: "/tmp/wt-a")
     let store = TestStore(initialState: FileExplorerFeature.State()) {
       FileExplorerFeature()
@@ -1288,14 +1329,11 @@ struct FileExplorerFeatureTests {
     await store.skipReceivedActions()
 
     let error = GitOperationError(path: "a.txt", kind: .failed)
-    // A failure from a worktree the user already left must not alert over the
-    // now-active inspector.
-    await store.send(.gitOperationCompleted(worktreeID: Worktree.ID("/tmp/wt-b"), .failure(error)))
-    #expect(store.state.alert == nil)
-
-    // The active worktree's failure still alerts.
-    await store.send(.gitOperationCompleted(worktreeID: worktreeA.id, .failure(error)))
-    #expect(store.state.alert != nil)
+    // A failure is told, also when another worktree is open by now.
+    for worktreeID in [Worktree.ID("/tmp/wt-b"), worktreeA.id] {
+      await store.send(.gitOperationCompleted(worktreeID: worktreeID, .failure(error)))
+      await store.receive(\.delegate.failed)
+    }
 
     await store.send(.contextChanged(nil, isVisible: false))
   }
@@ -1358,6 +1396,7 @@ struct FileExplorerFeatureTests {
     // The collision surfaces a prompt rather than transferring.
     #expect(store.state.alert?.title == TextState("\"a.txt\" already exists"))
     #expect(policies.value.isEmpty)
+    #expect(store.state.alert?.buttons.map(\.label) == ["Keep Both", "Replace", "Cancel"].map { TextState($0) })
 
     let plan = FileExplorerFeature.FileTransferPlan(
       worktreeID: worktree.id, sources: [URL(filePath: "/tmp/drop/a.txt")], destinationDirectory: "", operation: .move
@@ -1370,10 +1409,10 @@ struct FileExplorerFeatureTests {
     await store.send(.contextChanged(nil, isVisible: false))
   }
 
-  @Test func replacingOnCollisionOverwrites() async {
+  @Test func replacesOnlyTheNamesTheQuestionListed() async {
     let worktree = Self.worktree(path: "/tmp/wt-a")
     let listing = Self.listing([("a.txt", isDirectory: false)])
-    let policies = LockIsolated<[FileConflictPolicy]>([])
+    let policies = LockIsolated<[String: FileConflictPolicy]>([:])
     let store = TestStore(initialState: FileExplorerFeature.State()) {
       FileExplorerFeature()
     } withDependencies: {
@@ -1381,8 +1420,8 @@ struct FileExplorerFeatureTests {
       $0.fileExplorerClient.list = { _, _ in listing }
       $0.gitClient.fileStatus = { _ in Self.gitSnapshot([]) }
       $0.fileExplorerClient.existingNames = { _, _ in ["a.txt"] }
-      $0.fileExplorerClient.transfer = { _, _, _, _, policy in
-        policies.withValue { $0.append(policy) }
+      $0.fileExplorerClient.transfer = { _, _, name, _, policy in
+        policies.withValue { $0[name] = policy }
       }
     }
     store.exhaustivity = .off
@@ -1390,19 +1429,21 @@ struct FileExplorerFeatureTests {
     await store.send(.contextChanged(FileExplorerFeature.Context(worktree: worktree), isVisible: true))
     await store.skipReceivedActions()
 
-    // Present the collision prompt, then replace.
+    // Present the collision prompt, then replace. The free name may be taken by then.
+    let sources = [URL(filePath: "/tmp/drop/a.txt"), URL(filePath: "/tmp/drop/free.txt")]
     await store.send(
       .filesTransferRequested(
-        sources: [URL(filePath: "/tmp/drop/a.txt")], destinationDirectory: "", operation: .move))
+        sources: sources, destinationDirectory: "", operation: .move))
     await store.skipReceivedActions()
     #expect(store.state.alert != nil)
 
     let plan = FileExplorerFeature.FileTransferPlan(
-      worktreeID: worktree.id, sources: [URL(filePath: "/tmp/drop/a.txt")], destinationDirectory: "", operation: .move
+      worktreeID: worktree.id, sources: sources, destinationDirectory: "", operation: .move,
+      collisions: ["a.txt"]
     )
     await store.send(.alert(.presented(.resolveTransfer(plan, policy: .overwrite))))
     await store.skipReceivedActions()
-    #expect(policies.value == [.overwrite])
+    #expect(policies.value == ["a.txt": .overwrite, "free.txt": .abort])
 
     await store.send(.contextChanged(nil, isVisible: false))
   }
@@ -1626,7 +1667,7 @@ struct FileExplorerFeatureTests {
     await store.send(.contextChanged(nil, isVisible: false))
   }
 
-  @Test func aFailedFileTransferSurfacesTheFailureAlert() async {
+  @Test func aFailedFileTransferIsTold() async {
     struct TransferError: Error {}
     let worktree = Self.worktree(path: "/tmp/wt-a")
     let listing = Self.listing([("a.txt", isDirectory: false)])
@@ -1647,13 +1688,13 @@ struct FileExplorerFeatureTests {
     await store.send(
       .filesTransferRequested(
         sources: [URL(filePath: "/tmp/drop/new.txt")], destinationDirectory: "", operation: .move))
-    await store.skipReceivedActions()
-    #expect(store.state.alert?.title == TextState("The operation couldn't be completed"))
+    await store.receive(\.delegate.failed)
+    #expect(store.state.alert == nil)
 
     await store.send(.contextChanged(nil, isVisible: false))
   }
 
-  @Test func aFailedRenameSurfacesTheFailureAlert() async {
+  @Test func aFailedRenameIsTold() async {
     struct RenameError: Error {}
     let worktree = Self.worktree(path: "/tmp/wt-a")
     let listing = Self.listing([("a.txt", isDirectory: false)])
@@ -1671,101 +1712,8 @@ struct FileExplorerFeatureTests {
     await store.skipReceivedActions()
 
     await store.send(.renameRequested(path: "a.txt", newName: "b.txt"))
-    await store.skipReceivedActions()
-    #expect(store.state.alert?.title == TextState("The operation couldn't be completed"))
-
-    await store.send(.contextChanged(nil, isVisible: false))
-  }
-
-  @Test func directoryCollisionOffersMergeAndThreadsItThrough() async {
-    let worktree = Self.worktree(path: "/tmp/wt-a")
-    let listing = Self.listing([("src", isDirectory: true)])
-    let policies = LockIsolated<[FileConflictPolicy]>([])
-    let store = TestStore(initialState: FileExplorerFeature.State()) {
-      FileExplorerFeature()
-    } withDependencies: {
-      $0.continuousClock = TestClock()
-      $0.fileExplorerClient.list = { _, _ in listing }
-      $0.gitClient.fileStatus = { _ in Self.gitSnapshot([]) }
-      $0.fileExplorerClient.existingNames = { _, _ in ["src"] }
-      $0.fileExplorerClient.mergeableNames = { _, _ in ["src"] }
-      $0.fileExplorerClient.transfer = { _, _, _, _, policy in policies.withValue { $0.append(policy) } }
-    }
-    store.exhaustivity = .off
-
-    await store.send(.contextChanged(FileExplorerFeature.Context(worktree: worktree), isVisible: true))
-    await store.skipReceivedActions()
-
-    await store.send(
-      .filesTransferRequested(
-        sources: [URL(filePath: "/tmp/drop/src")], destinationDirectory: "", operation: .copy))
-    await store.skipReceivedActions()
-    // A directory-onto-directory collision offers Merge.
-    #expect(store.state.alert?.buttons.contains { $0.label == TextState("Merge") } == true)
-
-    let plan = FileExplorerFeature.FileTransferPlan(
-      worktreeID: worktree.id, sources: [URL(filePath: "/tmp/drop/src")], destinationDirectory: "", operation: .copy
-    )
-    await store.send(.alert(.presented(.resolveTransfer(plan, policy: .merge))))
-    await store.skipReceivedActions()
-    #expect(policies.value == [.merge])
-
-    await store.send(.contextChanged(nil, isVisible: false))
-  }
-
-  @Test func fileCollisionDoesNotOfferMerge() async {
-    let worktree = Self.worktree(path: "/tmp/wt-a")
-    let listing = Self.listing([("a.txt", isDirectory: false)])
-    let store = TestStore(initialState: FileExplorerFeature.State()) {
-      FileExplorerFeature()
-    } withDependencies: {
-      $0.continuousClock = TestClock()
-      $0.fileExplorerClient.list = { _, _ in listing }
-      $0.gitClient.fileStatus = { _ in Self.gitSnapshot([]) }
-      $0.fileExplorerClient.existingNames = { _, _ in ["a.txt"] }
-      $0.fileExplorerClient.mergeableNames = { _, _ in [] }
-    }
-    store.exhaustivity = .off
-
-    await store.send(.contextChanged(FileExplorerFeature.Context(worktree: worktree), isVisible: true))
-    await store.skipReceivedActions()
-
-    await store.send(
-      .filesTransferRequested(
-        sources: [URL(filePath: "/tmp/drop/a.txt")], destinationDirectory: "", operation: .copy))
-    await store.skipReceivedActions()
-    #expect(store.state.alert?.buttons.contains { $0.label == TextState("Merge") } == false)
-
-    await store.send(.contextChanged(nil, isVisible: false))
-  }
-
-  @Test func mixedDirectoryAndFileCollisionDoesNotOfferMerge() async {
-    let worktree = Self.worktree(path: "/tmp/wt-a")
-    let listing = Self.listing([("src", isDirectory: true), ("a.txt", isDirectory: false)])
-    let store = TestStore(initialState: FileExplorerFeature.State()) {
-      FileExplorerFeature()
-    } withDependencies: {
-      $0.continuousClock = TestClock()
-      $0.fileExplorerClient.list = { _, _ in listing }
-      $0.gitClient.fileStatus = { _ in Self.gitSnapshot([]) }
-      $0.fileExplorerClient.existingNames = { _, _ in ["src", "a.txt"] }
-      // Only the directory is mergeable; the file is not.
-      $0.fileExplorerClient.mergeableNames = { _, _ in ["src"] }
-    }
-    store.exhaustivity = .off
-
-    await store.send(.contextChanged(FileExplorerFeature.Context(worktree: worktree), isVisible: true))
-    await store.skipReceivedActions()
-
-    await store.send(
-      .filesTransferRequested(
-        sources: [URL(filePath: "/tmp/drop/src"), URL(filePath: "/tmp/drop/a.txt")],
-        destinationDirectory: "", operation: .copy
-      )
-    )
-    await store.skipReceivedActions()
-    // Merge would silently replace the file collision, so it is not offered.
-    #expect(store.state.alert?.buttons.contains { $0.label == TextState("Merge") } == false)
+    await store.receive(\.delegate.failed)
+    #expect(store.state.alert == nil)
 
     await store.send(.contextChanged(nil, isVisible: false))
   }
@@ -1800,37 +1748,6 @@ struct FileExplorerFeatureTests {
     await store.send(.contextChanged(nil, isVisible: false))
   }
 
-  @Test func mergeFoldsDirectoriesKeepingExistingOnlyEntries() throws {
-    let manager = FileManager.default
-    let root = manager.temporaryDirectory.appending(
-      path: "supacode-merge-\(UUID().uuidString)", directoryHint: .isDirectory)
-    defer { try? manager.removeItem(at: root) }
-    let source = root.appending(path: "src", directoryHint: .isDirectory)
-    let destination = root.appending(path: "dst", directoryHint: .isDirectory)
-    let merged = destination.appending(path: "src", directoryHint: .isDirectory)
-
-    try manager.createDirectory(at: source.appending(path: "sub"), withIntermediateDirectories: true)
-    try "new".write(to: source.appending(path: "shared.txt"), atomically: true, encoding: .utf8)
-    try "n".write(to: source.appending(path: "only-new.txt"), atomically: true, encoding: .utf8)
-    try "d".write(to: source.appending(path: "sub/deep.txt"), atomically: true, encoding: .utf8)
-
-    try manager.createDirectory(at: merged.appending(path: "sub"), withIntermediateDirectories: true)
-    try "old".write(to: merged.appending(path: "shared.txt"), atomically: true, encoding: .utf8)
-    try "o".write(to: merged.appending(path: "only-old.txt"), atomically: true, encoding: .utf8)
-    try "k".write(to: merged.appending(path: "sub/kept.txt"), atomically: true, encoding: .utf8)
-
-    try FileExplorerClient.performTransfer(
-      source: source, directory: destination, name: "src", operation: .copy, policy: .merge
-    )
-
-    // Same-named files take the new content; existing-only entries survive; subfolders recurse.
-    #expect(try String(contentsOf: merged.appending(path: "shared.txt"), encoding: .utf8) == "new")
-    #expect(manager.fileExists(atPath: merged.appending(path: "only-new.txt").path(percentEncoded: false)))
-    #expect(manager.fileExists(atPath: merged.appending(path: "only-old.txt").path(percentEncoded: false)))
-    #expect(manager.fileExists(atPath: merged.appending(path: "sub/kept.txt").path(percentEncoded: false)))
-    #expect(manager.fileExists(atPath: merged.appending(path: "sub/deep.txt").path(percentEncoded: false)))
-  }
-
   @Test func performTransferRefusesCopyingADirectoryIntoItsOwnSubtree() throws {
     let manager = FileManager.default
     let root = manager.temporaryDirectory.appending(
@@ -1841,9 +1758,10 @@ struct FileExplorerFeatureTests {
     try manager.createDirectory(at: inner, withIntermediateDirectories: true)
 
     // Copying src into its own descendant src/inner is refused, not recursed.
-    try FileExplorerClient.performTransfer(
-      source: source, directory: inner, name: "src", operation: .copy, policy: .abort
-    )
+    #expect(throws: FileTransferError.self) {
+      try FileExplorerClient.performTransfer(
+        source: source, directory: inner, name: "src", operation: .copy, policy: .abort)
+    }
     #expect(!manager.fileExists(atPath: inner.appending(path: "src").path(percentEncoded: false)))
   }
 
@@ -2015,7 +1933,7 @@ struct FileExplorerFeatureTests {
     await store.send(.contextChanged(nil, isVisible: false))
   }
 
-  @Test func creatingAnItemFailureAlertsAndLeavesNoPendingRename() async {
+  @Test func creatingAnItemFailureIsToldAndLeavesNoPendingRename() async {
     struct CreateError: Error {}
     let worktree = Self.worktree(path: "/tmp/wt-a")
     let listing = Self.listing([])
@@ -2033,8 +1951,8 @@ struct FileExplorerFeatureTests {
     await store.skipReceivedActions()
 
     await store.send(.createItemRequested(directory: "", isDirectory: true))
-    await store.skipReceivedActions()
-    #expect(store.state.alert?.title == TextState("The operation couldn't be completed"))
+    await store.receive(\.delegate.failed)
+    #expect(store.state.alert == nil)
     #expect(store.state.trees[worktree.id]?.pendingRename == nil)
     #expect(store.state.trees[worktree.id]?.selectedPath == nil)
 
@@ -2108,10 +2026,11 @@ struct FileExplorerFeatureTests {
     let link = root.appending(path: "link")
     try manager.createSymbolicLink(at: link, withDestinationURL: source)
 
-    try FileExplorerClient.performTransfer(
-      source: source, directory: link.appending(path: "inner", directoryHint: .isDirectory),
-      name: "src", operation: .copy, policy: .abort
-    )
+    #expect(throws: FileTransferError.self) {
+      try FileExplorerClient.performTransfer(
+        source: source, directory: link.appending(path: "inner", directoryHint: .isDirectory),
+        name: "src", operation: .copy, policy: .abort)
+    }
     #expect(!manager.fileExists(atPath: inner.appending(path: "src").path(percentEncoded: false)))
   }
 
@@ -2183,21 +2102,12 @@ struct FileExplorerFeatureTests {
 /// The file explorer draws with AppKit, so it reimplements the chrome scale for
 /// `NSFont`. These pin it to the SwiftUI `AppFontMetrics` math it must match.
 struct FileExplorerCellFontTests {
-  @Test(arguments: [ChromeTextSize.large, .extraLarge])
-  func labelSizeMatchesTheSwiftUIChromeScale(_ size: ChromeTextSize) {
-    #expect(
-      FileExplorerCellFont.label(size).pointSize
-        == AppFontMetrics.scaledPointSize(for: .body, size: size)
-    )
-  }
-
-  @Test func standardKeepsTheExactPreferredFonts() {
-    #expect(FileExplorerCellFont.label(.standard) == NSFont.preferredFont(forTextStyle: .body))
-    #expect(FileExplorerCellFont.scaled(.callout, .standard) == NSFont.preferredFont(forTextStyle: .callout))
-    #expect(
-      FileExplorerCellFont.badge(.standard, weight: .regular)
-        == .monospacedSystemFont(
-          ofSize: NSFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .regular)
-    )
+  @Test(arguments: ChromeTextSize.allCases)
+  func fontsMatchTheKit(_ size: ChromeTextSize) {
+    let body = AppFontMetrics.scaledPointSize(for: .callout, size: size)
+    let small = AppFontMetrics.scaledPointSize(for: .subheadline, size: size)
+    #expect(FileExplorerCellFont.label(size).pointSize == body)
+    #expect(FileExplorerCellFont.small(size).pointSize == small)
+    #expect(FileExplorerCellFont.badge(size) == .monospacedSystemFont(ofSize: small, weight: .regular))
   }
 }

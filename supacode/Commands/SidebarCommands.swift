@@ -8,11 +8,9 @@ struct SidebarCommands: Commands {
   @FocusedValue(\.expandAllSidebarGroupsAction) private var expandAllSidebarGroupsAction
   @FocusedValue(\.collapseAllSidebarGroupsAction) private var collapseAllSidebarGroupsAction
   @FocusedValue(\.toggleInspectorPaneAction) private var toggleInspectorPaneAction
+  @FocusedValue(\.toggleNotificationsPaneAction) private var toggleNotificationsPaneAction
   @Shared(.settingsFile) private var settingsFile
-  @Shared(.appStorage("worktreeRowHideSubtitleOnMatch")) private var hideSubtitleOnMatch = true
   @Shared(.sidebarNestWorktreesByBranch) private var nestWorktreesByBranch: Bool
-  @Shared(.sidebarGroupPinnedRows) private var groupPinnedRows: Bool
-  @Shared(.sidebarGroupActiveRows) private var groupActiveRows: Bool
   @Shared(.sidebarSectionSort) private var sectionSort: SidebarSectionSort
 
   var body: some Commands {
@@ -24,12 +22,13 @@ struct SidebarCommands: Commands {
     let togglePullRequestInspector = AppShortcuts.togglePullRequestInspector.effective(from: overrides)
     let toggleFilesInspector = AppShortcuts.toggleFilesInspector.effective(from: overrides)
     let toggleNotificationsInspector = AppShortcuts.toggleNotificationsInspector.effective(from: overrides)
+    let isHidden = toggleLeftSidebarAction?.token == AnyHashable(true)
     CommandGroup(replacing: .sidebar) {
-      Button("Toggle Left Sidebar", systemImage: "sidebar.leading") {
+      Button(isHidden ? "Show Sidebar" : "Hide Sidebar") {
         toggleLeftSidebarAction?()
       }
       .appKeyboardShortcut(toggleLeftSidebar)
-      .help("Toggle Left Sidebar (\(toggleLeftSidebar?.display ?? "none"))")
+      .help("Show or hide the sidebar (\(toggleLeftSidebar?.display ?? "none"))")
       .disabled(toggleLeftSidebarAction?.isEnabled != true)
       Button("Reveal in Sidebar") {
         revealInSidebarAction?()
@@ -38,13 +37,13 @@ struct SidebarCommands: Commands {
       .help("Reveal in Sidebar (\(revealInSidebar?.display ?? "none"))")
       .disabled(revealInSidebarAction?.isEnabled != true)
       Section {
-        Button("Expand All", systemImage: "chevron.down") {
+        Button("Expand All") {
           expandAllSidebarGroupsAction?()
         }
         .appKeyboardShortcut(expandAll)
         .help("Expand all sidebar groups (\(expandAll?.display ?? "none"))")
         .disabled(expandAllSidebarGroupsAction?.isEnabled != true)
-        Button("Collapse All", systemImage: "chevron.right") {
+        Button("Collapse All") {
           collapseAllSidebarGroupsAction?()
         }
         .appKeyboardShortcut(collapseAll)
@@ -52,38 +51,34 @@ struct SidebarCommands: Commands {
         .disabled(collapseAllSidebarGroupsAction?.isEnabled != true)
       }
       Section {
-        Button("Toggle Pull Request Inspector", systemImage: "arrow.trianglehead.branch") {
+        Button("Show Pull Request") {
           toggleInspectorPaneAction?(.git)
         }
         .appKeyboardShortcut(togglePullRequestInspector)
-        .help("Toggle Pull Request Inspector (\(togglePullRequestInspector?.display ?? "none"))")
+        .help("Show or hide the pull request (\(togglePullRequestInspector?.display ?? "none"))")
         .disabled(toggleInspectorPaneAction?.isEnabled != true)
-        Button("Toggle Files Inspector", systemImage: "list.bullet") {
+        Button("Show Files") {
           toggleInspectorPaneAction?(.files)
         }
         .appKeyboardShortcut(toggleFilesInspector)
-        .help("Toggle Files Inspector (\(toggleFilesInspector?.display ?? "none"))")
+        .help("Show or hide the files (\(toggleFilesInspector?.display ?? "none"))")
         .disabled(toggleInspectorPaneAction?.isEnabled != true)
-        Button("Toggle Notifications Inspector", systemImage: "bell") {
-          toggleInspectorPaneAction?(.notifications)
+        Button("Show Notifications") {
+          toggleNotificationsPaneAction?()
         }
         .appKeyboardShortcut(toggleNotificationsInspector)
-        .help("Toggle Notifications Inspector (\(toggleNotificationsInspector?.display ?? "none"))")
-        .disabled(toggleInspectorPaneAction?.isEnabled != true)
+        .help("Show or hide the notifications in the sidebar (\(toggleNotificationsInspector?.display ?? "none"))")
+        .disabled(toggleNotificationsPaneAction?.isEnabled != true)
       }
       Section {
-        Menu("Group Relevant Sidebar Rows") {
-          Toggle("Group Pinned Rows", isOn: Binding($groupPinnedRows))
-          Toggle("Group Active Rows", isOn: Binding($groupActiveRows))
-        }
-        Picker("Sort Sidebar Sections", selection: Binding($sectionSort)) {
+        Picker("Sort Repositories", selection: Binding($sectionSort)) {
           ForEach(SidebarSectionSort.allCases) { mode in
             Text(mode.menuTitle).tag(mode)
           }
         }
-        .help("Order sidebar folders and repositories")
-        Toggle("Nest Worktrees by Branch", isOn: Binding($nestWorktreesByBranch))
-        Toggle("Hide Worktree Name on Match", isOn: Binding($hideSubtitleOnMatch))
+        .help("Order repositories and folders in the sidebar")
+        Toggle("Group Worktrees by Prefix", isOn: Binding($nestWorktreesByBranch))
+          .help("Put worktrees whose names start the same, such as feature/, below one heading")
       }
     }
   }
@@ -109,7 +104,16 @@ private struct ToggleInspectorPaneActionKey: FocusedValueKey {
   typealias Value = FocusedAction<WorktreeInspectorPane>
 }
 
+private struct ToggleNotificationsPaneActionKey: FocusedValueKey {
+  typealias Value = FocusedAction<Void>
+}
+
 extension FocusedValues {
+  var toggleNotificationsPaneAction: FocusedAction<Void>? {
+    get { self[ToggleNotificationsPaneActionKey.self] }
+    set { self[ToggleNotificationsPaneActionKey.self] = newValue }
+  }
+
   var toggleLeftSidebarAction: FocusedAction<Void>? {
     get { self[ToggleLeftSidebarActionKey.self] }
     set { self[ToggleLeftSidebarActionKey.self] = newValue }

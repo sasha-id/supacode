@@ -3,31 +3,20 @@ import Testing
 
 @testable import supacode
 
+/// One entry of `wt ls --json`.
+struct GitWtWorktreeEntry: Decodable {
+  let branch: String
+  let path: String
+  let isBare: Bool
+
+  enum CodingKeys: String, CodingKey {
+    case branch
+    case path
+    case isBare = "is_bare"
+  }
+}
+
 struct GitWtWorktreeEntryTests {
-  @Test func decodesIsBare() throws {
-    let json = """
-      [
-        {"branch":"(bare)","path":"/tmp/repo.git","head":"","is_bare":true},
-        {"branch":"main","path":"/tmp/worktree","head":"abc123","is_bare":false}
-      ]
-      """
-    let data = Data(json.utf8)
-    let entries = try JSONDecoder().decode([GitWtWorktreeEntry].self, from: data)
-    #expect(entries.count == 2)
-    #expect(entries[0].isBare)
-    #expect(entries[1].isBare == false)
-  }
-
-  @Test func filtersBareEntries() {
-    let entries = [
-      GitWtWorktreeEntry(branch: "(bare)", path: "/tmp/repo.git", head: "", isBare: true),
-      GitWtWorktreeEntry(branch: "main", path: "/tmp/worktree", head: "abc123", isBare: false),
-    ]
-    let filtered = entries.filter { !$0.isBare }
-    #expect(filtered.count == 1)
-    #expect(filtered.first?.branch == "main")
-  }
-
   // The bundled `wt` is patched at build time (see `scripts/embed-runtime-assets.sh`);
   // the build guards only prove the patch applies, so exercise the patched behavior
   // end to end: a broken inner worktree must not report a duplicate path (#616).
@@ -78,7 +67,8 @@ struct GitWtWorktreeEntryTests {
 
   /// Runs a process to completion and returns its stdout+stderr. Git calls stay
   /// hermetic so the user's global config can't leak in.
-  private static func run(
+  @discardableResult
+  static func run(
     _ launchPath: String,
     _ arguments: [String],
     cwd: URL? = nil,

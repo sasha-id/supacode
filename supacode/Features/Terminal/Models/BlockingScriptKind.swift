@@ -47,8 +47,7 @@ enum BlockingScriptKind: Sendable {
   }
 
   /// `true` when this is a `.run`-kind script — the only kind
-  /// stopped by the global Stop action (Cmd+.), since Stop is
-  /// the semantic counterpart of Run.
+  /// stopped by a `stop` link or command without a script.
   var isRunKind: Bool {
     switch self {
     case .script(let definition): definition.kind == .run

@@ -63,12 +63,15 @@ struct RenameBranchFeature {
 
   var body: some Reducer<State, Action> {
     BindingReducer()
+      // A text field writes its unchanged text back when it gets the focus.
+      .onChange(of: \.newName) { _, _ in
+        Reduce { state, _ in
+          state.validationMessage = nil
+          return .none
+        }
+      }
     Reduce { state, action in
       switch action {
-      case .binding(\.newName):
-        state.validationMessage = nil
-        return .none
-
       case .binding:
         return .none
 
@@ -128,12 +131,12 @@ struct RenameBranchFeature {
   /// (which contains the absolute repo path).
   static func friendlyRenameError(from error: any Error, target: String) -> String {
     let body: String
-    if case GitClientError.commandFailed(_, let message) = error {
+    if case GitClientError.commandFailed(_, let message, _) = error {
       body = message
     } else {
       body = error.localizedDescription
     }
-    let lower = body.lowercased()
+    let lower = ((error as? GitClientError)?.output ?? body).lowercased()
     if lower.contains("already exists") {
       return "A branch named '\(target)' already exists."
     }

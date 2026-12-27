@@ -187,7 +187,7 @@ nonisolated struct KiroSettingsInstaller {
 
   // MARK: - Paths.
 
-  private var settingsURL: URL {
+  var settingsURL: URL {
     Self.settingsURL(homeDirectoryURL: homeDirectoryURL)
   }
 

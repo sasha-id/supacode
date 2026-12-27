@@ -364,28 +364,6 @@ nonisolated extension SidebarState {
     sections[repositoryID] = section
   }
 
-  /// Merge a user-supplied title / color into whatever bucket already holds the row, falling back
-  /// to `.unpinned` when the row hasn't been seeded yet. Pre-existing non-nil fields on the
-  /// bucketed Item win, so a re-seed never clobbers a manual customization. Used by the
-  /// post-create and discovered-worktree seed sites so a persisted `.pinned` Item never gets
-  /// manufactured into a phantom double-bucket row.
-  mutating func mergeCustomization(
-    title: String?,
-    color: RepositoryColor?,
-    worktree worktreeID: Worktree.ID,
-    in repositoryID: Repository.ID
-  ) {
-    let destinationBucket = currentBucket(of: worktreeID, in: repositoryID) ?? .unpinned
-    var section = sections[repositoryID] ?? .init()
-    var bucket = section.buckets[destinationBucket] ?? .init()
-    var item = bucket.items[worktreeID] ?? .init()
-    if item.title == nil { item.title = title }
-    if item.color == nil { item.color = color }
-    bucket.items[worktreeID] = item
-    section.buckets[destinationBucket] = bucket
-    sections[repositoryID] = section
-  }
-
   /// Pin `worktreeID`: collapse any pre-existing bucket placement into a single
   /// `.pinned` entry at the top, carrying the Item forward so user-set
   /// `title` / `color` survive, and clearing `archivedAt`. See `removeAnywhere`
@@ -399,6 +377,16 @@ nonisolated extension SidebarState {
       ) ?? .init()
     carried.archivedAt = nil
     insert(worktree: worktreeID, in: repositoryID, bucket: .pinned, item: carried, position: 0)
+  }
+
+  /// Place a worktree the app just created where its creation row was: right below the rows still being created.
+  /// Without this, the next roster load files it at the end of `.unpinned` and its row jumps there.
+  mutating func placeCreated(worktree worktreeID: Worktree.ID, in repositoryID: Repository.ID, isPinned: Bool) {
+    if isPinned {
+      pin(worktree: worktreeID, in: repositoryID)
+    } else if currentBucket(of: worktreeID, in: repositoryID) == nil {
+      insert(worktree: worktreeID, in: repositoryID, bucket: .unpinned, position: 0)
+    }
   }
 
   /// Unpin `worktreeID`: the mirror of `pin`, collapsing into a single
@@ -416,8 +404,7 @@ nonisolated extension SidebarState {
   }
 
   /// Overwrite a row's user-supplied title / color, falling back to `.unpinned` when the row
-  /// hasn't been seeded yet. Unlike `mergeCustomization`, the incoming values always win, since
-  /// this represents an explicit user save intent that must not be silently absorbed.
+  /// hasn't been seeded yet. The incoming values always win.
   mutating func setCustomization(
     title: String?,
     color: RepositoryColor?,
