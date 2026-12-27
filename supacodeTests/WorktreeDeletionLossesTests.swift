@@ -51,6 +51,20 @@ struct DeletionQuestionTests {
     #expect(store.state.deletionQuestion?.note == "The folder and its local branch are deleted.")
   }
 
+  @Test(
+    .dependencies,
+    arguments: [
+      (true, "The two local branches are deleted too."),
+      (false, "The local branches stay."),
+    ])
+  func saysWhatHappensToTheBranchesOfCleanWorktrees(deletesBranches: Bool, note: String) async {
+    @Shared(.settingsFile) var settingsFile
+    $settingsFile.withLock { $0.global.deleteBranchOnDeleteWorktree = deletesBranches }
+    let store = makeStore(["a", "b"])
+    await ask(store, ["a", "b"])
+    #expect(store.state.deletionQuestion?.note == note)
+  }
+
   @Test(.dependencies) func saysPushedOnlyWhenEveryCommitIs() async {
     let store = makeStore(["a", "b"]) { worktree, _ in
       DeletionDetails(checkedOutBranch: worktree.name, commitsKeptOn: worktree.name == "a" ? "main" : nil)

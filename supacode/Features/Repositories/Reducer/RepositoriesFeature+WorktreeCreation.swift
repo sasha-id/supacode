@@ -1376,8 +1376,8 @@ extension RepositoriesFeature.State {
   }
 
   fileprivate func worktreeCreationTitle(of repository: Repository) -> String {
-    let name = Repository.sidebarDisplayName(custom: sidebar.customTitle(for: repository), fallback: repository.name)
-    return repository.host.map { "\(name) on \($0.alias)" } ?? name
+    let name = distinctRepositoryName(for: repository.id) ?? repository.name
+    return repository.host.map { "\(name) on \($0.authority)" } ?? name
   }
 
   /// Names in lower case that worktrees have or creations are about to take.

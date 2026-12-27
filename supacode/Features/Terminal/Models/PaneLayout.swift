@@ -366,6 +366,15 @@ nonisolated extension PaneLayout {
     return nil
   }
 
+  /// Where a content is, in words: "tab 2", or "pane 2, tab 1" where there are several panes.
+  func place(of contentID: ContentID) -> String? {
+    guard let (pane, tab) = tab(containingContent: contentID), let index = pane.tabs.index(id: tab.id)
+    else { return nil }
+    let place = "tab \(index + 1)"
+    guard panes.count > 1, let paneIndex = tree.leaves().firstIndex(of: pane.id) else { return place }
+    return "pane \(paneIndex + 1), \(place)"
+  }
+
   /// Resolves a CLI / deeplink pane token: a pane's own id, or the id of a tab
   /// or content the pane hosts.
   func pane(forToken token: UUID) -> Pane? {

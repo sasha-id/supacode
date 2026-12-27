@@ -30,8 +30,9 @@ struct AgentList: Equatable {
 
     var id: Key { Key(surfaceID: surfaceID, agent: agent) }
 
-    func place(tab: Int?) -> String {
-      [repository, agent?.displayName, tab.map { "tab \($0)" }].compactMap(\.self).joined(separator: ", ")
+    /// `tab` is `PaneLayout.place(of:)`.
+    func place(tab: String?) -> String {
+      [repository, agent?.displayName, tab].compactMap(\.self).joined(separator: ", ")
     }
   }
 
