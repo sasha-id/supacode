@@ -45,7 +45,7 @@ struct CommandPaletteField: View {
     .focused($isFocused)
     .onExitCommand { store.send(.setPresented(false)) }
     .onSubmit(onSubmit)
-    .task { isFocused = true }
+    .onArrivalInWindow { isFocused = true }
   }
 }
 
