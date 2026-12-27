@@ -230,6 +230,8 @@ extension RepositoriesFeature {
               branchAtQueryTime: branchSnapshot[worktreeID],
             )
           )
+          // The answer is about a branch that is not checked out any more.
+          guard branchSnapshot[worktreeID] ?? worktree.name == worktree.name else { continue }
           let mergedLifecycle = state.sidebarItems[id: worktreeID]?.lifecycle ?? .idle
           // Don't let a stale merge on a reused branch name auto-close a freshly recreated worktree (#794).
           if resolvedMergedAction != .ignore,
@@ -253,7 +255,7 @@ extension RepositoriesFeature {
             case .delete:
               deletions.append(
                 DeletionOrder(
-                  worktree: worktree, mergedBranch: branchSnapshot[worktreeID] ?? worktree.name,
+                  worktree: worktree, mergedBranch: worktree.name,
                   mergedCommit: pullRequest?.headCommitID, isAutomatic: true))
             case .ignore:
               break
@@ -779,7 +781,7 @@ extension RepositoriesFeature {
       detail: "Not \(action == .delete ? "deleted" : "archived"), \(work)",
       action: action == .delete
         ? .delete(.init(worktreeID: worktree.id, repositoryID: repositoryID))
-        : .archive(target))
+        : .archive(target, mergedBranch: worktree.name))
   }
 
   /// Detail tier: enrich only the selected worktree's open proposal, riding
