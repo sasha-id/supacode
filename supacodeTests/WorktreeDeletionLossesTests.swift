@@ -54,7 +54,7 @@ struct DeletionQuestionTests {
   @Test(
     .dependencies,
     arguments: [
-      (true, "The two local branches are deleted too, because each is checked out in its worktree."),
+      (true, "The two local branches are deleted too."),
       (false, "The local branches stay."),
     ])
   func saysWhatHappensToTheBranchesOfCleanWorktrees(deletesBranches: Bool, note: String) async {

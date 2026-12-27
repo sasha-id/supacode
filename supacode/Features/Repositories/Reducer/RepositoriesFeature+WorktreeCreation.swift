@@ -1339,22 +1339,12 @@ extension RepositoriesFeature.State {
 
   /// What the New Worktree sheet offers, in sidebar order.
   fileprivate var worktreeCreationChoices: [WorktreeCreationPromptFeature.RepositoryChoice] {
-    let choices = worktreeCreationRepositories.map { (repository: $0, title: worktreeCreationTitle(of: $0)) }
-    return choices.map { repository, title in
-      let path = repository.rootURL.pathComponents.dropFirst()
-      let others = choices.filter { $0.title == title && $0.repository.id != repository.id }
-        .map { $0.repository.rootURL.pathComponents.dropFirst() }
-      guard !others.isEmpty else { return .init(id: repository.id, title: title) }
-      // As much of the path's end as none of the others has.
-      let length = path.indices.first { length in !others.contains { $0.suffix(length) == path.suffix(length) } }
-      let end = path.suffix(length ?? path.count).joined(separator: "/")
-      return .init(id: repository.id, title: "\(title) (\(end))")
-    }
+    worktreeCreationRepositories.map { .init(id: $0.id, title: worktreeCreationTitle(of: $0)) }
   }
 
   fileprivate func worktreeCreationTitle(of repository: Repository) -> String {
-    let name = Repository.sidebarDisplayName(custom: sidebar.customTitle(for: repository), fallback: repository.name)
-    return repository.host.map { "\(name) on \($0.displayAuthority)" } ?? name
+    let name = distinctRepositoryName(for: repository.id) ?? repository.name
+    return repository.host.map { "\(name) on \($0.authority)" } ?? name
   }
 
   /// Names in lower case that worktrees have or creations are about to take.

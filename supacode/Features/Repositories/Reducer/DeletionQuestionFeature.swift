@@ -405,8 +405,7 @@ extension DeletionQuestionFeature.State {
         "\(branches.word.capitalized) local \(branches == 1 ? "branch is" : "branches are") deleted too; "
           + "the others stay.")
     } else {
-      sentences.append(
-        "The \(branches.word) local branches are deleted too, because each is checked out in its worktree.")
+      sentences.append("The \(branches.word) local branches are deleted too.")
     }
     let terminals = items.reduce(0) { $0 + $1.otherTerminals }
     if terminals > 0 {

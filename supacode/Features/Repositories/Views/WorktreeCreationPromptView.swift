@@ -38,12 +38,13 @@ struct WorktreeCreationPromptView: View {
       }
       KitForm {
         KitFormRow("Repository") {
-          KitPicker(
-            "Repository", selection: $store.repositoryID.sending(\.repositorySelected),
-            options: store.repositories.map(\.id)
-          ) { id in
-            KitBranchPickerLabel.shortened(
-              store.repositories.first { $0.id == id }?.title ?? store.repositoryName)
+          let title = store.repositories.first { $0.id == store.repositoryID }?.title ?? store.repositoryName
+          KitPopup("Repository", value: KitBranchPickerLabel.shortened(title)) {
+            Picker("Repository", selection: $store.repositoryID.sending(\.repositorySelected)) {
+              ForEach(store.repositories) { Text($0.title).tag($0.id) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
           }
           .disabled(store.isRepositoryFixed)
           .help(

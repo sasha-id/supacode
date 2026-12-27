@@ -82,15 +82,12 @@ struct WorktreeCreationPromptParentTests {
   @Test(.dependencies) func repositoriesWithTheSameNameAreToldApart() async {
     @Shared(.settingsFile) var settingsFile
     $settingsFile.withLock { $0.global.promptForWorktreeCreation = true }
-    let host = RemoteHost(alias: "box", username: "me", port: 2222)
-    let otherPort = RemoteHost(alias: "box", username: "me", port: 2223)
     let expected: [(location: RepositoryLocation, title: String)] = [
-      (.local(URL(fileURLWithPath: "/tmp/work/client/web")), "web (work/client/web)"),
-      (.local(URL(fileURLWithPath: "/tmp/home/client/web")), "web (home/client/web)"),
+      (.local(URL(fileURLWithPath: "/tmp/work/web")), "web (/tmp/work/web)"),
+      (.local(URL(fileURLWithPath: "/tmp/home/web")), "web (/tmp/home/web)"),
       (.local(URL(fileURLWithPath: "/tmp/docs")), "docs"),
-      (.remote(host, path: "/srv/web"), "web on me@box:2222"),
-      (.remote(otherPort, path: "/srv/web"), "web on me@box:2223 (srv/web)"),
-      (.remote(otherPort, path: "/opt/web"), "web on me@box:2223 (opt/web)"),
+      (.remote(RemoteHost(alias: "box"), path: "/srv/web"), "web (/srv/web) on box"),
+      (.remote(RemoteHost(alias: "box", port: 22), path: "/srv/web"), "web (/srv/web) on box:22"),
     ]
     let repositories = expected.map {
       Repository(
