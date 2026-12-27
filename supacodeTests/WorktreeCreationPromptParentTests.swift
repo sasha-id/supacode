@@ -576,6 +576,20 @@ struct WorktreeCreationPromptParentTests {
     await store.finish()
   }
 
+  @Test(.dependencies) func theQuestionOfALinkGoesWithItsCreation() async {
+    var state = makeStateWithPrompt(branchName: "feature/x")
+    let question = DeeplinkQuestion.creating(.init(script: "npm ci"))
+    state.worktreeCreationPrompt?.linkQuestion = question
+    state.worktreeCreationPrompt?.addsAnother = true
+    let store = makeFailingStore(state)
+
+    await store.send(.worktreeCreationPrompt(.presented(.createButtonTapped)))
+    await store.receive(\.createWorktreeInRepository)
+    #expect(store.state.pendingWorktrees.first?.linkQuestion == question)
+    await store.receive(\.createRandomWorktreeFailed)
+    await store.finish()
+  }
+
   @Test(.dependencies) func addAnotherKeepsSheet() async {
     var state = makeStateWithPrompt(branchName: "feature/print-view")
     state.worktreeCreationPrompt?.addsAnother = true

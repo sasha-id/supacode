@@ -109,7 +109,8 @@ extension RepositoriesFeature {
                 fetchOrigin: settingsFile.global.fetchOriginBeforeWorktreeCreation,
                 pendingID: pendingID,
                 background: background,
-                pin: pin
+                pin: pin,
+                linkQuestion: linkQuestion
               )
             )
           )
@@ -343,6 +344,7 @@ extension RepositoriesFeature {
         // subsequent success-path dismiss doesn't mistake it for a cancel.
         let parked = state.parkedWorktreeRequests.removeValue(forKey: repositoryID)
         prompt.isRepositoryFixed = false
+        let linkQuestion = prompt.linkQuestion
         let failed = state.pendingWorktrees.first { $0.id == prompt.failedCreationID }
         // The row of the failed try becomes the row of this one, unless the repository was changed.
         let retried = failed.flatMap { $0.repositoryID == repositoryID ? $0 : nil }
@@ -388,7 +390,8 @@ extension RepositoriesFeature {
               reuseExistingBranch: reuseExistingBranch,
               pendingID: pendingID,
               background: parked?.background ?? retried?.background ?? false,
-              pin: parked?.pin ?? retried?.pinned ?? false
+              pin: parked?.pin ?? retried?.pinned ?? false,
+              linkQuestion: linkQuestion
             )
           )
         )
@@ -445,8 +448,17 @@ extension RepositoriesFeature {
         Self.syncSidebar(&state)
         // Synchronous so the detail body never observes a brief `.idle` window
         // between the real-worktree swap and the setup-script path.
-        state.sidebarItems[id: worktree.id]?.lifecycle = .pending
-        state.sidebarItems[id: worktree.id]?.stepSince = carried?.startedAt
+        // Only a `.pending` row runs its setup script.
+        if Self.mayRunSetupScript(in: worktree, after: carried?.linkQuestion) {
+          state.sidebarItems[id: worktree.id]?.lifecycle = .pending
+          state.sidebarItems[id: worktree.id]?.stepSince = carried?.startedAt
+        } else {
+          state.show(
+            .failure(
+              "Setup script not run", id: .init("setup", worktree.id), subject: .init(worktree.name),
+              detail: "It changed after you allowed the link. Look at it, then run it yourself if you trust it.",
+              action: .showWorktree(worktree.id)))
+        }
         return .merge(
           carriedBackground
             ? .none
@@ -549,7 +561,8 @@ extension RepositoriesFeature {
         let reuseExistingBranch,
         let providedPendingID,
         let background,
-        let pin
+        let pin,
+        let linkQuestion
       ):
         guard let repository = state.repositories[id: repositoryID] else {
           state.show(
@@ -637,6 +650,7 @@ extension RepositoriesFeature {
             pinned: pin,
             reusesExistingBranch: reuseExistingBranch,
             draft: draft,
+            linkQuestion: linkQuestion,
             startedAt: now
           )
         )
@@ -1123,6 +1137,12 @@ extension RepositoriesFeature {
     .init("create", worktreeID)
   }
 
+  /// Whether the script is still the one the link's question showed. Without a question the person asked themselves.
+  private static func mayRunSetupScript(in worktree: Worktree, after question: DeeplinkQuestion?) -> Bool {
+    guard let question, let script = worktree.currentScript(\.setupScript) else { return true }
+    return question.command == DeeplinkQuestion.visible(script)
+  }
+
   /// The one check of what the sheet, the command line or a link asks for, before any git runs.
   private static func requestProblem(name: WorktreeCreationNameSource, refs: [String?]) -> String? {
     if case .explicit(let name) = name,
@@ -1238,6 +1258,19 @@ extension RepositoriesFeature {
     let cleanupClient = gitClient(for: worktree)
     return .run { send in
       do {
+        // It can have been opened from the sidebar since. Its commits are checked below.
+        let order = DeletionOrder(worktree: worktree, deletesBranch: false, isAutomatic: true)
+        if case .unsavedWork(let work) = try await cleanupClient.deletionVerdict(order) {
+          await send(
+            .showMessage(
+              .failure(
+                "Cancelled worktree kept", id: .init("clean up", worktree.id), subject: .init(worktree.name),
+                detail: "\(DeletionDetails.whyKept(work)). Delete it in the sidebar if you don't need it."
+              ))
+          )
+          await send(.reloadRepositories(animated: false))
+          return
+        }
         // A reused branch stays, so its own commits are no reason to keep the worktree.
         let losesCommits = keepsBranch ? false : try await cleanupClient.branchHasOwnCommits(worktree)
         guard !losesCommits else {
