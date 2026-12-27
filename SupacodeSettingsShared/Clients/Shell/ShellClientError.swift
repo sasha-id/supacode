@@ -13,7 +13,10 @@ public nonisolated struct ShellClientError: LocalizedError, Equatable, Sendable 
     self.exitCode = exitCode
   }
 
-  /// What the program itself said: its errors, else what it printed.
+  /// To tell failures apart: the phrase that does can stand in either.
+  public var allOutput: String { "\(stderr)\n\(stdout)" }
+
+  /// What to show of what the program said: its errors, else what it printed.
   public var output: String? {
     [stderr, stdout].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
   }

@@ -40,13 +40,20 @@ enum GitOperation: String {
 }
 
 enum GitClientError: LocalizedError {
-  case commandFailed(command: String, message: String)
+  /// `message` is for people, `allOutput` for `output`.
+  case commandFailed(command: String, message: String, allOutput: String? = nil)
   case symlinkedWorktree(path: String)
   case deletionRefused(String)
 
+  /// Everything git said, to tell failures apart.
+  nonisolated var output: String? {
+    guard case .commandFailed(_, let message, let allOutput) = self else { return nil }
+    return allOutput ?? message
+  }
+
   var errorDescription: String? {
     switch self {
-    case .commandFailed(let command, let message):
+    case .commandFailed(let command, let message, _):
       return message.isEmpty ? "Git command failed: \(command)" : message
     case .symlinkedWorktree(let path):
       return "Nothing was deleted: \(path) is a symbolic link to another folder. Remove the link, then try again."
@@ -701,7 +708,7 @@ struct GitClient {
         localePinned: true
       )
     } catch let error as GitClientError {
-      guard case .commandFailed(_, let message) = error, message.contains("has no upstream") else {
+      guard error.output?.contains("has no upstream") == true else {
         throw error
       }
     }
@@ -787,8 +794,8 @@ struct GitClient {
       // Classify on git's stderr alone, not the full description, so a repo path
       // that happens to contain the phrase can't mask a real error.
       let stderr: String
-      if let gitError = error as? GitClientError, case .commandFailed(_, let message) = gitError {
-        stderr = message
+      if let output = (error as? GitClientError)?.output {
+        stderr = output
       } else {
         stderr = "\(error)"
       }
@@ -1174,44 +1181,35 @@ struct GitClient {
     return trimmed
   }
 
-  /// The secret userinfo of a clone url (`token` or `user:password`) in its raw
-  /// in-url form so it matches what git echoes. An http(s) bare user is a token; an
-  /// ssh user (`git@host`) is just a login name, not a secret, so it is excluded.
-  /// nil when there is no credential to redact.
-  nonisolated static func cloneCredentials(of url: String) -> String? {
-    guard let components = URLComponents(string: url),
-      let user = components.percentEncodedUser, !user.isEmpty
-    else {
-      return nil
-    }
-    // An explicit password is a secret on any scheme; a bare user is one only on
-    // http(s). Redacting an ssh login name would mangle `git` and the host in
-    // surfaced output.
-    if let password = components.percentEncodedPassword, !password.isEmpty {
-      return "\(user):\(password)"
-    }
-    guard let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-      return nil
-    }
-    return user
+  /// What of a clone url nobody may read, raw as git echoes it: `token`, `user:password`,
+  /// and the whole query, which can be a signature. An http(s) bare user is a token; an ssh
+  /// user (`git@host`) is just a login name, and redacting it would mangle `git` and the
+  /// host in surfaced output.
+  nonisolated static func cloneCredentials(of url: String) -> [String] {
+    let parts = /^\s*([A-Za-z][A-Za-z0-9+.\-]*):\/\/(?:([^\/?#]*)@)?[^?#]*(\?[^#]+)?/
+    guard let match = url.firstMatch(of: parts) else { return [] }
+    let isHTTP = ["http", "https"].contains(match.1.lowercased())
+    var user = match.2.map(String.init) ?? ""
+    if user.hasSuffix(":") { user.removeLast() }
+    if !isHTTP, !user.contains(":") { user = "" }
+    // The query first: it can contain the user, and would no longer match once that is replaced. The user holds no `?`.
+    return [match.3.map(String.init) ?? "", user].filter { !$0.isEmpty }
   }
 
-  /// Replace `credentials` with `***` in `text`, a no-op when `credentials` is
-  /// nil. Matches the bare credential substring so it survives git's url
+  /// Replace `credentials` with `***` in `text`. Matches the bare credential substring so it survives git's url
   /// normalization (trailing slash, dropped `.git`, percent-encoding).
-  nonisolated static func redacting(_ text: String, credentials: String?) -> String {
-    guard let credentials else { return text }
-    return text.replacing(credentials, with: "***")
+  nonisolated static func redacting(_ text: String, credentials: [String]) -> String {
+    credentials.reduce(text) { $0.replacing($1, with: "***") }
   }
 
   /// Redact `credentials` from a shell error's captured output, leaving
-  /// non-`ShellClientError` errors (and a nil credential) untouched.
-  nonisolated static func redacting(_ error: Error, credentials: String?) -> Error {
-    guard let credentials, let shellError = error as? ShellClientError else { return error }
+  /// non-`ShellClientError` errors untouched.
+  nonisolated static func redacting(_ error: Error, credentials: [String]) -> Error {
+    guard let shellError = error as? ShellClientError else { return error }
     return ShellClientError(
-      command: shellError.command.replacing(credentials, with: "***"),
-      stdout: shellError.stdout.replacing(credentials, with: "***"),
-      stderr: shellError.stderr.replacing(credentials, with: "***"),
+      command: redacting(shellError.command, credentials: credentials),
+      stdout: redacting(shellError.stdout, credentials: credentials),
+      stderr: redacting(shellError.stderr, credentials: credentials),
       exitCode: shellError.exitCode
     )
   }
@@ -1907,12 +1905,7 @@ struct GitClient {
   /// True when `git worktree remove` failed only because the entry was already
   /// gone, so a remote removal with no local fallback can treat it as success.
   nonisolated private static func isWorktreeAlreadyRemoved(_ error: Error) -> Bool {
-    guard let gitError = error as? GitClientError,
-      case .commandFailed(_, let message) = gitError
-    else {
-      return false
-    }
-    let lowered = message.lowercased()
+    guard let lowered = (error as? GitClientError)?.output?.lowercased() else { return false }
     return lowered.contains("is not a working tree")
       || lowered.contains("no such file or directory")
   }
@@ -1999,10 +1992,11 @@ nonisolated private func wrapShellError(
   var exitCode: Int32 = -1
   if let shellError = error as? ShellClientError {
     exitCode = shellError.exitCode
-    gitError = .commandFailed(command: command, message: shellError.output ?? "")
+    gitError = .commandFailed(
+      command: command, message: shellError.output ?? "", allOutput: shellError.allOutput)
   } else {
     gitError = .commandFailed(command: command, message: error.localizedDescription)
   }
-  gitLogger.warning("git command failed operation=\(operation.rawValue) exit_code=\(exitCode) command=\(command)")
+  gitLogger.warning("git command failed operation=\(operation.rawValue) exit_code=\(exitCode)")
   return gitError
 }

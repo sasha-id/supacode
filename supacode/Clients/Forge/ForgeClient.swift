@@ -160,7 +160,8 @@ nonisolated struct PullRequestLookup: Equatable, Sendable {
 nonisolated extension PullRequestLookup.Outcome {
   init(_ error: any Error) {
     let message = error.localizedDescription
-    if ["auth login", "HTTP 401", "401 Unauthorized"].contains(where: message.localizedCaseInsensitiveContains) {
+    let output = (error as? GithubCLIError)?.output ?? (error as? GitLabCLIError)?.output ?? message
+    if ["auth login", "HTTP 401", "401 Unauthorized"].contains(where: output.localizedCaseInsensitiveContains) {
       self = .signedOut
       return
     }

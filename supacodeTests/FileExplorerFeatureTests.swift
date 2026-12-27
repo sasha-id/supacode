@@ -1180,7 +1180,8 @@ struct FileExplorerFeatureTests {
       $0.gitClient.stageFile = { _, _ in
         throw GitClientError.commandFailed(
           command: "git add",
-          message: "fatal: Unable to create '.git/index.lock': File exists"
+          message: "warning: slow disk",
+          allOutput: "warning: slow disk\nfatal: Unable to create '.git/index.lock': File exists"
         )
       }
     }

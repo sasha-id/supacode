@@ -1086,7 +1086,7 @@ struct FileExplorerFeature {
   private nonisolated static func operationError(_ error: Error, path: String) -> GitOperationError {
     // Log the full reason (git stderr survives on `GitClientError`) since the
     // user-facing message only conveys the category.
-    let text = (error as? GitClientError)?.errorDescription ?? error.localizedDescription
+    let text = (error as? GitClientError)?.output ?? error.localizedDescription
     logger.error("Git file operation failed for \(path): \(text)")
     let lowered = text.lowercased()
     let locked = lowered.contains("index.lock") || lowered.contains("another git process")

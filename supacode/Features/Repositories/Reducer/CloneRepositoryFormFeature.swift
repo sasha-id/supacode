@@ -44,7 +44,7 @@ struct RepositoryClone: Equatable, Identifiable {
 
   /// What went wrong, in a sentence. `progress` is how far it came.
   static func failureText(_ error: any Error, progress: String?) -> String {
-    let output = error.localizedDescription
+    let output = (error as? GitClientError)?.output ?? error.localizedDescription
     func says(_ phrases: String...) -> Bool { phrases.contains { output.contains($0) } }
     let isLost = says(
       "early EOF", "unexpected disconnect", "hung up", "RPC failed", "Connection reset", "Connection closed",
