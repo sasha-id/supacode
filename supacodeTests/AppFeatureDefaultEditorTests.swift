@@ -586,6 +586,56 @@ struct AppFeatureDefaultEditorTests {
     #expect(saved?.setupScript == "echo setup")
   }
 
+  /// What the app shows meanwhile is the last good file, which is not what the person saved for themselves.
+  @Test(.dependencies) func alwaysUseWritesNothingWhileTheFileIsBroken() async throws {
+    let worktree = makeWorktree()
+    let rootURL = worktree.repositoryRootURL
+    let key = RepositorySettingsKey(rootURL: rootURL)
+    let localURL = SupacodePaths.repositorySettingsURL(for: rootURL)
+    let globalStorage = SettingsTestStorage()
+    let localStorage = RepositoryLocalSettingsTestStorage()
+    let settingsFileURL = URL(fileURLWithPath: "/tmp/supacode-settings-\(UUID().uuidString).json")
+    var personal = RepositorySettings.default
+    personal.setupScript = "echo personal"
+    var good = RepositorySettings.default
+    good.setupScript = "echo shared"
+    try localStorage.save(JSONEncoder().encode(good), at: localURL)
+    let broken = Data("{\n<<<<<<< HEAD\n}".utf8)
+
+    try await withDependencies {
+      $0.settingsFileStorage = globalStorage.storage
+      $0.settingsFileURL = settingsFileURL
+      $0.repositoryLocalSettingsStorage = localStorage.storage
+    } operation: {
+      @Shared(.settingsFile) var settingsFile
+      $settingsFile.withLock { $0.repositories[key.repositoryID] = personal }
+      #expect(key.currentSettings().setupScript == "echo shared")
+      try localStorage.save(broken, at: localURL)
+      let saveCount = localStorage.saveCount
+      let store = TestStore(
+        initialState: AppFeature.State(
+          repositories: makeRepositoriesState(worktree: worktree), settings: SettingsFeature.State())
+      ) {
+        AppFeature()
+      }
+      store.exhaustivity = .off
+
+      await store.send(.openActionSelectionChanged(.zed, repositoryID: store.state.repositories.repositories[0].id))
+      await store.receive(\.repositories.showMessage)
+      await store.finish()
+
+      #expect(settingsFile.repositories[key.repositoryID] == personal)
+      #expect(localStorage.data(at: localURL) == broken)
+      #expect(localStorage.saveCount == saveCount)
+      #expect(
+        store.state.repositories.messages == [
+          .failure(
+            "The editor was not saved",
+            detail: "repo: supacode.json has a mistake in line 2. Fix it, then choose the editor again.")
+        ])
+    }
+  }
+
   /// The menu names a repository, and AppKit can keep it open or cached over a switch.
   @Test(.dependencies) func alwaysUseSetsRepositoryDefault() async {
     let named = makeWorktree()

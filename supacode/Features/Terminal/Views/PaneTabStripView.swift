@@ -53,7 +53,7 @@ extension PaneTabDragModel: Equatable {
   }
 }
 
-/// Which tabs the strip cannot show, written by the tabs and read by the button
+/// Which tabs the strip cannot show whole, written by the tabs and read by the button
 /// at the end alone, so scrolling never re-evaluates the strip.
 @MainActor @Observable final class PaneTabScrollModel {
   private(set) var outOfView: Set<TabID> = []
@@ -443,7 +443,6 @@ private struct PaneTabView: View {
   @State private var initialEditingTitle = ""
   @State private var cancelOnExit = false
   @State private var isDropTargeted = false
-  @State private var isOutOfView = false
   @FocusState private var isFieldFocused: Bool
   @Environment(CommandKeyObserver.self) private var commandKeyObserver
   @Environment(\.kitMetrics) private var metrics
@@ -511,7 +510,6 @@ private struct PaneTabView: View {
     .onGeometryChange(for: Bool.self) { proxy in
       TabOverflow.isOutOfView(proxy.size, visible: proxy.bounds(of: .scrollView(axis: .horizontal)))
     } action: {
-      isOutOfView = $0
       scroll.setOutOfView($0, tab.id)
     }
     .simultaneousGesture(
@@ -555,9 +553,6 @@ private struct PaneTabView: View {
       isDropTargeted = $0
     }
     .contextMenu { contextMenuItems }
-    // Only whole tabs show and take clicks.
-    .opacity(isOutOfView ? 0 : 1)
-    .allowsHitTesting(!isOutOfView)
     // Last: the modifiers above would hide them from the row.
     .layoutValue(
       key: PaneTabRowLayout.WidthKey.self,

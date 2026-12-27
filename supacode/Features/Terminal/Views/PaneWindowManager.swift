@@ -369,7 +369,6 @@ final class PaneWindowManager {
     case .beginRename(let tabID):
       terminalManager.sendLayout(worktreeID, .beginTabRename(id: tabID))
     case .selectTab(let tabID):
-      terminalManager.sendLayout(worktreeID, .wakeTab(id: tabID))
       terminalManager.sendLayout(worktreeID, .selectTab(id: tabID))
     case .runScript:
       terminalManager.appStore?.send(.runScript)
@@ -658,6 +657,11 @@ private struct WindowedPaneRootView: View {
         }
         .onChange(of: Self.title(for: pane, runtime: runtime)) { _, title in
           updateWindowTitle(title)
+        }
+        // `WorktreeLayoutView` does this for the selected worktree only.
+        .onChange(of: pane.selectedTab?.content.id) {
+          guard windowIsKey() else { return }
+          manager.hostIfExists(for: worktreeID)?.focusSelectedTab()
         }
         .focusedSceneAction(
           \.newTerminalAction,

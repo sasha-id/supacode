@@ -398,7 +398,8 @@ struct AgentAlertTests {
     isBlocked: Bool = false,
     branch: String = "monthly-statements",
     host: RemoteHost? = nil,
-    question: String? = nil
+    question: String? = nil,
+    messages: Int = 1
   ) -> TestStoreOf<AppFeature> {
     let root = URL(fileURLWithPath: "/tmp/ledger-api")
     let worktree = Worktree(
@@ -413,9 +414,11 @@ struct AgentAlertTests {
     repositories.sidebarItems[id: Self.worktreeID]?.surfaceIDs = [surfaceID]
     repositories.sidebarItems[id: Self.worktreeID]?.agentSnapshot = presence.rowSnapshot(across: [surfaceID])
     if let question {
-      let message = WorktreeTerminalNotification(
-        surfaceID: surfaceID, title: "", body: question, createdAt: Date(timeIntervalSince1970: 100), isRead: false)
-      repositories.sidebarItems[id: Self.worktreeID]?.notifications = [message]
+      let notifications = (0..<messages).map { _ in
+        WorktreeTerminalNotification(
+          surfaceID: surfaceID, title: "", body: question, createdAt: Date(timeIntervalSince1970: 100), isRead: false)
+      }
+      repositories.sidebarItems[id: Self.worktreeID]?.notifications = IdentifiedArray(uniqueElements: notifications)
     }
     repositories.reconcileSidebarForTesting()
     repositories.sidebarItems[id: Self.worktreeID]?.host = host
@@ -614,11 +617,12 @@ struct AgentAlertTests {
   }
 
   @Test(.dependencies) func whatIsMarkedAsReadIsNotUnreadInEarlier() async throws {
-    let marked = LockIsolated<[UUID]>([])
+    let marked = LockIsolated<[Set<UUID>]>([])
     let waiting = makeStore(.awaitingInput, question: "Which rounding rule?")
-    let finished = makeStore(.busy, question: "All tests pass.")
+    // All its messages go in one change.
+    let finished = makeStore(.busy, question: "All tests pass.", messages: 3)
     for store in [waiting, finished] {
-      store.dependencies.terminalClient.markNotificationRead = { _, id in marked.withValue { $0.append(id) } }
+      store.dependencies.terminalClient.markNotificationsRead = { _, ids in marked.withValue { $0.append(ids) } }
     }
     let key = AgentPresenceFeature.PresenceKey(agent: .codex, surfaceID: surfaceID)
     await waiting.send(.repositories(.agentStatus(.markAgentRead(key))))
@@ -628,10 +632,10 @@ struct AgentAlertTests {
     await finished.send(.repositories(.agentStatus(.markAllFinishedRead)))
     await settle(finished)
 
-    let messages = [waiting, finished].flatMap { store in
-      store.state.repositories.sidebarItems[id: Self.worktreeID]?.notifications.map(\.id) ?? []
+    let messages = [waiting, finished].map { store in
+      Set(store.state.repositories.sidebarItems[id: Self.worktreeID]?.notifications.map(\.id) ?? [])
     }
-    #expect(messages.count == 2)
+    #expect(messages.map(\.count) == [1, 3])
     #expect(marked.value == messages)
   }
 }

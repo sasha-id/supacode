@@ -27,7 +27,7 @@ struct TerminalClient {
   var selectedSurfaceID: @MainActor @Sendable (Worktree.ID) -> UUID?
   /// Whether the user is looking at this surface right now.
   var isSurfaceViewed: @MainActor @Sendable (UUID) -> Bool
-  var markNotificationRead: @MainActor @Sendable (Worktree.ID, UUID) -> Void
+  var markNotificationsRead: @MainActor @Sendable (Worktree.ID, Set<UUID>) -> Void
   /// Marks every notification in every worktree read (menu bar "Mark All as Read").
   /// Blocking scripts (setup / archive / delete / run) bypass zmx and die
   /// with the app, so the auto-mode quit confirmation needs to know.
@@ -215,7 +215,7 @@ extension TerminalClient: DependencyKey {
     selectedTabID: { _ in fatalError("TerminalClient.selectedTabID not configured") },
     selectedSurfaceID: { _ in fatalError("TerminalClient.selectedSurfaceID not configured") },
     isSurfaceViewed: { _ in fatalError("TerminalClient.isSurfaceViewed not configured") },
-    markNotificationRead: { _, _ in fatalError("TerminalClient.markNotificationRead not configured") },
+    markNotificationsRead: { _, _ in fatalError("TerminalClient.markNotificationsRead not configured") },
     hasInflightBlockingScripts: { fatalError("TerminalClient.hasInflightBlockingScripts not configured") },
     terminateAllSessions: { fatalError("TerminalClient.terminateAllSessions not configured") },
     reapOrphanSessions: { _ in fatalError("TerminalClient.reapOrphanSessions not configured") },
@@ -238,7 +238,7 @@ extension TerminalClient: DependencyKey {
     selectedTabID: unimplemented("TerminalClient.selectedTabID", placeholder: nil),
     selectedSurfaceID: unimplemented("TerminalClient.selectedSurfaceID", placeholder: nil),
     isSurfaceViewed: { _ in false },
-    markNotificationRead: unimplemented("TerminalClient.markNotificationRead"),
+    markNotificationsRead: unimplemented("TerminalClient.markNotificationsRead"),
     hasInflightBlockingScripts: unimplemented("TerminalClient.hasInflightBlockingScripts", placeholder: false),
     terminateAllSessions: unimplemented("TerminalClient.terminateAllSessions"),
     reapOrphanSessions: unimplemented("TerminalClient.reapOrphanSessions"),

@@ -231,12 +231,31 @@ final class WorktreeTerminalManager {
     // knows the surface. Attribution stays with the surface id either way: the
     // OSC leg gets it from the receiving surface, this one from the envelope.
     server.onContextSignal = { [weak self] id, metadata, surfaceID in
-      guard let host = self?.hosts.values.first(where: { $0.isKnownSurface(surfaceID) }) else {
-        terminalLogger.debug("Dropped socket context signal for unknown surface \(surfaceID)")
+      guard let self else { return }
+      guard let host = self.hosts.values.first(where: { $0.isKnownSurface(surfaceID) }) else {
+        self.handlePresenceSignalWithoutHost(surfaceID: surfaceID, id: id, metadata: metadata)
         return
       }
       host.handleContextSignal(surfaceID: surfaceID, id: id, metadata: metadata)
     }
+  }
+
+  /// A restored worktree has no host until it is opened, while its agents run on in their sessions. The hydrated
+  /// layout knows their surfaces, so what they report still counts.
+  private func handlePresenceSignalWithoutHost(surfaceID: UUID, id: String, metadata: String) {
+    let contentID = ContentID(rawValue: surfaceID)
+    let worktreeID = appStore?.withState { state in
+      state.terminals.layouts.first { $0.layout.tab(containingContent: contentID) != nil }?.id
+    }
+    guard let worktreeID,
+      case .success(let event) = AgentSignal.presenceEvent(
+        id: id, metadata: metadata, surfaceID: surfaceID, surfaceExists: true,
+        carriesLocalPID: remoteHost(of: worktreeID) == nil)
+    else {
+      terminalLogger.debug("Dropped socket context signal for surface \(surfaceID) without a host")
+      return
+    }
+    dispatchHookEvent(event)
   }
 
   /// Holds `.idle` for a debounce window so PostToolUse / PreToolUse storms don't flap downstream UI.
@@ -404,7 +423,6 @@ final class WorktreeTerminalManager {
       let delivery = host(for: worktree).sendInput(input, toTab: tabID, focusing: focusing)
       emit(.tabInputSent(requestID: requestID, delivery: delivery))
     case .selectTab(let worktree, let tabID):
-      sendLayout(worktree.id, .wakeTab(id: tabID))
       sendLayout(worktree.id, .selectTab(id: tabID))
       host(for: worktree).focusSelectedTab()
     case .selectTabAtIndex(let worktree, let index):
@@ -474,7 +492,6 @@ final class WorktreeTerminalManager {
       !focusedPane.tabs.isEmpty
     else { return }
     let target = focusedPane.tabs[min(max(index, 1), focusedPane.tabs.count) - 1]
-    sendLayout(worktree.id, .wakeTab(id: target.id))
     sendLayout(worktree.id, .selectTab(id: target.id))
   }
 
@@ -488,9 +505,7 @@ final class WorktreeTerminalManager {
     else { return }
     let count = focusedPane.tabs.count
     let targetIndex = forward ? (index + 1) % count : (index - 1 + count) % count
-    let target = focusedPane.tabs[targetIndex]
-    sendLayout(worktree.id, .wakeTab(id: target.id))
-    sendLayout(worktree.id, .selectTab(id: target.id))
+    sendLayout(worktree.id, .selectTab(id: focusedPane.tabs[targetIndex].id))
   }
 
   private func focusSurface(in worktree: Worktree, tabID: TabID, surfaceID: UUID, input: String?) {
@@ -792,9 +807,6 @@ final class WorktreeTerminalManager {
       // follows; fall back to the theme background here.
       self?.refreshFocusedSurfaceBackground()
     }
-    // Hibernation keeps the zmx sessions and presence records; only the pending
-    // idle-debounce tasks for the torn-down surfaces need cancelling.
-    host.onSurfacesHibernated = { [weak self] ids in self?.cancelPendingIdleHooks(forSurfaceIDs: ids) }
     // A hibernate / wake leaves the surface set unchanged, so re-emit the row
     // projection here or the sidebar sleep marker never tracks dormancy.
     host.onDormancyChanged = { [weak self] in self?.emitProjection(for: worktree.id) }
@@ -956,17 +968,19 @@ final class WorktreeTerminalManager {
     runBlockingScript(in: host.worktree, kind: .script(script), script: script.command, focusing: true)
   }
 
-  /// Starts a new shell in the folder of an ended tab. A session of it that still waits on this Mac ends first; one on
-  /// the host stays, and the new connection attaches to it.
+  /// Starts an ended tab again. After a lost connection the session that still waits on this Mac ends first; one on the
+  /// host stays, and the new connection attaches to it. A tab that ended right away may only have lost its zmx client,
+  /// so nothing is killed: zmx attaches to a session that runs on and starts a new shell when there is none.
   func restartEndedTab(_ tabID: TabID, worktreeID: Worktree.ID) {
     guard let host = hosts[worktreeID], let contentID = host.tab(withID: tabID)?.content.id,
-      host.ending(of: contentID) != nil, restartingTabs.insert(tabID).inserted
+      let ending = host.ending(of: contentID), restartingTabs.insert(tabID).inserted
     else { return }
     sendLayout(worktreeID, .selectTab(id: tabID))
     commitLiveState(of: contentID, worktreeID: worktreeID)
-    sessionsToKillLocalOnly.insert(contentID.rawValue)
+    let killsSession = if case .endedRightAway = ending { false } else { true }
+    if killsSession { sessionsToKillLocalOnly.insert(contentID.rawValue) }
     Task { @MainActor [weak self] in
-      await self?.killSession(for: contentID, worktreeID: worktreeID)
+      if killsSession { await self?.killSession(for: contentID, worktreeID: worktreeID) }
       guard let self else { return }
       self.restartingTabs.remove(tabID)
       guard host.tab(withID: tabID)?.content.id == contentID else { return }
@@ -2023,9 +2037,8 @@ final class WorktreeTerminalManager {
     hosts[worktreeID]?.tabID(containing: surfaceID)
   }
 
-  func markNotificationRead(worktreeID: Worktree.ID, notificationID: UUID) {
-    hosts[worktreeID]?.markNotificationRead(id: notificationID)
-    emitProjection(for: worktreeID)
+  func markNotificationsRead(worktreeID: Worktree.ID, notificationIDs: Set<UUID>) {
+    hosts[worktreeID]?.markNotificationsRead(ids: notificationIDs)
   }
 
   /// Indicator and projection updates propagate via each state's notification

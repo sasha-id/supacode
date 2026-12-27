@@ -234,6 +234,28 @@ struct SettingOverrideTests {
     #expect(store.state.settings.scripts == pulled.scripts)
   }
 
+  @Test(.dependencies) func renamingAScriptKeepsItsCommandFromTheFile() async throws {
+    var settings = RepositorySettings.default
+    settings.scripts = [
+      ScriptDefinition(kind: .custom, name: "Web", command: "npm start"),
+      ScriptDefinition(kind: .test, command: "npm test"),
+    ]
+    try save(settings)
+    let store = makeStore(settings)
+    await store.send(.binding(.set(\.settings.scripts[0].name, "Site")))
+    var pulled = settings
+    pulled.scripts[0].command = "npm run dev"
+    pulled.scripts[0].tintColor = .teal
+    pulled.scripts.remove(at: 1)
+    try save(pulled)
+    await store.send(.saveTypedText)
+
+    pulled.scripts[0].name = "Site"
+    #expect(store.state.settings.scripts == pulled.scripts)
+    let file = try JSONDecoder().decode(RepositorySettings.self, from: #require(storage.data(at: fileURL)))
+    #expect(file.scripts == pulled.scripts)
+  }
+
   @Test(.dependencies) func resetCancelsAFolderCheck() async throws {
     let store = makeStore(overridden)
     await store.send(.worktreeFolderEntered("/tmp"))

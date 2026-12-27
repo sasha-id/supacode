@@ -18,6 +18,8 @@ struct PendingWorktree: Identifiable, Equatable {
   var failure: RowFailure?
   /// What was typed, to open the prompt again with it. `nil` when no prompt was used.
   var draft: WorktreeCreationPromptFeature.State?
+  /// The link's question that was answered. Only the setup script it showed may run.
+  let linkQuestion: DeeplinkQuestion?
   let startedAt: Date?
 
   init(
@@ -28,6 +30,7 @@ struct PendingWorktree: Identifiable, Equatable {
     pinned: Bool = false,
     reusesExistingBranch: Bool = false,
     draft: WorktreeCreationPromptFeature.State? = nil,
+    linkQuestion: DeeplinkQuestion? = nil,
     startedAt: Date? = nil
   ) {
     self.id = id
@@ -37,6 +40,7 @@ struct PendingWorktree: Identifiable, Equatable {
     self.pinned = pinned
     self.reusesExistingBranch = reusesExistingBranch
     self.draft = draft
+    self.linkQuestion = linkQuestion
     self.startedAt = startedAt
   }
 }

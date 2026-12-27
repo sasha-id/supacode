@@ -229,6 +229,33 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     )
   }
 
+  /// The list of repositories is empty when the settings cannot be read, so it says nothing about the archive.
+  @Test(.dependencies, arguments: [true, false])
+  func archivedEntriesStayWhileTheSettingsCannotBeRead(isUnreadable: Bool) async {
+    let archivedID = WorktreeID("/tmp/repo/feature")
+    let state = RepositoriesFeature.State()
+    state.$sidebar.withLock { sidebar in
+      sidebar.sections["/tmp/repo"] = .init(
+        buckets: [.archived: .init(items: [archivedID: .init(archivedAt: Date(timeIntervalSince1970: 0))])])
+    }
+    let store = TestStore(initialState: state) {
+      RepositoriesFeature()
+    } withDependencies: {
+      $0.settingsFileStorage = SettingsFileStorage(
+        load: { _ in throw CocoaError(isUnreadable ? .fileReadNoPermission : .fileReadNoSuchFile) },
+        save: { _, _ in })
+      $0.settingsFileURL = URL(fileURLWithPath: "/tmp/supacode-settings-\(UUID().uuidString).json")
+      $0.settingsStoreHealth = SettingsStoreHealth()
+    }
+    store.exhaustivity = .off
+
+    await store.send(.repositoriesLoaded([], failures: [], roots: [], animated: false))
+    await store.finish()
+
+    let archived = store.state.sidebar.sections["/tmp/repo"]?.buckets[.archived]?.items[archivedID]
+    #expect((archived != nil) == isUnreadable)
+  }
+
   @Test func selectWorktreeSendsDelegate() async {
     let worktree = makeWorktree(id: "/tmp/wt", name: "fox")
     let repository = makeRepository(id: "/tmp/repo", worktrees: [worktree])

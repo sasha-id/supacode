@@ -14,8 +14,8 @@ struct SidebarMessage: Equatable, Identifiable {
     case showWorktree(Worktree.ID)
     case showFailed
     case editCreation(Worktree.ID)
-    /// Asks first where something runs, as from the menu.
-    case archive(RepositoriesFeature.ArchiveWorktreeTarget)
+    /// Asks first where something runs, as from the menu. Only while `mergedBranch` is checked out there.
+    case archive(RepositoriesFeature.ArchiveWorktreeTarget, mergedBranch: String)
     case delete(RepositoriesFeature.DeleteWorktreeTarget)
     case undoArchive([RepositoriesFeature.ArchiveWorktreeTarget])
     case undoUnarchive([RepositoriesFeature.ArchiveWorktreeTarget])
@@ -24,7 +24,7 @@ struct SidebarMessage: Equatable, Identifiable {
     var worktreeID: Worktree.ID? {
       switch self {
       case .showTab(let id, _), .showWorktree(let id), .editCreation(let id): id
-      case .archive(let target): target.worktreeID
+      case .archive(let target, _): target.worktreeID
       case .delete(let target): target.worktreeID
       case .showFailed, .undoArchive, .undoUnarchive: nil
       }

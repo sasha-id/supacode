@@ -183,6 +183,22 @@ struct ArchiveQuestionTests: RepositoriesFeatureTestSupport {
     #expect(store.state.archiveQuestion?.items.first?.question?.command == "make distclean")
   }
 
+  @Test(.dependencies) func asksAgainWhenAnotherBranchWasCheckedOut() async {
+    let store = makeStore(["owl"]) { state in
+      state.githubIntegrationAvailability = .disabled
+      work(.working, in: "owl", &state)
+    }
+    await store.send(.requestArchiveWorktree(worktree("owl").id, RepositoryID(Self.root)))
+    await store.send(.worktreeBranchNameLoaded(worktreeID: worktree("owl").id, name: "fox"))
+    await store.send(.archiveQuestion(.presented(.archiveTapped(idleOnly: false))))
+    await store.receive(\.archiveQuestion.delegate.archive)
+    #expect(store.state.archiveQuestion?.hasChanged == true)
+    #expect(store.state.archiveQuestion?.title == "Archive fox?")
+    await store.finish()
+    await store.skipReceivedActions(strict: false)
+    #expect(!store.state.isWorktreeArchived(worktree("owl").id))
+  }
+
   @Test(.dependencies) func archivesTheIdleOnes() async {
     let store = makeStore(["owl", "fox", "elk"]) { state in
       work(.waiting, in: "owl", &state)
@@ -219,6 +235,56 @@ struct ArchiveQuestionTests: RepositoriesFeatureTestSupport {
     let now = ArchiveQuestionFeature.State(targets: targets, in: later)
     #expect(now.goesBeyond(shown, for: [worktree("elk").id]))
     #expect(!now.goesBeyond(shown, for: [worktree("owl").id]))
+  }
+
+  @Test(.dependencies) func asksWhenATerminalShowsProgress() async {
+    let store = makeStore(["owl"]) { state in
+      state.sidebarItems[id: worktree("owl").id]?.surfaceIDs = [UUID()]
+      state.sidebarItems[id: worktree("owl").id]?.isProgressBusy = true
+    }
+    await store.send(.requestArchiveWorktree(worktree("owl").id, RepositoryID(Self.root)))
+    #expect(
+      store.state.archiveQuestion?.text
+        == "A program that shows its progress is running in it and will be stopped. All its terminals close. "
+        + "Files and the branch stay.")
+    #expect(store.state.archiveQuestion?.items.first?.question?.button == "Stop and Archive")
+    #expect(!store.state.isWorktreeArchived(worktree("owl").id))
+  }
+
+  @Test(.dependencies) func theProgressOfAnAgentOrAScriptIsNotAnotherProgram() async {
+    let store = makeStore(["owl", "elk"]) { state in
+      work(.working, in: "owl", &state)
+      state.sidebarItems[id: worktree("elk").id]?.runningScripts = [
+        .init(id: Self.script.id, tint: .blue, name: "npm run dev")
+      ]
+      for name in ["owl", "elk"] { state.sidebarItems[id: worktree(name).id]?.isProgressBusy = true }
+    }
+    await store.send(.requestArchiveWorktrees(["owl", "elk"].map(target)))
+    let question = store.state.archiveQuestion
+    #expect(question?.busy.map(\.summary) == ["Claude Code is working", "“npm run dev” is running"])
+    #expect(question?.text == "One agent and one script would be stopped. Files and the branch stay.")
+  }
+
+  @Test(.dependencies) func aWorktreeThatShowsProgressIsNotIdle() async {
+    let store = makeStore(["owl", "fox", "elk"]) { state in
+      work(.waiting, in: "owl", &state)
+      state.sidebarItems[id: worktree("fox").id]?.isProgressBusy = true
+    }
+    await store.send(.requestArchiveWorktrees(["owl", "fox", "elk"].map(target)))
+    let question = store.state.archiveQuestion
+    #expect(question?.text == "One agent and running programs would be stopped. Files and the branch stay.")
+    #expect(question?.busy.map(\.summary) == ["Claude Code needs you", "A program is running"])
+    #expect(question?.idle.map(\.id) == [worktree("elk").id])
+
+    // A build starts under the open question.
+    let projection = WorktreeRowProjection(
+      surfaceIDs: [], isProgressBusy: true, hasUnseenNotifications: false, notifications: [])
+    await store.send(.sidebarItems(.element(id: worktree("elk").id, action: .terminalProjectionChanged(projection))))
+    await store.send(.archiveQuestion(.presented(.archiveTapped(idleOnly: true))))
+    await store.receive(\.archiveQuestion.delegate.archive)
+    #expect(store.state.archiveQuestion?.hasChanged == true)
+    #expect(store.state.archiveQuestion?.idle.isEmpty == true)
+    #expect(store.state.archivedWorktreeIDs.isEmpty)
   }
 
   @Test(.dependencies) func aFailedArchiveScriptIsNotCalledArchived() async {

@@ -1557,6 +1557,14 @@ struct GitClient {
   /// content is not recoverable from the reflog, so callers must confirm first.
   nonisolated func discardTrackedFile(_ relativePath: String, in worktreeURL: URL) async throws {
     let path = worktreeURL.path(percentEncoded: false)
+    // Git would delete a folder that took the place of the file, with all in it. Only a submodule is one.
+    if FileExplorerClient.isDirectory(at: worktreeURL.appending(path: relativePath)) {
+      let entry = try await runGit(
+        operation: .discardFile, arguments: ["--literal-pathspecs", "-C", path, "ls-tree", "HEAD", "--", relativePath])
+      guard entry.hasPrefix("160000 ") else {
+        throw GitClientError.commandFailed(command: "git restore", message: "A folder took the place of the file.")
+      }
+    }
     _ = try await runGit(
       operation: .discardFile,
       arguments: [

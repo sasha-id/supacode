@@ -34,7 +34,7 @@ struct PaneEndingLine: View {
           services?.runScriptAgain(in: tab.id)
         }
       } else if !tab.isLocked {
-        KitButton("Restart", icon: .refresh, help: "Start a new shell in this tab") {
+        KitButton("Restart", icon: .refresh, help: "Reconnect this tab, or start a new shell if its session ended") {
           services?.restartEndedTab(tab.id)
         }
       }

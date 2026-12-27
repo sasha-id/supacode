@@ -16,6 +16,8 @@ nonisolated struct DeeplinkQuestion: Equatable, Sendable {
     var script: ScriptDefinition?
     /// The scripts that are running and end.
     var stoppedScripts: [ScriptDefinition] = []
+    /// A terminal shows progress that no agent or script above accounts for.
+    var showsProgress = false
     /// Runs before the worktree is archived.
     var archiveScript: String?
     /// How long the archive keeps it, `nil` for always.
@@ -42,10 +44,12 @@ nonisolated struct DeeplinkQuestion: Equatable, Sendable {
   /// What stops, to notice when more would by the time of the answer. A running script counts as a terminal.
   var agents: Set<AgentPresenceFeature.PresenceKey> = []
   var surfaces: Set<UUID> = []
+  var showsProgress = false
 
   /// Whether someone who agreed to `shown` did not agree to this.
   func goesBeyond(_ shown: Self) -> Bool {
     command != shown.command || !agents.isSubset(of: shown.agents) || !surfaces.isSubset(of: shown.surfaces)
+      || (showsProgress && !shown.showsProgress)
   }
 }
 
@@ -83,6 +87,9 @@ extension DeeplinkQuestion {
       return question
     case .archive:
       var sentences = [stopping(subject), stoppingScripts(subject)].compactMap(\.self)
+      if subject.showsProgress {
+        sentences.append("A program that shows its progress is running in it and will be stopped.")
+      }
       let stops = !sentences.isEmpty
       // The terminal of a script goes without saying.
       if !subject.agents.isEmpty || subject.surfaces.count > subject.stoppedScripts.count {
@@ -152,7 +159,7 @@ extension DeeplinkQuestion {
     self.init(
       title: title, detail: detail, button: button, command: command, isDestructive: isDestructive,
       agents: Set(subject.agents.map(\.id)),
-      surfaces: subject.surfaces.union(subject.stoppedScripts.map(\.id)))
+      surfaces: subject.surfaces.union(subject.stoppedScripts.map(\.id)), showsProgress: subject.showsProgress)
   }
 
   /// `count` is the number of worktrees.
@@ -265,6 +272,9 @@ extension RepositoriesFeature.State {
   /// What archiving `worktree` ends and starts now.
   func archiveSubject(of worktree: Worktree) -> DeeplinkQuestion.Subject {
     var subject = stoppedSubject(of: worktree)
+    // Agents and scripts show progress too, and the row does not say whose it is.
+    subject.showsProgress =
+      sidebarItems[id: worktree.id]?.isProgressBusy == true && subject.agents.isEmpty && subject.stoppedScripts.isEmpty
     subject.archiveScript = worktree.currentScript(\.archiveScript)
     subject.keptFor = autoDeleteArchivedWorktreesAfterDays
     return subject

@@ -46,7 +46,6 @@ final class WorktreeContentHost {
   @ObservationIgnored var onRemoteImagePasteStatus: ((RemoteImagePaste.Status) -> Void)?
   @ObservationIgnored var onSetupScriptConsumed: (() -> Void)?
   @ObservationIgnored var onSurfacesClosed: ((Set<UUID>) -> Void)?
-  @ObservationIgnored var onSurfacesHibernated: ((Set<UUID>) -> Void)?
   @ObservationIgnored var onDormancyChanged: (() -> Void)?
   @ObservationIgnored var onAgentHookEvent: ((AgentHookEvent) -> Void)?
   @ObservationIgnored var onProgramStatus: ((UUID, ProgramStatusReport) -> Void)?
@@ -373,12 +372,13 @@ final class WorktreeContentHost {
     emitNotificationStateChanged()
   }
 
-  func markNotificationRead(id notificationID: WorktreeTerminalNotification.ID) {
-    guard let index = notifications.firstIndex(where: { $0.id == notificationID }),
-      !notifications[index].isRead
-    else { return }
-    notifications[index].isRead = true
-    decrementUnseenCount(notifications[index].surfaceID)
+  func markNotificationsRead(ids: Set<WorktreeTerminalNotification.ID>) {
+    let unread = notifications.indices.filter { !notifications[$0].isRead && ids.contains(notifications[$0].id) }
+    guard !unread.isEmpty else { return }
+    for index in unread {
+      notifications[index].isRead = true
+      decrementUnseenCount(notifications[index].surfaceID)
+    }
     emitNotificationStateChanged()
   }
 
@@ -834,8 +834,9 @@ final class WorktreeContentHost {
   /// before either is met lands as soon as both are. A no-op until then.
   @discardableResult
   private func resolvePendingFocus() -> Bool {
-    guard pendingFocusClaim, isWorktreeSelected,
+    guard pendingFocusClaim,
       let contentID = focusedContentID,
+      isWorktreeSelected || isInWindowedPane(contentID),
       let surface = liveSurface(contentID),
       surface.window?.isKeyWindow == true
     else { return false }
@@ -1310,7 +1311,8 @@ final class WorktreeContentHost {
   /// and dormancy transitions fire the hibernate / wake handlers.
   func reconcileContentLifecycle() {
     guard let layout = layout() else { return }
-    let current = Set(layout.allContentIDs.map(\.rawValue))
+    let contentIDs = layout.allContentIDs
+    let current = Set(contentIDs.map(\.rawValue))
     let removed = lastSweptContentIDs.subtracting(current)
     lastSweptContentIDs = current
     for surfaceID in removed {
@@ -1321,12 +1323,13 @@ final class WorktreeContentHost {
     for tabID in blockingScripts.keys where tab(withID: tabID) == nil {
       handleBlockingScriptTabClosed(tabID: tabID)
     }
-    let dormant = Set(current.filter { isDormantSurface($0) })
+    if !removed.isEmpty { emitTaskStatusIfChanged() }
+    let dormant = Set(contentIDs.filter { runtime.renderer(for: $0) == nil }.map(\.rawValue))
     let hibernated = dormant.subtracting(lastDormantContentIDs)
     let woken = lastDormantContentIDs.subtracting(dormant).intersection(current)
     lastDormantContentIDs = dormant
     if !hibernated.isEmpty {
-      handleSurfacesHibernated(hibernated)
+      handleSurfacesHibernated()
     }
     for surfaceID in woken {
       handleSurfaceWoken(surfaceID)
@@ -1365,8 +1368,7 @@ final class WorktreeContentHost {
 
   /// A content hibernated: keep its counter and dedupe state, cancel nothing
   /// but the held OSC (the dormant watcher re-ingests).
-  func handleSurfacesHibernated(_ surfaceIDs: Set<UUID>) {
-    onSurfacesHibernated?(surfaceIDs)
+  func handleSurfacesHibernated() {
     reconcileDormantWatchers()
     for tabID in Array(lastTabProgressDisplays.keys) {
       emitTabProgressDisplay(for: tabID)
@@ -1396,16 +1398,15 @@ final class WorktreeContentHost {
 
   func reconcileDormantWatchers() {
     let dormant = Set(
-      (layout()?.allContentIDs ?? [])
-        .map(\.rawValue)
-        .filter { isDormantSurface($0) && contentUsesZmx($0) }
+      (layout()?.panes.flatMap(\.tabs) ?? [])
+        .filter { runtime.renderer(for: $0.content.id) == nil && Self.usesZmx($0) }
+        .map(\.content.id.rawValue)
     )
     dormantSessionWatchers.reconcile(dormantSurfaceIDs: dormant)
   }
 
   /// Only zmx-backed sessions have a socket to watch or a replay to protect.
-  private func contentUsesZmx(_ surfaceID: UUID) -> Bool {
-    guard let tab = layout()?.tab(containingContent: ContentID(rawValue: surfaceID))?.tab else { return false }
+  private static func usesZmx(_ tab: TabItem) -> Bool {
     guard case .terminal(let state) = tab.content.state else { return false }
     return state.launch?.bypassZmx != true
   }

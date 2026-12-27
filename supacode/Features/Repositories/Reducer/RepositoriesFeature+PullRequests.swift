@@ -220,6 +220,8 @@ extension RepositoriesFeature {
             continue
           }
           let pullRequest = pullRequestsByWorktreeID[worktreeID] ?? nil
+          // New settings drop the snapshot of a running look. Its pull request still names its branch.
+          let askedBranch = branchSnapshot[worktreeID] ?? pullRequest?.headRefName
           let previousPullRequest = state.sidebarItems[id: worktreeID]?.pullRequest
           let previousMerged = previousPullRequest?.state == .merged
           let nextMerged = pullRequest?.state == .merged
@@ -227,9 +229,11 @@ extension RepositoriesFeature {
             state.updateWorktreePullRequestEffect(
               worktreeID: worktreeID,
               pullRequest: pullRequest,
-              branchAtQueryTime: branchSnapshot[worktreeID],
+              branchAtQueryTime: askedBranch,
             )
           )
+          // The answer is about a branch that is not checked out any more.
+          guard askedBranch ?? worktree.name == worktree.name else { continue }
           let mergedLifecycle = state.sidebarItems[id: worktreeID]?.lifecycle ?? .idle
           // Don't let a stale merge on a reused branch name auto-close a freshly recreated worktree (#794).
           if resolvedMergedAction != .ignore,
@@ -253,7 +257,7 @@ extension RepositoriesFeature {
             case .delete:
               deletions.append(
                 DeletionOrder(
-                  worktree: worktree, mergedBranch: branchSnapshot[worktreeID] ?? worktree.name,
+                  worktree: worktree, mergedBranch: worktree.name,
                   mergedCommit: pullRequest?.headCommitID, isAutomatic: true))
             case .ignore:
               break
@@ -767,7 +771,7 @@ extension RepositoriesFeature {
     return .run { _ in urlOpener.open(url) }
   }
 
-  /// Automation asks nobody. So a merged worktree stays where an agent or a script would be stopped, and this says it.
+  /// Automation asks nobody. So a merged worktree stays where a running program would be stopped, and this says it.
   private func keptAfterMerge(
     _ worktree: Worktree, _ repositoryID: Repository.ID, _ action: MergedWorktreeAction, state: State
   ) -> SidebarMessage? {
@@ -776,10 +780,10 @@ extension RepositoriesFeature {
     return SidebarMessage(
       id: .init(action == .delete ? "delete" : "archive", worktree.id), kind: .failure,
       title: "\(DeeplinkQuestion.oneLine(worktree.name)) was merged",
-      detail: "Not \(action == .delete ? "deleted" : "archived"), \(work)",
+      detail: "Not \(action == .delete ? "deleted" : "archived"): \(work)",
       action: action == .delete
         ? .delete(.init(worktreeID: worktree.id, repositoryID: repositoryID))
-        : .archive(target))
+        : .archive(target, mergedBranch: worktree.name))
   }
 
   /// Detail tier: enrich only the selected worktree's open proposal, riding

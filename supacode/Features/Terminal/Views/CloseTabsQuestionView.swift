@@ -126,7 +126,7 @@ private struct CloseTabsQuestionView: View {
       store.layout.pane(containingTab: id)?.tabs[id: id].map {
         ClosingTab(
           id: id, title: TabTitle.resolved(for: $0, runtime: runtime), work: runtime.work(of: $0.content),
-          host: host?.alias ?? "its host")
+          host: host?.alias ?? "this Mac")
       }
     }
     if !tabs.isEmpty {

@@ -212,15 +212,13 @@ extension AppFeature {
 
   /// What an agent said is read with it; else its tab would come back as unread in Earlier.
   private func markMessagesReadEffect(_ surfaces: Set<UUID>, state: State) -> Effect<Action> {
-    var unread: [(worktreeID: Worktree.ID, messageID: UUID)] = []
-    for row in state.repositories.sidebarItems {
-      for message in row.notifications where !message.isRead && surfaces.contains(message.surfaceID) {
-        unread.append((worktreeID: row.id, messageID: message.id))
-      }
+    let unread = state.repositories.sidebarItems.compactMap { row -> (worktreeID: Worktree.ID, ids: Set<UUID>)? in
+      let ids = row.notifications.filter { !$0.isRead && surfaces.contains($0.surfaceID) }.map(\.id)
+      return ids.isEmpty ? nil : (row.id, Set(ids))
     }
     guard !unread.isEmpty else { return .none }
-    return .run { @MainActor [unread] _ in
-      for message in unread { terminalClient.markNotificationRead(message.worktreeID, message.messageID) }
+    return .run { @MainActor _ in
+      for messages in unread { terminalClient.markNotificationsRead(messages.worktreeID, messages.ids) }
     }
   }
 

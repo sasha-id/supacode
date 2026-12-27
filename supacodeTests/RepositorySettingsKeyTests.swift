@@ -138,7 +138,7 @@ struct RepositorySettingsKeyTests {
   /// An undecodable `supacode.json` (merge markers, a stray comma) must survive a
   /// save. `load` falls back to the global settings, so encoding those defaults over
   /// the file would replace the user's scripts with the values its own failed decode
-  /// produced. The write goes to the global settings file and the file is left alone.
+  /// produced. Nothing is written to the global settings either, where the user's own are.
   @Test(.dependencies) func saveNeverOverwritesAnUndecodableLocalSettingsFile() throws {
     let globalStorage = SettingsTestStorage()
     let localStorage = RepositoryLocalSettingsTestStorage()
@@ -156,12 +156,16 @@ struct RepositorySettingsKeyTests {
       @Shared(.repositorySettings(rootURL)) var repositorySettings: RepositorySettings
       // The undecodable file falls back to the global settings rather than throwing.
       #expect(repositorySettings == RepositorySettings.default)
+      globalStorage.resetCounts()
       $repositorySettings.withLock { $0.setupScript = "echo new" }
+      #expect($repositorySettings.saveError != nil)
+      @Shared(.settingsFile) var settingsFile: SettingsFile
+      #expect(settingsFile.repositories.isEmpty)
     }
 
     #expect(localStorage.data(at: localURL) == corrupt)
     #expect(localStorage.saveCount == 0)
-    #expect(globalStorage.saveCount > 0)
+    #expect(globalStorage.saveCount == 0)
   }
 
   /// A mistake in a file that was fine before does not bring the global settings back.
@@ -182,6 +186,50 @@ struct RepositorySettingsKeyTests {
       @Shared(.repositorySettings(rootURL)) var repositorySettings
       $repositorySettings.withLock { $0.setupScript = "echo new" }
       #expect(localStorage.data(at: localURL) == broken)
+    }
+  }
+
+  /// A file with a script that cannot be read has lost that script, so it is not the last good one.
+  @Test(.dependencies) func aMalformedScriptKeepsTheLastGoodSettings() throws {
+    let localStorage = RepositoryLocalSettingsTestStorage()
+    let rootURL = URL(fileURLWithPath: "/tmp/repo-\(UUID().uuidString)")
+    let localURL = SupacodePaths.repositorySettingsURL(for: rootURL)
+    var good = RepositorySettings.default
+    good.scripts = [ScriptDefinition(kind: .run, command: "npm start")]
+    try localStorage.save(encode(good), at: localURL)
+
+    try withDependencies {
+      $0.repositoryLocalSettingsStorage = localStorage.storage
+    } operation: {
+      let key = RepositorySettingsKey(rootURL: rootURL)
+      #expect(key.currentSettings().scripts == good.scripts)
+      try localStorage.save(Data(#"{"scripts": [{"kind": "run", "command": "npm start"}]}"#.utf8), at: localURL)
+      let (settings, file) = key.read()
+      #expect(file.isBroken)
+      #expect(settings.scripts == good.scripts)
+    }
+  }
+
+  @Test(.dependencies) func aSavedSettingIsTheLastGoodOne() throws {
+    let localStorage = RepositoryLocalSettingsTestStorage()
+    let rootURL = URL(fileURLWithPath: "/tmp/repo-\(UUID().uuidString)")
+    let localURL = SupacodePaths.repositorySettingsURL(for: rootURL)
+    var settings = RepositorySettings.default
+    settings.mergedWorktreeAction = .delete
+    try localStorage.save(encode(settings), at: localURL)
+
+    try withDependencies {
+      $0.repositoryLocalSettingsStorage = localStorage.storage
+    } operation: {
+      @Shared(.repositorySettings(rootURL)) var shared
+      #expect(shared.mergedWorktreeAction == .delete)
+      $shared.withLock { $0.mergedWorktreeAction = .ignore }
+      // No read between the save and the mistake.
+      try localStorage.save(
+        Data(#"{"mergedWorktreeAction": "ignore", "scripts": [{"kind": "run"}]}"#.utf8), at: localURL)
+      let (read, file) = RepositorySettingsKey(rootURL: rootURL).read()
+      #expect(file.isBroken)
+      #expect(read.mergedWorktreeAction == .ignore)
     }
   }
 

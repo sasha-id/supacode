@@ -893,7 +893,11 @@ struct AppFeature {
         // Read the file before writing it back: `save` encodes the whole struct, and the
         // cached reference can be a disk read old, so mutating it would drop whatever the
         // file gained out of band.
-        var settings = RepositorySettingsKey(rootURL: rootURL, host: repository.host).currentSettings()
+        var (settings, file) = RepositorySettingsKey(rootURL: rootURL, host: repository.host).read()
+        if case .broken(let problem, _) = file {
+          let detail = "\(repository.name): \(problem). Fix it, then choose the editor again."
+          return .send(.repositories(.showMessage(.failure("The editor was not saved", detail: detail))))
+        }
         settings.openActionID = action.settingsID
         @Shared(.repositorySettings(rootURL, host: repository.host)) var repositorySettings
         $repositorySettings.withLock { $0 = settings }
@@ -1615,16 +1619,19 @@ struct AppFeature {
 
       case .terminals(.layouts(.element(let worktreeID, .runtime(.wakeCompleted(let tabID))))):
         // A woken content is a fresh instance whose chrome missed any presence
-        // fan-out that ran while the tab was unprovisioned (restored layouts);
-        // replay the current snapshot.
+        // fan-out that ran while the tab was unprovisioned (restored layouts),
+        // and its surface view knows no agents yet; replay the current snapshot.
         guard
           let contentID = state.terminals.layouts[id: worktreeID]?.layout
             .pane(containingTab: tabID)?.tabs[id: tabID]?.content.id
         else { return .none }
         let presence = state.agentPresence
-        return .run { @MainActor _ in
-          writeAgentChrome(for: [contentID.rawValue], presence: presence)
-        }
+        return .merge(
+          .run { @MainActor _ in
+            writeAgentChrome(for: [contentID.rawValue], presence: presence)
+          },
+          imagePasteAgentFanOutEffect(surfaces: [contentID.rawValue], state: state)
+        )
 
       case .terminals:
         return .none

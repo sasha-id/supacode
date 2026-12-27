@@ -107,16 +107,27 @@ struct SidebarStructureInputsTests {
     #expect(!RepositoriesFeature.Action.setStatusFilter(.all).cacheInvalidations.contains(.agentOverview))
   }
 
-  @Test func aStatusFlipRunsIt() {
+  /// The walk places rows, and a status without its group places none. The counts follow by themselves.
+  @Test func aStatusFlipRunsItOnlyWhereItMovesTheRow() {
     withDependencies {
       $0.defaultAppStorage = .inMemory
     } operation: {
       var state = makeState()
+      state.showAtTop([.pinned])
+      state.recomputeSidebarStructureIfChanged()
 
       state.sidebarStructure = .empty
       state.sidebarItems[id: Self.worktreeID]?.isProgressBusy = true
       state.recomputeSidebarStructureIfChanged()
+      #expect(state.sidebarStructure == .empty)
+      #expect(state.statusCounts[.working] == 1)
 
+      state.sidebarItems[id: Self.worktreeID]?.isProgressBusy = false
+      state.showAtTop([.pinned, .working])
+      state.recomputeSidebarStructureIfChanged()
+      state.sidebarStructure = .empty
+      state.sidebarItems[id: Self.worktreeID]?.isProgressBusy = true
+      state.recomputeSidebarStructureIfChanged()
       #expect(state.sidebarStructure != .empty)
     }
   }

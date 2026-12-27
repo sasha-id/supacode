@@ -41,7 +41,7 @@ struct AgentListTests {
     #expect(list.finished.map(\.worktreeID) == [id("c")])
     #expect(list.needsYou.map(\.hasSiblings) == [false, false])
     #expect(list.failed.map(\.hasSiblings) == [true])
-    #expect(list.failed.first?.place(tab: 3) == "repo, Claude Code, tab 3")
+    #expect(list.failed.first?.place(tab: "tab 3") == "repo, Claude Code, tab 3")
     #expect(list.restText == "1 working, 1 finished")
   }
 

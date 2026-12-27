@@ -156,6 +156,30 @@ struct WorktreeContentHostTests {
     #expect(reports == (usesZmx ? [working] : [working, .clear]))
   }
 
+  @Test func progressIsToldAgainAfterABusyTabClosed() {
+    let views = [makeSurfaceView(id: UUID()), makeSurfaceView(id: UUID())]
+    let runtime = ContentRuntime()
+    for view in views {
+      #expect(runtime.provision(makeContent(view), at: .fallback))
+      view.bridge.state.progressState = GHOSTTY_PROGRESS_STATE_INDETERMINATE
+    }
+    defer { for view in views { runtime.remove(ContentID(rawValue: view.id), tombstone: false) } }
+    let host = makeHost(layout: singleTabLayout(contentID: views[0].id), runtime: runtime)
+    var statuses: [WorktreeTaskStatus] = []
+    host.onTaskStatusChanged = { statuses.append($0) }
+    host.reconcileContentLifecycle()
+    host.updateRunningState(for: TabID(rawValue: views[0].id))
+
+    let empty = PaneLayout()
+    host.layout = { empty }
+    host.reconcileContentLifecycle()
+    let next = singleTabLayout(contentID: views[1].id)
+    host.layout = { next }
+    host.updateRunningState(for: TabID(rawValue: views[1].id))
+
+    #expect(statuses == [.running, .idle, .running])
+  }
+
   @Test func submittedInputIsPastedThenReturnIsPressedOutsideThePaste() {
     let view = makeSurfaceView(id: UUID())
     let content = makeContent(view)
@@ -334,6 +358,73 @@ struct WorktreeContentHostTests {
     #expect(window.firstResponder === view)
   }
 
+  /// ⌘T in a pane's own window while the main window shows another worktree.
+  @Test(arguments: [false, true]) func aPaneWindowGetsTheKeyboardWithoutItsWorktreeSelected(
+    _ isTypingInAField: Bool
+  ) async throws {
+    let view = makeSurfaceView(id: UUID())
+    let content = makeContent(view)
+    let runtime = ContentRuntime()
+    let layout = singleTabLayout(contentID: view.id)
+    let host = makeHost(layout: layout, runtime: runtime)
+    host.focusSelectedTab()
+
+    let window = AlwaysKeyWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+      styleMask: .borderless, backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    let root = try #require(window.contentView)
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+    root.addSubview(field)
+    if isTypingInAField { #expect(window.makeFirstResponder(field)) }
+    #expect(runtime.provision(content, at: .fallback))
+    root.addSubview(view)
+    defer {
+      window.contentView = nil
+      runtime.remove(content.id, tombstone: false)
+    }
+
+    // In the main window's tree it stays without the keyboard.
+    host.applySurfaceActivity()
+    await Task.megaYield()
+    #expect(host.pendingFocusClaim)
+    #expect(window.firstResponder !== view)
+
+    host.windowedPaneIDs = { Set(layout.panes.ids) }
+    host.applySurfaceActivity()
+    await Task.megaYield()
+    #expect(!host.pendingFocusClaim)
+    #expect((window.firstResponder === view) == !isTypingInAField)
+  }
+
+  /// Every structural layout change runs this, so a tab must not cost a search through all tabs.
+  @Test func lifecycleReconcileReadsTheLayoutEquallyOftenForAnyNumberOfTabs() {
+    func reads(tabCount: Int) -> Int {
+      let tabs = (0..<tabCount).map { index in
+        TabItem(
+          id: TabID(), title: "Tab \(index)",
+          content: ContentSnapshot(
+            id: ContentID(),
+            state: .terminal(TerminalContentState(workingDirectory: nil, launch: LaunchOverride(bypassZmx: true)))))
+      }
+      let paneID = PaneID()
+      let layout = PaneLayout(
+        tree: SplitTree(view: paneID),
+        panes: [Pane(id: paneID, tabs: IdentifiedArray(uniqueElements: tabs), selectedTabID: tabs[0].id)],
+        focusedPaneID: paneID)
+      let host = makeHost(layout: layout)
+      host.reconcileContentLifecycle()
+      var reads = 0
+      host.layout = {
+        reads += 1
+        return layout
+      }
+      host.reconcileContentLifecycle()
+      return reads
+    }
+    #expect(reads(tabCount: 40) == reads(tabCount: 2))
+  }
+
   /// A new tab opened while Find is in use: that find bar goes with its own tab.
   @Test func aLateFocusTakesTheKeyboardFromTheFindBarOfAnotherTerminal() throws {
     let view = makeSurfaceView(id: UUID())
@@ -382,7 +473,7 @@ struct WorktreeContentHostTests {
 
     append((0...199).map { "N\($0)" }, to: host, surfaceID: surfaceID)
     let read = try #require(host.notifications.first { $0.title == "N50" })
-    host.markNotificationRead(id: read.id)
+    host.markNotificationsRead(ids: [read.id])
     append(["N200"], to: host, surfaceID: surfaceID)
 
     #expect(host.notifications.count == 200)
@@ -398,7 +489,7 @@ struct WorktreeContentHostTests {
     host.registerSurfaceState(for: surfaceID)
     append(["Read", "Unread"], to: host, surfaceID: surfaceID)
     let read = try #require(host.notifications.first { $0.title == "Read" })
-    host.markNotificationRead(id: read.id)
+    host.markNotificationsRead(ids: [read.id])
 
     host.dismissReadNotifications(ofSurfaces: [UUID()])
     #expect(host.notifications.count == 2)

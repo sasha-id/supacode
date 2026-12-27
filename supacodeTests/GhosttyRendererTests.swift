@@ -28,9 +28,12 @@ struct GhosttyRendererTests {
   @Test(.dependencies) func aHiddenTerminalKeepsItsLastFrame() async throws {
     let terminal = try RenderedTerminal(script: "echo before; read -r _; echo after; read -r _")
     defer { terminal.close() }
-    let frame = try #require(await terminal.finalFrame())
-    let shown = RenderedTerminal.pixels(of: frame)
+    // A blinking cursor may draw the same picture into another surface while the terminal shows.
+    let shown = try #require(await terminal.final(RenderedTerminal.pixels))
     terminal.view.setOcclusion(false)
+    // The last one drawn before that may still be on its way; then no other comes.
+    let frame = try #require(await terminal.final { $0 })
+    #expect(RenderedTerminal.pixels(of: frame) == shown)
     terminal.view.bridge.sendText("\n")
     for _ in 0..<5 { await terminal.settle() }
     #expect(terminal.frame === frame)
@@ -68,15 +71,21 @@ private final class RenderedTerminal {
 
   var frame: IOSurface? { view.layer?.contents as? IOSurface }
 
-  /// The frame that stays once the terminal has drawn everything.
-  func finalFrame() async -> IOSurface? {
-    var last: IOSurface?
+  /// What stays the same about the frame, its picture or its surface, once the terminal has drawn everything.
+  func final<Value: Equatable>(_ value: (IOSurface) -> Value) async -> Value? {
+    var last: Value?
     var unchanged = 0
+    var changes = 0
     let settled = await poll {
-      let frame = self.frame
-      unchanged = frame != nil && frame === last ? unchanged + 1 : 0
-      last = frame
+      let current = frame.map(value)
+      if current != last { changes += 1 }
+      unchanged = current != nil && current == last ? unchanged + 1 : 0
+      last = current
       return unchanged == 20
+    }
+    if !settled {
+      Issue.record(
+        "No final frame: the \(Value.self) changed \(changes) times, the last one was \(last == nil ? "nil" : "set").")
     }
     return settled ? last : nil
   }

@@ -41,6 +41,20 @@ struct PaneLayoutTests {
     #expect(decoded.isConsistent)
   }
 
+  @Test func placeTellsTheTabsOfTwoPanesApart() throws {
+    let (left, right) = (PaneID(), PaneID())
+    let tabs = (0..<3).map { _ in Self.terminalTab(id: UUID()) }
+    let single = PaneLayout(tree: SplitTree(view: left), panes: [Pane(id: left, tabs: [tabs[0], tabs[1]])])
+    #expect(single.place(of: tabs[1].content.id) == "tab 2")
+    #expect(single.place(of: tabs[2].content.id) == nil)
+
+    // Numbered as they lie on the screen, not as they were made.
+    let split = PaneLayout(
+      tree: try SplitTree(view: left).inserting(view: right, at: left, direction: .right),
+      panes: [Pane(id: right, tabs: [tabs[2]]), Pane(id: left, tabs: [tabs[0], tabs[1]])])
+    #expect(tabs.map { split.place(of: $0.content.id) } == ["pane 1, tab 1", "pane 1, tab 2", "pane 2, tab 1"])
+  }
+
   @Test func wireFormatIsPinned() throws {
     let paneID = PaneID(rawValue: UUID(uuidString: "AAAAAAAA-0000-0000-0000-000000000001")!)
     let tabID = UUID(uuidString: "BBBBBBBB-0000-0000-0000-000000000002")!
