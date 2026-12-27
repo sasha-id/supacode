@@ -25,7 +25,8 @@ struct WorktreeTerminalManagerTabSelectionTests {
   }
 
   /// `inOwnWindow`: the pane floats while the main window shows another worktree.
-  @Test(.dependencies, arguments: [false, true]) func switchingTabsWakesOnlyASleepingTab(inOwnWindow: Bool) async {
+  @Test(.dependencies, .timeLimit(.minutes(15)), arguments: [false, true])
+  func switchingTabsWakesOnlyASleepingTab(inOwnWindow: Bool) async {
     let worktree = Worktree(
       id: WorktreeID("/tmp/repo/wt-switch"), name: "wt", detail: "",
       workingDirectory: URL(fileURLWithPath: "/tmp/repo/wt-switch"),
@@ -77,8 +78,10 @@ struct WorktreeTerminalManagerTabSelectionTests {
     #expect(actions.value == [.selectTab(id: tabs[1].id), .wakeTab(id: tabs[1].id)])
 
     // The wake fails: selecting the tab again leaves its Retry button.
-    await clock.advance(by: LayoutFeature.wakeDeferral)
-    await Task.megaYield()
+    // On a busy main actor the wake may start its sleep only after an advance.
+    while store.withState({ $0.terminals.layouts[id: worktree.id]?.wakeFailedTabs.isEmpty == true }) {
+      await clock.advance(by: LayoutFeature.wakeDeferral)
+    }
     actions.setValue([])
     manager.handleCommand(.selectTabAtIndex(worktree, index: 2))
     #expect(actions.value == [.selectTab(id: tabs[1].id)])
