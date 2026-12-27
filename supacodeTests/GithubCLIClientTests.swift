@@ -440,6 +440,27 @@ struct GithubCLIClientTests {
     )
   }
 
+  @Test(arguments: [
+    (
+      "X Pull request #315 is not mergeable: a review is still missing.\n",
+      "X Pull request #315 is not mergeable: a review is still missing."
+    ),
+    ("", "Command failed: gh pr merge 315 --squash --match-head-commit abc123"),
+  ])
+  func aFailedMergeSaysWhy(stderr: String, text: String) async {
+    let shell = ShellClient(
+      run: { _, _, _ in ShellOutput(stdout: "/usr/bin/gh", stderr: "", exitCode: 0) },
+      runLoginImpl: { _, _, _, _ in
+        throw ShellClientError(command: "/bin/zsh -l -c gh", stdout: "", stderr: stderr, exitCode: 1)
+      }
+    )
+    let error = await #expect(throws: GithubCLIError.self) {
+      try await GithubCLIClient.live(shell: shell)
+        .mergePullRequest(URL(fileURLWithPath: "/tmp/repo"), nil, 315, .squash, "abc123")
+    }
+    #expect(error?.localizedDescription == text)
+  }
+
   @Test func mergePullRequestOmitsRepoFlagWhenRemoteMissing() async throws {
     let recordedArguments = LockIsolated<[[String]]>([])
     let shell = ShellClient(

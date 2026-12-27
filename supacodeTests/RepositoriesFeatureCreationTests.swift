@@ -1722,7 +1722,7 @@ struct RepositoriesFeatureCreationTests: RepositoriesFeatureTestSupport {
     await store.finish()
 
     let expectedDetail =
-      "Git command failed: wt sw\nboom\n\n"
+      "boom\n\n"
       + "Supacode didn't remove anything. Git may have left a branch or worktree behind. "
       + "Check the sidebar before trying again."
 

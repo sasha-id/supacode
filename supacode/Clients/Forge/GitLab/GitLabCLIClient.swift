@@ -394,8 +394,8 @@ nonisolated private func runGlab(
     throw error
   } catch {
     if let shellError = error as? ShellClientError {
-      let message = shellError.errorDescription ?? "Command failed: \(command)"
-      throw GitLabCLIError.commandFailed(message)
+      gitlabLogger.warning("exit_code=\(shellError.exitCode) command=\(command)")
+      throw GitLabCLIError.commandFailed(shellError.output ?? "Command failed: \(command)")
     }
     throw GitLabCLIError.commandFailed(error.localizedDescription)
   }

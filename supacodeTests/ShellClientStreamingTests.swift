@@ -171,6 +171,16 @@ struct ShellClientStreamingTests {
     #expect(streamedLines.contains(where: { $0.source == .stderr && $0.text == "err" }))
   }
 
+  @Test(
+    arguments: [
+      ("printed", "\nnot mergeable\n", "not mergeable"), ("printed\n", " \n", "printed"),
+      ("", "", "Command failed: /bin/zsh -l -c gh"),
+    ])
+  func aFailureReadsAsTheProgramSaidIt(stdout: String, stderr: String, text: String) {
+    let error = ShellClientError(command: "/bin/zsh -l -c gh", stdout: stdout, stderr: stderr, exitCode: 1)
+    #expect(error.localizedDescription == text)
+  }
+
   /// The child starts later than the stream, so a reader that is gone by then must still end it.
   @Test func aStreamCancelledBeforeItsProcessStartsLeavesNoProcess() async {
     let marker = "supacode-cancelled-\(UUID().uuidString)"
