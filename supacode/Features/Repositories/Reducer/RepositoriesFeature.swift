@@ -160,8 +160,6 @@ struct RepositoriesFeature {
     var autoDeleteArchivedWorktreesAfterDays: AutoDeletePeriod?
     /// Global fallback applied when a repository has no `mergedWorktreeAction` override.
     var mergedWorktreeAction: MergedWorktreeAction = .ignore
-    /// Mirror of the setting; off keeps waiting and failed worktrees in their normal place.
-    var showAgentsThatNeedYouAtTop = true
     /// Mirror of the setting for the order inside Pinned and Working.
     var moveNotifiedWorktreeToTop = false
     /// Which worktrees the sidebar lists. Forgotten on quit, so none stays hidden by accident.
@@ -242,7 +240,9 @@ struct RepositoriesFeature {
     /// State so the reducer's hotkey / arrow navigation walks the same
     /// trie-filtered row list the sidebar actually renders.
     @Shared(.sidebarNestWorktreesByBranch) var sidebarNestWorktreesByBranch: Bool
-    @Shared(.sidebarGroupActiveRows) var sidebarGroupActiveRows: Bool
+    /// The switch of each group at the top of the sidebar, see `groupsAtTop`.
+    let groupSwitches = Dictionary(
+      uniqueKeysWithValues: SidebarStructure.HighlightKind.allCases.map { ($0, Shared(.sidebarGroup($0))) })
     /// Single source of truth the sidebar view renders against. Recomputed
     /// inside the reducer (see `recomputeSidebarStructureIfChanged()`) so
     /// `SidebarListView.body` is a dumb iterator. The Equatable diff guard
@@ -586,7 +586,6 @@ struct RepositoriesFeature {
     case autoDeleteExpiredArchivedWorktrees
     /// `hasChanged` when more would go than the question said.
     case shorterArchivePeriodRequested(AutoDeletePeriod, hasChanged: Bool = false)
-    case setShowAgentsThatNeedYouAtTop(Bool)
     case setMoveNotifiedWorktreeToTop(Bool)
     case setStatusFilter(StatusFilter)
     /// Handled by `AppFeature`, which owns the agents and the terminals.
@@ -1367,7 +1366,7 @@ struct RepositoriesFeature {
         .forgeIntegrationDisabled, .pullRequestAction, .setGithubIntegrationEnabled, .setMergedWorktreeAction,
         .openSelectedWorktreePullRequest, .pullRequestOpenFetchLoaded, .pullRequestOpenFetchFailed,
         .setAutoDeleteArchivedWorktreesAfterDays, .autoDeleteExpiredArchivedWorktrees,
-        .setShowAgentsThatNeedYouAtTop, .setMoveNotifiedWorktreeToTop, .setStatusFilter, .agentStatus,
+        .setMoveNotifiedWorktreeToTop, .setStatusFilter, .agentStatus,
         .setInstalledOpenActions, .openActionSettingsChanged, .resolveOpenActions, .openActionsResolved:
         // Real handling lives in `githubIntegrationReducer` (combined below) to keep `body`
         // under the type-checker's complexity limit.

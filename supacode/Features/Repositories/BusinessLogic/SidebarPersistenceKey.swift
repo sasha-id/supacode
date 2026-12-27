@@ -96,9 +96,21 @@ nonisolated extension SharedReaderKey where Self == AppStorageKey<Bool>.Default 
     Self[.appStorage("sidebarNestWorktreesByBranch"), default: false]
   }
 
-  /// "Group Working at the Top". Off, working worktrees stay in Pinned or in their repository.
-  static var sidebarGroupActiveRows: Self {
-    Self[.appStorage("sidebarGroupActiveRows"), default: true]
+  /// Whether this group stands at the top of the sidebar. Pinned and Working keep the names of the earlier toggles.
+  static func sidebarGroup(_ kind: SidebarStructure.HighlightKind) -> Self {
+    switch kind {
+    case .needsYou: Self[.appStorage("sidebarGroupNeedsYouRows"), default: groupsAgentsThatNeedYou]
+    case .failed: Self[.appStorage("sidebarGroupFailedRows"), default: groupsAgentsThatNeedYou]
+    case .finished: Self[.appStorage("sidebarGroupFinishedRows"), default: false]
+    case .pinned: Self[.appStorage("sidebarGroupPinnedRows"), default: true]
+    case .working: Self[.appStorage("sidebarGroupActiveRows"), default: true]
+    }
+  }
+
+  /// The earlier single setting for both groups. The first read stores it under their own keys.
+  private static var groupsAgentsThatNeedYou: Bool {
+    @Shared(.settingsFile) var settingsFile
+    return settingsFile.global.showAgentsThatNeedYouAtTop
   }
 }
 

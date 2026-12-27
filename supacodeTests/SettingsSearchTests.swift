@@ -30,6 +30,22 @@ struct SettingsSearchTests {
       .flatMap(\.results).map(\.title)
   }
 
+  @Test func findsTheGroupsAtTheTop() {
+    func found(_ query: String) -> [String] {
+      SettingsSearch.groups(
+        for: query, entries: AgentsSettingsView.searchEntries, shortcuts: ShortcutList(ShortcutKeys(), system: []),
+        repositories: []
+      )
+      .filter { $0.place == .page(.developer) }.flatMap(\.results).map(\.title)
+    }
+    let titles = ["Needs you", "Failed", "Finished", "Pinned", "Working"].map { "\($0) at the top of the sidebar" }
+    #expect(found("top") == titles)
+    #expect(found("pin") == titles)
+    for (query, title) in zip(["question", "failed", "finished", "pinned", "working"], titles) {
+      #expect(found(query) == [title])
+    }
+  }
+
   @Test func findsByWord() {
     #expect(settings("exit") == ["Ask before quitting"])
     #expect(settings("dark mode") == ["Appearance"])

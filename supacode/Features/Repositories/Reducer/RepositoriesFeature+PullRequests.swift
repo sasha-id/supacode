@@ -708,10 +708,6 @@ extension RepositoriesFeature {
           }
         )
 
-      case .setShowAgentsThatNeedYouAtTop(let isEnabled):
-        state.showAgentsThatNeedYouAtTop = isEnabled
-        return .none
-
       case .setMoveNotifiedWorktreeToTop(let isEnabled):
         state.moveNotifiedWorktreeToTop = isEnabled
         return .none

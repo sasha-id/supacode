@@ -1192,7 +1192,7 @@ struct SidebarStructureTests {
         KitScrollMark(position: failedRow / height, status: .failed),
       ])
 
-    state.showAgentsThatNeedYouAtTop = false
+    state.showAtTop([.pinned, .working])
     state.sidebarItems[id: "/tmp/repo/c"]?.agentSnapshot.statuses = []
     state.recomputeSidebarStructureIfChanged()
     // The heading, then main, a, b, c, d.
@@ -1252,7 +1252,7 @@ struct SidebarStructureTests {
     } operation: {
       let pinned = WorktreeID("/tmp/repo/pinned")
       var state = makeState(["pinned": .waiting, "quiet": .idle])
-      state.showAgentsThatNeedYouAtTop = false
+      state.showAtTop([.pinned, .working])
       state.$sidebar.withLock { $0.insert(worktree: pinned, in: "/tmp/repo", bucket: .pinned) }
       state.$sidebar.withLock {
         $0.sections["/tmp/repo"]?.buckets[.unpinned]?.items.removeValue(forKey: pinned)
@@ -1592,10 +1592,8 @@ struct SidebarStructureTests {
     #expect(state.sidebarSelectionSlice.rows.first?.isPinned == true)
   }
 
-  @Test func groupSettingAndFilterArmSidebarStructureRecompute() {
-    #expect(
-      RepositoriesFeature.Action.setShowAgentsThatNeedYouAtTop(false)
-        .cacheInvalidations.contains(.sidebarStructure))
+  @Test func groupSwitchesAndFilterArmSidebarStructureRecompute() {
+    #expect(RepositoriesFeature.Action.sidebarNestByBranchChanged.cacheInvalidations.contains(.sidebarStructure))
     #expect(
       RepositoriesFeature.Action.setStatusFilter(.failed).cacheInvalidations.contains(.sidebarStructure))
   }

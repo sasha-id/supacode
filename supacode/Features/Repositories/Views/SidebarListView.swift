@@ -15,7 +15,6 @@ struct SidebarListView: View {
   /// below) when the menu writes a new value. The structure compute itself
   /// reads the toggles via local `@Shared` inside the reducer.
   @Shared(.sidebarNestWorktreesByBranch) private var nestWorktreesByBranch: Bool
-  @Shared(.sidebarGroupActiveRows) private var groupActiveRows: Bool
   @Shared(.sidebarSectionSort) private var sectionSort: SidebarSectionSort
   @Shared(.sidebarPinnedClosed) private var isPinnedClosed: Bool
 
@@ -114,8 +113,8 @@ struct SidebarListView: View {
         .onChange(of: nestWorktreesByBranch, initial: true) { _, _ in
           store.send(.sidebarNestByBranchChanged)
         }
-        .onChange(of: [isPinnedClosed, groupActiveRows]) { _, _ in
-          // Has no effect of its own: the structure is built again and reads the new values.
+        .onChange(of: isPinnedClosed) { _, _ in
+          // Has no effect of its own: the structure is built again and reads the new value.
           store.send(.sidebarNestByBranchChanged, animation: .easeOut(duration: 0.2))
         }
         .onChange(of: sectionSort, initial: true) { oldValue, newValue in

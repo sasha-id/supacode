@@ -89,7 +89,7 @@ public nonisolated struct GlobalSettings: Codable, Equatable, Sendable {
   /// `SUPACODE_FILE_PATH`. Empty uses the system default app. A hook, never in the script menu.
   public var openFileScript: String
   public var richAgentNotificationsEnabled: Bool
-  /// Lifts worktrees whose agent waits or failed into groups at the top of the sidebar.
+  /// From before each group at the top of the sidebar had a switch. Read once, as the start value of two of them.
   public var showAgentsThatNeedYouAtTop: Bool
   /// Inside Pinned and Working, worktrees with unread notifications come first.
   public var moveNotifiedWorktreeToTop: Bool

@@ -797,7 +797,6 @@ struct AppFeature {
           .send(.repositories(.setGithubIntegrationEnabled(anyForgeIntegrationEnabled))),
           .merge(forgeTeardownEffects),
           .send(.repositories(.setMergedWorktreeAction(settings.mergedWorktreeAction))),
-          .send(.repositories(.setShowAgentsThatNeedYouAtTop(settings.showAgentsThatNeedYouAtTop))),
           .send(.repositories(.setMoveNotifiedWorktreeToTop(settings.moveNotifiedWorktreeToTop))),
           // The global default editor feeds every repo's resolved open action, and the
           // selected worktree's own open action resolves against it too.

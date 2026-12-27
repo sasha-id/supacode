@@ -85,6 +85,11 @@ extension RepositoriesFeature.State {
     agentOverview = overview
   }
 
+  /// Switches exactly these groups on.
+  func showAtTop(_ kinds: Set<SidebarStructure.HighlightKind>) {
+    for (kind, isOn) in groupSwitches { isOn.withLock { $0 = kinds.contains(kind) } }
+  }
+
   /// Convenience init for tests that need a populated row/grouping store from a roster.
   @MainActor
   init(reconciledRepositories repositories: [Repository]) {

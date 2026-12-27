@@ -17,7 +17,6 @@ struct AppFeatureSettingsChangedTests {
     // The availability gate follows the union of enabled forges.
     settings.setForgeIntegrationEnabled(false, forID: "gitlab")
     settings.mergedWorktreeAction = .archive
-    settings.showAgentsThatNeedYouAtTop = false
     settings.moveNotifiedWorktreeToTop = true
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
@@ -31,9 +30,6 @@ struct AppFeatureSettingsChangedTests {
     }
     await store.receive(\.repositories.setMergedWorktreeAction) {
       $0.repositories.mergedWorktreeAction = .archive
-    }
-    await store.receive(\.repositories.setShowAgentsThatNeedYouAtTop) {
-      $0.repositories.showAgentsThatNeedYouAtTop = false
     }
     await store.receive(\.repositories.setMoveNotifiedWorktreeToTop) {
       $0.repositories.moveNotifiedWorktreeToTop = true

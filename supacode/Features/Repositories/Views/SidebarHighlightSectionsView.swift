@@ -118,3 +118,39 @@ private struct SidebarHighlightRow: View {
     )
   }
 }
+
+extension SidebarStructure.HighlightKind {
+  /// What the group holds, in the settings and as a tooltip.
+  var note: String {
+    switch self {
+    case .needsYou: "Agents with a question, or that wait for a permission or a sign-in."
+    case .failed: "Agents and scripts that failed."
+    case .finished: "Finished work, until you look at it."
+    case .pinned: "Off: pinned worktrees come first in their repository."
+    case .working: "Worktrees where an agent or a script works."
+    }
+  }
+}
+
+/// The switches for the groups at the top, in both menus.
+struct SidebarGroupToggles: View {
+  var body: some View {
+    Section("Show at the Top") {
+      ForEach(SidebarStructure.HighlightKind.allCases, id: \.self) { SidebarGroupToggle(kind: $0) }
+    }
+  }
+}
+
+struct SidebarGroupToggle: View {
+  private let kind: SidebarStructure.HighlightKind
+  @Shared private var isOn: Bool
+
+  init(kind: SidebarStructure.HighlightKind) {
+    self.kind = kind
+    _isOn = Shared(.sidebarGroup(kind))
+  }
+
+  var body: some View {
+    Toggle(kind.title, isOn: Binding($isOn)).help(kind.note)
+  }
+}
