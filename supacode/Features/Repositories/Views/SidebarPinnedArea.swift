@@ -89,7 +89,7 @@ struct SidebarPinnedSelection {
   mutating func arrow(
     isUp: Bool, extends: Bool, selected: Set<SidebarSelection>, in structure: SidebarStructure
   ) -> Set<SidebarSelection>? {
-    let pinned = structure.isPinnedClosed ? [] : structure.pinnedRowIDs
+    let pinned = structure.openPinnedRowIDs
     let marked = pinned.filter { selected.contains(.worktree($0)) }
     guard marked.count == selected.count, let end = end(of: marked), let index = pinned.firstIndex(of: end) else {
       guard isUp, !extends, let last = pinned.last, let top = structure.firstListRow, selected == [top]

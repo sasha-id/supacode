@@ -253,6 +253,9 @@ struct SidebarStructure: Equatable, Sendable {
     if case .highlight(.pinned, let rowIDs) = sections.first { rowIDs } else { [] }
   }
 
+  /// The rows of "Pinned" that clicks and keys can reach: none while the group is closed.
+  var openPinnedRowIDs: [Worktree.ID] { isPinnedClosed ? [] : pinnedRowIDs }
+
   /// What scrolls below "Pinned".
   var listSections: [Section] { pinnedRowIDs.isEmpty ? sections : Array(sections.dropFirst()) }
 

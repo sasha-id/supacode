@@ -118,6 +118,10 @@ struct SidebarPinnedSelectionTests {
   @Test func closedPinnedRowsAreNoTargetOfArrows() {
     var selection = SidebarPinnedSelection()
     let closed = structure(isPinnedClosed: true)
+    // The keyboard is in "Pinned" only while the open worktree is one of these, else in the list.
+    #expect(structure().openPinnedRowIDs == pinned)
+    #expect(closed.openPinnedRowIDs.isEmpty)
+    #expect(closed.isPinned(pinned[0]))
     #expect(selection.arrow(isUp: true, extends: false, selected: rows("a"), in: closed) == nil)
     #expect(selection.arrow(isUp: false, extends: false, selected: rows("p1"), in: closed) == nil)
   }

@@ -46,7 +46,7 @@ struct SidebarListView: View {
       shortcutHintByID[rowID] = AppShortcuts.worktreeSelectionShortcutDisplay(atSlot: index, overrides: overrides)
     }
 
-    let selectedArea: Area = state.selectedWorktreeID.map(structure.isPinned) == true ? .pinned : .list
+    let selectedArea: Area = state.selectedWorktreeID.map(structure.openPinnedRowIDs.contains) == true ? .pinned : .list
     let isSidebarFocused = focusedArea != nil
     let context = SidebarListContext(
       nameTailByID: structure.nameTailByID,
@@ -180,7 +180,7 @@ struct SidebarListView: View {
         scrollProxy.scrollTo(rowID)
       }
       .onChange(of: selectedArea) { _, area in
-        // Also when the worktree is unpinned or archived and its row, or all of "Pinned", is gone.
+        // Also when the worktree is unpinned or archived, or "Pinned" is closed, and its row is gone.
         if focusedArea != nil { focusedArea = area }
       }
       .onGeometryChange(for: Bool.self) { proxy in
