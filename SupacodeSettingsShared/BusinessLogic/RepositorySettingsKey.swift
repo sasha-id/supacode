@@ -92,8 +92,12 @@ public nonisolated struct RepositorySettingsKey: SharedKey {
 
     do {
       let settings = try JSONDecoder().decode(RepositorySettings.self, from: localData)
-      repositoryLocalSettingsStorage.lastGood[repositorySettingsURL] = settings
+      // A file with an unreadable script counts only while there is nothing better.
+      if repositoryLocalSettingsStorage.lastGood[repositorySettingsURL] == nil {
+        repositoryLocalSettingsStorage.lastGood[repositorySettingsURL] = settings
+      }
       try RepositorySettings.checkScripts(in: localData, readAs: settings)
+      repositoryLocalSettingsStorage.lastGood[repositorySettingsURL] = settings
       return .success(settings)
     } catch {
       return .failure(error)
@@ -184,17 +188,18 @@ public nonisolated struct RepositorySettingsKey: SharedKey {
       return
 
     case .failure(let error):
-      // Never overwrite a `supacode.json` we could not read. `load` fell back to the
-      // global settings, so encoding `value` over it would replace the user's file (a
-      // merge conflict, a stray comma, a permissions blip) with the defaults that
-      // failure produced, destroying their scripts. Persist globally and leave it
-      // intact, knowing the local file out-votes that copy once it reads again.
+      // Write nowhere while `supacode.json` cannot be read (a merge conflict, a stray
+      // comma, a permissions blip). `value` comes from the last good file or from the
+      // global settings: written to the file it would destroy the user's scripts, and
+      // written to the global settings it would replace their personal ones.
       if RepositorySettingsFailureLog.shared.shouldReport(error, .save, for: repositoryID) {
         let path = SupacodePaths.repositorySettingsURL(for: rootURL).path(percentEncoded: false)
         SupaLogger("Settings").error(
-          "Refusing to overwrite unreadable repository settings at \(path); persisting to global settings."
+          "Refusing to overwrite unreadable repository settings at \(path); nothing was saved."
         )
       }
+      continuation.resume(throwing: error)
+      return
 
     case nil:
       break

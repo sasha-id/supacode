@@ -2037,8 +2037,11 @@ struct RepositoriesFeature {
     // repos still get tombstoned.
     state.reconcileSidebarState(roots: roots, pruneLivenessAgainstRoster: state.isInitialLoadComplete)
     Self.syncSidebar(&state)
+    // Without the settings the list of repositories is not the real one.
+    @Dependency(\.settingsStoreHealth) var settingsStoreHealth
+    @Dependency(\.settingsFileURLs) var settingsFileURLs
     let didPruneArchivedWorktreeIDs =
-      shouldPruneArchivedWorktreeIDs
+      shouldPruneArchivedWorktreeIDs && !settingsStoreHealth.isDegraded(settingsFileURLs)
       ? state.pruneArchivedWorktreeIDs(availableWorktreeIDs: availableWorktreeIDs)
       : false
     // `dropStaleFailedRepositorySelection` decides about the page of a failed repository.
