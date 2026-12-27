@@ -894,6 +894,7 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
     initialState.selection = .worktree(worktree.id)
     initialState.sidebarSelectedWorktreeIDs = [worktree.id]
     initialState.$sidebar.withLock { $0.sections[repository.id, default: .init()].collapsed = true }
+    initialState.reconcileSidebarForTesting()
     let store = TestStore(initialState: initialState) {
       RepositoriesFeature()
     }
@@ -902,7 +903,32 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
       $0.$sidebar.withLock { $0.sections[repository.id, default: .init()].collapsed = false }
       $0.nextPendingSidebarRevealID = 1
       $0.pendingSidebarReveal = .init(id: 1, worktreeID: worktree.id)
+      $0.applyPostReduceCacheRecomputes(.sidebarStructure)
     }
+  }
+
+  @Test func revealInSidebarPutsTheRowBackIntoTheList() async {
+    let worktrees = ["feature/a", "feature/b"].map { makeWorktree(id: "/tmp/repo/\($0)", name: $0) }
+    let repository = makeRepository(id: "/tmp/repo", worktrees: worktrees)
+    var initialState = makeState(repositories: [repository])
+    initialState.$sidebarNestWorktreesByBranch.withLock { $0 = true }
+    initialState.$sidebar.withLock { sidebar in
+      for worktree in worktrees { sidebar.insert(worktree: worktree.id, in: repository.id, bucket: .unpinned) }
+      sidebar.sections[repository.id]?.collapsed = true
+      sidebar.sections[repository.id]?.buckets[.unpinned]?.collapsedBranchPrefixes = ["feature"]
+    }
+    initialState.selection = .worktree(worktrees[0].id)
+    initialState.reconcileSidebarForTesting()
+    #expect(initialState.sidebarStructure.hotkeySlots.isEmpty)
+    let store = TestStore(initialState: initialState) {
+      RepositoriesFeature()
+    }
+    store.exhaustivity = .off
+
+    await store.send(.revealSelectedWorktreeInSidebar)
+
+    #expect(store.state.sidebarStructure.headingByID[repository.id]?.isExpanded == true)
+    #expect(store.state.sidebarStructure.hotkeySlots.map(\.id) == worktrees.map(\.id))
   }
 
   @Test func revealInSidebarLeavesNotifications() async {
@@ -944,6 +970,7 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
       sidebar.sections[repoA.id, default: .init()].collapsed = true
       sidebar.sections[repoB.id, default: .init()].collapsed = true
     }
+    initialState.reconcileSidebarForTesting()
     let store = TestStore(initialState: initialState) {
       RepositoriesFeature()
     }
@@ -952,6 +979,7 @@ struct RepositoriesFeatureTests: RepositoriesFeatureTestSupport {
       $0.$sidebar.withLock { $0.sections[repoA.id, default: .init()].collapsed = false }
       $0.nextPendingSidebarRevealID = 1
       $0.pendingSidebarReveal = .init(id: 1, worktreeID: worktree1.id)
+      $0.applyPostReduceCacheRecomputes(.sidebarStructure)
     }
   }
 

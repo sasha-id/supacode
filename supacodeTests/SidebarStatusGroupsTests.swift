@@ -246,6 +246,28 @@ struct SidebarStatusGroupsTests {
     #expect(groups(state) == [.highlight(kind: .pinned, rowIDs: [id("pin-work"), id("pin")])])
   }
 
+  @Test func renamingAFilteredRowOpensPinnedWhereItStands() async {
+    await withDependencies {
+      $0.defaultInMemoryStorage = InMemoryStorage()
+    } operation: {
+      @Shared(.sidebarPinnedClosed) var isPinnedClosed
+      $isPinnedClosed.withLock { $0 = true }
+      var state = makeState(["pin": (.working, 1), "quiet": (.idle, 0)], pinned: ["pin"])
+      state.$sidebarGroupActiveRows.withLock { $0 = false }
+      state.statusFilter = .failed
+      state.applyPostReduceCacheRecomputes()
+      let store = TestStore(initialState: state) { RepositoriesFeature() }
+      store.exhaustivity = .off
+
+      await store.send(.beginRename(.worktree(id("pin"), Self.repositoryID)))
+
+      #expect(store.state.statusFilter == .all)
+      #expect(!isPinnedClosed)
+      #expect(!store.state.sidebarStructure.isPinnedClosed)
+      #expect(store.state.sidebarStructure.isPinned(id("pin")))
+    }
+  }
+
   // MARK: - Filter.
 
   @Test func aFilterShowsOnlyItsMatches() async {

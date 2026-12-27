@@ -720,8 +720,8 @@ extension RepositoriesFeature.Action {
     // Titles and colours reach the rows, the repository tags and the notification groups.
     case .setWorktreeAppearance, .setColor, .commitRename:
       return .allSidebar
-    // The first opens what hides the row and holds it in its place, the second lets it go.
-    case .beginRename, .cancelRename, .collapseOtherRepositories:
+    // The first two open what hides the row; a rename also holds it in its place until it ends.
+    case .revealSelectedWorktreeInSidebar, .beginRename, .cancelRename, .collapseOtherRepositories:
       return .sidebarStructure
     // Ends the failure of a script; the agents answer for themselves.
     case .agentStatus(.markWorktreesRead):
@@ -756,7 +756,6 @@ extension RepositoriesFeature.Action {
       // always follows `.gitEnvironmentChanged`, so this needs no invalidation.
       .gitEnvironmentChanged,
       .openRepositories, .repositoryRootsResolved,
-      .revealSelectedWorktreeInSidebar,
       .consumePendingSidebarReveal,
       .createRandomWorktree,
       .promptedWorktreeCreationDataLoaded, .promptedWorktreeBranchesLoaded,
