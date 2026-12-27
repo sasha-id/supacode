@@ -3,43 +3,6 @@ import Sharing
 import SupacodeSettingsShared
 import SwiftUI
 
-/// One group at the top of the list, already ordered by `SidebarStructure`. "Pinned" is a `SidebarPinnedArea`.
-struct SidebarHighlightSection: View {
-  let kind: SidebarStructure.HighlightKind
-  let rowIDs: [Worktree.ID]
-  let context: SidebarListContext
-  let repositoryHighlightByID: [Repository.ID: SidebarHighlightRepoTag]
-  /// The line below the last group.
-  let hasDivider: Bool
-  let isFiltered: Bool
-  /// In a narrow sidebar the repository goes below the name.
-  let isNarrow: Bool
-  let store: StoreOf<RepositoriesFeature>
-
-  var body: some View {
-    Section {
-      if kind != .needsYou, !rowIDs.isEmpty {
-        // "Needs you" has its heading above the list, where it stays while the rows scroll.
-        SidebarGroupHeading(kind: kind, count: rowIDs.count, nextAgentKey: nil, isFiltered: isFiltered)
-          .sidebarListRow()
-      }
-      ForEach(rowIDs, id: \.self) { rowID in
-        SidebarHighlightRow(
-          rowID: rowID,
-          context: context.row(rowID),
-          repositoryHighlightByID: repositoryHighlightByID,
-          isDimmed: kind == .working && !isFiltered,
-          isNarrow: isNarrow,
-          store: store
-        )
-      }
-      if hasDivider { KitDivider().sidebarListRow() }
-    } header: {
-      EmptyView()
-    }
-  }
-}
-
 /// "Needs you 3" with the key that goes there, or how to leave the filter.
 struct SidebarGroupHeading: View {
   @Environment(\.kitMetrics) private var metrics

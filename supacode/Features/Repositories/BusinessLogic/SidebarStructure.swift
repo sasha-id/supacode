@@ -216,10 +216,12 @@ struct SidebarStructure: Equatable, Sendable {
   /// How much of the end of a long branch name must stay, to tell it from its neighbours in the repository.
   var nameTailByID: [Worktree.ID: Int] = [:]
   var isPinnedClosed = false
+  /// Then the only section is the group of the matches, in the list.
+  var isFiltered = false
   /// Rows of the list that need the person, for the marks beside its scroll line.
   var scrollMarks: [KitScrollMark] = []
-  /// The same for "Pinned", which scrolls by itself.
-  var pinnedScrollMarks: [KitScrollMark] = []
+  /// The same for the groups above it, which scroll by themselves.
+  var topScrollMarks: [KitScrollMark] = []
 
   static let empty = SidebarStructure(
     sections: [],
@@ -240,24 +242,18 @@ struct SidebarStructure: Equatable, Sendable {
     reorderableRepositoryIDs: []
   )
 
-  /// The last group at the top, when repositories follow it below a line.
-  var groupAboveDivider: HighlightKind? {
-    guard let end = sections.firstIndex(where: { !$0.isHighlight }), end > 0,
-      case .highlight(let kind, _) = sections[end - 1]
-    else { return nil }
-    return kind
+  /// The groups that are switched on. They stand above the list and stay while it scrolls.
+  var topSections: [Section] { isFiltered ? [] : Array(sections.prefix(while: \.isHighlight)) }
+
+  var topRowIDs: [Worktree.ID] { topSections.flatMap(\.rowIDs) }
+
+  /// The rows above the list that clicks and keys can reach: none of "Pinned" while that is closed.
+  var openTopRowIDs: [Worktree.ID] {
+    topSections.filter { !isPinnedClosed || $0.id != .highlight(.pinned) }.flatMap(\.rowIDs)
   }
 
-  /// The group "Pinned". It stands above the list and stays while the list scrolls.
-  var pinnedRowIDs: [Worktree.ID] {
-    if case .highlight(.pinned, let rowIDs) = sections.first { rowIDs } else { [] }
-  }
-
-  /// The rows of "Pinned" that clicks and keys can reach: none while the group is closed.
-  var openPinnedRowIDs: [Worktree.ID] { isPinnedClosed ? [] : pinnedRowIDs }
-
-  /// What scrolls below "Pinned".
-  var listSections: [Section] { pinnedRowIDs.isEmpty ? sections : Array(sections.dropFirst()) }
+  /// What scrolls below: the repositories, or what a filter shows.
+  var listSections: [Section] { Array(sections.dropFirst(topSections.count)) }
 
   /// The first row of the list that can be selected.
   var firstListRow: SidebarSelection? {
@@ -276,7 +272,9 @@ struct SidebarStructure: Equatable, Sendable {
   }
 
   /// Whether the row stands in the group "Pinned" now.
-  func isPinned(_ rowID: Worktree.ID) -> Bool { pinnedRowIDs.contains(rowID) }
+  func isPinned(_ rowID: Worktree.ID) -> Bool {
+    if case .highlight(.pinned, let rowIDs) = sections.first { rowIDs.contains(rowID) } else { false }
+  }
 
   /// Sections with a little room above: where one-line repositories meet repositories with a heading.
   var raisedSectionIDs: Set<Section.SectionID> {
@@ -287,11 +285,7 @@ struct SidebarStructure: Equatable, Sendable {
   }
 
   /// Where the rows that need the person are, from 0 at the top to 1 at the bottom, in the drawn heights.
-  static func scrollMarks(
-    in sections: [Section],
-    headingByID: [Repository.ID: SidebarRepositoryHeading],
-    status: (Worktree.ID) -> ActivityStatus?
-  ) -> [KitScrollMark] {
+  func scrollMarks(in sections: [Section], status: (Worktree.ID) -> ActivityStatus?) -> [KitScrollMark] {
     let metrics = KitMetrics()
     var height: CGFloat = 0
     var marks: [(middle: CGFloat, status: ActivityStatus)] = []
@@ -304,8 +298,9 @@ struct SidebarStructure: Equatable, Sendable {
     for section in sections {
       switch section {
       case .highlight(let kind, let rowIDs):
-        // Their headings stand above what scrolls.
-        if kind != .needsYou, kind != .pinned { height += metrics.heading }
+        // The heading of a filter stands above what scrolls.
+        if !isFiltered { height += metrics.heading }
+        if kind == .pinned, isPinnedClosed { continue }
         rowIDs.forEach(add)
       case .repository(let repositoryID, let groups):
         height += metrics.heading
@@ -939,13 +934,12 @@ extension RepositoriesFeature.State {
       reorderableRepositoryIDs: repoSections.reorderableRepositoryIDs,
       headingByID: headingByID,
       nameTailByID: previous?.nameTailByID ?? nameTails(of: items),
-      isPinnedClosed: isPinnedClosed
+      isPinnedClosed: isPinnedClosed,
+      isFiltered: statusFilter != .all
     )
     let status = { (id: Worktree.ID) in sidebarItems[id: id]?.activity.status }
-    structure.scrollMarks = SidebarStructure.scrollMarks(
-      in: structure.listSections, headingByID: headingByID, status: status)
-    structure.pinnedScrollMarks = SidebarStructure.scrollMarks(
-      in: [.highlight(kind: .pinned, rowIDs: structure.pinnedRowIDs)], headingByID: headingByID, status: status)
+    structure.scrollMarks = structure.scrollMarks(in: structure.listSections, status: status)
+    structure.topScrollMarks = structure.scrollMarks(in: structure.topSections, status: status)
     return structure
   }
 

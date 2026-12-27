@@ -7,9 +7,9 @@ import Testing
 @testable import SupacodeSettingsShared
 @testable import supacode
 
-/// Clicks and arrow keys in "Pinned", which stands above the list and shares one selection with it.
+/// Clicks, arrow keys and the keyboard above the list, which shares one selection with it.
 @MainActor
-struct SidebarPinnedSelectionTests {
+struct SidebarTopSelectionTests {
   private static let repositoryID = RepositoryID("/tmp/repo")
   private let pinned = ["p1", "p2", "p3", "p4"].map { WorktreeID("/tmp/repo/\($0)") }
 
@@ -35,25 +35,40 @@ struct SidebarPinnedSelectionTests {
     return structure
   }
 
+  private func makeState(_ names: [String]) -> RepositoriesFeature.State {
+    let root = URL(fileURLWithPath: "/tmp/repo")
+    let worktrees = names.map { name in
+      Worktree(
+        id: WorktreeID("/tmp/repo/\(name)"), name: name, detail: "",
+        workingDirectory: root.appending(path: name), repositoryRootURL: root)
+    }
+    var state = RepositoriesFeature.State(reconciledRepositories: [
+      Repository(
+        id: Self.repositoryID, rootURL: root, name: "repo", worktrees: IdentifiedArray(uniqueElements: worktrees))
+    ])
+    state.isInitialLoadComplete = true
+    return state
+  }
+
   // MARK: - Clicks.
 
-  @Test func everyClickInPinnedClearsTheMarksOfTheList() {
+  @Test func everyClickAboveTheListClearsItsMarks() {
     for modifiers: NSEvent.ModifierFlags in [[], .command, .shift] {
-      var selection = SidebarPinnedSelection()
+      var selection = SidebarTopSelection()
       let next = selection.click(pinned[1], modifiers: modifiers, selected: rows("a", "b"), in: pinned)
       #expect(next == rows("p2"))
     }
   }
 
   @Test func commandClickMarksAndUnmarksButKeepsTheLast() {
-    var selection = SidebarPinnedSelection()
+    var selection = SidebarTopSelection()
     #expect(selection.click(pinned[0], modifiers: .command, selected: rows("p3"), in: pinned) == rows("p1", "p3"))
     #expect(selection.click(pinned[2], modifiers: .command, selected: rows("p1", "p3"), in: pinned) == rows("p1"))
     #expect(selection.click(pinned[0], modifiers: .command, selected: rows("p1"), in: pinned) == rows("p1"))
   }
 
   @Test func shiftClickMarksFromTheLastPlainClick() {
-    var selection = SidebarPinnedSelection()
+    var selection = SidebarTopSelection()
     #expect(selection.click(pinned[1], modifiers: [], selected: rows("a"), in: pinned) == rows("p2"))
     let down = selection.click(pinned[3], modifiers: .shift, selected: rows("p2"), in: pinned)
     #expect(down == rows("p2", "p3", "p4"))
@@ -62,8 +77,8 @@ struct SidebarPinnedSelectionTests {
 
   // MARK: - Arrow keys.
 
-  @Test func arrowsCrossBetweenPinnedAndTheList() {
-    var selection = SidebarPinnedSelection()
+  @Test func arrowsCrossBetweenBothAreas() {
+    var selection = SidebarTopSelection()
     let structure = structure()
     #expect(selection.arrow(isUp: false, extends: false, selected: rows("p3"), in: structure) == rows("p4"))
     #expect(selection.arrow(isUp: false, extends: false, selected: rows("p4"), in: structure) == rows("a"))
@@ -74,7 +89,7 @@ struct SidebarPinnedSelectionTests {
   }
 
   @Test func theListKeepsItsOwnArrows() {
-    var selection = SidebarPinnedSelection()
+    var selection = SidebarTopSelection()
     let structure = structure()
     #expect(selection.arrow(isUp: false, extends: false, selected: rows("a"), in: structure) == nil)
     #expect(selection.arrow(isUp: true, extends: false, selected: rows("b"), in: structure) == nil)
@@ -84,8 +99,8 @@ struct SidebarPinnedSelectionTests {
     #expect(selection.arrow(isUp: true, extends: false, selected: [], in: structure) == nil)
   }
 
-  @Test func shiftArrowsGrowAndShrinkWithinPinned() {
-    var selection = SidebarPinnedSelection()
+  @Test func shiftArrowsGrowAndShrinkAboveTheList() {
+    var selection = SidebarTopSelection()
     let structure = structure()
     var marked = selection.click(pinned[1], modifiers: [], selected: [], in: pinned)
     let steps: [(isUp: Bool, expected: Set<SidebarSelection>)] = [
@@ -108,7 +123,7 @@ struct SidebarPinnedSelectionTests {
     #expect(structure(isExpanded: false).firstListRow == nil)
     #expect(structure(list: [blocked, broken]).firstListRow == .failedRepository("/tmp/broken"))
 
-    var selection = SidebarPinnedSelection()
+    var selection = SidebarTopSelection()
     let down = selection.arrow(isUp: false, extends: false, selected: rows("p4"), in: structure(list: [broken]))
     #expect(down == [.failedRepository("/tmp/broken")])
     #expect(
@@ -116,31 +131,77 @@ struct SidebarPinnedSelectionTests {
   }
 
   @Test func closedPinnedRowsAreNoTargetOfArrows() {
-    var selection = SidebarPinnedSelection()
+    var selection = SidebarTopSelection()
     let closed = structure(isPinnedClosed: true)
-    // The keyboard is in "Pinned" only while the open worktree is one of these, else in the list.
-    #expect(structure().openPinnedRowIDs == pinned)
-    #expect(closed.openPinnedRowIDs.isEmpty)
+    // The keyboard is above the list only while the open worktree is one of these.
+    #expect(structure().openTopRowIDs == pinned)
+    #expect(closed.openTopRowIDs.isEmpty)
     #expect(closed.isPinned(pinned[0]))
     #expect(selection.arrow(isUp: true, extends: false, selected: rows("a"), in: closed) == nil)
     #expect(selection.arrow(isUp: false, extends: false, selected: rows("p1"), in: closed) == nil)
   }
 
+  @Test func arrowsWalkAllGroupsAsOne() {
+    var selection = SidebarTopSelection()
+    var structure = structure()
+    structure.sections.insert(.highlight(kind: .working, rowIDs: ["/tmp/repo/w"]), at: 1)
+    #expect(selection.arrow(isUp: false, extends: false, selected: rows("p4"), in: structure) == rows("w"))
+    #expect(selection.arrow(isUp: false, extends: false, selected: rows("w"), in: structure) == rows("a"))
+    #expect(selection.arrow(isUp: true, extends: false, selected: rows("a"), in: structure) == rows("w"))
+    #expect(selection.arrow(isUp: true, extends: true, selected: rows("w"), in: structure) == rows("p4", "w"))
+    // A closed "Pinned" takes only its own rows away.
+    structure.isPinnedClosed = true
+    #expect(structure.openTopRowIDs == ["/tmp/repo/w"])
+    #expect(selection.arrow(isUp: true, extends: false, selected: rows("w"), in: structure) == rows("w"))
+    // A filter has no groups above its matches.
+    structure.isFiltered = true
+    #expect(structure.topRowIDs.isEmpty)
+    #expect(structure.listSections == structure.sections)
+  }
+
+  // MARK: - A status moves the open worktree.
+
+  @Test func theTerminalKeepsTheKeyboardWhenTheOpenWorktreeMoves() {
+    for area in [SidebarArea.top, .list] {
+      for isRenaming in [false, true] {
+        #expect(SidebarArea.focus(from: nil, openWorktreeIn: area, isRenaming: isRenaming) == nil)
+      }
+    }
+  }
+
+  @Test func theKeyboardFollowsTheOpenWorktreeWithinTheSidebar() {
+    #expect(SidebarArea.focus(from: .list, openWorktreeIn: .top, isRenaming: false) == .top)
+    #expect(SidebarArea.focus(from: .top, openWorktreeIn: .list, isRenaming: false) == .list)
+    // Not away from a name that is being typed.
+    #expect(SidebarArea.focus(from: .list, openWorktreeIn: .top, isRenaming: true) == .list)
+  }
+
+  @Test func aStatusMovesTheOpenWorktreeAndNothingElse() async {
+    let open = WorktreeID("/tmp/repo/a")
+    var state = makeState(["a", "b"])
+    state.showAtTop([.working])
+    state.reconcileSidebarForTesting()
+    let store = TestStore(initialState: state) { RepositoriesFeature() }
+    store.exhaustivity = .off
+    await store.send(.selectionChanged(rows("a")))
+    let working = AgentStatus(agent: .claude, surfaceID: UUID(), state: ActivityState(.working, since: .distantPast))
+
+    for (statuses, top) in [([working], [open]), ([], [])] {
+      var snapshot = AgentPresenceFeature.RowSnapshot()
+      snapshot.statuses = statuses
+      await store.send(.sidebarItems(.element(id: open, action: .agentSnapshotChanged(snapshot))))
+      #expect(store.state.sidebarStructure.openTopRowIDs == top)
+      #expect(store.state.selection == .worktree(open))
+      #expect(store.state.sidebarSelections == rows("a"))
+      #expect(!store.state.shouldFocusTerminal(for: open))
+      #expect(store.state.pendingSidebarReveal == nil)
+    }
+  }
+
   // MARK: - What the marks do.
 
   @Test func onlyMarkedRowsAreArchivedAndDeleted() async {
-    let root = URL(fileURLWithPath: "/tmp/repo")
-    let names = ["p1", "p2", "a", "b"]
-    let worktrees = names.map { name in
-      Worktree(
-        id: WorktreeID("/tmp/repo/\(name)"), name: name, detail: "",
-        workingDirectory: root.appending(path: name), repositoryRootURL: root)
-    }
-    var state = RepositoriesFeature.State(reconciledRepositories: [
-      Repository(
-        id: Self.repositoryID, rootURL: root, name: "repo", worktrees: IdentifiedArray(uniqueElements: worktrees))
-    ])
-    state.isInitialLoadComplete = true
+    var state = makeState(["p1", "p2", "a", "b"])
     state.$sidebar.withLock { sidebar in
       for id in pinned.prefix(2) { sidebar.pin(worktree: id, in: Self.repositoryID) }
     }
@@ -153,11 +214,11 @@ struct SidebarPinnedSelectionTests {
       #expect(Set(slice.archiveTargets.map { .worktree($0.worktreeID) }) == expected)
       #expect(Set(slice.deleteTargets.map { .worktree($0.worktreeID) }) == expected)
     }
-    var selection = SidebarPinnedSelection()
+    var selection = SidebarTopSelection()
     func click(_ index: Int, _ modifiers: NSEvent.ModifierFlags) -> Set<SidebarSelection> {
       selection.click(
         pinned[index], modifiers: modifiers, selected: store.state.sidebarSelections,
-        in: store.state.sidebarStructure.pinnedRowIDs)
+        in: store.state.sidebarStructure.openTopRowIDs)
     }
 
     await store.send(.selectionChanged(rows("a")))
