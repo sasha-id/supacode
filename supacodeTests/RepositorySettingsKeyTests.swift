@@ -210,6 +210,29 @@ struct RepositorySettingsKeyTests {
     }
   }
 
+  @Test(.dependencies) func aSavedSettingIsTheLastGoodOne() throws {
+    let localStorage = RepositoryLocalSettingsTestStorage()
+    let rootURL = URL(fileURLWithPath: "/tmp/repo-\(UUID().uuidString)")
+    let localURL = SupacodePaths.repositorySettingsURL(for: rootURL)
+    var settings = RepositorySettings.default
+    settings.mergedWorktreeAction = .delete
+    try localStorage.save(encode(settings), at: localURL)
+
+    try withDependencies {
+      $0.repositoryLocalSettingsStorage = localStorage.storage
+    } operation: {
+      @Shared(.repositorySettings(rootURL)) var shared
+      #expect(shared.mergedWorktreeAction == .delete)
+      $shared.withLock { $0.mergedWorktreeAction = .ignore }
+      // No read between the save and the mistake.
+      try localStorage.save(
+        Data(#"{"mergedWorktreeAction": "ignore", "scripts": [{"kind": "run"}]}"#.utf8), at: localURL)
+      let (read, file) = RepositorySettingsKey(rootURL: rootURL).read()
+      #expect(file.isBroken)
+      #expect(read.mergedWorktreeAction == .ignore)
+    }
+  }
+
   /// A remote repo always skips the local-file branch, so it took the writing
   /// path unconditionally.
   @Test(.dependencies) func repeatedLoadNeverWritesForRemoteRepository() throws {

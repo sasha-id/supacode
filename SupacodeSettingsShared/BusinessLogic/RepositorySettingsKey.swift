@@ -180,6 +180,7 @@ public nonisolated struct RepositorySettingsKey: SharedKey {
       do {
         let data = try value.written(over: repositoryLocalSettingsStorage.load(repositorySettingsURL))
         try repositoryLocalSettingsStorage.save(data, repositorySettingsURL)
+        repositoryLocalSettingsStorage.lastGood[repositorySettingsURL] = value
         RepositorySettingsFailureLog.shared.clear(repositoryID)
         continuation.resume()
       } catch {
