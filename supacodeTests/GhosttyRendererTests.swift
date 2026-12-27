@@ -72,11 +72,17 @@ private final class RenderedTerminal {
   func finalFrame() async -> IOSurface? {
     var last: IOSurface?
     var unchanged = 0
+    var changes = 0
     let settled = await poll {
       let frame = self.frame
+      if frame !== last { changes += 1 }
       unchanged = frame != nil && frame === last ? unchanged + 1 : 0
       last = frame
       return unchanged == 20
+    }
+    if !settled {
+      Issue.record(
+        "No final frame: the surface changed \(changes) times, the last one was \(last == nil ? "nil" : "set").")
     }
     return settled ? last : nil
   }
