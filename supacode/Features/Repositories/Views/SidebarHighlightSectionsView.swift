@@ -3,7 +3,7 @@ import Sharing
 import SupacodeSettingsShared
 import SwiftUI
 
-/// One group at the top of the sidebar, already ordered by `SidebarStructure`.
+/// One group at the top of the list, already ordered by `SidebarStructure`. "Pinned" is a `SidebarPinnedArea`.
 struct SidebarHighlightSection: View {
   let kind: SidebarStructure.HighlightKind
   let rowIDs: [Worktree.ID]
@@ -12,31 +12,26 @@ struct SidebarHighlightSection: View {
   /// The line below the last group.
   let hasDivider: Bool
   let isFiltered: Bool
-  let isClosed: Bool
   /// In a narrow sidebar the repository goes below the name.
   let isNarrow: Bool
   let store: StoreOf<RepositoriesFeature>
 
   var body: some View {
     Section {
-      if kind == .pinned, !isFiltered {
-        SidebarPinnedHeading(count: rowIDs.count, isClosed: isClosed).sidebarListRow()
-      } else if kind != .needsYou, !rowIDs.isEmpty {
+      if kind != .needsYou, !rowIDs.isEmpty {
         // "Needs you" has its heading above the list, where it stays while the rows scroll.
         SidebarGroupHeading(kind: kind, count: rowIDs.count, nextAgentKey: nil, isFiltered: isFiltered)
           .sidebarListRow()
       }
-      if !isClosed {
-        ForEach(rowIDs, id: \.self) { rowID in
-          SidebarHighlightRow(
-            rowID: rowID,
-            context: context.row(rowID),
-            repositoryHighlightByID: repositoryHighlightByID,
-            isDimmed: kind == .working && !isFiltered,
-            isNarrow: isNarrow,
-            store: store
-          )
-        }
+      ForEach(rowIDs, id: \.self) { rowID in
+        SidebarHighlightRow(
+          rowID: rowID,
+          context: context.row(rowID),
+          repositoryHighlightByID: repositoryHighlightByID,
+          isDimmed: kind == .working && !isFiltered,
+          isNarrow: isNarrow,
+          store: store
+        )
       }
       if hasDivider { KitDivider().sidebarListRow() }
     } header: {
@@ -69,7 +64,7 @@ struct SidebarGroupHeading: View {
 }
 
 /// Opens and closes the group with a click. The arrow stands there only while it is closed.
-private struct SidebarPinnedHeading: View {
+struct SidebarPinnedHeading: View {
   let count: Int
   let isClosed: Bool
   @Shared(.sidebarPinnedClosed) private var isPinnedClosed: Bool
@@ -90,7 +85,7 @@ private struct SidebarPinnedHeading: View {
 }
 
 /// Finds the repository in its own body, so that only this row follows its worktree.
-private struct SidebarHighlightRow: View {
+struct SidebarHighlightRow: View {
   let rowID: SidebarItemID
   let context: SidebarRowContext
   let repositoryHighlightByID: [Repository.ID: SidebarHighlightRepoTag]

@@ -38,10 +38,10 @@ struct SettingsSearchTests {
       )
       .filter { $0.place == .page(.developer) }.flatMap(\.results).map(\.title)
     }
-    let titles = ["Needs you", "Failed", "Finished", "Pinned", "Working"].map { "\($0) at the top of the sidebar" }
+    let titles = ["Pinned", "Needs you", "Failed", "Finished", "Working"].map { "\($0) at the top of the sidebar" }
     #expect(found("top") == titles)
     #expect(found("pin") == titles)
-    for (query, title) in zip(["question", "failed", "finished", "pinned", "working"], titles) {
+    for (query, title) in zip(["pinned", "question", "failed", "finished", "working"], titles) {
       #expect(found(query) == [title])
     }
   }

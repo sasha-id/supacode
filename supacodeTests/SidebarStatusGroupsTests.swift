@@ -83,9 +83,9 @@ struct SidebarStatusGroupsTests {
 
     #expect(
       groups(state) == [
+        .highlight(kind: .pinned, rowIDs: [id("pin")]),
         .highlight(kind: .needsYou, rowIDs: [id("wait-old"), id("wait-new")]),
         .highlight(kind: .failed, rowIDs: [id("failed")]),
-        .highlight(kind: .pinned, rowIDs: [id("pin")]),
         .highlight(kind: .working, rowIDs: [id("work-old"), id("work-new")]),
       ]
     )
@@ -120,8 +120,8 @@ struct SidebarStatusGroupsTests {
     state.applyPostReduceCacheRecomputes()
     #expect(
       groups(state) == [
-        waiting,
         .highlight(kind: .pinned, rowIDs: [id("pin-a"), id("pin-b")]),
+        waiting,
         .highlight(kind: .working, rowIDs: [id("work-1"), id("work-2"), id("work-3")]),
       ])
 
@@ -129,8 +129,8 @@ struct SidebarStatusGroupsTests {
     state.applyPostReduceCacheRecomputes()
     #expect(
       groups(state) == [
-        waiting,
         .highlight(kind: .pinned, rowIDs: [id("pin-b"), id("pin-a")]),
+        waiting,
         .highlight(kind: .working, rowIDs: [id("work-2"), id("work-3"), id("work-1")]),
       ])
 
@@ -202,6 +202,8 @@ struct SidebarStatusGroupsTests {
       let shown = state.sidebarStructure.sections.flatMap(\.rowIDs)
       #expect(shown.count == names.count && Set(shown) == Set(names.map(id)), "\(switchedOn)")
       #expect(state.sidebarStructure.hotkeySlots.map(\.id) == shown, "\(switchedOn)")
+      #expect(
+        state.sidebarStructure.numberedRowIDs == shown.filter { $0.rawValue.contains("/pin-") }, "\(switchedOn)")
       for (status, kind) in kinds {
         let group = kind.flatMap { switchedOn.contains($0) ? $0 : nil }
         #expect(place(of: "\(status)", in: state) == group, "\(switchedOn)")
@@ -237,9 +239,9 @@ struct SidebarStatusGroupsTests {
     state.applyPostReduceCacheRecomputes()
     #expect(
       groups(state) == [
+        .highlight(kind: .pinned, rowIDs: [id("pin")]),
         .highlight(kind: .failed, rowIDs: [id("failed")]),
         .highlight(kind: .finished, rowIDs: [id("done-old"), id("done-new")]),
-        .highlight(kind: .pinned, rowIDs: [id("pin")]),
       ])
   }
 

@@ -7,7 +7,9 @@ import SwiftUI
 struct SidebarListView: View {
   @Bindable var store: StoreOf<RepositoriesFeature>
   let terminalManager: WorktreeTerminalManager
-  @FocusState private var isSidebarFocused: Bool
+  private enum Area { case pinned, list }
+  @FocusState private var focusedArea: Area?
+  @State private var pinnedSelection = SidebarPinnedSelection()
   @State private var isNarrow = false
   @Environment(\.kitMetrics) private var metrics
   @Shared(.settingsFile) private var settingsFile
@@ -22,10 +24,14 @@ struct SidebarListView: View {
     let state = store.state
     let structure = state.sidebarStructure
     let currentSelections = state.sidebarSelections
+    let pinnedRowIDs = structure.pinnedRowIDs
+    let sections = structure.listSections
+    // The list never hears of a selected pinned row: it would keep it beside its own.
+    let listSelections = currentSelections.subtracting(pinnedRowIDs.map(SidebarSelection.worktree))
     let selection = Binding<Set<SidebarSelection>>(
-      get: { currentSelections },
+      get: { listSelections },
       set: { newValue in
-        guard newValue != currentSelections else { return }
+        guard newValue != listSelections else { return }
         store.send(.selectionChanged(newValue, focusTerminal: true))
       }
     )
@@ -40,6 +46,8 @@ struct SidebarListView: View {
       shortcutHintByID[rowID] = AppShortcuts.worktreeSelectionShortcutDisplay(atSlot: index, overrides: overrides)
     }
 
+    let selectedArea: Area = state.selectedWorktreeID.map(structure.openPinnedRowIDs.contains) == true ? .pinned : .list
+    let isSidebarFocused = focusedArea != nil
     let context = SidebarListContext(
       nameTailByID: structure.nameTailByID,
       shortcutHintByID: shortcutHintByID,
@@ -57,137 +65,123 @@ struct SidebarListView: View {
     let isEmpty = state.hasNoRepositories
 
     return ScrollViewReader { scrollProxy in
-      VStack(spacing: 0) {
-        if case .highlight(.needsYou, let rowIDs) = structure.sections.first, !rowIDs.isEmpty {
-          // Above the list and not in it, so it stays while the rows scroll.
-          SidebarGroupHeading(
-            kind: .needsYou,
-            count: rowIDs.count,
-            nextAgentKey: AppShortcuts.jumpToLatestUnread.effective(from: overrides)?.display,
-            isFiltered: isFiltered
+      SidebarPinnedLayout {
+        if !pinnedRowIDs.isEmpty {
+          SidebarPinnedArea(
+            rowIDs: pinnedRowIDs, context: context.restricted(to: pinnedRowIDs),
+            repositoryHighlightByID: structure.repositoryHighlightByID, marks: structure.pinnedScrollMarks,
+            isClosed: structure.isPinnedClosed, isNarrow: isNarrow, store: store, click: clickPinned
           )
-          .padding(.horizontal, metrics.space2)
+          .equatable()
+          .focusable()
+          .focused($focusedArea, equals: .pinned)
+          .focusEffectDisabled()
+          .onKeyPress { handle($0) }
+          .dropDestination(for: URL.self) { urls, _ in openFolders(urls) }
         }
-        List(selection: selection) {
-          ForEach(structure.sections) { section in
-            SidebarSectionDispatcher(
-              section: section,
-              heading: section.repositoryID.flatMap { structure.headingByID[$0] },
-              repositoryHighlightByID: section.isHighlight ? structure.repositoryHighlightByID : [:],
-              context: context.restricted(to: section.rowIDs),
-              isRaised: raisedSectionIDs.contains(section.id),
-              hasDivider: groupAboveDivider.map { section.id == .highlight($0) } ?? false,
-              isFiltered: isFiltered,
-              isClosed: structure.isPinnedClosed && section.id == .highlight(.pinned),
-              isNarrow: isNarrow,
-              newWorktreeKey: AppShortcuts.newWorktree.effective(from: overrides)?.display,
-              isFailureSelected: isFailureSelected(section),
-              isFailureFocused: isSidebarFocused && isFailureSelected(section),
-              missingRowIDs: section.repositoryID.flatMap { structure.missingRowIDs[$0] } ?? [],
-              headingRenaming: section.repositoryID.flatMap { state.renaming?.ofHeading($0) },
-              store: store
+        VStack(spacing: 0) {
+          if case .highlight(.needsYou, let rowIDs) = sections.first, !rowIDs.isEmpty {
+            // Above the list and not in it, so it stays while the rows scroll.
+            SidebarGroupHeading(
+              kind: .needsYou,
+              count: rowIDs.count,
+              nextAgentKey: AppShortcuts.jumpToLatestUnread.effective(from: overrides)?.display,
+              isFiltered: isFiltered
             )
+            .padding(.horizontal, metrics.space2)
           }
-          .onMove(
-            perform: sectionSort.allowsReordering
-              ? { offsets, destination in
-                handleRepositoryMove(
-                  offsets: offsets,
-                  destination: destination,
-                  structure: structure
-                )
-              } : nil
+          List(selection: selection) {
+            ForEach(sections) { section in
+              SidebarSectionDispatcher(
+                section: section,
+                heading: section.repositoryID.flatMap { structure.headingByID[$0] },
+                repositoryHighlightByID: section.isHighlight ? structure.repositoryHighlightByID : [:],
+                context: context.restricted(to: section.rowIDs),
+                isRaised: raisedSectionIDs.contains(section.id),
+                hasDivider: groupAboveDivider.map { section.id == .highlight($0) } ?? false,
+                isFiltered: isFiltered,
+                isNarrow: isNarrow,
+                newWorktreeKey: AppShortcuts.newWorktree.effective(from: overrides)?.display,
+                isFailureSelected: isFailureSelected(section),
+                isFailureFocused: isSidebarFocused && isFailureSelected(section),
+                missingRowIDs: section.repositoryID.flatMap { structure.missingRowIDs[$0] } ?? [],
+                headingRenaming: section.repositoryID.flatMap { state.renaming?.ofHeading($0) },
+                store: store
+              )
+            }
+            .onMove(
+              perform: sectionSort.allowsReordering
+                ? { offsets, destination in
+                  handleRepositoryMove(
+                    offsets: offsets,
+                    destination: destination,
+                    structure: structure
+                  )
+                } : nil
+            )
+            .listRowSeparator(.hidden)
+            if !isFiltered { SidebarCloneRows(store: store) }
+          }
+          // Full-bleed rows without the padding of `.sidebar`; `KitRow` draws selection and hover.
+          .listStyle(.plain)
+          .scrollContentBackground(.hidden)
+          .focused($focusedArea, equals: .list)
+          .onChange(of: state.statusFilter) { _, filter in
+            // Esc must reach the list, not the agent in the terminal.
+            if filter != .all { focusedArea = .list }
+          }
+          .onChange(of: nestWorktreesByBranch, initial: true) { _, _ in
+            store.send(.sidebarNestByBranchChanged)
+          }
+          .onChange(of: isPinnedClosed) { _, _ in
+            // Has no effect of its own: the structure is built again and reads the new value.
+            store.send(.sidebarNestByBranchChanged, animation: .easeOut(duration: 0.2))
+          }
+          .onChange(of: sectionSort, initial: true) { oldValue, newValue in
+            // `initial: true` so a change made while the sidebar column is
+            // collapsed still lands on the next appear (the View menu writes
+            // `@Shared` even when this view is unmounted). Animate a real toggle;
+            // the initial appear (oldValue == newValue) resyncs without motion.
+            store.send(.sidebarSectionSortChanged, animation: oldValue == newValue ? nil : .default)
+          }
+          .dropDestination(for: URL.self) { urls, _ in
+            openFolders(urls)
+          }
+          .onKeyPress { handle($0) }
+          .background(
+            // NSOutlineView consumes arrow keys before SwiftUI `onKeyPress` runs.
+            SidebarArrowMonitor(isSidebarFocused: isSidebarFocused) { key, extends in
+              takeArrow(key, extends: extends) { scrollProxy.scrollTo($0) }
+            }
           )
-          .listRowSeparator(.hidden)
-          if !isFiltered { SidebarCloneRows(store: store) }
-        }
-        // Full-bleed rows without the padding of `.sidebar`; `KitRow` draws selection and hover.
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .focused($isSidebarFocused)
-        .frame(minWidth: 220)
-        .onChange(of: state.statusFilter) { _, filter in
-          // Esc must reach the list, not the agent in the terminal.
-          if filter != .all { isSidebarFocused = true }
-        }
-        .onChange(of: nestWorktreesByBranch, initial: true) { _, _ in
-          store.send(.sidebarNestByBranchChanged)
-        }
-        .onChange(of: isPinnedClosed) { _, _ in
-          // Has no effect of its own: the structure is built again and reads the new value.
-          store.send(.sidebarNestByBranchChanged, animation: .easeOut(duration: 0.2))
-        }
-        .onChange(of: sectionSort, initial: true) { oldValue, newValue in
-          // `initial: true` so a change made while the sidebar column is
-          // collapsed still lands on the next appear (the View menu writes
-          // `@Shared` even when this view is unmounted). Animate a real toggle;
-          // the initial appear (oldValue == newValue) resyncs without motion.
-          store.send(.sidebarSectionSortChanged, animation: oldValue == newValue ? nil : .default)
-        }
-        .dropDestination(for: URL.self) { urls, _ in
-          openFolders(urls)
-        }
-        .onKeyPress { keyPress in
-          // What is typed for a name is for the field alone.
-          guard store.renaming == nil else { return .ignored }
-          if keyPress.key == .escape {
-            // Never forwarded below: in a terminal it interrupts the agent.
-            if state.sidebarSelectedWorktreeIDs.count > 1 {
-              SelectionBar.clear(store)
-            } else if isFiltered {
-              store.send(.setStatusFilter(.all))
+          .background(SidebarSelectionHighlightRemover())
+          .environment(\.defaultMinListRowHeight, 1)
+          .kitScrollLine(
+            marks: structure.scrollMarks, staysAtTop: state.renaming == nil && pendingSidebarReveal == nil
+          )
+          .overlay {
+            if isEmpty {
+              SidebarNoRepositories(
+                key: AppShortcuts.openRepository.effective(from: overrides)?.keyboardShortcut.kitHint
+              ) {
+                store.send(.setOpenPanelPresented(true))
+              }
+              .dropDestination(for: URL.self) { urls, _ in openFolders(urls) }
+            } else if isFiltered, case .highlight(let kind, let rowIDs) = sections.first, rowIDs.isEmpty {
+              SidebarNoMatches(kind: kind) { store.send(.setStatusFilter(.all)) }
             }
-            return .handled
-          }
-          if keyPress.key == .return, store.selection == nil {
-            if keyPress.phase == .down { NothingSelectedPage(store.state).rows.first?.open(in: store) }
-            return .handled
-          }
-          guard !keyPress.characters.isEmpty else { return .ignored }
-          let navigationKeys: Set<KeyEquivalent> = [
-            .upArrow, .downArrow, .leftArrow, .rightArrow,
-            .home, .end, .pageUp, .pageDown,
-          ]
-          guard !navigationKeys.contains(keyPress.key) else { return .ignored }
-          let hasCommandModifier = keyPress.modifiers.contains(.command)
-          if hasCommandModifier { return .ignored }
-          guard let worktreeID = store.selectedWorktreeID,
-            state.sidebarSelectedWorktreeIDs.count == 1,
-            state.sidebarSelectedWorktreeIDs.contains(worktreeID),
-            let host = terminalManager.hostIfExists(for: worktreeID)
-          else { return .ignored }
-          host.focusAndInsertText(keyPress.characters)
-          return .handled
-        }
-        .background(
-          // NSOutlineView consumes arrow keys before SwiftUI `onKeyPress` runs.
-          SidebarRightArrowMonitor(isSidebarFocused: isSidebarFocused) {
-            guard store.renaming == nil, let worktreeID = store.selectedWorktreeID,
-              state.sidebarSelectedWorktreeIDs.count == 1,
-              state.sidebarSelectedWorktreeIDs.contains(worktreeID),
-              let host = terminalManager.hostIfExists(for: worktreeID)
-            else { return false }
-            host.focusSelectedTab()
-            return true
-          }
-        )
-        .background(SidebarSelectionHighlightRemover())
-        .environment(\.defaultMinListRowHeight, 1)
-        .kitScrollLine(
-          marks: structure.scrollMarks, staysAtTop: state.renaming == nil && pendingSidebarReveal == nil
-        )
-        .overlay {
-          if isEmpty {
-            SidebarNoRepositories(
-              key: AppShortcuts.openRepository.effective(from: overrides)?.keyboardShortcut.kitHint
-            ) {
-              store.send(.setOpenPanelPresented(true))
-            }
-            .dropDestination(for: URL.self) { urls, _ in openFolders(urls) }
-          } else if isFiltered, case .highlight(let kind, let rowIDs) = structure.sections.first, rowIDs.isEmpty {
-            SidebarNoMatches(kind: kind) { store.send(.setStatusFilter(.all)) }
           }
         }
+      }
+      .frame(minWidth: 220)
+      .onChange(of: state.selection) { previous, selection in
+        guard previous != nil, let rowID = selection?.worktreeID else { return }
+        // Only as far as needed; a row in view stays where it is.
+        scrollProxy.scrollTo(rowID)
+      }
+      .onChange(of: selectedArea) { _, area in
+        // Also when the worktree is unpinned or archived, or "Pinned" is closed, and its row is gone.
+        if focusedArea != nil { focusedArea = area }
       }
       .onGeometryChange(for: Bool.self) { proxy in
         proxy.size.width < narrowWidth
@@ -211,6 +205,72 @@ struct SidebarListView: View {
     }
   }
 
+  /// A click in "Pinned". The list handles its own.
+  private func clickPinned(_ rowID: Worktree.ID) {
+    let modifiers = NSApp.currentEvent?.modifierFlags.intersection([.command, .shift]) ?? []
+    let selected = store.state.sidebarSelections
+    let next = pinnedSelection.click(
+      rowID, modifiers: modifiers, selected: selected, in: store.sidebarStructure.pinnedRowIDs)
+    focusedArea = .pinned
+    if next != selected { store.send(.selectionChanged(next, focusTerminal: modifiers.isEmpty)) }
+  }
+
+  /// `NSOutlineView` consumes arrow keys before SwiftUI `onKeyPress` runs, and at its first row it does nothing.
+  private func takeArrow(_ key: NSEvent.SpecialKey, extends: Bool, scrollTo: (Worktree.ID) -> Void) -> Bool {
+    guard store.renaming == nil else { return false }
+    if key == .rightArrow {
+      guard !extends, let host = selectedTerminalHost else { return false }
+      host.focusSelectedTab()
+      return true
+    }
+    let selected = store.state.sidebarSelections
+    let structure = store.sidebarStructure
+    guard
+      let next = pinnedSelection.arrow(isUp: key == .upArrow, extends: extends, selected: selected, in: structure)
+    else { return false }
+    if next != selected { store.send(.selectionChanged(next, focusTerminal: !extends)) }
+    let marked = structure.pinnedRowIDs.filter { next.contains(.worktree($0)) }
+    if extends, let rowID = pinnedSelection.end(of: marked) { scrollTo(rowID) }
+    return true
+  }
+
+  private var selectedTerminalHost: WorktreeContentHost? {
+    guard let worktreeID = store.selectedWorktreeID, store.sidebarSelectedWorktreeIDs == [worktreeID] else {
+      return nil
+    }
+    return terminalManager.hostIfExists(for: worktreeID)
+  }
+
+  /// The same keys in both areas.
+  private func handle(_ keyPress: KeyPress) -> KeyPress.Result {
+    // What is typed for a name is for the field alone.
+    guard store.renaming == nil else { return .ignored }
+    if keyPress.key == .escape {
+      // Never forwarded below: in a terminal it interrupts the agent.
+      if store.sidebarSelectedWorktreeIDs.count > 1 {
+        SelectionBar.clear(store)
+      } else if store.statusFilter != .all {
+        store.send(.setStatusFilter(.all))
+      }
+      return .handled
+    }
+    if keyPress.key == .return, store.selection == nil {
+      if keyPress.phase == .down { NothingSelectedPage(store.state).rows.first?.open(in: store) }
+      return .handled
+    }
+    guard !keyPress.characters.isEmpty else { return .ignored }
+    let navigationKeys: Set<KeyEquivalent> = [
+      .upArrow, .downArrow, .leftArrow, .rightArrow,
+      .home, .end, .pageUp, .pageDown,
+    ]
+    guard !navigationKeys.contains(keyPress.key) else { return .ignored }
+    let hasCommandModifier = keyPress.modifiers.contains(.command)
+    if hasCommandModifier { return .ignored }
+    guard let host = selectedTerminalHost else { return .ignored }
+    host.focusAndInsertText(keyPress.characters)
+    return .handled
+  }
+
   private func openFolders(_ urls: [URL]) {
     let folders = urls.filter(\.isFileURL)
     guard !folders.isEmpty else { return }
@@ -227,15 +287,16 @@ struct SidebarListView: View {
     destination: Int,
     structure: SidebarStructure
   ) {
+    let sections = structure.listSections
     let repoIDs = structure.reorderableRepositoryIDs
     guard !repoIDs.isEmpty else { return }
     let sourceFlat = offsets.sorted()
-    let sectionsCount = structure.sections.count
+    let sectionsCount = sections.count
     // Map flat section indices to repo indices via SectionID matching. Skip
     // any flat offset that doesn't correspond to a reorderable repo section.
     var repoOffsets = IndexSet()
     for index in sourceFlat where index < sectionsCount {
-      let section = structure.sections[index]
+      let section = sections[index]
       switch section {
       case .repository(let repositoryID, _),
         .folder(let repositoryID, _),
@@ -255,7 +316,7 @@ struct SidebarListView: View {
     if clampedDestination >= sectionsCount {
       repoDestination = repoIDs.count
     } else {
-      let section = structure.sections[clampedDestination]
+      let section = sections[clampedDestination]
       switch section {
       case .repository(let repositoryID, _),
         .folder(let repositoryID, _),
@@ -286,7 +347,7 @@ struct SidebarListView: View {
     // Give SwiftUI time to materialize newly expanded section rows before scrolling.
     await Task.yield()
     await Task.yield()
-    isSidebarFocused = true
+    focusedArea = store.sidebarStructure.isPinned(pendingSidebarReveal.worktreeID) ? .pinned : .list
     withAnimation(.easeOut(duration: 0.2)) {
       scrollProxy.scrollTo(pendingSidebarReveal.worktreeID, anchor: .center)
     }
@@ -358,7 +419,6 @@ private struct SidebarSectionDispatcher: View {
   let isRaised: Bool
   let hasDivider: Bool
   let isFiltered: Bool
-  let isClosed: Bool
   let isNarrow: Bool
   let newWorktreeKey: String?
   let isFailureSelected: Bool
@@ -380,7 +440,6 @@ private struct SidebarSectionDispatcher: View {
         repositoryHighlightByID: repositoryHighlightByID,
         hasDivider: hasDivider,
         isFiltered: isFiltered,
-        isClosed: isClosed,
         isNarrow: isNarrow,
         store: store
       )
@@ -634,9 +693,11 @@ struct SidebarSelectionHighlightRemover: NSViewRepresentable {
   }
 }
 
-private struct SidebarRightArrowMonitor: NSViewRepresentable {
+/// Sees →, ↑ and ↓ before the view with the keyboard, which gets those that `handle` leaves.
+private struct SidebarArrowMonitor: NSViewRepresentable {
   let isSidebarFocused: Bool
-  let handle: () -> Bool
+  /// The key, and whether ⇧ is held.
+  let handle: (NSEvent.SpecialKey, Bool) -> Bool
 
   func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -658,10 +719,10 @@ private struct SidebarRightArrowMonitor: NSViewRepresentable {
   @MainActor
   final class Coordinator {
     private var isSidebarFocused = false
-    private var handle: () -> Bool = { false }
+    private var handle: (NSEvent.SpecialKey, Bool) -> Bool = { _, _ in false }
     private var monitor: Any?
 
-    func update(isSidebarFocused: Bool, handle: @escaping () -> Bool) {
+    func update(isSidebarFocused: Bool, handle: @escaping (NSEvent.SpecialKey, Bool) -> Bool) {
       self.isSidebarFocused = isSidebarFocused
       self.handle = handle
     }
@@ -671,12 +732,13 @@ private struct SidebarRightArrowMonitor: NSViewRepresentable {
       // Local monitors are process-global; scope to the host's window so a
       // stale `@FocusState` in another window can't steal the keystroke.
       monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak host] event in
-        guard event.specialKey == .rightArrow else { return event }
-        let userModifiers: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
+        guard let key = event.specialKey, [.rightArrow, .upArrow, .downArrow].contains(key) else { return event }
+        let extends = event.modifierFlags.contains(.shift)
+        let userModifiers: NSEvent.ModifierFlags = [.command, .option, .control]
         guard event.modifierFlags.isDisjoint(with: userModifiers) else { return event }
         guard let host, event.window === host.window else { return event }
         let consumed = MainActor.assumeIsolated {
-          (self?.isSidebarFocused ?? false) && (self?.handle() ?? false)
+          (self?.isSidebarFocused ?? false) && (self?.handle(key, extends) ?? false)
         }
         return consumed ? nil : event
       }
