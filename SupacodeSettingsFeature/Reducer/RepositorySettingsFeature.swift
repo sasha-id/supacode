@@ -326,7 +326,7 @@ extension RepositorySettingsFeature.State {
 }
 
 extension RepositorySettings {
-  /// `current` with what differs between `saved` and this. Scripts are compared one by one.
+  /// `current` with what differs between `saved` and this. Scripts are merged one by one.
   func changes(since saved: RepositorySettings, appliedTo current: RepositorySettings) -> RepositorySettings {
     var result = current
     func take<Value: Equatable>(_ path: WritableKeyPath<RepositorySettings, Value>) {
@@ -347,7 +347,10 @@ extension RepositorySettings {
     if scripts != saved.scripts {
       result.scripts =
         scripts.compactMap { script in
-          saved.scripts.contains(script) ? current.scripts.first { $0.id == script.id } : script
+          guard let before = saved.scripts.first(where: { $0.id == script.id }),
+            let now = current.scripts.first(where: { $0.id == script.id })
+          else { return saved.scripts.contains(script) ? nil : script }
+          return script.changes(since: before, appliedTo: now)
         }
         + current.scripts.filter { script in
           !(saved.scripts + scripts).contains { $0.id == script.id }
@@ -368,5 +371,18 @@ extension RepositorySettings {
       typed.scripts[index].command = script.command
     }
     return typed == self
+  }
+}
+
+extension ScriptDefinition {
+  /// `current` with what differs between `saved` and this.
+  func changes(since saved: ScriptDefinition, appliedTo current: ScriptDefinition) -> ScriptDefinition {
+    var result = current
+    if kind != saved.kind { result.kind = kind }
+    if name != saved.name { result.name = name }
+    if command != saved.command { result.command = command }
+    if systemImage != saved.systemImage { result.systemImage = systemImage }
+    if tintColor != saved.tintColor { result.tintColor = tintColor }
+    return result
   }
 }
