@@ -45,6 +45,7 @@ struct SidebarStatusGroupsTests {
       for name in pinned { sidebar.insert(worktree: id(name), in: Self.repositoryID, bucket: .pinned) }
     }
     for (name, status) in statuses { set(status.0, since: status.1, on: name, in: &state) }
+    state.showAtTop([.needsYou, .failed, .pinned, .working])
     state.reconcileSidebarForTesting()
     return state
   }
@@ -242,34 +243,37 @@ struct SidebarStatusGroupsTests {
       ])
   }
 
+  @Test func onlyPinnedStandsAtTheTopUnlessChosen() {
+    let defaults = UserDefaults.inMemory
+    withDependencies {
+      $0.defaultAppStorage = defaults
+    } operation: {
+      #expect(RepositoriesFeature.State().groupsAtTop == [.pinned])
+    }
+  }
+
   @Test func earlierChoicesStillCount() {
     let defaults = UserDefaults.inMemory
     withDependencies {
       $0.defaultAppStorage = defaults
-      $0.settingsFileStorage = SettingsTestStorage().storage
     } operation: {
-      defaults.set(false, forKey: "sidebarGroupActiveRows")
+      defaults.set(true, forKey: "sidebarGroupActiveRows")
       defaults.set(false, forKey: "sidebarGroupPinnedRows")
-      #expect(RepositoriesFeature.State().groupsAtTop == [.needsYou, .failed])
+      #expect(RepositoriesFeature.State().groupsAtTop == [.working])
     }
   }
 
-  @Test func theEarlierSettingStartsBothOfItsGroups() {
-    let defaults = UserDefaults.inMemory
-    withDependencies {
-      $0.defaultAppStorage = defaults
-      $0.settingsFileStorage = SettingsTestStorage().storage
-    } operation: {
-      @Shared(.settingsFile) var settingsFile
-      $settingsFile.withLock { $0.global.showAgentsThatNeedYouAtTop = false }
-      let state = RepositoriesFeature.State()
-      #expect(state.groupsAtTop == [.pinned, .working])
+  @Test func aStatusMovesNoRowUnlessItsGroupIsOn() {
+    var state = makeState(
+      ["a": (.idle, 0), "b": (.idle, 0), "pin-a": (.idle, 0), "pin-b": (.idle, 0)], pinned: ["pin-a", "pin-b"])
+    state.showAtTop([.pinned])
+    state.applyPostReduceCacheRecomputes()
+    let quiet = state.sidebarStructure.sections
 
-      // From then on each has its own.
-      state.groupSwitches[.failed]?.withLock { $0 = true }
-      #expect(state.groupsAtTop == [.failed, .pinned, .working])
-      #expect(defaults.object(forKey: "sidebarGroupFailedRows") as? Bool == true)
-      #expect(defaults.object(forKey: "sidebarGroupNeedsYouRows") as? Bool == false)
+    for status in [ActivityStatus.working, .waiting, .failed, .finished, .idle] {
+      for name in ["b", "pin-b"] { set(status, since: 1, on: name, in: &state) }
+      state.applyPostReduceCacheRecomputes()
+      #expect(state.sidebarStructure.sections == quiet, "\(status)")
     }
   }
 

@@ -68,7 +68,6 @@ public struct SettingsFeature {
     public var globalScripts: [ScriptDefinition]
     public var openFileScript: String
     public var richAgentNotificationsEnabled: Bool
-    public var showAgentsThatNeedYouAtTop: Bool
     public var moveNotifiedWorktreeToTop: Bool
     public var confirmQuitMode: ConfirmQuitMode
     public var confirmCloseSurface: Bool
@@ -186,7 +185,6 @@ public struct SettingsFeature {
       globalScripts = settings.globalScripts
       openFileScript = settings.openFileScript
       richAgentNotificationsEnabled = settings.richAgentNotificationsEnabled
-      showAgentsThatNeedYouAtTop = settings.showAgentsThatNeedYouAtTop
       moveNotifiedWorktreeToTop = settings.moveNotifiedWorktreeToTop
       confirmQuitMode = settings.confirmQuitMode
       confirmCloseSurface = settings.confirmCloseSurface
@@ -234,7 +232,6 @@ public struct SettingsFeature {
         globalScripts: globalScripts,
         openFileScript: openFileScript,
         richAgentNotificationsEnabled: richAgentNotificationsEnabled,
-        showAgentsThatNeedYouAtTop: showAgentsThatNeedYouAtTop,
         moveNotifiedWorktreeToTop: moveNotifiedWorktreeToTop,
         confirmQuitMode: confirmQuitMode,
         confirmCloseSurface: confirmCloseSurface,
@@ -415,7 +412,6 @@ public struct SettingsFeature {
         state.globalScripts = normalizedSettings.globalScripts
         state.openFileScript = normalizedSettings.openFileScript
         state.richAgentNotificationsEnabled = normalizedSettings.richAgentNotificationsEnabled
-        state.showAgentsThatNeedYouAtTop = normalizedSettings.showAgentsThatNeedYouAtTop
         state.moveNotifiedWorktreeToTop = normalizedSettings.moveNotifiedWorktreeToTop
         state.confirmQuitMode = normalizedSettings.confirmQuitMode
         state.confirmCloseSurface = normalizedSettings.confirmCloseSurface

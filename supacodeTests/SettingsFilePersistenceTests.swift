@@ -788,12 +788,12 @@ struct SettingsFilePersistenceTests {
   }
 
   @Test func filesFromBeforeTheSidebarGroupsStillLoad() throws {
-    // Written by an earlier version: unread worktrees first, and no setting for
-    // the groups at the top.
+    // Written by an earlier version: unread worktrees first, and one setting for
+    // two of the groups at the top.
     var object = try #require(
       JSONSerialization.jsonObject(with: JSONEncoder().encode(GlobalSettings.default)) as? [String: Any])
     object["moveNotifiedWorktreeToTop"] = true
-    object["showAgentsThatNeedYouAtTop"] = nil
+    object["showAgentsThatNeedYouAtTop"] = false
     let old = try JSONSerialization.data(withJSONObject: object)
 
     let settings = try JSONDecoder().decode(GlobalSettings.self, from: old)
@@ -801,7 +801,6 @@ struct SettingsFilePersistenceTests {
     var expected = GlobalSettings.default
     expected.moveNotifiedWorktreeToTop = true
     #expect(settings == expected)
-    #expect(settings.showAgentsThatNeedYouAtTop)
   }
 
   /// Settings files written while analytics and crash reporting existed still carry their switches.

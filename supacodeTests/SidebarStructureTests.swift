@@ -42,6 +42,7 @@ struct SidebarStructureTests {
   private func makeState(repositories: [Repository]) -> RepositoriesFeature.State {
     var state = RepositoriesFeature.State(reconciledRepositories: repositories)
     state.isInitialLoadComplete = true
+    state.showAtTop([.needsYou, .failed, .pinned, .working])
     return state
   }
 

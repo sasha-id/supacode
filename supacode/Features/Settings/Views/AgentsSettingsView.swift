@@ -70,7 +70,7 @@ struct AgentsSettingsView: View {
         }
       }
     }
-    Text("Other worktrees stay in their repository, or in Pinned, and keep their status icon.")
+    Text("A change of status moves a worktree only while its group is on. Its status icon shows it in any place.")
       .kitFont(.small)
       .foregroundStyle(theme.text2)
       .padding(.top, metrics.space1)
